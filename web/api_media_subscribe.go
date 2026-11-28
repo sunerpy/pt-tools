@@ -78,7 +78,7 @@ func writeSubscribeError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, subscribe.ErrBusy), errors.Is(err, organize.ErrStale):
 		status = http.StatusConflict
-	case errors.Is(err, organize.ErrUnavailable):
+	case errors.Is(err, organize.ErrUnavailable), errors.Is(err, subscribe.ErrBlocked):
 		status = http.StatusServiceUnavailable
 	case errors.Is(err, tmdb.ErrRateLimited):
 		status = http.StatusTooManyRequests

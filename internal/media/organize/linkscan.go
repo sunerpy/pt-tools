@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -49,10 +51,12 @@ var (
 	ErrUnavailable = errors.New("整理入库服务没有在运行")
 )
 
-// LinkTorrent 认一个下载器里的种子。
+// LinkTorrent 认一个下载器里的种子。OnlyRecords 为真时（种子里还有这次没选的内容，例如整季包、合集）只查找它的数据文件里
+// 和范围里的整理记录是同一个文件的那些，别的文件不算进这次彻底删除。
 type LinkTorrent struct {
 	DownloaderID uint   `json:"downloader_id"`
 	Hash         string `json:"hash"`
+	OnlyRecords  bool   `json:"only_records,omitempty"`
 }
 
 func (t LinkTorrent) key() string {
@@ -77,8 +81,9 @@ type KeptLink struct {
 	Label    string `json:"label"`
 }
 
-// LinkedTorrent 是用着找到的文件的别的种子：Linked 里的是证明了（文件列表里有这个路径、文件编号相同）的，
-// Unknown 里的是读不到文件列表、数据目录里又有这些文件的（Reason 写明）。Paths 是它涉及的路径。
+// LinkedTorrent 是用着找到的文件的别的种子：Linked 里的是证明了（文件列表里有这个路径、文件编号相同）、文件都在这次范围里的，
+// Partial 里的是用着一部分、还有 Other 个别的文件（OtherBytes 字节）的，Unknown 里的是读不到文件列表、数据目录里又有这些文件的，
+// 或者路径换不成本地路径、文件名与大小对得上的（Reason 写明）。Paths 是它涉及的路径。
 type LinkedTorrent struct {
 	DownloaderID uint     `json:"downloader_id"`
 	Downloader   string   `json:"downloader"`
@@ -86,6 +91,8 @@ type LinkedTorrent struct {
 	Name         string   `json:"name"`
 	Paths        []string `json:"paths"`
 	Reason       string   `json:"reason,omitempty"`
+	Other        int      `json:"other,omitempty"`
+	OtherBytes   int64    `json:"other_bytes,omitempty"`
 }
 
 // LinkScanView 是一次查找的进度与结果。Targets 是要查找的文件（同一个 inode 一个），Problems 是没进查找的路径与碰到的问题。
@@ -101,8 +108,14 @@ type LinkScanView struct {
 	Unknown     []LinkedTorrent    `json:"unknown"`
 	Problems    []hardlink.Problem `json:"problems"`
 	Error       string             `json:"error,omitempty"`
-	// Kept 是找到的链接里整理记录在库里的文件（不在这次删除的范围里）：彻底删除不删它们，删完它们还在
+	// Kept 是范围以外的整理记录在库里的文件（找到的链接，或者选中种子的数据文件就是它、软链接指向它）：彻底删除不删它们
 	Kept []KeptLink `json:"kept"`
+	// Partial 是用着这些文件、还有别的文件的种子：不删，它们用着的路径也不删
+	Partial []LinkedTorrent `json:"partial"`
+	// Unreachable 不为空时这次彻底删除做不了：有下载器读不到（判断不了它的种子在不在用这些文件），或者目录有重复挂载
+	Unreachable []string `json:"unreachable"`
+	// Notes 是要让人知道的判断方式（例如有下载器的种子路径换不成本地路径，只按文件名与大小判断）
+	Notes []string `json:"notes"`
 	// ExtraLinks、ExtraBytes 是找到的其他位置的链接数与它们（去重后的文件）的大小（不算 Kept）
 	ExtraLinks int        `json:"extra_links"`
 	ExtraBytes int64      `json:"extra_bytes"`
@@ -117,7 +130,11 @@ type linkPlan struct {
 	problems []hardlink.Problem
 	own      map[string]bool
 	// records 是范围里的整理记录（删的时候按记录删它们的文件，不当成 Kept）
-	records     map[uint]bool
+	records map[uint]bool
+	// restricted 是只认和范围里的记录同一个文件的种子（见 LinkTorrent.OnlyRecords）
+	restricted map[string]bool
+	// stops 是全部根目录（整理以前，包括被别的根包含的）：清空目录时碰到它们就停
+	stops       []string
 	fingerprint string
 }
 
@@ -126,7 +143,9 @@ type linkJob struct {
 	key     string
 	plan    linkPlan
 	targets hardlink.Targets
-	seen    time.Time
+	// blockers 是查找时发现的、这次不能删的原因（目录有重复挂载）
+	blockers []string
+	seen     time.Time
 }
 
 // linkState 是查找任务：jobs 按编号存，queue 是排队的任务（后台协程一个个做）。
@@ -203,8 +222,11 @@ func (s *Service) StartLinkScan(ctx context.Context, scope LinkScope) (LinkScanV
 		return LinkScanView{}, err
 	}
 	j := &linkJob{
-		view: LinkScanView{ID: id, Status: LinkQueued, StartedAt: now, Targets: []hardlink.Target{}, Linked: []LinkedTorrent{}, Unknown: []LinkedTorrent{}, Problems: []hardlink.Problem{}, Kept: []KeptLink{}},
-		key:  scope.Key, plan: plan, seen: now,
+		view: LinkScanView{
+			ID: id, Status: LinkQueued, StartedAt: now, Targets: []hardlink.Target{}, Linked: []LinkedTorrent{}, Unknown: []LinkedTorrent{},
+			Problems: []hardlink.Problem{}, Kept: []KeptLink{}, Partial: []LinkedTorrent{}, Unreachable: []string{}, Notes: []string{},
+		},
+		key: scope.Key, plan: plan, seen: now,
 	}
 	select {
 	case s.links.queue <- j:
@@ -287,6 +309,10 @@ func (j *linkJob) snapshot() LinkScanView {
 	v.Linked = slices.Clone(v.Linked)
 	v.Unknown = slices.Clone(v.Unknown)
 	v.Problems = slices.Clone(v.Problems)
+	v.Kept = slices.Clone(v.Kept)
+	v.Partial = slices.Clone(v.Partial)
+	v.Unreachable = slices.Clone(v.Unreachable)
+	v.Notes = slices.Clone(v.Notes)
 	return v
 }
 
@@ -296,23 +322,28 @@ func (s *Service) runLinkJob(ctx context.Context, j *linkJob) {
 	j.view.Status = LinkRunning
 	s.links.mu.Unlock()
 	targets, problems := hardlink.Inspect(j.plan.sources)
+	dropRestricted(targets, j.plan.restricted)
+	aliases := hardlink.MountProblems(j.plan.roots)
 	res := hardlink.Find(ctx, j.plan.roots, targets, hardlink.Options{Progress: func(n int, root string) {
 		s.links.mu.Lock()
 		j.view.Scanned, j.view.Root = n, root
 		s.links.mu.Unlock()
 	}})
-	kept, kerr := s.keepRecordLinks(ctx, targets, j.plan.records)
+	keptLinks, pinned, kerr := s.recordLinks(ctx, targets, j.plan.records)
 	if kerr != nil {
 		s.links.mu.Lock()
 		defer s.links.mu.Unlock()
 		s.finishLinkJob(j, kerr.Error()+"：没法确认找到的链接是不是整理记录在库里的文件，这次不删")
 		return
 	}
-	linked, unknown, unreachable := s.detectLinked(ctx, targets, j.plan.own)
+	kept := keepLinks(targets, keptLinks, pinned)
+	det := s.detectLinked(ctx, targets, j.plan.own)
+	blockers := aliasBlockers(aliases)
 	s.links.mu.Lock()
 	defer s.links.mu.Unlock()
-	j.targets = targets
-	j.view.Kept = kept
+	j.targets, j.blockers = targets, blockers
+	j.view.Kept, j.view.Partial, j.view.Notes = kept, det.partial, det.notes
+	j.view.Unreachable = append(slices.Clone(det.unreachable), blockers...)
 	j.view.Scanned, j.view.Root = res.Scanned, ""
 	j.view.Incomplete, j.view.Unsupported = res.Incomplete, res.Unsupported
 	j.view.Targets = j.view.Targets[:0]
@@ -327,8 +358,8 @@ func (s *Service) runLinkJob(ctx context.Context, j *linkJob) {
 			}
 		}
 	}
-	j.view.Linked, j.view.Unknown = linked, unknown
-	j.view.Problems = append(append(append(append([]hardlink.Problem{}, j.plan.problems...), problems...), res.Problems...), unreachableProblems(unreachable)...)
+	j.view.Linked, j.view.Unknown = det.linked, det.unknown
+	j.view.Problems = append([]hardlink.Problem{}, slices.Concat(j.plan.problems, problems, res.Problems, aliases, unreachableProblems(det.unreachable))...)
 	if ctx.Err() != nil {
 		s.finishLinkJob(j, "整理入库服务停了，查找没有做完")
 		return
@@ -336,29 +367,31 @@ func (s *Service) runLinkJob(ctx context.Context, j *linkJob) {
 	s.finishLinkJob(j, "")
 }
 
-// keepRecordLinks 把找到的其他位置的链接里、范围以外的已整理记录（别的种子或别的条目整理进库的）在库里的文件
-// （主文件与字幕、原盘等附带的文件，按路径认）挪进已知路径：彻底删除不删它们，删完它们还在，所以算不上腾出空间。
-// 范围里的记录（scope）删的时候按记录删自己的文件，不在这里。按文件编号与路径从记录里找候选。
-func (s *Service) keepRecordLinks(ctx context.Context, targets hardlink.Targets, scope map[uint]bool) ([]KeptLink, error) {
-	kept := []KeptLink{}
-	found := map[string]*hardlink.Target{}
+// recordLinks 找出范围以外的整理记录（别的种子或别的条目整理进库的，范围里不删的记录也算）用着的这些文件的路径：
+// 在库里的文件（主文件与字幕、原盘等附带的文件）与软链接整理的记录指向的源文件（它没了库里的链接就失效），按路径认。
+// kept 是其中找到的其他位置的链接（不删，挪进 Kept），pinned 是其中的已知路径（选中种子的数据文件就是它：种子只删种子，数据留着）；
+// 键都是规范化的路径。范围里的记录（scope）删的时候按记录删自己的文件，不在这里。
+func (s *Service) recordLinks(ctx context.Context, targets hardlink.Targets, scope map[uint]bool) (kept, pinned map[string]KeptLink, err error) {
+	kept, pinned = map[string]KeptLink{}, map[string]KeptLink{}
+	extra, known := map[string]hardlink.Link{}, map[string]bool{}
 	var paths, fids []string
 	for _, t := range targets.Sorted() {
-		if len(t.Extra) == 0 {
-			continue
-		}
 		for _, l := range t.Extra {
-			found[hardlink.Canon(l.Path)] = t
+			extra[hardlink.Canon(l.Path)] = l
 			paths = append(paths, l.Path)
+		}
+		for _, p := range t.Known {
+			known[p] = true
+			paths = append(paths, p)
 		}
 		if t.FileID != "" {
 			fids = append(fids, t.FileID)
 		}
 	}
-	if len(found) == 0 {
-		return kept, nil
+	if len(paths) == 0 {
+		return kept, pinned, nil
 	}
-	conds, args := []string{"target_path IN ?"}, []any{models.MediaTransferDone, paths}
+	conds, args := []string{"target_path IN ?", "source_path IN ?"}, []any{models.MediaTransferRemoved, paths, paths}
 	if len(fids) > 0 {
 		conds = append(conds, "target_file_id IN ?")
 		args = append(args, fids)
@@ -369,48 +402,103 @@ func (s *Service) keepRecordLinks(ctx context.Context, targets hardlink.Targets,
 		args = append(args, "%"+f+"%")
 	}
 	var rows []models.MediaTransferHistory
-	if err := s.cfg.DB.WithContext(ctx).Where("status = ? AND ("+strings.Join(conds, " OR ")+")", args...).Order("id").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("读取整理记录失败: %w", err)
+	if err := s.cfg.DB.WithContext(ctx).Where("status <> ? AND ("+strings.Join(conds, " OR ")+")", args...).Order("id").Find(&rows).Error; err != nil {
+		return nil, nil, fmt.Errorf("读取整理记录失败: %w", err)
 	}
 	for i := range rows {
-		if scope[rows[i].ID] {
+		r := &rows[i]
+		if scope[r.ID] || !hasLibraryFiles(r) {
 			continue
 		}
-		for _, p := range recordLibraryPaths(&rows[i]) {
+		for _, p := range recordKeepPaths(r) {
 			cp := hardlink.Canon(p)
-			t := found[cp]
-			if t == nil {
-				continue
-			}
-			delete(found, cp)
-			for k, l := range t.Extra {
-				if hardlink.Canon(l.Path) != cp {
-					continue
+			if l, ok := extra[cp]; ok {
+				if _, dup := kept[cp]; !dup {
+					kept[cp] = KeptLink{Path: l.Path, Root: l.Root, RecordID: r.ID, Label: recordLabel(r)}
 				}
-				t.Extra = append(t.Extra[:k], t.Extra[k+1:]...)
-				t.Known = append(t.Known, cp)
-				sort.Strings(t.Known)
-				kept = append(kept, KeptLink{Path: l.Path, Root: l.Root, RecordID: rows[i].ID, Label: recordLabel(&rows[i])})
-				break
+			} else if known[cp] {
+				if _, dup := pinned[cp]; !dup {
+					pinned[cp] = KeptLink{Path: cp, RecordID: r.ID, Label: recordLabel(r)}
+				}
 			}
 		}
 	}
-	sort.Slice(kept, func(a, b int) bool { return kept[a].Path < kept[b].Path })
-	return kept, nil
+	return kept, pinned, nil
 }
 
-// recordLibraryPaths 是整理记录在库里的文件：主文件（原盘的目标是目录，不算）与附带的文件。
-func recordLibraryPaths(r *models.MediaTransferHistory) []string {
+// recordKeepPaths 是整理记录用着的文件：库里的主文件（原盘的目标是目录，不算）与附带的文件；软链接整理的，再加上链接指向的源文件。
+func recordKeepPaths(r *models.MediaTransferHistory) []string {
 	var out []string
 	if _, disc := discMain(r); r.TargetPath != "" && !disc {
 		out = append(out, r.TargetPath)
+	}
+	symlink := r.Mode == models.MediaModeSymlink
+	if symlink && r.SourcePath != "" {
+		out = append(out, r.SourcePath)
 	}
 	for _, e := range decodeExtras(r.Extras) {
 		if e.Target != "" {
 			out = append(out, e.Target)
 		}
+		if symlink && e.Source != "" {
+			out = append(out, e.Source)
+		}
 	}
 	return out
+}
+
+// keepLinks 把 recordLinks 找出的其他位置的链接从 Extra 挪进 Kept，连同选中种子的数据文件里用着的（pinned）一起回排好序的清单。
+func keepLinks(targets hardlink.Targets, kept, pinned map[string]KeptLink) []KeptLink {
+	out := []KeptLink{}
+	for _, t := range targets {
+		rest := []hardlink.Link{}
+		for _, l := range t.Extra {
+			if k, ok := kept[hardlink.Canon(l.Path)]; ok {
+				t.Kept = append(t.Kept, l.Path)
+				out = append(out, k)
+				continue
+			}
+			rest = append(rest, l)
+		}
+		t.Extra = rest
+		sort.Strings(t.Kept)
+	}
+	for _, k := range pinned {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Path < out[b].Path })
+	return out
+}
+
+// dropRestricted 去掉只来自 OnlyRecords 种子的文件（不是范围里的记录在库里的文件）：这次彻底删除不管它们。
+func dropRestricted(targets hardlink.Targets, restricted map[string]bool) {
+	if len(restricted) == 0 {
+		return
+	}
+	for key, t := range targets {
+		only := true
+		for _, src := range t.Sources {
+			if src.Kind != hardlink.SourceTorrent || !restricted[LinkTorrent{DownloaderID: src.DownloaderID, Hash: src.Hash}.key()] {
+				only = false
+				break
+			}
+		}
+		if only {
+			delete(targets, key)
+		}
+	}
+}
+
+// aliasBlockers 把重复挂载写成一条「这次做不了」的原因。
+func aliasBlockers(problems []hardlink.Problem) []string {
+	if len(problems) == 0 {
+		return []string{}
+	}
+	paths := make([]string, 0, len(problems))
+	for _, p := range problems {
+		paths = append(paths, p.Path)
+	}
+	return []string{fmt.Sprintf("查找的目录里有同一块盘的重复挂载（%s）：同一个文件有两个路径、认不准，这次彻底删除做不了；请让容器只挂载一次这块盘", strings.Join(paths, "、"))}
 }
 
 // recordLabel 是整理记录给人看的写法：《片名》，剧集带上季集；没有片名时用记录编号。
@@ -436,7 +524,7 @@ func unreachableProblems(names []string) []hardlink.Problem {
 // （导入前就有的要 AllowExisting）、库里还是当初整理出的那个文件；别的记成问题，不查找。选中种子的数据文件读下载器的文件列表、
 // 按路径映射换成本地路径；读不到的记成问题。
 func (s *Service) linkPlanFor(ctx context.Context, scope LinkScope) (linkPlan, error) {
-	plan := linkPlan{own: map[string]bool{}, records: map[uint]bool{}}
+	plan := linkPlan{own: map[string]bool{}, records: map[uint]bool{}, restricted: map[string]bool{}}
 	ids := slices.Clone(scope.Records)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
@@ -462,6 +550,9 @@ func (s *Service) linkPlanFor(ctx context.Context, scope LinkScope) (linkPlan, e
 			continue
 		}
 		plan.own[t.key()] = true
+		if t.OnlyRecords {
+			plan.restricted[t.key()] = true
+		}
 		if _, ok := byDL[t.DownloaderID]; !ok {
 			order = append(order, t.DownloaderID)
 		}
@@ -477,7 +568,12 @@ func (s *Service) linkPlanFor(ctx context.Context, scope LinkScope) (linkPlan, e
 	var rootProblems []hardlink.Problem
 	plan.roots, rootProblems = hardlink.NormalizeRoots(roots)
 	plan.problems = append(plan.problems, rootProblems...)
-	plan.fingerprint = linkFingerprint(scope.Key, plan.sources, plan.roots)
+	for _, r := range roots {
+		if strings.TrimSpace(r) != "" {
+			plan.stops = append(plan.stops, r)
+		}
+	}
+	plan.fingerprint = linkFingerprint(scope.Key, plan.sources, plan.roots, plan.restricted)
 	return plan, nil
 }
 
@@ -581,7 +677,8 @@ func joinRemote(dir, name string) string {
 	return strings.TrimRight(dir, "/\\") + "/" + name
 }
 
-// linkRoots 是查找的根目录：全部媒体库目录、目录监控目录、路径映射的本地目录，加上选中种子的保存目录。
+// linkRoots 是查找的根目录：全部媒体库目录、目录监控目录、启用的下载器的路径映射的本地目录，加上选中种子的保存目录。
+// 停用的下载器读不到，判断不了它的种子在不在用找到的文件，它的路径映射不当根目录。
 func (s *Service) linkRoots(ctx context.Context, extra []string) ([]string, error) {
 	db := s.cfg.DB.WithContext(ctx)
 	var libs []models.MediaLibrary
@@ -596,6 +693,14 @@ func (s *Service) linkRoots(ctx context.Context, extra []string) ([]string, erro
 	if err := db.Find(&maps).Error; err != nil {
 		return nil, fmt.Errorf("读取路径映射失败: %w", err)
 	}
+	enabled := map[uint]bool{}
+	if s.cfg.Downloaders != nil {
+		if list, err := s.cfg.Downloaders.List(ctx); err == nil {
+			for _, d := range list {
+				enabled[d.ID] = true
+			}
+		}
+	}
 	out := slices.Clone(extra)
 	for _, l := range libs {
 		out = append(out, l.Path)
@@ -604,16 +709,21 @@ func (s *Service) linkRoots(ctx context.Context, extra []string) ([]string, erro
 		out = append(out, d.Path)
 	}
 	for _, m := range maps {
-		out = append(out, m.LocalPrefix)
+		if enabled[m.DownloaderID] {
+			out = append(out, m.LocalPrefix)
+		}
 	}
 	return out, nil
 }
 
 // linkFingerprint 是范围、已知路径（来源、编号、路径、预期编号）与根目录的摘要：查找以后它们变了，就不能用这次的结果删。
-func linkFingerprint(key string, sources []hardlink.Source, roots []string) string {
-	lines := make([]string, 0, len(sources))
+func linkFingerprint(key string, sources []hardlink.Source, roots []string, restricted map[string]bool) string {
+	lines := make([]string, 0, len(sources)+len(restricted))
 	for _, src := range sources {
 		lines = append(lines, fmt.Sprintf("%s|%d|%d|%s|%s|%s", src.Kind, src.RecordID, src.DownloaderID, src.Hash, src.Path, src.ExpectFileID))
+	}
+	for k := range restricted {
+		lines = append(lines, "only-records|"+k)
 	}
 	sort.Strings(lines)
 	h := sha256.New()
@@ -621,95 +731,194 @@ func linkFingerprint(key string, sources []hardlink.Source, roots []string) stri
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// detectLinked 找用着这些文件的别的种子（skip 里的不算）：数据路径（映射后）等于或包含某个已知/找到的路径的种子是候选，
-// 读它的文件列表，至少有一个文件的路径在里面、文件编号也相同的才算关联；读不到文件列表的记成 Unknown（数据路径下涉及的路径都算上）。
+// linkDetect 是一次关联种子的判断（见 detectLinked）。
+type linkDetect struct {
+	linked, partial, unknown []LinkedTorrent
+	unreachable, notes       []string
+}
+
+// detectLinked 找用着这些文件（已知与找到的路径，不算 Kept）的别的种子（skip 里的不算）：数据路径（按路径映射换成本地路径，
+// 不改大小写）等于或包含某个路径的种子是候选，读它的文件列表，有文件的路径在里面、文件编号也相同的算用着；它的文件都在这些路径里
+// （本地不存在的文件不算）的是 linked，还有别的文件的是 partial。读不到文件列表的记成 unknown（数据路径下涉及的路径都算上）。
+// 数据路径换不成本地路径、本地也没有的种子，名字对得上某个文件名或目录名时读它的文件列表，文件名与大小对上的路径记成 unknown。
 // 读不到的下载器写进 unreachable。
-func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, skip map[string]bool) (linked, unknown []LinkedTorrent, unreachable []string) {
-	linked, unknown = []LinkedTorrent{}, []LinkedTorrent{}
-	paths := map[string]string{}
-	for _, t := range targets {
-		for _, p := range t.Known {
-			paths[p] = t.FileID
-		}
-		for _, l := range t.Extra {
-			paths[l.Path] = t.FileID
-		}
-	}
-	if len(paths) == 0 {
-		return linked, unknown, nil
+func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, skip map[string]bool) linkDetect {
+	out := linkDetect{linked: []LinkedTorrent{}, partial: []LinkedTorrent{}, unknown: []LinkedTorrent{}, unreachable: []string{}, notes: []string{}}
+	idx := newPathIndex(targets)
+	if len(idx.fileID) == 0 {
+		return out
 	}
 	if s.cfg.Downloaders == nil {
-		return linked, unknown, []string{"下载器服务没有启动，判断不了别的种子在不在用这些文件"}
+		out.unreachable = append(out.unreachable, "下载器服务没有启动，判断不了别的种子在不在用这些文件")
+		return out
 	}
 	settings, err := s.cfg.Downloaders.List(ctx)
 	if err != nil {
-		return linked, unknown, []string{"读不到下载器列表：" + err.Error()}
+		out.unreachable = append(out.unreachable, "读不到下载器列表："+err.Error())
+		return out
 	}
 	for _, setting := range settings {
 		if ctx.Err() != nil {
-			return linked, unknown, append(unreachable, "查找被取消了")
+			out.unreachable = append(out.unreachable, "查找被取消了")
+			return out
 		}
 		dl, _, gerr := s.cfg.Downloaders.Get(ctx, setting.ID)
 		if gerr != nil {
-			unreachable = append(unreachable, fmt.Sprintf("连不上下载器「%s」", setting.Name))
+			out.unreachable = append(out.unreachable, fmt.Sprintf("连不上下载器「%s」", setting.Name))
 			continue
 		}
 		all, lerr := dl.GetAllTorrents()
 		if lerr != nil {
-			unreachable = append(unreachable, fmt.Sprintf("读不到下载器「%s」的种子", setting.Name))
+			out.unreachable = append(out.unreachable, fmt.Sprintf("读不到下载器「%s」的种子", setting.Name))
 			continue
 		}
 		maps, merr := s.pathMaps(ctx, setting.ID)
 		if merr != nil {
-			unreachable = append(unreachable, fmt.Sprintf("读不到下载器「%s」的路径映射", setting.Name))
+			out.unreachable = append(out.unreachable, fmt.Sprintf("读不到下载器「%s」的路径映射", setting.Name))
 			continue
 		}
+		unmapped := 0
 		for _, t := range all {
-			key := LinkTorrent{DownloaderID: setting.ID, Hash: t.InfoHash}.key()
-			if skip[key] {
+			if skip[LinkTorrent{DownloaderID: setting.ID, Hash: t.InfoHash}.key()] {
 				continue
 			}
-			data := downloader.DataPath(t)
-			if data == "" {
+			raw := rawDataPath(t)
+			if raw == "" {
 				continue
 			}
-			local, _ := models.MapTransferPath(maps, data)
-			dir := hardlink.Canon(local)
-			var under []string
-			for p := range paths {
-				if hardlink.Within(dir, p) {
-					under = append(under, p)
+			ref := LinkedTorrent{DownloaderID: setting.ID, Downloader: setting.Name, Hash: strings.ToLower(t.InfoHash), Name: t.Name}
+			local, mapped := models.MapTransferPath(maps, raw)
+			if _, serr := os.Lstat(local); !mapped && serr != nil {
+				unmapped++
+				if u, ok := idx.guess(dl, t, ref); ok {
+					out.unknown = append(out.unknown, u)
 				}
+				continue
 			}
+			under := idx.under(hardlink.Canon(local))
 			if len(under) == 0 {
 				continue
 			}
-			sort.Strings(under)
-			ref := LinkedTorrent{DownloaderID: setting.ID, Downloader: setting.Name, Hash: strings.ToLower(t.InfoHash), Name: t.Name}
 			files, ferr := dl.GetTorrentFiles(t.ID)
 			if ferr != nil || len(files) == 0 {
-				ref.Paths, ref.Reason = under, "读不到这个种子的文件列表，可能在用这些文件"
-				unknown = append(unknown, ref)
+				ref.Paths, ref.Reason = under, "读不到文件列表"
+				out.unknown = append(out.unknown, ref)
 				continue
 			}
 			for _, f := range files {
 				fl, _ := models.MapTransferPath(maps, joinRemote(t.SavePath, f.Name))
 				p := hardlink.Canon(fl)
-				want, ok := paths[p]
-				if !ok {
-					continue
+				if want, ok := idx.fileID[p]; ok {
+					if cur, ierr := transfer.FileID(p); ierr == nil && cur == want {
+						if !slices.Contains(ref.Paths, p) {
+							ref.Paths = append(ref.Paths, p)
+						}
+						continue
+					}
 				}
-				if cur, ierr := transfer.FileID(p); ierr == nil && cur == want && !slices.Contains(ref.Paths, p) {
-					ref.Paths = append(ref.Paths, p)
+				if info, serr := os.Lstat(p); serr == nil && info.Mode().IsRegular() {
+					ref.Other++
+					ref.OtherBytes += f.Size
 				}
 			}
-			if len(ref.Paths) > 0 {
-				sort.Strings(ref.Paths)
-				linked = append(linked, ref)
+			if len(ref.Paths) == 0 {
+				continue
+			}
+			sort.Strings(ref.Paths)
+			if ref.Other > 0 {
+				out.partial = append(out.partial, ref)
+			} else {
+				out.linked = append(out.linked, ref)
+			}
+		}
+		if unmapped > 0 {
+			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子的路径换不成本地路径（没有对应的路径映射）：只按文件名与大小判断它们在不在用这些文件", setting.Name, unmapped))
+		}
+	}
+	return out
+}
+
+// rawDataPath 是种子的数据在下载器里的路径（内容路径，没有时用保存路径 + 名字），不改大小写。
+func rawDataPath(t downloader.Torrent) string {
+	if p := strings.TrimSpace(t.ContentPath); p != "" {
+		return p
+	}
+	if strings.TrimSpace(t.SavePath) == "" || t.Name == "" {
+		return ""
+	}
+	return joinRemote(t.SavePath, t.Name)
+}
+
+// pathIndex 是关联种子判断用的路径：每个路径的文件编号与大小，按文件名、各级目录名找路径。
+type pathIndex struct {
+	fileID map[string]string
+	size   map[string]int64
+	byName map[string][]string
+	byDir  map[string][]string
+}
+
+func newPathIndex(targets hardlink.Targets) pathIndex {
+	idx := pathIndex{fileID: map[string]string{}, size: map[string]int64{}, byName: map[string][]string{}, byDir: map[string][]string{}}
+	add := func(t *hardlink.Target, p string) {
+		if _, ok := idx.fileID[p]; ok {
+			return
+		}
+		idx.fileID[p], idx.size[p] = t.FileID, t.Size
+		idx.byName[filepath.Base(p)] = append(idx.byName[filepath.Base(p)], p)
+		for d := filepath.Dir(p); d != filepath.Dir(d); d = filepath.Dir(d) {
+			idx.byDir[filepath.Base(d)] = append(idx.byDir[filepath.Base(d)], p)
+		}
+	}
+	for _, t := range targets.Sorted() {
+		for _, p := range t.Known {
+			add(t, p)
+		}
+		for _, l := range t.Extra {
+			add(t, l.Path)
+		}
+	}
+	return idx
+}
+
+// under 是在 dir 里面（或就是 dir）的路径，排好序。
+func (idx pathIndex) under(dir string) []string {
+	var out []string
+	for p := range idx.fileID {
+		if hardlink.Within(dir, p) {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// guess 判断一个路径换不成本地路径的种子在不在用这些文件：名字是某个文件名或目录名的才看，读它的文件列表，文件名与大小都对上的
+// 路径算它可能在用；读不到文件列表时，名字对上的路径都算。
+func (idx pathIndex) guess(dl downloader.Downloader, t downloader.Torrent, ref LinkedTorrent) (LinkedTorrent, bool) {
+	named := slices.Concat(idx.byName[t.Name], idx.byDir[t.Name])
+	if len(named) == 0 {
+		return ref, false
+	}
+	var hit []string
+	files, err := dl.GetTorrentFiles(t.ID)
+	if err != nil || len(files) == 0 {
+		hit = named
+	} else {
+		for _, f := range files {
+			base := path.Base(strings.ReplaceAll(f.Name, "\\", "/"))
+			for _, p := range idx.byName[base] {
+				if idx.size[p] == f.Size {
+					hit = append(hit, p)
+				}
 			}
 		}
 	}
-	return linked, unknown, unreachable
+	if len(hit) == 0 {
+		return ref, false
+	}
+	slices.Sort(hit)
+	ref.Paths, ref.Reason = slices.Compact(hit), "路径换不成本地路径，文件名与大小对得上"
+	return ref, true
 }
 
 // LinkStep 是删一个找到的链接的结果。
@@ -746,9 +955,11 @@ func (s *Service) PurgeLinks(ctx context.Context, id string, deleted []LinkTorre
 	j := s.links.jobs[id]
 	var targets hardlink.Targets
 	var view LinkScanView
+	var records map[uint]bool
+	var blockers, stops []string
 	if j != nil {
 		j.seen = s.cfg.Now()
-		targets, view = j.targets, j.snapshot()
+		targets, view, records, blockers, stops = j.targets, j.snapshot(), j.plan.records, slices.Clone(j.blockers), j.plan.stops
 	}
 	s.links.mu.Unlock()
 	if j == nil {
@@ -761,42 +972,46 @@ func (s *Service) PurgeLinks(ctx context.Context, id string, deleted []LinkTorre
 	defer s.mu.Unlock()
 	out := &LinkPurge{Steps: []LinkStep{}, Left: []TargetLeft{}, Incomplete: view.Incomplete, Unsupported: view.Unsupported}
 	s.waitDeleted(ctx, targets, deleted)
-	linked, unknown, unreachable := s.detectLinked(ctx, targets, nil)
+	det := s.detectLinked(ctx, targets, nil)
+	blocked := append(slices.Clone(det.unreachable), blockers...)
+	// 现在的整理记录：查找以后才整理进库、正好用着某个链接的，也不删
+	kept, _, kerr := s.recordLinks(ctx, targets, records)
+	if kerr != nil {
+		blocked = append(blocked, kerr.Error())
+	}
 	protect := map[string]string{}
-	for _, l := range linked {
+	for _, l := range slices.Concat(det.linked, det.partial) {
 		for _, p := range l.Paths {
 			protect[p] = fmt.Sprintf("种子「%s」还在用它，没有删", l.Name)
 		}
 	}
-	for _, u := range unknown {
+	for _, u := range det.unknown {
 		for _, p := range u.Paths {
 			if protect[p] == "" {
-				protect[p] = fmt.Sprintf("种子「%s」读不到文件列表、可能还在用它，没有删", u.Name)
+				protect[p] = fmt.Sprintf("种子「%s」可能还在用它（%s），没有删", u.Name, u.Reason)
 			}
 		}
+	}
+	for p, k := range kept {
+		protect[p] = fmt.Sprintf("是整理记录%s在库里的文件，没有删", k.Label)
 	}
 	for _, t := range targets.Sorted() {
 		for _, l := range t.Extra {
 			st := LinkStep{Path: l.Path}
 			switch {
-			case len(unreachable) > 0:
-				st.Message = strings.Join(unreachable, "；") + "：这次不删其他位置的链接"
-			case protect[l.Path] != "":
-				st.Message = protect[l.Path]
+			case len(blocked) > 0:
+				st.Message = strings.Join(blocked, "；") + "：这次不删其他位置的链接"
+			case protect[hardlink.Canon(l.Path)] != "":
+				st.Message = protect[hardlink.Canon(l.Path)]
 			default:
-				st = removeLink(l, t.FileID)
+				st = removeLink(l, t.FileID, stops)
 			}
 			out.Steps = append(out.Steps, st)
 		}
 	}
 	for _, t := range targets.Sorted() {
-		left := TargetLeft{Key: t.Key, Size: t.Size, Remaining: []string{}, Missing: t.Missing}
-		for _, p := range targetPaths(t) {
-			if cur, err := transfer.FileID(p); err == nil && cur == t.FileID {
-				left.Remaining = append(left.Remaining, p)
-			}
-		}
-		if len(left.Remaining) == 0 && t.Missing != nil && *t.Missing == 0 {
+		left := targetLeft(t)
+		if len(left.Remaining) == 0 && left.Missing != nil && *left.Missing == 0 {
 			out.FreedBytes += t.Size
 		}
 		out.Left = append(out.Left, left)
@@ -805,10 +1020,29 @@ func (s *Service) PurgeLinks(ctx context.Context, id string, deleted []LinkTorre
 	return out, nil
 }
 
-// removeLink 删一个找到的链接（见 hardlink.RemoveBeneath），写成一步的结果。
-func removeLink(l hardlink.Link, fileID string) LinkStep {
+// targetLeft 是删完以后一个文件还剩下的：已知、找到与不删的路径里还是这个文件（同一个 inode）的，看不到的位置的链接数
+// （还有路径在时按现在的链接数算，都不在了时用查找时的）。
+func targetLeft(t *hardlink.Target) TargetLeft {
+	left := TargetLeft{Key: t.Key, Size: t.Size, Remaining: []string{}, Missing: t.Missing}
+	var nlink uint64
+	nlinkKnown := false
+	for _, p := range targetPaths(t) {
+		if key, n, known, err := hardlink.Stat(p); err == nil && key == t.Key {
+			left.Remaining = append(left.Remaining, p)
+			nlink, nlinkKnown = n, known
+		}
+	}
+	if len(left.Remaining) > 0 && nlinkKnown {
+		missing := max(int(nlink)-len(left.Remaining), 0)
+		left.Missing = &missing
+	}
+	return left
+}
+
+// removeLink 删一个找到的链接（见 hardlink.RemoveBeneath，清空目录时碰到 stops 里的根目录就停），写成一步的结果。
+func removeLink(l hardlink.Link, fileID string, stops []string) LinkStep {
 	st := LinkStep{Path: l.Path}
-	n, err := hardlink.RemoveBeneath(l.Root, l.Path, fileID)
+	n, err := hardlink.RemoveBeneath(l.Root, l.Path, fileID, stops...)
 	switch {
 	case err == nil:
 		st.OK, st.Message, st.RemovedDirs = true, "删了", n
@@ -839,9 +1073,9 @@ func okSteps(steps []LinkStep) int {
 	return n
 }
 
-// targetPaths 是一个文件的全部已知与找到的路径。
+// targetPaths 是一个文件的全部已知、找到与不删的路径。
 func targetPaths(t *hardlink.Target) []string {
-	out := slices.Clone(t.Known)
+	out := slices.Concat(t.Known, t.Kept)
 	for _, l := range t.Extra {
 		out = append(out, l.Path)
 	}
@@ -885,17 +1119,37 @@ func (s *Service) waitDeleted(ctx context.Context, targets hardlink.Targets, del
 	}
 }
 
-// RelinkScan 按现在的下载器重新判断关联种子（规则同查找时：选中的种子不算）：删除前用它复查「仍在用这些文件」，
-// 查找以后不再用的不再当关联种子删。读不到的下载器里的种子不算关联。
-func (s *Service) RelinkScan(ctx context.Context, id string) ([]LinkedTorrent, error) {
+// PurgeCheck 是删除前现读的复查（规则同查找时，选中的种子不算）：Linked 是现在仍在用这些文件、文件都在这次范围里的种子
+// （可以当成这次的种子一起删），Partial 是用着一部分、还有别的文件的种子，Unknown 是读不到文件列表或路径换不成本地路径、
+// 可能在用的种子（这两种不删，它们用着的路径也不删）。Unreachable 不为空时（有下载器读不到、目录有重复挂载、读不到整理记录）
+// 这次不该删。Uses 是每个种子（下载器编号|hash，hash 小写）用着的路径：选中的种子是它的数据文件，别的是查到的；
+// Pinned 是选中种子的数据文件里、范围以外的整理记录用着的（在库里就是它，或者软链接指向它）：这些种子只删种子，数据留着。
+type PurgeCheck struct {
+	Linked      []LinkedTorrent
+	Partial     []LinkedTorrent
+	Unknown     []LinkedTorrent
+	Unreachable []string
+	Uses        map[string][]string
+	Pinned      map[string]KeptLink
+}
+
+// TorrentUseKey 是 PurgeCheck.Uses 的键。
+func TorrentUseKey(downloaderID uint, hash string) string {
+	return LinkTorrent{DownloaderID: downloaderID, Hash: hash}.key()
+}
+
+// PurgeCheck 按现在的下载器与整理记录复查一次做完的查找（见 PurgeCheck 类型）。
+func (s *Service) PurgeCheck(ctx context.Context, id string) (*PurgeCheck, error) {
 	s.links.mu.Lock()
 	j := s.links.jobs[id]
 	var targets hardlink.Targets
 	var own map[string]bool
+	var records map[uint]bool
+	var blockers []string
 	done := false
 	if j != nil {
 		j.seen = s.cfg.Now()
-		targets, own, done = j.targets, j.plan.own, j.view.Status == LinkDone
+		targets, own, records, blockers, done = j.targets, j.plan.own, j.plan.records, slices.Clone(j.blockers), j.view.Status == LinkDone
 	}
 	s.links.mu.Unlock()
 	if j == nil {
@@ -904,6 +1158,29 @@ func (s *Service) RelinkScan(ctx context.Context, id string) ([]LinkedTorrent, e
 	if !done || targets == nil {
 		return nil, fmt.Errorf("%w: 硬链接还没找完", ErrInvalid)
 	}
-	linked, _, _ := s.detectLinked(ctx, targets, own)
-	return linked, nil
+	det := s.detectLinked(ctx, targets, own)
+	out := &PurgeCheck{
+		Linked: det.linked, Partial: det.partial, Unknown: det.unknown, Unreachable: append(slices.Clone(det.unreachable), blockers...),
+		Uses: map[string][]string{}, Pinned: map[string]KeptLink{},
+	}
+	for _, t := range targets {
+		for _, src := range t.Sources {
+			if src.Kind == hardlink.SourceTorrent {
+				k := TorrentUseKey(src.DownloaderID, src.Hash)
+				out.Uses[k] = append(out.Uses[k], hardlink.Canon(src.Path))
+			}
+		}
+	}
+	for _, l := range slices.Concat(det.linked, det.partial, det.unknown) {
+		k := TorrentUseKey(l.DownloaderID, l.Hash)
+		out.Uses[k] = append(out.Uses[k], l.Paths...)
+	}
+	_, pinned, err := s.recordLinks(ctx, targets, records)
+	if err != nil {
+		out.Unreachable = append(out.Unreachable, err.Error()+"：判断不了这些文件是不是别的整理记录在用")
+	}
+	if pinned != nil {
+		out.Pinned = pinned
+	}
+	return out, nil
 }

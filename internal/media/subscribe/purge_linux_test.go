@@ -4,6 +4,7 @@ package subscribe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -292,6 +293,58 @@ func TestDeleteItemPurgeKeepsUsedLinks(t *testing.T) {
 	assert.Equal(t, []string{f.copies}, main.Remaining)
 	assert.Equal(t, f.e02Size, res.Links.FreedBytes)
 	assert.Equal(t, models.MediaSubActive, e.subRow(f.sub.ID).Status, "选了保留，订阅不动")
+}
+
+// 彻底删除前复查：有下载器读不到时整次不做（什么都不删）；另一台下载器上受保护、没确认的种子用着同一个路径时，
+// 这个种子只删种子、数据留着（不然下载器连数据删会删掉它在做种的文件）。
+func TestDeleteItemPurgeSafety(t *testing.T) {
+	e := newEnv(t)
+	f := e.purgeFixture()
+	other := &fakeDL{}
+	other.setTorrents(downloader.Torrent{
+		ID: "id-y1", InfoHash: "y1", Name: "跨下载器辅种", Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding, SeedingTime: 100 * 3600,
+		DateAdded: time.Now().Add(-30 * 24 * time.Hour).Unix(), SavePath: f.dl, ContentPath: filepath.Join(f.dl, "h1"), Tags: "pt-tools-keep",
+	})
+	other.setFiles("id-y1", downloader.TorrentFile{Name: "h1/e.mkv", Size: f.e01Size, Progress: 1})
+	dls := fakeDLs{dl: e.dl, others: map[uint]*fakeDL{2: other}}
+	e.svc.cfg.Downloaders = dls
+	org := organize.New(organize.Config{DB: e.db, Now: e.Now, Downloaders: orgDLs{dls}})
+	org.Start()
+	t.Cleanup(org.Stop)
+	e.svc.cfg.Deleter = org
+	sel := season2()
+	scan, err := e.svc.StartItemLinkScan(e.ctx, ItemLinkScanRequest{DeleteSelector: sel})
+	require.NoError(t, err)
+	v := e.waitItemScan(scan.ID)
+	var keys []string
+	for _, l := range v.LinkedTorrents {
+		keys = append(keys, fmt.Sprintf("%d|%s|%v", l.DownloaderID, l.Hash, l.Deletable))
+	}
+	assert.ElementsMatch(t, []string{"1|x9|true", "2|y1|false"}, keys)
+	req := DeleteRequest{
+		DeleteSelector: sel, HistoryIDs: []uint{f.e01.ID, f.e02.ID}, Torrents: purgeTorrents("h1", "h2", "x9"), Purge: true, LinkScanID: scan.ID,
+		Subscription: DeleteSubKeep,
+	}
+
+	other.mu.Lock()
+	other.listErr = errors.New("connection refused")
+	other.mu.Unlock()
+	_, err = e.svc.DeleteItem(e.ctx, req)
+	require.ErrorIs(t, err, ErrBlocked)
+	assert.Contains(t, err.Error(), "读不到下载器「qb2」的种子")
+	assert.Empty(t, e.dl.removed, "什么都没删")
+	assert.FileExists(t, f.e01.TargetPath)
+	other.mu.Lock()
+	other.listErr = nil
+	other.mu.Unlock()
+
+	res, err := e.svc.DeleteItem(e.ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, "只删了种子：数据还有种子「跨下载器辅种」在用，数据留着", torrentStep(t, res, 1, "h1").Message)
+	assert.Equal(t, "连数据删了", torrentStep(t, res, 1, "h2").Message)
+	assert.ElementsMatch(t, []string{"id-h1:false", "id-h2:true", "id-x9:true"}, e.dl.removed)
+	assert.FileExists(t, f.e01.SourcePath, "y1 在做种的文件留着")
+	assert.NoFileExists(t, f.e01.TargetPath, "库里的文件照样删")
 }
 
 // 整部剧的查找：所有季的库文件都是要找的文件；只选一季时别的季的不算。

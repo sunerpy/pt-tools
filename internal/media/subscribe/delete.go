@@ -55,7 +55,7 @@ type LibraryDeleter interface {
 	StartLinkScan(ctx context.Context, scope organize.LinkScope) (organize.LinkScanView, error)
 	LinkScan(id string) (organize.LinkScanView, error)
 	CheckLinkScan(ctx context.Context, id string, scope organize.LinkScope) (organize.LinkScanView, error)
-	RelinkScan(ctx context.Context, id string) ([]organize.LinkedTorrent, error)
+	PurgeCheck(ctx context.Context, id string) (*organize.PurgeCheck, error)
 	PurgeLinks(ctx context.Context, id string, deleted []organize.LinkTorrent) (*organize.LinkPurge, error)
 }
 
@@ -526,12 +526,14 @@ func (s *Service) DeleteItem(ctx context.Context, req DeleteRequest) (*DeleteRes
 	if len(ids) == 0 && len(torrents) == 0 && (action == DeleteSubKeep || len(subs) == 0) {
 		return nil, fmt.Errorf("%w: 没有选要删的", ErrInvalid)
 	}
+	var keep map[TorrentKey]string
 	if req.Purge {
-		linked, perr := s.checkPurge(ctx, sel, req, ids)
+		chk, linked, perr := s.checkPurge(ctx, sel, req, ids)
 		if perr != nil {
 			return nil, perr
 		}
 		refs = append(refs, linked...)
+		keep = s.keepDataOf(ctx, chk, refs, torrents, confirmed)
 	}
 	res := &DeleteResult{Steps: []DeleteStep{}}
 	if action != DeleteSubKeep {
@@ -540,7 +542,7 @@ func (s *Service) DeleteItem(ctx context.Context, req DeleteRequest) (*DeleteRes
 		}
 	}
 	if len(torrents) > 0 {
-		s.deleteTorrents(ctx, refs, torrents, confirmed, ids, res)
+		s.deleteTorrents(ctx, refs, torrents, confirmed, ids, keep, res)
 	}
 	q := sel.files()
 	for _, id := range ids {
@@ -619,7 +621,10 @@ func subscriptionTitle(sub *models.MediaSubscription) string {
 }
 
 // deleteTorrents 一台台下载器删种子：在删除锁里现读下载器的种子、重新算保护与共用数据，再删。
-func (s *Service) deleteTorrents(ctx context.Context, refs []*torrentRef, torrents []DeleteTorrentReq, confirmed map[TorrentKey]bool, keepIDs []uint, res *DeleteResult) {
+// keep 里的种子（彻底删除时算出的，见 keepDataOf）只删种子、数据留着，值是原因。
+func (s *Service) deleteTorrents(ctx context.Context, refs []*torrentRef, torrents []DeleteTorrentReq, confirmed map[TorrentKey]bool, keepIDs []uint,
+	keep map[TorrentKey]string, res *DeleteResult,
+) {
 	related := map[TorrentKey]*torrentRef{}
 	for _, r := range refs {
 		related[TorrentKey{DownloaderID: r.downloaderID, Hash: r.hash}] = r
@@ -634,7 +639,7 @@ func (s *Service) deleteTorrents(ctx context.Context, refs []*torrentRef, torren
 	}
 	g, gerr := s.guard(ctx)
 	for _, id := range order {
-		s.deleteOnDownloader(ctx, id, byDL[id], related, confirmed, keepIDs, g, gerr, res)
+		s.deleteOnDownloader(ctx, id, byDL[id], related, confirmed, keepIDs, keep, g, gerr, res)
 	}
 }
 
@@ -647,7 +652,7 @@ type doomedTorrent struct {
 }
 
 func (s *Service) deleteOnDownloader(ctx context.Context, id uint, list []DeleteTorrentReq, related map[TorrentKey]*torrentRef,
-	confirmed map[TorrentKey]bool, keepIDs []uint, g Guard, gerr error, res *DeleteResult,
+	confirmed map[TorrentKey]bool, keepIDs []uint, keep map[TorrentKey]string, g Guard, gerr error, res *DeleteResult,
 ) {
 	step := func(t DeleteTorrentReq, title string) DeleteStep {
 		if title == "" {
@@ -712,18 +717,21 @@ func (s *Service) deleteOnDownloader(ctx context.Context, id uint, list []Delete
 		deleting[downloader.TorrentKey(d.t)] = true
 	}
 	for _, d := range doomed {
-		res.add(s.removeTorrent(ctx, live, d, deleting, keepIDs))
+		res.add(s.removeTorrent(ctx, live, d, deleting, keepIDs, keep[d.req.TorrentKey]))
 	}
 }
 
 // removeTorrent 删一个复查过的种子：要连数据删、但同一台下载器里还有别的种子（不算这次一起删的）用着这份数据时只删种子；
 // 连数据删以前，这个种子整理出的、这次不删的硬链接记录标上留着（打开了「删种时一并删除入库链接」也不删）。
 // 删掉的订阅种子还没入库的改成失败：「保留，继续追」时这几集马上重新算缺的。
-func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTorrent, deleting map[string]bool, keepIDs []uint) DeleteStep {
+func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTorrent, deleting map[string]bool, keepIDs []uint, keepWhy string) DeleteStep {
 	st := DeleteStep{Kind: DeleteStepTorrent, Target: d.title, DownloaderID: d.req.DownloaderID, Hash: d.req.Hash}
 	withData, shared := d.req.DeleteData, false
 	if withData && live.sharing.Shares(d.t, deleting) {
 		withData, shared = false, true
+	}
+	if withData && keepWhy != "" {
+		withData = false
 	}
 	if withData {
 		if err := s.keepLinksOf(ctx, d.req.TorrentKey, keepIDs); err != nil {
@@ -742,6 +750,8 @@ func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTor
 		msg = "连数据删了"
 	case shared:
 		msg = "只删了种子：数据还有别的种子在用，留着"
+	case keepWhy != "" && d.req.DeleteData:
+		msg = "只删了种子：" + keepWhy + "，数据留着"
 	}
 	if d.note != "" {
 		msg += "；" + d.note

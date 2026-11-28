@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -117,6 +118,21 @@ func TestMediaItemAPI_Flow(t *testing.T) {
 }
 
 // noGuard 是什么都不保护的删种规则（这里只测接口）。
+// itemDLs 是只有一台假下载器的下载器们（彻底删除要读得到下载器才删）。
+type itemDLs struct{ dl *fakeDownloader }
+
+func (d itemDLs) Get(context.Context, uint) (downloader.Downloader, models.DownloaderSetting, error) {
+	return d.dl, models.DownloaderSetting{ID: 1, Name: "qb"}, nil
+}
+
+func (d itemDLs) ByName(ctx context.Context, _ string) (downloader.Downloader, models.DownloaderSetting, error) {
+	return d.Get(ctx, 1)
+}
+
+func (d itemDLs) List(context.Context) ([]models.DownloaderSetting, error) {
+	return []models.DownloaderSetting{{ID: 1, Name: "qb"}}, nil
+}
+
 type noGuard struct{}
 
 func (noGuard) Check(downloader.Torrent) subscribe.Protection { return subscribe.Protection{} }
@@ -176,8 +192,9 @@ func TestMediaItemAPI_Delete(t *testing.T) {
 // 不在了 404；请求体多了字段、范围不对 400；查找以后库里的文件变了，执行时 409，重新查找以后照常删。
 func TestMediaItemAPI_LinkScan(t *testing.T) {
 	var org *organize.Service
+	fake := &fakeDownloader{name: "qb"}
 	srv, mux := newSubscribeEnv(t, func(c *subscribe.Config) {
-		org = organize.New(organize.Config{DB: c.DB})
+		org = organize.New(organize.Config{DB: c.DB, Downloaders: itemDLs{fake}})
 		c.Deleter = org
 		c.Guard = func(context.Context) (subscribe.Guard, error) { return noGuard{}, nil }
 	})
@@ -259,6 +276,13 @@ func TestMediaItemAPI_LinkScan(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	assert.FileExists(t, row.TargetPath)
 	scan = scanOf()
+	// 下载器读不到：判断不了别的种子在不在用这些文件，整次不做
+	fake.listErr = errors.New("connection refused")
+	w = purge(scan.ID)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "读不到下载器「qb」的种子")
+	assert.FileExists(t, row.TargetPath)
+	fake.listErr = nil
 	w = purge(scan.ID)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var res subscribe.DeleteResult

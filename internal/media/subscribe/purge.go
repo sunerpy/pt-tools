@@ -78,7 +78,9 @@ func (s *Service) itemLinkScope(ctx context.Context, sel DeleteSelector, allowEx
 		}
 		for _, r := range byDL[id] {
 			if _, ok := live.byHash[r.hash]; ok {
-				scope.Torrents = append(scope.Torrents, organize.LinkTorrent{DownloaderID: id, Hash: r.hash})
+				// 种子里还有这次没选的集（整季包、合集）：只查找和范围里的记录是同一个文件的那些
+				more, _ := sel.coversMore(r)
+				scope.Torrents = append(scope.Torrents, organize.LinkTorrent{DownloaderID: id, Hash: r.hash, OnlyRecords: more})
 			}
 		}
 	}
@@ -115,12 +117,21 @@ func (s *Service) LinkScan(ctx context.Context, id string) (*ItemLinkScan, error
 		return nil, linkErr(err)
 	}
 	out := &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}}
-	if v.Status != organize.LinkDone || len(v.Linked) == 0 {
-		return out, nil
+	if v.Status == organize.LinkDone {
+		out.LinkedTorrents = s.linkedViews(ctx, v.Linked)
+	}
+	return out, nil
+}
+
+// linkedViews 现读这些种子所在的下载器，写上还在不在、按保护规则能不能删（读不到保护规则时一律受保护）。
+func (s *Service) linkedViews(ctx context.Context, list []organize.LinkedTorrent) []LinkedView {
+	out := make([]LinkedView, 0, len(list))
+	if len(list) == 0 {
+		return out
 	}
 	g, gerr := s.guard(ctx)
 	lives := map[uint]*liveList{}
-	for _, l := range v.Linked {
+	for _, l := range list {
 		lv := LinkedView{LinkedTorrent: l}
 		live, ok := lives[l.DownloaderID]
 		if !ok {
@@ -141,38 +152,123 @@ func (s *Service) LinkScan(ctx context.Context, id string) (*ItemLinkScan, error
 				}
 			}
 		}
-		out.LinkedTorrents = append(out.LinkedTorrents, lv)
+		out = append(out, lv)
 	}
-	return out, nil
+	return out
 }
 
 // checkPurge 核对彻底删除的请求：查找做完了、范围没变（指纹相同）、库里能删的文件全选了；回现在仍在用这些文件的关联种子
 // （当作这一部的种子，可以在这次删；受保护的照旧要确认）。
-func (s *Service) checkPurge(ctx context.Context, sel DeleteSelector, req DeleteRequest, ids []uint) ([]*torrentRef, error) {
+func (s *Service) checkPurge(ctx context.Context, sel DeleteSelector, req DeleteRequest, ids []uint) (*organize.PurgeCheck, []*torrentRef, error) {
 	if strings.TrimSpace(req.LinkScanID) == "" {
-		return nil, fmt.Errorf("%w: 彻底删除要先查找硬链接", ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: 彻底删除要先查找硬链接", ErrInvalid)
 	}
 	scope, err := s.itemLinkScope(ctx, sel, req.AllowExisting)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err = s.cfg.Deleter.CheckLinkScan(ctx, req.LinkScanID, scope); err != nil {
-		return nil, linkErr(err)
+		return nil, nil, linkErr(err)
 	}
 	want := slices.Clone(scope.Records)
 	slices.Sort(want)
 	if !slices.Equal(want, ids) {
-		return nil, fmt.Errorf("%w: 彻底删除要删这一部在库里的全部文件", ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: 彻底删除要删这一部在库里的全部文件", ErrInvalid)
 	}
-	linked, err := s.cfg.Deleter.RelinkScan(ctx, req.LinkScanID)
+	chk, err := s.purgeCheck(ctx, req.LinkScanID)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]*torrentRef, 0, len(chk.Linked))
+	for _, l := range chk.Linked {
+		out = append(out, &torrentRef{downloaderID: l.DownloaderID, hash: strings.ToLower(l.Hash), title: l.Name})
+	}
+	return chk, out, nil
+}
+
+// ErrBlocked 表示这次彻底删除做不了（有下载器读不到、目录有重复挂载、读不到整理记录）：什么都没删，原因写在错误里。
+var ErrBlocked = errors.New("这次彻底删除做不了，什么都没删")
+
+// purgeCheck 是删除前的复查（见 organize.PurgeCheck）：有判断不了的（Unreachable）时回 ErrBlocked，在任何删除以前。
+func (s *Service) purgeCheck(ctx context.Context, id string) (*organize.PurgeCheck, error) {
+	chk, err := s.cfg.Deleter.PurgeCheck(ctx, id)
 	if err != nil {
 		return nil, linkErr(err)
 	}
-	out := make([]*torrentRef, 0, len(linked))
-	for _, l := range linked {
-		out = append(out, &torrentRef{downloaderID: l.DownloaderID, hash: strings.ToLower(l.Hash), title: l.Name})
+	if len(chk.Unreachable) > 0 {
+		return nil, fmt.Errorf("%w：%s", ErrBlocked, strings.Join(chk.Unreachable, "；"))
 	}
-	return out, nil
+	return chk, nil
+}
+
+// keepDataOf 算出连数据删会删到别人数据的种子：要连数据删的种子的数据文件里，有路径是范围以外的整理记录用着的（Pinned），
+// 或者还有这次不会删的种子用着同一个路径（没选的、只删种子的、受保护没确认的、不是这一部的、只用着一部分的、可能在用的）。
+// 这些种子只删种子、数据留着；值是原因。allowed 是这次能删的种子（这一部的与关联种子）。
+func (s *Service) keepDataOf(ctx context.Context, chk *organize.PurgeCheck, allowed []*torrentRef, torrents []DeleteTorrentReq, confirmed map[TorrentKey]bool) map[TorrentKey]string {
+	out := map[TorrentKey]string{}
+	if chk == nil {
+		return out
+	}
+	ok := map[TorrentKey]bool{}
+	for _, r := range allowed {
+		ok[TorrentKey{DownloaderID: r.downloaderID, Hash: strings.ToLower(r.hash)}] = true
+	}
+	var list []organize.LinkedTorrent
+	for _, t := range torrents {
+		if t.DeleteData && ok[t.TorrentKey] {
+			list = append(list, organize.LinkedTorrent{DownloaderID: t.DownloaderID, Hash: t.Hash})
+		}
+	}
+	// 会连数据删的：请求里连数据删的、能删的、现在还在、不受保护或确认了的
+	will := map[string]bool{}
+	for _, v := range s.linkedViews(ctx, list) {
+		k := TorrentKey{DownloaderID: v.DownloaderID, Hash: strings.ToLower(v.Hash)}
+		if v.Present && (v.Deletable || confirmed[k]) {
+			will[organize.TorrentUseKey(v.DownloaderID, v.Hash)] = true
+		}
+	}
+	users := map[string][]string{}
+	for k, paths := range chk.Uses {
+		for _, p := range paths {
+			users[p] = append(users[p], k)
+		}
+	}
+	names := map[string]string{}
+	for _, l := range slices.Concat(chk.Linked, chk.Partial, chk.Unknown) {
+		names[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = l.Name
+	}
+	for _, r := range allowed {
+		if r.title != "" {
+			names[organize.TorrentUseKey(r.downloaderID, r.hash)] = r.title
+		}
+	}
+	for _, t := range torrents {
+		if !t.DeleteData {
+			continue
+		}
+		k := organize.TorrentUseKey(t.DownloaderID, t.Hash)
+		for _, p := range chk.Uses[k] {
+			if pin, found := chk.Pinned[p]; found {
+				out[t.TorrentKey] = "数据文件是整理记录" + pin.Label + "在用的"
+				break
+			}
+			for _, u := range users[p] {
+				if u == k || will[u] {
+					continue
+				}
+				name := names[u]
+				if name == "" {
+					name = u
+				}
+				out[t.TorrentKey] = "数据还有种子「" + name + "」在用"
+				break
+			}
+			if out[t.TorrentKey] != "" {
+				break
+			}
+		}
+	}
+	return out
 }
 
 // purgeLinks 在种子与库文件删完以后删查找到的其他位置的链接，结果写进 res.Links；出错时写一步失败。

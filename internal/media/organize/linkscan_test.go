@@ -280,8 +280,10 @@ func TestLinkScanStopFailsQueued(t *testing.T) {
 	e.svc.links.mu.Unlock()
 	_, err := e.svc.CheckLinkScan(e.ctx, "q", LinkScope{Key: "k"})
 	require.ErrorIs(t, err, ErrInvalid)
-	_, err = e.svc.RelinkScan(e.ctx, "q")
+	_, err = e.svc.PurgeCheck(e.ctx, "q")
 	require.ErrorIs(t, err, ErrInvalid)
+	_, err = e.svc.PurgeCheck(e.ctx, "nope")
+	require.ErrorIs(t, err, ErrNotFound)
 	_, err = e.svc.PurgeLinks(e.ctx, "q", nil)
 	require.ErrorIs(t, err, ErrInvalid)
 	e.svc.Stop()
@@ -293,7 +295,7 @@ func TestLinkScanStopFailsQueued(t *testing.T) {
 	assert.Equal(t, "停了", v.Error)
 }
 
-// 只删种子（范围里没有它整理出的记录）：找到的链接里，整理记录在库里的文件（主文件与硬链接整理的字幕）挪进已知路径、写进 Kept，
+// 只删种子（范围里没有它整理出的记录）：找到的链接里，整理记录在库里的文件（主文件与硬链接整理的字幕）挪进 Kept，
 // 不算其他位置的链接，删的时候不删，删完还在；别的工具放的链接照常删。
 func TestLinkScanKeepsRecordFiles(t *testing.T) {
 	e := newEnv(t)
@@ -331,7 +333,8 @@ func TestLinkScanKeepsRecordFiles(t *testing.T) {
 	}, sortedKept(v.Kept))
 	main := targetOf(v, src)
 	require.NotNil(t, main)
-	assert.Equal(t, []string{src, rec.TargetPath}, sortedCopy(main.Known), "库里的文件挪进已知路径")
+	assert.Equal(t, []string{src}, main.Known)
+	assert.Equal(t, []string{rec.TargetPath}, main.Kept, "库里的文件挪进 Kept")
 	require.Len(t, main.Extra, 1)
 	assert.Equal(t, extra, main.Extra[0].Path)
 	assert.Equal(t, 1, v.ExtraLinks, "只算 copies 那个")
@@ -355,10 +358,11 @@ func TestLinkScanKeepsRecordFiles(t *testing.T) {
 	assert.Equal(t, models.MediaTransferDone, e.history()[0].Status, "整理记录不动")
 
 	// 范围里的记录按记录删自己的文件，不当成 Kept（原盘、换过的文件也一样）
-	kept, err := e.svc.keepRecordLinks(e.ctx, hardlink.Targets{"k": {Key: "k", FileID: rec.TargetFileID, Extra: []hardlink.Link{{Path: rec.TargetPath, Root: e.root}}}},
+	kept, pinned, err := e.svc.recordLinks(e.ctx, hardlink.Targets{"k": {Key: "k", FileID: rec.TargetFileID, Extra: []hardlink.Link{{Path: rec.TargetPath, Root: e.root}}}},
 		map[uint]bool{rec.ID: true})
 	require.NoError(t, err)
 	assert.Empty(t, kept)
+	assert.Empty(t, pinned)
 }
 
 func sortedKept(in []KeptLink) []KeptLink {
