@@ -598,3 +598,80 @@ func TestPurgeTorrentProtected(t *testing.T) {
 	assert.Empty(t, res.Links.Steps, "E02 没有其他位置的链接")
 	assert.Empty(t, e.dl.removed)
 }
+
+// 查找做完以后读不到整理记录、订阅或订阅的种子：看结果与删都回错误，什么都不删；没有整理记录、没有订阅的种子（辅种）照常能查。
+func TestPurgeTorrentReadFailures(t *testing.T) {
+	e := newEnv(t)
+	f := e.purgeFixture()
+	require.NoError(t, e.db.Create(&models.MediaSubscriptionTorrent{
+		SubscriptionID: f.sub.ID, SiteName: "hdsky", TorrentID: "11", InfoHash: "h1", DownloaderID: 1, Status: models.MediaSubTorrentDone,
+	}).Error)
+	wait := func(id string) *TorrentPurgeScan {
+		var v *TorrentPurgeScan
+		var err error
+		require.Eventually(t, func() bool {
+			v, err = e.svc.TorrentPurgeScan(e.ctx, id)
+			return err != nil || v.Status == organize.LinkDone || v.Status == organize.LinkFailed
+		}, 10*time.Second, 10*time.Millisecond)
+		require.NoError(t, err)
+		require.Equal(t, organize.LinkDone, v.Status, v.Error)
+		return v
+	}
+	cross, err := e.svc.StartTorrentPurgeScan(e.ctx, TorrentPurgeTarget{DownloaderID: 1, TaskID: "id-x9"})
+	require.NoError(t, err)
+	v := wait(cross.ID)
+	assert.Empty(t, v.Records, "辅种没有整理记录")
+	assert.Empty(t, v.Subscriptions)
+
+	scan, err := e.svc.StartTorrentPurgeScan(e.ctx, TorrentPurgeTarget{DownloaderID: 1, TaskID: "id-h1"})
+	require.NoError(t, err)
+	wait(scan.ID)
+	canceled, cancel := context.WithCancel(e.ctx)
+	cancel()
+	_, err = e.svc.TorrentPurgeScan(canceled, scan.ID)
+	require.ErrorContains(t, err, "读取整理记录失败")
+	_, err = e.svc.PurgeTorrent(canceled, TorrentPurgeRequest{ScanID: scan.ID})
+	require.ErrorContains(t, err, "读取整理记录失败")
+
+	require.NoError(t, e.db.Migrator().DropTable(&models.MediaSubscription{}))
+	_, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+	require.ErrorContains(t, err, "读取订阅失败")
+	_, err = e.svc.PurgeTorrent(e.ctx, TorrentPurgeRequest{ScanID: scan.ID})
+	require.ErrorContains(t, err, "读取订阅失败", "暂停不了订阅就不删")
+	require.NoError(t, e.db.Migrator().DropTable(&models.MediaSubscriptionTorrent{}))
+	_, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+	require.ErrorContains(t, err, "读取订阅的种子失败")
+
+	assert.Empty(t, e.dl.removed)
+	for _, p := range []string{f.e01.TargetPath, f.e01.SourcePath, f.copies, f.backup} {
+		assert.FileExists(t, p)
+	}
+}
+
+// 受保护的种子在 confirm_protected 里确认了就删（hash 不分大小写）。
+func TestPurgeTorrentConfirmProtected(t *testing.T) {
+	e := newEnv(t)
+	f := e.purgeFixture()
+	e.dl.mu.Lock()
+	for i := range e.dl.torrents {
+		if e.dl.torrents[i].InfoHash == "h2" {
+			e.dl.torrents[i].Tags = "pt-tools-keep"
+		}
+	}
+	e.dl.mu.Unlock()
+	scan, err := e.svc.StartTorrentPurgeScan(e.ctx, TorrentPurgeTarget{DownloaderID: 1, TaskID: "id-h2"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		v, verr := e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+		return verr == nil && v.Status == organize.LinkDone
+	}, 10*time.Second, 10*time.Millisecond)
+
+	res, err := e.svc.PurgeTorrent(e.ctx, TorrentPurgeRequest{ScanID: scan.ID, ConfirmProtected: []TorrentKey{{DownloaderID: 1, Hash: "H2"}}})
+	require.NoError(t, err)
+	assert.Zero(t, res.Failed, "%+v", res.Steps)
+	assert.Equal(t, "连数据删了；受保护（带保留标签 pt-tools-keep），确认了删除", torrentStep(t, res, 1, "h2").Message)
+	assert.Equal(t, []string{"id-h2:true"}, e.dl.removed)
+	assert.NoFileExists(t, f.e02.TargetPath)
+	assert.NoFileExists(t, f.e02.SourcePath)
+	assert.Equal(t, f.e02Size, res.Links.FreedBytes, "E02 没有别的链接，删完就腾出来了")
+}
