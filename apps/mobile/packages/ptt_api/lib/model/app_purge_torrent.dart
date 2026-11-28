@@ -1,0 +1,190 @@
+//
+// AUTO-GENERATED FILE, DO NOT MODIFY!
+//
+// @dart=2.18
+
+// ignore_for_file: unused_element, unused_import
+// ignore_for_file: always_put_required_named_parameters_first
+// ignore_for_file: constant_identifier_names
+// ignore_for_file: lines_longer_than_80_chars
+
+part of openapi.api;
+
+class AppPurgeTorrent {
+  /// Returns a new [AppPurgeTorrent] instance.
+  AppPurgeTorrent({
+    required this.downloaderId,
+    required this.downloader,
+    required this.hash,
+    required this.name,
+    required this.present,
+    required this.deletable,
+    this.why,
+    this.files = const [],
+  });
+
+  int downloaderId;
+
+  String downloader;
+
+  String hash;
+
+  String name;
+
+  /// 还在下载器里
+  bool present;
+
+  /// 不受保护；受保护的要在 confirm_protected 里确认才删
+  bool deletable;
+
+  /// 受保护的原因
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? why;
+
+  /// 它用着的文件名（关联种子）
+  List<String> files;
+
+  @override
+  bool operator ==(Object other) => identical(this, other) || other is AppPurgeTorrent &&
+    other.downloaderId == downloaderId &&
+    other.downloader == downloader &&
+    other.hash == hash &&
+    other.name == name &&
+    other.present == present &&
+    other.deletable == deletable &&
+    other.why == why &&
+    _deepEquality.equals(other.files, files);
+
+  @override
+  int get hashCode =>
+    // ignore: unnecessary_parenthesis
+    (downloaderId.hashCode) +
+    (downloader.hashCode) +
+    (hash.hashCode) +
+    (name.hashCode) +
+    (present.hashCode) +
+    (deletable.hashCode) +
+    (why == null ? 0 : why!.hashCode) +
+    (files.hashCode);
+
+  @override
+  String toString() => 'AppPurgeTorrent[downloaderId=$downloaderId, downloader=$downloader, hash=$hash, name=$name, present=$present, deletable=$deletable, why=$why, files=$files]';
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+      json[r'downloader_id'] = this.downloaderId;
+      json[r'downloader'] = this.downloader;
+      json[r'hash'] = this.hash;
+      json[r'name'] = this.name;
+      json[r'present'] = this.present;
+      json[r'deletable'] = this.deletable;
+    if (this.why != null) {
+      json[r'why'] = this.why;
+    } else {
+      json[r'why'] = null;
+    }
+      json[r'files'] = this.files;
+    return json;
+  }
+
+  /// Returns a new [AppPurgeTorrent] instance and imports its values from
+  /// [value] if it's a [Map], null otherwise.
+  // ignore: prefer_constructors_over_static_methods
+  static AppPurgeTorrent? fromJson(dynamic value) {
+    if (value is Map) {
+      final json = value.cast<String, dynamic>();
+
+      // Ensure that the map contains the required keys.
+      // Note 1: the values aren't checked for validity beyond being non-null.
+      // Note 2: this code is stripped in release mode!
+      assert(() {
+        assert(json.containsKey(r'downloader_id'), 'Required key "AppPurgeTorrent[downloader_id]" is missing from JSON.');
+        assert(json[r'downloader_id'] != null, 'Required key "AppPurgeTorrent[downloader_id]" has a null value in JSON.');
+        assert(json.containsKey(r'downloader'), 'Required key "AppPurgeTorrent[downloader]" is missing from JSON.');
+        assert(json[r'downloader'] != null, 'Required key "AppPurgeTorrent[downloader]" has a null value in JSON.');
+        assert(json.containsKey(r'hash'), 'Required key "AppPurgeTorrent[hash]" is missing from JSON.');
+        assert(json[r'hash'] != null, 'Required key "AppPurgeTorrent[hash]" has a null value in JSON.');
+        assert(json.containsKey(r'name'), 'Required key "AppPurgeTorrent[name]" is missing from JSON.');
+        assert(json[r'name'] != null, 'Required key "AppPurgeTorrent[name]" has a null value in JSON.');
+        assert(json.containsKey(r'present'), 'Required key "AppPurgeTorrent[present]" is missing from JSON.');
+        assert(json[r'present'] != null, 'Required key "AppPurgeTorrent[present]" has a null value in JSON.');
+        assert(json.containsKey(r'deletable'), 'Required key "AppPurgeTorrent[deletable]" is missing from JSON.');
+        assert(json[r'deletable'] != null, 'Required key "AppPurgeTorrent[deletable]" has a null value in JSON.');
+        assert(json.containsKey(r'files'), 'Required key "AppPurgeTorrent[files]" is missing from JSON.');
+        assert(json[r'files'] != null, 'Required key "AppPurgeTorrent[files]" has a null value in JSON.');
+        return true;
+      }());
+
+      return AppPurgeTorrent(
+        downloaderId: mapValueOfType<int>(json, r'downloader_id')!,
+        downloader: mapValueOfType<String>(json, r'downloader')!,
+        hash: mapValueOfType<String>(json, r'hash')!,
+        name: mapValueOfType<String>(json, r'name')!,
+        present: mapValueOfType<bool>(json, r'present')!,
+        deletable: mapValueOfType<bool>(json, r'deletable')!,
+        why: mapValueOfType<String>(json, r'why'),
+        files: json[r'files'] is Iterable
+            ? (json[r'files'] as Iterable).cast<String>().toList(growable: false)
+            : const [],
+      );
+    }
+    return null;
+  }
+
+  static List<AppPurgeTorrent> listFromJson(dynamic json, {bool growable = false,}) {
+    final result = <AppPurgeTorrent>[];
+    if (json is List && json.isNotEmpty) {
+      for (final row in json) {
+        final value = AppPurgeTorrent.fromJson(row);
+        if (value != null) {
+          result.add(value);
+        }
+      }
+    }
+    return result.toList(growable: growable);
+  }
+
+  static Map<String, AppPurgeTorrent> mapFromJson(dynamic json) {
+    final map = <String, AppPurgeTorrent>{};
+    if (json is Map && json.isNotEmpty) {
+      json = json.cast<String, dynamic>(); // ignore: parameter_assignments
+      for (final entry in json.entries) {
+        final value = AppPurgeTorrent.fromJson(entry.value);
+        if (value != null) {
+          map[entry.key] = value;
+        }
+      }
+    }
+    return map;
+  }
+
+  // maps a json object with a list of AppPurgeTorrent-objects as value to a dart map
+  static Map<String, List<AppPurgeTorrent>> mapListFromJson(dynamic json, {bool growable = false,}) {
+    final map = <String, List<AppPurgeTorrent>>{};
+    if (json is Map && json.isNotEmpty) {
+      // ignore: parameter_assignments
+      json = json.cast<String, dynamic>();
+      for (final entry in json.entries) {
+        map[entry.key] = AppPurgeTorrent.listFromJson(entry.value, growable: growable,);
+      }
+    }
+    return map;
+  }
+
+  /// The list of required keys that must be present in a JSON.
+  static const requiredKeys = <String>{
+    'downloader_id',
+    'downloader',
+    'hash',
+    'name',
+    'present',
+    'deletable',
+    'files',
+  };
+}
+

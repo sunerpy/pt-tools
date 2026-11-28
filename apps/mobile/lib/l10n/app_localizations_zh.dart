@@ -1026,4 +1026,156 @@ class SZh extends S {
 
   @override
   String get assistantPrivacy => '对话与工具结果会发给所选的模型服务商';
+
+  @override
+  String get deleteHowTorrent => '只删种子（保留数据）';
+
+  @override
+  String get deleteHowData => '下载器删除（连数据）';
+
+  @override
+  String get deleteHowDataDesc => '库里是硬链接时，空间腾不出来';
+
+  @override
+  String get deleteHowPurge => '彻底删除';
+
+  @override
+  String get deleteHowPurgeDesc => '连它整理进库的文件与其他位置的硬链接一起删，把空间腾出来；先看一遍要删的再确认';
+
+  @override
+  String get deleteNext => '下一步';
+
+  @override
+  String get purgeTitle => '彻底删除';
+
+  @override
+  String get purgeQueued => '正在排队查找其他位置的硬链接…';
+
+  @override
+  String purgeScanning(int count) {
+    return '正在查找其他位置的硬链接：已看 $count 个文件…';
+  }
+
+  @override
+  String purgeScanFailed(String message) {
+    return '查找失败：$message';
+  }
+
+  @override
+  String get purgeRescan => '重新查找';
+
+  @override
+  String get purgeSectionTorrents => '种子（连数据一起删）';
+
+  @override
+  String purgeRelated(String name) {
+    return '辅种 · $name';
+  }
+
+  @override
+  String purgeUses(String names) {
+    return '用着同一份文件：$names';
+  }
+
+  @override
+  String purgeProtected(String reason) {
+    return '受保护：$reason';
+  }
+
+  @override
+  String get purgeForce => '仍然删除';
+
+  @override
+  String get purgeGone => '已经不在下载器里了';
+
+  @override
+  String get purgeSectionFiles => '库里的文件';
+
+  @override
+  String get purgeNoFiles => '这个种子没有整理进库的文件';
+
+  @override
+  String get purgeSectionExtras => '其他位置的硬链接';
+
+  @override
+  String purgeExtrasFound(int count, String size) {
+    return '找到 $count 个（$size），一起删';
+  }
+
+  @override
+  String get purgeNoExtras => '没有找到其他位置的硬链接';
+
+  @override
+  String purgeUnseen(int count, int links) {
+    return '$count 个文件还有 $links 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间';
+  }
+
+  @override
+  String get purgeUnsupported => '这个系统上找不了其他硬链接：只删库里的文件与种子';
+
+  @override
+  String get purgeIncomplete => '没找完（文件太多或用时太长）：没找到的链接不会删';
+
+  @override
+  String purgeUnknown(String names) {
+    return '读不到文件列表的种子（$names）可能在用这些文件：它们涉及的链接不删';
+  }
+
+  @override
+  String get purgeSectionSubs => '订阅';
+
+  @override
+  String get purgePauseSubs => '暂停下载过它的订阅';
+
+  @override
+  String get purgePauseSubsDesc => '不暂停的话，删掉的集会被当成缺的再去下';
+
+  @override
+  String get purgeRun => '彻底删除';
+
+  @override
+  String get purgeStale => '查找以后种子或库里的文件变了，已经重新查找';
+
+  @override
+  String purgeDoneAll(int count) {
+    return '删完了，$count 步都做成了';
+  }
+
+  @override
+  String purgeDoneSome(int count) {
+    return '$count 步没做成，原因写在下面；做成了的不受影响';
+  }
+
+  @override
+  String purgeFreed(String size) {
+    return '腾出了 $size';
+  }
+
+  @override
+  String get purgeNotFreed => '没有腾出空间';
+
+  @override
+  String purgeLeftRemaining(String name, int count) {
+    return '$name：还有 $count 个路径没删，空间没腾出来';
+  }
+
+  @override
+  String purgeLeftUnseen(String name, int count) {
+    return '$name：还有 $count 个链接在看不到的地方，空间没腾出来';
+  }
+
+  @override
+  String get purgeStepSubscription => '订阅';
+
+  @override
+  String get purgeStepTorrent => '种子';
+
+  @override
+  String get purgeStepFile => '库文件';
+
+  @override
+  String get purgeStepLinks => '硬链接';
+
+  @override
+  String get purgeClose => '完成';
 }

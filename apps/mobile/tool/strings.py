@@ -3,7 +3,7 @@
 占位符写成 {name}；数字占位符在 INT 里列出。"""
 import json, re, pathlib
 
-INT = {"count", "ok", "failed", "days", "level", "supported", "ms", "inLibrary", "aired", "added", "removed"}
+INT = {"count", "ok", "failed", "days", "level", "supported", "ms", "inLibrary", "aired", "added", "removed", "links"}
 
 S = [
     ("mobileNoBaseline", "此周期暂无可比较的快照", "No comparable snapshots for this period yet"),
@@ -312,6 +312,48 @@ S = [
     ("assistantReadOnly", "这台设备只能查询：改动类操作要在网页上确认。", "This device is read-only: confirm changes in the web UI."),
     ("assistantDecided", "这个操作已经处理过了", "That action was already handled"),
     ("assistantPrivacy", "对话与工具结果会发给所选的模型服务商", "The conversation and tool results are sent to the chosen model provider"),
+    ("deleteHowTorrent", "只删种子（保留数据）", "Torrent only (keep the data)"),
+    ("deleteHowData", "下载器删除（连数据）", "Downloader delete (with the data)"),
+    ("deleteHowDataDesc", "库里是硬链接时，空间腾不出来", "If the library files are hard links, no space comes back"),
+    ("deleteHowPurge", "彻底删除", "Delete completely"),
+    ("deleteHowPurgeDesc", "连它整理进库的文件与其他位置的硬链接一起删，把空间腾出来；先看一遍要删的再确认", "Also deletes the files it organised into the library and its other hard links so the space comes back; you review the list before confirming"),
+    ("deleteNext", "下一步", "Next"),
+    ("purgeTitle", "彻底删除", "Delete completely"),
+    ("purgeQueued", "正在排队查找其他位置的硬链接…", "Waiting to look for other hard links…"),
+    ("purgeScanning", "正在查找其他位置的硬链接：已看 {count} 个文件…", "Looking for other hard links: {count} files checked…"),
+    ("purgeScanFailed", "查找失败：{message}", "Search failed: {message}"),
+    ("purgeRescan", "重新查找", "Search again"),
+    ("purgeSectionTorrents", "种子（连数据一起删）", "Torrents (deleted with their data)"),
+    ("purgeRelated", "辅种 · {name}", "Seeding copy · {name}"),
+    ("purgeUses", "用着同一份文件：{names}", "Uses the same files: {names}"),
+    ("purgeProtected", "受保护：{reason}", "Protected: {reason}"),
+    ("purgeForce", "仍然删除", "Delete anyway"),
+    ("purgeGone", "已经不在下载器里了", "No longer in the downloader"),
+    ("purgeSectionFiles", "库里的文件", "Library files"),
+    ("purgeNoFiles", "这个种子没有整理进库的文件", "This torrent has no files in the library"),
+    ("purgeSectionExtras", "其他位置的硬链接", "Other hard links"),
+    ("purgeExtrasFound", "找到 {count} 个（{size}），一起删", "Found {count} ({size}); deleted too"),
+    ("purgeNoExtras", "没有找到其他位置的硬链接", "No other hard links found"),
+    ("purgeUnseen", "{count} 个文件还有 {links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间", "{count} files still have {links} links where pt-tools can't see, so their space won't come back"),
+    ("purgeUnsupported", "这个系统上找不了其他硬链接：只删库里的文件与种子", "This system can't look for other hard links: only the library files and torrents are deleted"),
+    ("purgeIncomplete", "没找完（文件太多或用时太长）：没找到的链接不会删", "The search didn't finish (too many files or it took too long): links it didn't find stay"),
+    ("purgeUnknown", "读不到文件列表的种子（{names}）可能在用这些文件：它们涉及的链接不删", "Torrents whose file list can't be read ({names}) may use these files: their links stay"),
+    ("purgeSectionSubs", "订阅", "Subscriptions"),
+    ("purgePauseSubs", "暂停下载过它的订阅", "Pause the subscriptions that downloaded it"),
+    ("purgePauseSubsDesc", "不暂停的话，删掉的集会被当成缺的再去下", "Otherwise the deleted episodes count as missing and get downloaded again"),
+    ("purgeRun", "彻底删除", "Delete completely"),
+    ("purgeStale", "查找以后种子或库里的文件变了，已经重新查找", "The torrent or library files changed after the search, so it searched again"),
+    ("purgeDoneAll", "删完了，{count} 步都做成了", "Done: all {count} steps succeeded"),
+    ("purgeDoneSome", "{count} 步没做成，原因写在下面；做成了的不受影响", "{count} steps failed (reasons below); the others are done"),
+    ("purgeFreed", "腾出了 {size}", "Freed {size}"),
+    ("purgeNotFreed", "没有腾出空间", "No space freed"),
+    ("purgeLeftRemaining", "{name}：还有 {count} 个路径没删，空间没腾出来", "{name}: {count} paths remain, so its space didn't come back"),
+    ("purgeLeftUnseen", "{name}：还有 {count} 个链接在看不到的地方，空间没腾出来", "{name}: {count} links remain where pt-tools can't see, so its space didn't come back"),
+    ("purgeStepSubscription", "订阅", "Subscription"),
+    ("purgeStepTorrent", "种子", "Torrent"),
+    ("purgeStepFile", "库文件", "Library file"),
+    ("purgeStepLinks", "硬链接", "Hard link"),
+    ("purgeClose", "完成", "Done"),
 ]
 
 BANNED_ZH = ["还没", "没能", "免得", "搭的", "咋", "啥", "搞定", "折腾"]

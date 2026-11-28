@@ -1044,4 +1044,162 @@ class SEn extends S {
   @override
   String get assistantPrivacy =>
       'The conversation and tool results are sent to the chosen model provider';
+
+  @override
+  String get deleteHowTorrent => 'Torrent only (keep the data)';
+
+  @override
+  String get deleteHowData => 'Downloader delete (with the data)';
+
+  @override
+  String get deleteHowDataDesc =>
+      'If the library files are hard links, no space comes back';
+
+  @override
+  String get deleteHowPurge => 'Delete completely';
+
+  @override
+  String get deleteHowPurgeDesc =>
+      'Also deletes the files it organised into the library and its other hard links so the space comes back; you review the list before confirming';
+
+  @override
+  String get deleteNext => 'Next';
+
+  @override
+  String get purgeTitle => 'Delete completely';
+
+  @override
+  String get purgeQueued => 'Waiting to look for other hard links…';
+
+  @override
+  String purgeScanning(int count) {
+    return 'Looking for other hard links: $count files checked…';
+  }
+
+  @override
+  String purgeScanFailed(String message) {
+    return 'Search failed: $message';
+  }
+
+  @override
+  String get purgeRescan => 'Search again';
+
+  @override
+  String get purgeSectionTorrents => 'Torrents (deleted with their data)';
+
+  @override
+  String purgeRelated(String name) {
+    return 'Seeding copy · $name';
+  }
+
+  @override
+  String purgeUses(String names) {
+    return 'Uses the same files: $names';
+  }
+
+  @override
+  String purgeProtected(String reason) {
+    return 'Protected: $reason';
+  }
+
+  @override
+  String get purgeForce => 'Delete anyway';
+
+  @override
+  String get purgeGone => 'No longer in the downloader';
+
+  @override
+  String get purgeSectionFiles => 'Library files';
+
+  @override
+  String get purgeNoFiles => 'This torrent has no files in the library';
+
+  @override
+  String get purgeSectionExtras => 'Other hard links';
+
+  @override
+  String purgeExtrasFound(int count, String size) {
+    return 'Found $count ($size); deleted too';
+  }
+
+  @override
+  String get purgeNoExtras => 'No other hard links found';
+
+  @override
+  String purgeUnseen(int count, int links) {
+    return '$count files still have $links links where pt-tools can\'t see, so their space won\'t come back';
+  }
+
+  @override
+  String get purgeUnsupported =>
+      'This system can\'t look for other hard links: only the library files and torrents are deleted';
+
+  @override
+  String get purgeIncomplete =>
+      'The search didn\'t finish (too many files or it took too long): links it didn\'t find stay';
+
+  @override
+  String purgeUnknown(String names) {
+    return 'Torrents whose file list can\'t be read ($names) may use these files: their links stay';
+  }
+
+  @override
+  String get purgeSectionSubs => 'Subscriptions';
+
+  @override
+  String get purgePauseSubs => 'Pause the subscriptions that downloaded it';
+
+  @override
+  String get purgePauseSubsDesc =>
+      'Otherwise the deleted episodes count as missing and get downloaded again';
+
+  @override
+  String get purgeRun => 'Delete completely';
+
+  @override
+  String get purgeStale =>
+      'The torrent or library files changed after the search, so it searched again';
+
+  @override
+  String purgeDoneAll(int count) {
+    return 'Done: all $count steps succeeded';
+  }
+
+  @override
+  String purgeDoneSome(int count) {
+    return '$count steps failed (reasons below); the others are done';
+  }
+
+  @override
+  String purgeFreed(String size) {
+    return 'Freed $size';
+  }
+
+  @override
+  String get purgeNotFreed => 'No space freed';
+
+  @override
+  String purgeLeftRemaining(String name, int count) {
+    return '$name: $count paths remain, so its space didn\'t come back';
+  }
+
+  @override
+  String purgeLeftUnseen(String name, int count) {
+    return '$name: $count links remain where pt-tools can\'t see, so its space didn\'t come back';
+  }
+
+  @override
+  String get purgeStepSubscription => 'Subscription';
+
+  @override
+  String get purgeStepTorrent => 'Torrent';
+
+  @override
+  String get purgeStepFile => 'Library file';
+
+  @override
+  String get purgeStepLinks => 'Hard link';
+
+  @override
+  String get purgeClose => 'Done';
 }
