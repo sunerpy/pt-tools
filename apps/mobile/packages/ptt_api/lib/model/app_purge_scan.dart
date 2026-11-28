@@ -24,6 +24,7 @@ class AppPurgeScan {
     this.unknown = const [],
     this.files = const [],
     this.extras = const [],
+    this.kept = const [],
     required this.extraBytes,
     required this.unseen,
     required this.unseenFiles,
@@ -64,6 +65,9 @@ class AppPurgeScan {
   /// 找到的其他位置的链接
   List<AppPurgeExtra> extras;
 
+  /// 找到的链接里别的整理记录在库里的文件（例如辅种的原种子整理进库的那一集）：不删，删完还在，要删到它的条目详情里删
+  List<AppPurgeKept> kept;
+
   int extraBytes;
 
   /// 看不到的位置还有几个链接
@@ -87,6 +91,7 @@ class AppPurgeScan {
     _deepEquality.equals(other.unknown, unknown) &&
     _deepEquality.equals(other.files, files) &&
     _deepEquality.equals(other.extras, extras) &&
+    _deepEquality.equals(other.kept, kept) &&
     other.extraBytes == extraBytes &&
     other.unseen == unseen &&
     other.unseenFiles == unseenFiles &&
@@ -106,13 +111,14 @@ class AppPurgeScan {
     (unknown.hashCode) +
     (files.hashCode) +
     (extras.hashCode) +
+    (kept.hashCode) +
     (extraBytes.hashCode) +
     (unseen.hashCode) +
     (unseenFiles.hashCode) +
     (subscriptions.hashCode);
 
   @override
-  String toString() => 'AppPurgeScan[id=$id, status=$status, scanned=$scanned, error=$error, incomplete=$incomplete, unsupported=$unsupported, torrent=$torrent, related=$related, unknown=$unknown, files=$files, extras=$extras, extraBytes=$extraBytes, unseen=$unseen, unseenFiles=$unseenFiles, subscriptions=$subscriptions]';
+  String toString() => 'AppPurgeScan[id=$id, status=$status, scanned=$scanned, error=$error, incomplete=$incomplete, unsupported=$unsupported, torrent=$torrent, related=$related, unknown=$unknown, files=$files, extras=$extras, kept=$kept, extraBytes=$extraBytes, unseen=$unseen, unseenFiles=$unseenFiles, subscriptions=$subscriptions]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -131,6 +137,7 @@ class AppPurgeScan {
       json[r'unknown'] = this.unknown;
       json[r'files'] = this.files;
       json[r'extras'] = this.extras;
+      json[r'kept'] = this.kept;
       json[r'extra_bytes'] = this.extraBytes;
       json[r'unseen'] = this.unseen;
       json[r'unseen_files'] = this.unseenFiles;
@@ -169,6 +176,8 @@ class AppPurgeScan {
         assert(json[r'files'] != null, 'Required key "AppPurgeScan[files]" has a null value in JSON.');
         assert(json.containsKey(r'extras'), 'Required key "AppPurgeScan[extras]" is missing from JSON.');
         assert(json[r'extras'] != null, 'Required key "AppPurgeScan[extras]" has a null value in JSON.');
+        assert(json.containsKey(r'kept'), 'Required key "AppPurgeScan[kept]" is missing from JSON.');
+        assert(json[r'kept'] != null, 'Required key "AppPurgeScan[kept]" has a null value in JSON.');
         assert(json.containsKey(r'extra_bytes'), 'Required key "AppPurgeScan[extra_bytes]" is missing from JSON.');
         assert(json[r'extra_bytes'] != null, 'Required key "AppPurgeScan[extra_bytes]" has a null value in JSON.');
         assert(json.containsKey(r'unseen'), 'Required key "AppPurgeScan[unseen]" is missing from JSON.');
@@ -192,6 +201,7 @@ class AppPurgeScan {
         unknown: AppPurgeTorrent.listFromJson(json[r'unknown']),
         files: AppPurgeFile.listFromJson(json[r'files']),
         extras: AppPurgeExtra.listFromJson(json[r'extras']),
+        kept: AppPurgeKept.listFromJson(json[r'kept']),
         extraBytes: mapValueOfType<int>(json, r'extra_bytes')!,
         unseen: mapValueOfType<int>(json, r'unseen')!,
         unseenFiles: mapValueOfType<int>(json, r'unseen_files')!,
@@ -253,6 +263,7 @@ class AppPurgeScan {
     'unknown',
     'files',
     'extras',
+    'kept',
     'extra_bytes',
     'unseen',
     'unseen_files',

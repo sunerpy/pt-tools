@@ -2059,6 +2059,12 @@ abstract class S {
   /// **'{count} 个文件还有 {links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间'**
   String purgeUnseen(int count, int links);
 
+  /// No description provided for @purgeKept.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 个链接是别的整理记录在库里的文件（{labels}），不删、空间也腾不出来：要删到它的条目详情里删'**
+  String purgeKept(int count, String labels);
+
   /// No description provided for @purgeUnsupported.
   ///
   /// In zh, this message translates to:

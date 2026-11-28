@@ -292,6 +292,10 @@ Map<String, Object?> _purgeScan(String status) {
     'extras': [
       if (done) {'name': 'movie.mkv', 'root': 'downloads', 'size': 2147483648},
     ],
+    'kept': [
+      if (done)
+        {'name': 'Some Movie (2026).mkv', 'root': 'movies', 'label': '《某电影》'},
+    ],
     'extra_bytes': done ? 2147483648 : 0,
     'unseen': done ? 1 : 0,
     'unseen_files': done ? 1 : 0,
@@ -1205,6 +1209,10 @@ void main() {
     );
     expect(find.text('找到 1 个（2.0 GiB），一起删'), findsOneWidget);
     expect(find.text('downloads/movie.mkv'), findsOneWidget);
+    expect(
+      find.text('1 个链接是别的整理记录在库里的文件（《某电影》），不删、空间也腾不出来：要删到它的条目详情里删'),
+      findsOneWidget,
+    );
     expect(
       find.text('1 个文件还有 1 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间'),
       findsOneWidget,

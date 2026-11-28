@@ -1111,6 +1111,11 @@ class SZh extends S {
   }
 
   @override
+  String purgeKept(int count, String labels) {
+    return '$count 个链接是别的整理记录在库里的文件（$labels），不删、空间也腾不出来：要删到它的条目详情里删';
+  }
+
+  @override
   String get purgeUnsupported => '这个系统上找不了其他硬链接：只删库里的文件与种子';
 
   @override

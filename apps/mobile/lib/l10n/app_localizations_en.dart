@@ -1131,6 +1131,11 @@ class SEn extends S {
   }
 
   @override
+  String purgeKept(int count, String labels) {
+    return '$count links are library files of other organize records ($labels); they stay and their space won\'t come back: delete them from that item\'s details';
+  }
+
+  @override
   String get purgeUnsupported =>
       'This system can\'t look for other hard links: only the library files and torrents are deleted';
 

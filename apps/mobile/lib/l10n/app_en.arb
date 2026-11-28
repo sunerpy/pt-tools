@@ -327,6 +327,7 @@
   "purgeExtrasFound": "Found {count} ({size}); deleted too",
   "purgeNoExtras": "No other hard links found",
   "purgeUnseen": "{count} files still have {links} links where pt-tools can't see, so their space won't come back",
+  "purgeKept": "{count} links are library files of other organize records ({labels}); they stay and their space won't come back: delete them from that item's details",
   "purgeUnsupported": "This system can't look for other hard links: only the library files and torrents are deleted",
   "purgeIncomplete": "The search didn't finish (too many files or it took too long): links it didn't find stay",
   "purgeUnknown": "Torrents whose file list can't be read ({names}) may use these files: their links stay",

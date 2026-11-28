@@ -794,6 +794,17 @@
       }
     }
   },
+  "purgeKept": "{count} 个链接是别的整理记录在库里的文件（{labels}），不删、空间也腾不出来：要删到它的条目详情里删",
+  "@purgeKept": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "labels": {
+        "type": "String"
+      }
+    }
+  },
   "purgeUnsupported": "这个系统上找不了其他硬链接：只删库里的文件与种子",
   "purgeIncomplete": "没找完（文件太多或用时太长）：没找到的链接不会删",
   "purgeUnknown": "读不到文件列表的种子（{names}）可能在用这些文件：它们涉及的链接不删",

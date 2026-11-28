@@ -329,6 +329,8 @@ class ApiClient {
           return AppPurgeExtraStep.fromJson(value);
         case 'AppPurgeFile':
           return AppPurgeFile.fromJson(value);
+        case 'AppPurgeKept':
+          return AppPurgeKept.fromJson(value);
         case 'AppPurgeKey':
           return AppPurgeKey.fromJson(value);
         case 'AppPurgeLeft':

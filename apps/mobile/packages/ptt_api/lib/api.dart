@@ -103,6 +103,7 @@ part 'model/app_progress.dart';
 part 'model/app_purge_extra.dart';
 part 'model/app_purge_extra_step.dart';
 part 'model/app_purge_file.dart';
+part 'model/app_purge_kept.dart';
 part 'model/app_purge_key.dart';
 part 'model/app_purge_left.dart';
 part 'model/app_purge_request.dart';

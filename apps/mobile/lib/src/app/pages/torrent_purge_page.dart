@@ -349,6 +349,15 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
           padding: const EdgeInsets.only(top: 4),
           child: Text('${x.root}/${x.name}', style: muted),
         ),
+      if (scan.kept.isNotEmpty)
+        _Note(
+          s.purgeKept(
+            scan.kept.length,
+            scan.kept.map((k) => k.label).toSet().join('、'),
+          ),
+          warn,
+          key: const ValueKey('purge-kept'),
+        ),
       if (scan.unseen > 0)
         _Note(
           s.purgeUnseen(scan.unseenFiles, scan.unseen),

@@ -335,6 +335,7 @@ S = [
     ("purgeExtrasFound", "找到 {count} 个（{size}），一起删", "Found {count} ({size}); deleted too"),
     ("purgeNoExtras", "没有找到其他位置的硬链接", "No other hard links found"),
     ("purgeUnseen", "{count} 个文件还有 {links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间", "{count} files still have {links} links where pt-tools can't see, so their space won't come back"),
+    ("purgeKept", "{count} 个链接是别的整理记录在库里的文件（{labels}），不删、空间也腾不出来：要删到它的条目详情里删", "{count} links are library files of other organize records ({labels}); they stay and their space won't come back: delete them from that item's details"),
     ("purgeUnsupported", "这个系统上找不了其他硬链接：只删库里的文件与种子", "This system can't look for other hard links: only the library files and torrents are deleted"),
     ("purgeIncomplete", "没找完（文件太多或用时太长）：没找到的链接不会删", "The search didn't finish (too many files or it took too long): links it didn't find stay"),
     ("purgeUnknown", "读不到文件列表的种子（{names}）可能在用这些文件：它们涉及的链接不删", "Torrents whose file list can't be read ({names}) may use these files: their links stay"),

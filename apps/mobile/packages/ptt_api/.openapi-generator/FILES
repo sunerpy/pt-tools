@@ -82,6 +82,7 @@ lib/model/app_progress.dart
 lib/model/app_purge_extra.dart
 lib/model/app_purge_extra_step.dart
 lib/model/app_purge_file.dart
+lib/model/app_purge_kept.dart
 lib/model/app_purge_key.dart
 lib/model/app_purge_left.dart
 lib/model/app_purge_request.dart
