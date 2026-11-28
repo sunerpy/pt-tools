@@ -126,7 +126,7 @@ func TestAppTorrentPurge(t *testing.T) {
 	assertNoSecrets(t, raw)
 	assert.NotContains(t, string(raw), root, "不给完整路径")
 	assert.Equal(t, AppPurgeTorrent{DownloaderID: 1, Downloader: "qb", Hash: "abc", Name: "Show.S01E01", Present: true, Deletable: true, Files: []string{}}, scan.Torrent)
-	assert.Equal(t, []AppPurgeFile{{ID: rec.ID, Name: "S01E01.mkv", Library: "剧集", Mode: models.MediaModeHardlink, Size: 2048, Season: 1, Episode: 1}}, scan.Files)
+	assert.Equal(t, []AppPurgeFile{{ID: rec.ID, Name: "S01E01.mkv", Library: "剧集", Mode: models.MediaModeHardlink, Size: 2048, Season: 1, Episode: 1, Deletable: true}}, scan.Files)
 	assert.Equal(t, []AppPurgeExtra{{Name: "S01E01.mkv", Root: "dl", Size: 2048}}, scan.Extras)
 	assert.Zero(t, scan.Unseen)
 	assert.Empty(t, scan.Related)

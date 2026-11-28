@@ -29,8 +29,11 @@ func TestAppPurgeScanView(t *testing.T) {
 					{Key: "1:3", Size: 2048, Missing: intPtr(0)},
 					{Key: "1:4", Size: 1024},
 				},
-				Unknown: []organize.LinkedTorrent{{DownloaderID: 2, Downloader: "tr", Hash: "u1", Name: "Other", Paths: []string{"/data/dl/Other/e.mkv"}}},
-				Kept:    []organize.KeptLink{{Path: "/data/media/tv/Show/S01E01.mkv", Root: "/data/media/tv", RecordID: 3, Label: "《Show》S01E01"}},
+				Unknown:     []organize.LinkedTorrent{{DownloaderID: 2, Downloader: "tr", Hash: "u1", Name: "Other", Paths: []string{"/data/dl/Other/e.mkv"}, Reason: "读不到文件列表"}},
+				Partial:     []organize.LinkedTorrent{{DownloaderID: 1, Downloader: "qb", Hash: "p1", Name: "Pack", Paths: []string{"/data/dl/Pack/e01.mkv"}, Other: 9, OtherBytes: 9 << 30}},
+				Unreachable: []string{"读不到下载器「tr」的种子：Get \"http://tr.home.lan:9091/rpc\": dial tcp 10.0.0.5:9091: connect: connection refused"},
+				Notes:       []string{"查找的目录里有同一块盘的重复挂载（/data/media/tv）"},
+				Kept:        []organize.KeptLink{{Path: "/data/media/tv/Show/S01E01.mkv", Root: "/data/media/tv", RecordID: 3, Label: "《Show》S01E01"}},
 			},
 			LinkedTorrents: []subscribe.LinkedView{
 				{LinkedTorrent: organize.LinkedTorrent{DownloaderID: 1, Downloader: "qb", Hash: "x9", Name: "e01.mkv", Paths: []string{"/data/dl/copies/e01.mkv"}}, Present: true, Why: "做种不到 /data/dl 的规定"},
@@ -40,7 +43,10 @@ func TestAppPurgeScanView(t *testing.T) {
 		Torrent: subscribe.LinkedView{
 			LinkedTorrent: organize.LinkedTorrent{DownloaderID: 1, Downloader: "qb", Hash: "h1", Name: "Show.S01E01", Paths: []string{"D:\\dl\\Show.S01E01\\e.mkv"}}, Present: true, Deletable: true,
 		},
-		Records:       []subscribe.TorrentPurgeRecord{{ID: 7, TargetPath: "/data/media/tv/Show/S01E01.mkv", LibraryID: 3, Mode: "hardlink", Size: 4096, Season: 1, Episode: 1}},
+		Records: []subscribe.TorrentPurgeRecord{
+			{ID: 7, TargetPath: "/data/media/tv/Show/S01E01.mkv", LibraryID: 3, Mode: "hardlink", Size: 4096, Season: 1, Episode: 1, Deletable: true},
+			{ID: 8, TargetPath: "/data/media/tv/Show/S01E02.mkv", LibraryID: 3, Mode: "move", Size: 1024, Season: 1, Episode: 2, Note: "移动整理的文件是唯一的一份，不在这里删"},
+		},
 		Subscriptions: []subscribe.TorrentPurgeSubscription{{ID: 5, Title: "Show 第 1 季", Status: "active"}},
 	}
 	got := (&Server{}).appPurgeScanView(context.Background(), v)
@@ -48,8 +54,14 @@ func TestAppPurgeScanView(t *testing.T) {
 		ID: "s1", Status: organize.LinkDone, Scanned: 12, Error: "读不到 x 下的目录",
 		Torrent: AppPurgeTorrent{DownloaderID: 1, Downloader: "qb", Hash: "h1", Name: "Show.S01E01", Present: true, Deletable: true, Files: []string{"e.mkv"}},
 		Related: []AppPurgeTorrent{{DownloaderID: 1, Downloader: "qb", Hash: "x9", Name: "e01.mkv", Present: true, Why: "做种不到 dl 的规定", Files: []string{"e01.mkv"}}},
-		Unknown: []AppPurgeTorrent{{DownloaderID: 2, Downloader: "tr", Hash: "u1", Name: "Other", Files: []string{"e.mkv"}}},
-		Files:   []AppPurgeFile{{ID: 7, Name: "S01E01.mkv", Mode: "hardlink", Size: 4096, Season: 1, Episode: 1}},
+		Partial: []AppPurgeTorrent{{DownloaderID: 1, Downloader: "qb", Hash: "p1", Name: "Pack", Present: true, Files: []string{"e01.mkv"}, Other: 9, OtherBytes: 9 << 30}},
+		Unknown: []AppPurgeTorrent{{DownloaderID: 2, Downloader: "tr", Hash: "u1", Name: "Other", Present: true, Why: "读不到文件列表", Files: []string{"e.mkv"}}},
+		Files: []AppPurgeFile{
+			{ID: 7, Name: "S01E01.mkv", Mode: "hardlink", Size: 4096, Season: 1, Episode: 1, Deletable: true},
+			{ID: 8, Name: "S01E02.mkv", Mode: "move", Size: 1024, Season: 1, Episode: 2, Note: "移动整理的文件是唯一的一份，不在这里删"},
+		},
+		Unreachable: []string{"读不到下载器「tr」的种子：Get \"<地址>\": dial tcp <地址>: connect: connection refused"},
+		Notes:       []string{"查找的目录里有同一块盘的重复挂载（tv）"},
 		Extras: []AppPurgeExtra{
 			{Name: "e01.mkv", Root: "dl", Size: 4096},
 			{Name: "e01.mkv", Root: "media", Size: 4096},
@@ -87,7 +99,7 @@ func TestAppPurgeResultView(t *testing.T) {
 			FreedBytes: 1024, Incomplete: true,
 		},
 	}
-	out, outcome := appPurgeResultView(res, map[string]string{"1:2": "S01E01.mkv"}, map[string]string{"/data/dl/backup/e01.mkv": "dl"})
+	out, outcome := appPurgeResultView(res, map[string]string{"1:2": "S01E01.mkv"}, map[string]string{"/data/dl/backup/e01.mkv": "dl"}, newAppScrubber())
 	assert.Equal(t, "error:partial", outcome)
 	assert.Equal(t, AppPurgeResult{
 		Steps: []AppPurgeStep{
@@ -108,15 +120,15 @@ func TestAppPurgeResultView(t *testing.T) {
 	assert.NotContains(t, string(raw), "/data")
 
 	fail := &subscribe.DeleteResult{Steps: []subscribe.DeleteStep{{Kind: subscribe.DeleteStepTorrent, Target: "Show.S01E01", Message: "受保护，没有删"}}, Failed: 1}
-	out, outcome = appPurgeResultView(fail, nil, nil)
+	out, outcome = appPurgeResultView(fail, nil, nil, newAppScrubber())
 	assert.Equal(t, "error:all_failed", outcome)
 	assert.Equal(t, 1, out.Failed)
 	assert.Empty(t, out.ExtraSteps)
 	assert.Empty(t, out.Left)
 
-	_, outcome = appPurgeResultView(&subscribe.DeleteResult{Steps: []subscribe.DeleteStep{{Kind: subscribe.DeleteStepTorrent, OK: true}}}, nil, nil)
+	_, outcome = appPurgeResultView(&subscribe.DeleteResult{Steps: []subscribe.DeleteStep{{Kind: subscribe.DeleteStepTorrent, OK: true}}}, nil, nil, newAppScrubber())
 	assert.Empty(t, outcome)
-	_, outcome = appPurgeResultView(&subscribe.DeleteResult{Links: &organize.LinkPurge{Steps: []organize.LinkStep{{Path: "C:\\dl\\a\\e.mkv"}}}}, nil, nil)
+	_, outcome = appPurgeResultView(&subscribe.DeleteResult{Links: &organize.LinkPurge{Steps: []organize.LinkStep{{Path: "C:\\dl\\a\\e.mkv"}}}}, nil, nil, newAppScrubber())
 	assert.Equal(t, "error:all_failed", outcome)
 }
 
@@ -129,4 +141,17 @@ func TestAppPurgeNames(t *testing.T) {
 	assert.Equal(t, "1:2", targetName(hardlink.Target{Key: "1:2"}))
 	assert.Empty(t, baseOf(""))
 	assert.Equal(t, "e.mkv", baseOf(`D:\dl\h1\e.mkv`))
+}
+
+// 去路径：先去地址（URL 不会被拆开漏出主机名），已知的完整路径（带空格、括号）整段换成文件名，剩下的绝对路径与 Windows 路径也换。
+func TestAppScrubber(t *testing.T) {
+	sc := newAppScrubber("/mnt/user/media/TV Shows/Show (2008)/Season 01/Show - S01E01.mkv", "/", "")
+	assert.Equal(t, "删除 Show - S01E01.mkv 失败：permission denied",
+		sc.scrub("删除 /mnt/user/media/TV Shows/Show (2008)/Season 01/Show - S01E01.mkv 失败：permission denied"))
+	assert.Equal(t, `连不上下载器：Get "<地址>": dial tcp <地址>: connect: connection refused`,
+		sc.scrub(`连不上下载器：Get "http://admin@qb.home.lan:8080/api/v2/torrents/info": dial tcp 10.0.0.5:8080: connect: connection refused`))
+	assert.Equal(t, "remove S01E01.mkv: Access is denied.", sc.scrub(`remove D:\Media\TV\Show\S01E01.mkv: Access is denied.`))
+	assert.Equal(t, "读不到 e.mkv", appBaseNames("读不到 /data/dl/x/e.mkv"))
+	assert.Equal(t, "读不到 x 下的目录；dl 也读不到", newAppScrubber("/data/dl").scrub("读不到 /data/dl/x 下的目录；/data/dl 也读不到"), "已知的根目录是更长路径的开头时不先换")
+	assert.Empty(t, sc.scrub(""))
 }

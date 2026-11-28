@@ -271,9 +271,12 @@ paths:
       tags: [App]
       summary: 按做完的查找彻底删除一个种子
       description: |
-        先（默认）暂停下载过它的订阅，再删这个种子与现在仍用着这些文件的关联种子（都连数据，受保护的要在 confirm_protected 里确认），
-        再连文件删它整理进库的记录，最后删找到的其他位置的链接（删前逐个核对还是同一个文件、不是软链接）。
-        查找没做完回 400，查找以后种子整理出的文件、种子或路径映射变了回 409（stale，要重新查找）。
+        先现读各下载器复查：有下载器读不到、目录有重复挂载时回 503（unavailable），什么都不删。然后（默认）暂停下载过它的订阅，
+        再删这个种子与查找时列出、现在仍用着这些文件的关联种子（都连数据，受保护的要在 confirm_protected 里确认；数据还有不删的种子
+        或别的整理记录在用时只删种子，数据留着），再连文件删它整理进库的记录（deletable 为假的不删），最后删找到的其他位置的链接
+        （删前逐个核对还是同一个文件、不是软链接）。只用着一部分的种子（partial）与可能在用的种子（unknown）不删，它们用着的链接也不删。
+        查找没做完回 400，查找结果不在了回 404，查找以后种子整理出的文件、种子或路径映射变了，或者有查找时没列出的种子也用上了这些文件，
+        回 409（stale，要重新查找）。
       requestBody:
         required: true
         content:
@@ -1767,14 +1770,16 @@ components:
         present: { type: boolean, description: 还在下载器里 }
         deletable:
           { type: boolean, description: 不受保护；受保护的要在 confirm_protected 里确认才删 }
-        why: { type: string, description: 受保护的原因 }
+        why: { type: string, description: 受保护的原因；可能在用的种子（unknown）写为什么可能在用 }
         files:
           type: array
           description: 它用着的文件名（关联种子）
           items: { type: string }
+        other: { type: integer, description: 只用着一部分的种子（partial）另外还有几个文件 }
+        other_bytes: { type: integer, format: int64, description: 那些文件多大 }
     AppPurgeFile:
       type: object
-      required: [id, name, mode, size, season, episode]
+      required: [id, name, mode, size, season, episode, deletable]
       properties:
         id: { type: integer }
         name: { type: string }
@@ -1783,6 +1788,12 @@ components:
         size: { type: integer, format: int64 }
         season: { type: integer }
         episode: { type: integer }
+        deletable:
+          {
+            type: boolean,
+            description: 为假时这次不删（例如移动整理的文件是唯一的一份），note 写原因,
+          }
+        note: { type: string }
     AppPurgeExtra:
       type: object
       required: [name, root, size]
@@ -1823,6 +1834,9 @@ components:
           unseen,
           unseen_files,
           subscriptions,
+          partial,
+          unreachable,
+          notes,
         ]
       properties:
         id: { type: string }
@@ -1838,7 +1852,7 @@ components:
           items: { $ref: "#/components/schemas/AppPurgeTorrent" }
         unknown:
           type: array
-          description: 读不到文件列表、可能在用这些文件的种子（它们涉及的链接不删）
+          description: 可能在用这些文件的种子（读不到文件列表，或路径换不成本地路径、文件名与大小对得上；why 写原因）：不删，它们涉及的链接也不删
           items: { $ref: "#/components/schemas/AppPurgeTorrent" }
         files:
           type: array
@@ -1857,6 +1871,18 @@ components:
         subscriptions:
           type: array
           items: { $ref: "#/components/schemas/AppPurgeSubscription" }
+        partial:
+          type: array
+          description: 用着这些文件、另外还有别的文件的种子（例如只有一集在里面的季包）：不删，它们用着的链接也不删
+          items: { $ref: "#/components/schemas/AppPurgeTorrent" }
+        unreachable:
+          type: array
+          description: 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载），写原因
+          items: { type: string }
+        notes:
+          type: array
+          description: 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按文件名与大小判断）
+          items: { type: string }
     AppPurgeKey:
       type: object
       required: [downloader_id, hash]

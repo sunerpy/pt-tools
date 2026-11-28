@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/sunerpy/pt-tools/internal/media/hardlink"
@@ -24,6 +26,7 @@ type AppPurgeScanRequest struct {
 
 // AppPurgeTorrent 是查找里的一个种子：要删的这个，或者用着同一份文件的关联种子（files 是它用着的文件名）。
 // present 为假时已经不在下载器里了；deletable 为假时受保护，why 写原因（要删得在 confirm_protected 里确认）。
+// 只用着一部分的种子（partial）的 other、other_bytes 是它另外还有几个文件、多大；可能在用的种子（unknown）的 why 写原因。
 type AppPurgeTorrent struct {
 	DownloaderID uint     `json:"downloader_id"`
 	Downloader   string   `json:"downloader"`
@@ -33,17 +36,21 @@ type AppPurgeTorrent struct {
 	Deletable    bool     `json:"deletable"`
 	Why          string   `json:"why,omitempty"`
 	Files        []string `json:"files"`
+	Other        int      `json:"other,omitempty"`
+	OtherBytes   int64    `json:"other_bytes,omitempty"`
 }
 
-// AppPurgeFile 是这个种子整理进库的一个文件（名字、所在的媒体库、整理方式、大小、季集）。
+// AppPurgeFile 是这个种子整理进库的一个文件（名字、所在的媒体库、整理方式、大小、季集）；deletable 为假时这次不删，note 写原因。
 type AppPurgeFile struct {
-	ID      uint   `json:"id"`
-	Name    string `json:"name"`
-	Library string `json:"library,omitempty"`
-	Mode    string `json:"mode"`
-	Size    int64  `json:"size"`
-	Season  int    `json:"season"`
-	Episode int    `json:"episode"`
+	ID        uint   `json:"id"`
+	Name      string `json:"name"`
+	Library   string `json:"library,omitempty"`
+	Mode      string `json:"mode"`
+	Size      int64  `json:"size"`
+	Season    int    `json:"season"`
+	Episode   int    `json:"episode"`
+	Deletable bool   `json:"deletable"`
+	Note      string `json:"note,omitempty"`
 }
 
 // AppPurgeExtra 是找到的一个其他位置的链接：文件名与所在根目录的名字。
@@ -68,7 +75,8 @@ type AppPurgeSubscription struct {
 }
 
 // AppPurgeScan 是一次查找：status 是 queued、running、done、failed；做完以前 extras（其他位置的链接）、related（关联种子）、
-// kept（别的整理记录在库里的文件，不删）是空的。
+// partial（只用着一部分的种子，不删）、kept（别的整理记录在用的文件，不删）是空的。unreachable 不为空时这次彻底删除做不了
+// （有下载器读不到、目录有重复挂载），notes 是判断方式的说明。
 // unseen 是看不到的位置还有几个链接（unseen_files 个文件），这些文件删完也腾不出空间；unsupported 为真时这个系统查不了。
 // 字段名不用 link：App API 的回应里这个词留给下载链接（不给 App）。
 type AppPurgeScan struct {
@@ -80,6 +88,7 @@ type AppPurgeScan struct {
 	Unsupported   bool                   `json:"unsupported"`
 	Torrent       AppPurgeTorrent        `json:"torrent"`
 	Related       []AppPurgeTorrent      `json:"related"`
+	Partial       []AppPurgeTorrent      `json:"partial"`
 	Unknown       []AppPurgeTorrent      `json:"unknown"`
 	Files         []AppPurgeFile         `json:"files"`
 	Extras        []AppPurgeExtra        `json:"extras"`
@@ -88,6 +97,8 @@ type AppPurgeScan struct {
 	Unseen        int                    `json:"unseen"`
 	UnseenFiles   int                    `json:"unseen_files"`
 	Subscriptions []AppPurgeSubscription `json:"subscriptions"`
+	Unreachable   []string               `json:"unreachable"`
+	Notes         []string               `json:"notes"`
 }
 
 // AppPurgeKey 认一个种子（下载器编号与 hash）：确认受保护的种子要删。
@@ -137,12 +148,65 @@ type AppPurgeResult struct {
 	Unsupported bool                `json:"unsupported"`
 }
 
-// appPathRe 是消息里的绝对路径（换成文件名）。
-var appPathRe = regexp.MustCompile(`/[^\s：:，,；;（）()「」]+`)
+var (
+	// appPathRe 是消息里剩下的绝对路径（换成文件名）。
+	appPathRe = regexp.MustCompile(`/[^\s：:，,；;（）()「」]+`)
+	// appWinPathRe 是消息里的 Windows 路径（盘符开头）。
+	appWinPathRe = regexp.MustCompile(`\b[A-Za-z]:\\[^\s：:，,；;（）()「」]*`)
+)
 
-// appBaseNames 把消息里的绝对路径换成文件名，再去掉地址与密钥。
+// appScrubber 去掉消息里的完整路径与地址：先去地址与密钥（不然地址会被当成路径拆开），再把已知的完整路径（从长到短，
+// 带空格、括号的也能整段换）换成文件名，最后把剩下的绝对路径与 Windows 路径换成文件名。
+type appScrubber struct{ paths []string }
+
+func newAppScrubber(paths ...string) appScrubber {
+	seen := map[string]bool{}
+	var list []string
+	for _, p := range paths {
+		if p = strings.TrimSpace(p); p != "" && p != "/" && !seen[p] {
+			seen[p] = true
+			list = append(list, p)
+		}
+	}
+	sort.Slice(list, func(a, b int) bool { return len(list[a]) > len(list[b]) })
+	return appScrubber{paths: list}
+}
+
+func (a appScrubber) scrub(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	msg = appRedactAddr(msg)
+	for _, p := range a.paths {
+		msg = replacePath(msg, p, baseOf(p))
+	}
+	msg = appPathRe.ReplaceAllStringFunc(msg, path.Base)
+	return appWinPathRe.ReplaceAllStringFunc(msg, baseOf)
+}
+
+// replacePath 把 msg 里整段的路径 p 换成 with：后面紧跟着 / 或 \ 的（是更长的路径的开头）不换，留给后面按格式换。
+func replacePath(msg, p, with string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(msg, p)
+		if i < 0 {
+			b.WriteString(msg)
+			return b.String()
+		}
+		end := i + len(p)
+		if end < len(msg) && (msg[end] == '/' || msg[end] == '\\') {
+			b.WriteString(msg[:end])
+		} else {
+			b.WriteString(msg[:i])
+			b.WriteString(with)
+		}
+		msg = msg[end:]
+	}
+}
+
+// appBaseNames 把消息里的地址去掉、路径换成文件名（不知道有哪些完整路径时用，见 appScrubber）。
 func appBaseNames(msg string) string {
-	return appRedactAddr(appPathRe.ReplaceAllStringFunc(msg, path.Base))
+	return newAppScrubber().scrub(msg)
 }
 
 func baseOf(p string) string {
@@ -152,13 +216,14 @@ func baseOf(p string) string {
 	return path.Base(strings.ReplaceAll(p, "\\", "/"))
 }
 
-// appPurgeError 写彻底删除的错误：参数不对 400，找不到（种子不在下载器里、查找过期）404，查找以后变了 409，整理入库没在运行 503。
+// appPurgeError 写彻底删除的错误：参数不对 400，找不到（种子不在下载器里、查找过期）404，查找以后变了 409，
+// 整理入库没在运行、这次做不了（有下载器读不到等）503。
 func appPurgeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, organize.ErrStale):
 		appError(w, http.StatusConflict, "stale", err.Error())
-	case errors.Is(err, organize.ErrUnavailable):
-		appError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+	case errors.Is(err, organize.ErrUnavailable), errors.Is(err, subscribe.ErrBlocked):
+		appError(w, http.StatusServiceUnavailable, "unavailable", appBaseNames(err.Error()))
 	case errors.Is(err, subscribe.ErrInvalid):
 		appError(w, http.StatusBadRequest, "invalid_argument", appBaseNames(err.Error()))
 	case errors.Is(err, subscribe.ErrNotFound):
@@ -226,24 +291,28 @@ func (s *Server) appPurge(w http.ResponseWriter, r *http.Request) {
 		appPurgeError(w, err)
 		return
 	}
-	names, roots := s.appPurgeNames(r.Context(), req.ScanID, svc)
-	out, outcome := appPurgeResultView(res, names, roots)
+	names, roots, sc := s.appPurgeNames(r.Context(), req.ScanID, svc)
+	for _, st := range res.Steps {
+		sc.paths = append(sc.paths, st.Target)
+	}
+	sc = newAppScrubber(sc.paths...)
+	out, outcome := appPurgeResultView(res, names, roots, sc)
 	if outcome != "" {
 		appSetOutcome(r, outcome)
 	}
 	appJSON(w, out)
 }
 
-// appPurgeResultView 把删除结果换成 App 的样子（只给文件名与根目录的名字；names、roots 见 appPurgeNames），
+// appPurgeResultView 把删除结果换成 App 的样子（只给文件名与根目录的名字；names、roots、sc 见 appPurgeNames），
 // 并给出审计的结果：每一步都失败是 error:all_failed，有失败的是 error:partial，都成功为空。
-func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]string) (AppPurgeResult, string) {
+func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]string, sc appScrubber) (AppPurgeResult, string) {
 	out := AppPurgeResult{Steps: make([]AppPurgeStep, 0, len(res.Steps)), Failed: res.Failed, ExtraSteps: []AppPurgeExtraStep{}, Left: []AppPurgeLeft{}}
 	for _, st := range res.Steps {
 		target := st.Target
 		if st.Kind == subscribe.DeleteStepFile {
 			target = baseOf(target)
 		}
-		out.Steps = append(out.Steps, AppPurgeStep{Kind: st.Kind, Target: appBaseNames(target), OK: st.OK, Message: appBaseNames(st.Message)})
+		out.Steps = append(out.Steps, AppPurgeStep{Kind: st.Kind, Target: sc.scrub(target), OK: st.OK, Message: sc.scrub(st.Message)})
 	}
 	failed := res.Failed
 	if l := res.Links; l != nil {
@@ -253,7 +322,7 @@ func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]str
 			if root == "" {
 				root = path.Base(path.Dir(strings.ReplaceAll(st.Path, "\\", "/")))
 			}
-			out.ExtraSteps = append(out.ExtraSteps, AppPurgeExtraStep{Name: baseOf(st.Path), Root: root, OK: st.OK, Message: appBaseNames(st.Message)})
+			out.ExtraSteps = append(out.ExtraSteps, AppPurgeExtraStep{Name: baseOf(st.Path), Root: root, OK: st.OK, Message: sc.scrub(st.Message)})
 			if !st.OK {
 				failed++
 			}
@@ -279,12 +348,12 @@ func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]str
 }
 
 // appPurgeNames 读查找结果：每个文件（按 inode）给人看的名字（库里的文件名，没有时用记着的第一个路径的文件名），
-// 与每个找到的链接所在根目录的名字（同查找时给 App 的 extras）。
-func (s *Server) appPurgeNames(ctx context.Context, scanID string, svc *subscribe.Service) (names, roots map[string]string) {
+// 每个找到的链接所在根目录的名字（同查找时给 App 的 extras），与去掉这些完整路径的 appScrubber。
+func (s *Server) appPurgeNames(ctx context.Context, scanID string, svc *subscribe.Service) (names, roots map[string]string, sc appScrubber) {
 	names, roots = map[string]string{}, map[string]string{}
 	v, err := svc.TorrentPurgeScan(ctx, scanID)
 	if err != nil {
-		return names, roots
+		return names, roots, newAppScrubber()
 	}
 	for _, t := range v.Targets {
 		names[t.Key] = targetName(t)
@@ -292,7 +361,35 @@ func (s *Server) appPurgeNames(ctx context.Context, scanID string, svc *subscrib
 			roots[l.Path] = baseOf(l.Root)
 		}
 	}
-	return names, roots
+	return names, roots, scrubberOf(v)
+}
+
+// scrubberOf 是去掉一次查找里出现的完整路径的 appScrubber：已知、找到与不删的路径，它们所在的根目录，库里的文件，种子用着的路径。
+func scrubberOf(v *subscribe.TorrentPurgeScan) appScrubber {
+	var paths []string
+	for _, t := range v.Targets {
+		paths = append(paths, t.Known...)
+		paths = append(paths, t.Kept...)
+		for _, l := range t.Extra {
+			paths = append(paths, l.Path, l.Root)
+		}
+		for _, src := range t.Sources {
+			paths = append(paths, src.Path)
+		}
+	}
+	for _, k := range v.Kept {
+		paths = append(paths, k.Path, k.Root)
+	}
+	for _, r := range v.Records {
+		paths = append(paths, r.TargetPath)
+	}
+	for _, l := range slices.Concat(v.Linked, v.Partial, v.Unknown) {
+		paths = append(paths, l.Paths...)
+	}
+	for _, l := range slices.Concat(v.LinkedTorrents, []subscribe.LinkedView{v.Torrent}) {
+		paths = append(paths, l.Paths...)
+	}
+	return newAppScrubber(paths...)
 }
 
 func targetName(t hardlink.Target) string {
@@ -309,15 +406,16 @@ func targetName(t hardlink.Target) string {
 
 // appPurgeScanView 把查找换成 App 的样子：只给文件名与根目录的名字。
 func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurgeScan) AppPurgeScan {
+	sc := scrubberOf(v)
 	out := AppPurgeScan{
-		ID: v.ID, Status: v.Status, Scanned: v.Scanned, Error: appBaseNames(v.Error), Incomplete: v.Incomplete, Unsupported: v.Unsupported,
-		Related: []AppPurgeTorrent{}, Unknown: []AppPurgeTorrent{}, Files: []AppPurgeFile{}, Extras: []AppPurgeExtra{}, Kept: []AppPurgeKept{},
-		ExtraBytes: v.ExtraBytes, Subscriptions: []AppPurgeSubscription{},
+		ID: v.ID, Status: v.Status, Scanned: v.Scanned, Error: sc.scrub(v.Error), Incomplete: v.Incomplete, Unsupported: v.Unsupported,
+		Related: []AppPurgeTorrent{}, Partial: []AppPurgeTorrent{}, Unknown: []AppPurgeTorrent{}, Files: []AppPurgeFile{}, Extras: []AppPurgeExtra{},
+		Kept: []AppPurgeKept{}, ExtraBytes: v.ExtraBytes, Subscriptions: []AppPurgeSubscription{}, Unreachable: []string{}, Notes: []string{},
 	}
 	view := func(l subscribe.LinkedView) AppPurgeTorrent {
 		t := AppPurgeTorrent{
 			DownloaderID: l.DownloaderID, Downloader: l.Downloader, Hash: l.Hash, Name: l.Name, Present: l.Present, Deletable: l.Deletable,
-			Why: appBaseNames(l.Why), Files: []string{},
+			Why: sc.scrub(l.Why), Files: []string{}, Other: l.Other, OtherBytes: l.OtherBytes,
 		}
 		for _, p := range l.Paths {
 			t.Files = append(t.Files, baseOf(p))
@@ -330,8 +428,12 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 			out.Related = append(out.Related, view(l))
 		}
 	}
+	for _, p := range v.Partial {
+		out.Partial = append(out.Partial, view(subscribe.LinkedView{LinkedTorrent: p, Present: true}))
+	}
 	for _, u := range v.Unknown {
-		out.Unknown = append(out.Unknown, view(subscribe.LinkedView{LinkedTorrent: u}))
+		// 可能在用的种子都在下载器里（读不到的是文件列表或路径），why 写原因
+		out.Unknown = append(out.Unknown, view(subscribe.LinkedView{LinkedTorrent: u, Present: true, Why: u.Reason}))
 	}
 	libs := map[uint]string{}
 	if s.organizer != nil {
@@ -344,6 +446,7 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 	for _, f := range v.Records {
 		out.Files = append(out.Files, AppPurgeFile{
 			ID: f.ID, Name: baseOf(f.TargetPath), Library: libs[f.LibraryID], Mode: f.Mode, Size: f.Size, Season: f.Season, Episode: f.Episode,
+			Deletable: f.Deletable, Note: f.Note,
 		})
 	}
 	for _, t := range v.Targets {
@@ -360,6 +463,12 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 	}
 	for _, sub := range v.Subscriptions {
 		out.Subscriptions = append(out.Subscriptions, AppPurgeSubscription{ID: sub.ID, Title: sub.Title, Status: sub.Status})
+	}
+	for _, u := range v.Unreachable {
+		out.Unreachable = append(out.Unreachable, sc.scrub(u))
+	}
+	for _, n := range v.Notes {
+		out.Notes = append(out.Notes, sc.scrub(n))
 	}
 	return out
 }

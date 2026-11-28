@@ -220,7 +220,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 
 **`POST /torrents/purge/scan`** `{ "downloader_id": 1, "task_id": "取自 /torrents 的 task_id" }`：在后台开始查找，马上回查找的样子（同 `GET /torrents/purge/scans/{id}`）。同一个种子 30 分钟内再查回同一次查找。种子不在下载器里时回 404，整理入库服务没在运行时回 503。
 
-**`GET /torrents/purge/scans/{id}`**：`status` 是 `queued`、`running`、`done` 或 `failed`（`error` 写原因），`scanned` 是已经看了多少个文件。`torrent` 是这个种子（`present` 还在不在下载器里，`deletable` 为假时受保护、`why` 写原因）；`files` 是它整理进库的文件（`name`、`library`、`mode`、`size`、`season`、`episode`）；`subscriptions` 是下载过它的订阅。找完以后 `extras` 是其他位置的链接（`name`、`root`、`size`），`kept` 是找到的链接里别的整理记录在库里的文件（`name`、`root`、`label` 是那条记录的片名与季集，例如辅种的原种子整理进库的那一集：不删，删完还在），`related` 是用着同一份文件的关联种子（`files` 是它用着的文件名），`unknown` 是读不到文件列表、可能在用这些文件的种子（它们涉及的链接不删）；`unseen` 是看不到的位置还有几个链接（`unseen_files` 个文件，这些文件删完也腾不出空间）；`incomplete` 为真时没找完，`unsupported` 为真时这个系统上找不了（只删记着的文件与种子）。查找结果只留 30 分钟，过期或不是种子的查找回 404。
+**`GET /torrents/purge/scans/{id}`**：`status` 是 `queued`、`running`、`done` 或 `failed`（`error` 写原因），`scanned` 是已经看了多少个文件。`torrent` 是这个种子（`present` 还在不在下载器里，`deletable` 为假时受保护、`why` 写原因）；`files` 是它整理进库的文件（`name`、`library`、`mode`、`size`、`season`、`episode`；`deletable` 为假时这次不删，例如移动整理的文件是唯一的一份，`note` 写原因）；`subscriptions` 是下载过它的订阅。找完以后 `extras` 是其他位置的链接（`name`、`root`、`size`），`kept` 是别的整理记录在用的文件（`name`、`root`、`label` 是那条记录的片名与季集，例如辅种的原种子整理进库的那一集：不删，删完还在），`related` 是用着同一份文件的关联种子（`files` 是它用着的文件名），`partial` 是只用着一部分、另外还有别的文件的种子（`other` 个文件、`other_bytes` 字节，例如季包：不删，它用着的链接也不删），`unknown` 是可能在用这些文件的种子（读不到文件列表，或路径换不成本地路径、文件名与大小对得上，`why` 写原因；不删，它们涉及的链接也不删）；`unreachable` 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载），`notes` 是判断方式的说明；`unseen` 是看不到的位置还有几个链接（`unseen_files` 个文件，这些文件删完也腾不出空间）；`incomplete` 为真时没找完，`unsupported` 为真时这个系统上找不了（只删记着的文件与种子）。查找结果只留 30 分钟，过期或不是种子的查找回 404。
 
 **`POST /torrents/purge`**：
 
@@ -232,7 +232,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 }
 ```
 
-先暂停下载过它的订阅（`subscription` 是 `keep` 时不动，默认 `pause`），再删这个种子与现在仍用着这些文件的关联种子（都连数据；受保护的要在 `confirm_protected` 里），再连文件删它整理进库的记录，最后删找到的其他链接：每个链接删之前再核对还是当初找到的那个文件、不是软链接，删完顺带删掉变空的目录；那时还有种子在用的链接不删，有下载器读不到时这次不删其他链接。查找没做完回 400，查找以后这个种子整理出的文件、种子或路径映射变了回 409（`stale`），要重新查找。回应有每一步 `steps`（`kind` 是 `subscription`、`torrent`、`file` 或 `links`，`target`、`ok`、`message`）与 `failed`，其他链接的 `extra_steps`（`name`、`root`、`ok`、`message`），腾出的空间 `freed_bytes`，没腾出空间的文件 `left`（`name`、还在的路径数 `remaining`、看不到的链接数 `missing`，`null` 是不知道）。令牌与远程设备做的彻底删除记进操作审计。
+先现读各下载器复查：有下载器读不到、目录有重复挂载时回 503，什么都不删。然后暂停下载过它的订阅（`subscription` 是 `keep` 时不动，默认 `pause`），再删这个种子与查找时列出、现在仍用着这些文件的关联种子（都连数据；受保护的要在 `confirm_protected` 里；数据还有不删的种子用着同一个路径、或者是别的整理记录在用的，只删种子，数据留着），再连文件删它整理进库的记录（`deletable` 为假的不删），最后删找到的其他链接：每个链接删之前再核对还是当初找到的那个文件、不是软链接，删完顺带删掉变空的目录；那时还有种子在用的链接、别的整理记录在用的链接不删。查找没做完回 400，查找结果不在了回 404，查找以后这个种子整理出的文件、种子或路径映射变了，或者有查找时没列出的种子也用上了这些文件，回 409（`stale`），要重新查找。回应有每一步 `steps`（`kind` 是 `subscription`、`torrent`、`file` 或 `links`，`target`、`ok`、`message`）与 `failed`，其他链接的 `extra_steps`（`name`、`root`、`ok`、`message`），腾出的空间 `freed_bytes`，没腾出空间的文件 `left`（`name`、还在的路径数 `remaining`、看不到的链接数 `missing`，`null` 是不知道）。令牌与远程设备做的彻底删除记进操作审计。
 
 ## 搜索与推送
 
