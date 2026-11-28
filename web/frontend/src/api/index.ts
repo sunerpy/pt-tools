@@ -5298,8 +5298,10 @@ export interface LinkScan {
   partial: LinkedTorrent[];
   /** 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载） */
   unreachable: string[];
-  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按文件名与大小判断） */
+  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按种子名、文件名与大小判断） */
   notes: string[];
+  /** 做完以后复查出的、不管怎么勾都只删种子、数据留着的种子与原因 */
+  keep_data?: { downloader_id: number; hash: string; reason: string }[];
   /** 其他位置的链接数与它们的大小（不算 kept） */
   extra_links: number;
   extra_bytes: number;

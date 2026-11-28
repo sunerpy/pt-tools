@@ -494,10 +494,13 @@ export function extraPaths(s: LinkScan | null): string[] {
 
 /**
  * 查找结果的说明：找到了几个其他位置的链接；做不了的原因（有下载器读不到、目录有重复挂载）、别的整理记录在用的文件（不删）、
- * 只用着一部分的种子与可能在用的种子（不删，它们用着的链接也不删）、看不到的位置还有链接的文件（删完也腾不出空间）、
- * 这个系统查不了、没找完与判断方式的说明写进 warn。
+ * 只删种子、数据留着的种子（names 是种子的名字，按 torrentKey）、只用着一部分的种子与可能在用的种子（不删，它们用着的链接也不删）、
+ * 看不到的位置还有链接的文件（删完也腾不出空间）、这个系统查不了、没找完与判断方式的说明写进 warn。
  */
-export function scanNotes(s: LinkScan): { found: string; warn: string[] } {
+export function scanNotes(
+  s: LinkScan,
+  names: Map<string, string> = new Map(),
+): { found: string; warn: string[] } {
   const found = s.extra_links
     ? `找到其他位置的 ${s.extra_links} 个硬链接（${shortSize(s.extra_bytes)}），一起删`
     : s.unsupported
@@ -514,6 +517,12 @@ export function scanNotes(s: LinkScan): { found: string; warn: string[] } {
     warn.push(
       `${kept.length} 个文件是别的整理记录在用的（${labels}），不删、空间也腾不出来：要删到它的条目详情里删`,
     );
+  }
+  for (const k of s.keep_data ?? []) {
+    const key = torrentKey(k);
+    const name =
+      names.get(key) ?? s.linked_torrents.find((l) => torrentKey(l) === key)?.name ?? k.hash;
+    warn.push(`种子「${name}」只删种子、数据留着：${k.reason}`);
   }
   for (const p of s.partial ?? []) {
     warn.push(

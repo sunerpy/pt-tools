@@ -226,7 +226,14 @@ const summary = computed(() =>
     ? deleteSummary(req.value, preview.value, purging.value ? (scan.value?.extra_links ?? 0) : 0)
     : "",
 );
-const notes = computed(() => (scan.value && scanDone.value ? scanNotes(scan.value) : null));
+const notes = computed(() =>
+  scan.value && scanDone.value
+    ? scanNotes(
+        scan.value,
+        new Map((preview.value?.torrents ?? []).map((t) => [torrentKey(t), t.title])),
+      )
+    : null,
+);
 const links = computed(() => extraPaths(scan.value));
 const purged = computed(() =>
   result.value?.links ? purgeResult(result.value.links, scan.value) : null,

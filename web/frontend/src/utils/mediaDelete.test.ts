@@ -641,6 +641,16 @@ describe("删除方式与彻底删除", () => {
       "下载器「tr」有 2 个种子的路径换不成本地路径（没有对应的路径映射）：只按文件名与大小判断它们在不在用这些文件",
     ]);
     expect(scanBlocked(blocked)).toBe(true);
+    const keep = scan({
+      keep_data: [
+        { downloader_id: 1, hash: "aaa", reason: "种子里还有这次没选的内容" },
+        { downloader_id: 2, hash: "zz", reason: "数据还有种子「辅种」在用" },
+      ],
+    });
+    expect(scanNotes(keep, new Map([["1|aaa", "整季包"]])).warn).toEqual([
+      "种子「整季包」只删种子、数据留着：种子里还有这次没选的内容",
+      "种子「zz」只删种子、数据留着：数据还有种子「辅种」在用",
+    ]);
     expect(scanBlocked(scan())).toBe(false);
     expect(scanBlocked(null)).toBe(false);
     const freed = purgeResult(
