@@ -3,6 +3,7 @@
 package organize
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sunerpy/pt-tools/internal/media/hardlink"
 	"github.com/sunerpy/pt-tools/internal/media/transfer"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -227,4 +229,45 @@ func TestPurgeLinksRecheckStopsAndLeft(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{later, touched}, remaining)
 	assert.Zero(t, p.FreedBytes)
+}
+
+// errDLs 是读不到的下载器们：列不出来，或者列得出来、连不上。
+type errDLs struct {
+	listErr, getErr error
+}
+
+func (d errDLs) Get(context.Context, uint) (downloader.Downloader, models.DownloaderSetting, error) {
+	return nil, models.DownloaderSetting{}, d.getErr
+}
+
+func (d errDLs) ByName(ctx context.Context, _ string) (downloader.Downloader, models.DownloaderSetting, error) {
+	return d.Get(ctx, 1)
+}
+
+func (d errDLs) List(context.Context) ([]models.DownloaderSetting, error) {
+	return []models.DownloaderSetting{{ID: 1, Name: "qb"}}, d.listErr
+}
+
+// 判断不了别的种子在不在用这些文件时写明原因：没有下载器服务、列不出下载器、连不上；重复挂载写成一条做不了的原因；
+// 软链接整理的记录用着链接指向的源文件（字幕也一样）。
+func TestLinkDetectUnreachable(t *testing.T) {
+	e := newEnv(t)
+	targets := hardlink.Targets{"k": {Key: "k", FileID: "f", Known: []string{filepath.Join(e.dlDir, "x.mkv")}}}
+	e.svc.cfg.Downloaders = nil
+	assert.Equal(t, []string{"下载器服务没有启动，判断不了别的种子在不在用这些文件"}, e.svc.detectLinked(e.ctx, targets, nil).unreachable)
+	e.svc.cfg.Downloaders = errDLs{listErr: assert.AnError}
+	assert.Equal(t, []string{"读不到下载器列表：" + assert.AnError.Error()}, e.svc.detectLinked(e.ctx, targets, nil).unreachable)
+	e.svc.cfg.Downloaders = errDLs{getErr: assert.AnError}
+	assert.Equal(t, []string{"连不上下载器「qb」"}, e.svc.detectLinked(e.ctx, targets, nil).unreachable)
+	assert.Empty(t, e.svc.detectLinked(e.ctx, hardlink.Targets{}, nil).unreachable, "没有要判断的路径")
+
+	assert.Empty(t, aliasBlockers(nil))
+	assert.Equal(t, []string{"查找的目录里有同一块盘的重复挂载（/media、/data/watch）：同一个文件有两个路径、认不准，这次彻底删除做不了；请让容器只挂载一次这块盘"},
+		aliasBlockers([]hardlink.Problem{{Path: "/media"}, {Path: "/data/watch"}}))
+
+	extras := `[{"source":"/dl/x.ass","target":"/lib/x.ass","kind":"sub"}]`
+	assert.Equal(t, []string{"/lib/x.mkv", "/dl/x.mkv", "/lib/x.ass", "/dl/x.ass"},
+		recordKeepPaths(&models.MediaTransferHistory{Mode: models.MediaModeSymlink, TargetPath: "/lib/x.mkv", SourcePath: "/dl/x.mkv", Extras: extras}))
+	assert.Equal(t, []string{"/lib/x.mkv", "/lib/x.ass"},
+		recordKeepPaths(&models.MediaTransferHistory{Mode: models.MediaModeHardlink, TargetPath: "/lib/x.mkv", SourcePath: "/dl/x.mkv", Extras: extras}))
 }

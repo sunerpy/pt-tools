@@ -301,11 +301,17 @@ func TestDeleteItemPurgeSafety(t *testing.T) {
 	e := newEnv(t)
 	f := e.purgeFixture()
 	other := &fakeDL{}
+	old := time.Now().Add(-30 * 24 * time.Hour).Unix()
+	// 另一台下载器上和 h1 同一个路径、受保护的辅种 y1；和 h2 同一个路径、不受保护的辅种 z2（这次一起删，h2 照样连数据删）
 	other.setTorrents(downloader.Torrent{
 		ID: "id-y1", InfoHash: "y1", Name: "跨下载器辅种", Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding, SeedingTime: 100 * 3600,
-		DateAdded: time.Now().Add(-30 * 24 * time.Hour).Unix(), SavePath: f.dl, ContentPath: filepath.Join(f.dl, "h1"), Tags: "pt-tools-keep",
+		DateAdded: old, SavePath: f.dl, ContentPath: filepath.Join(f.dl, "h1"), Tags: "pt-tools-keep",
+	}, downloader.Torrent{
+		ID: "id-z2", InfoHash: "z2", Name: "h2", Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding, SeedingTime: 100 * 3600,
+		DateAdded: old, SavePath: f.dl, ContentPath: filepath.Join(f.dl, "h2"),
 	})
 	other.setFiles("id-y1", downloader.TorrentFile{Name: "h1/e.mkv", Size: f.e01Size, Progress: 1})
+	other.setFiles("id-z2", downloader.TorrentFile{Name: "h2/e.mkv", Size: f.e02Size, Progress: 1})
 	dls := fakeDLs{dl: e.dl, others: map[uint]*fakeDL{2: other}}
 	e.svc.cfg.Downloaders = dls
 	org := organize.New(organize.Config{DB: e.db, Now: e.Now, Downloaders: orgDLs{dls}})
@@ -320,9 +326,10 @@ func TestDeleteItemPurgeSafety(t *testing.T) {
 	for _, l := range v.LinkedTorrents {
 		keys = append(keys, fmt.Sprintf("%d|%s|%v", l.DownloaderID, l.Hash, l.Deletable))
 	}
-	assert.ElementsMatch(t, []string{"1|x9|true", "2|y1|false"}, keys)
+	assert.ElementsMatch(t, []string{"1|x9|true", "2|y1|false", "2|z2|true"}, keys)
+	torrents := append(purgeTorrents("h1", "h2", "x9"), DeleteTorrentReq{TorrentKey: TorrentKey{DownloaderID: 2, Hash: "z2"}, DeleteData: true})
 	req := DeleteRequest{
-		DeleteSelector: sel, HistoryIDs: []uint{f.e01.ID, f.e02.ID}, Torrents: purgeTorrents("h1", "h2", "x9"), Purge: true, LinkScanID: scan.ID,
+		DeleteSelector: sel, HistoryIDs: []uint{f.e01.ID, f.e02.ID}, Torrents: torrents, Purge: true, LinkScanID: scan.ID,
 		Subscription: DeleteSubKeep,
 	}
 
@@ -341,10 +348,41 @@ func TestDeleteItemPurgeSafety(t *testing.T) {
 	res, err := e.svc.DeleteItem(e.ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, "只删了种子：数据还有种子「跨下载器辅种」在用，数据留着", torrentStep(t, res, 1, "h1").Message)
-	assert.Equal(t, "连数据删了", torrentStep(t, res, 1, "h2").Message)
+	assert.Equal(t, "连数据删了", torrentStep(t, res, 1, "h2").Message, "同一个路径的 z2 也一起删")
+	assert.Equal(t, "连数据删了", torrentStep(t, res, 2, "z2").Message)
 	assert.ElementsMatch(t, []string{"id-h1:false", "id-h2:true", "id-x9:true"}, e.dl.removed)
 	assert.FileExists(t, f.e01.SourcePath, "y1 在做种的文件留着")
 	assert.NoFileExists(t, f.e01.TargetPath, "库里的文件照样删")
+}
+
+// 种子的数据文件是范围以外的整理记录在用的（那条记录在库里的文件就是它，例如种子直接下载在别的库的目录里）：
+// 只删种子，数据留着，写明是哪条记录。
+func TestDeleteItemPurgeKeepsPinnedData(t *testing.T) {
+	e := newEnv(t)
+	f := e.purgeFixture()
+	id, err := transfer.FileID(f.e02.SourcePath)
+	require.NoError(t, err)
+	require.NoError(t, e.db.Create(&models.MediaTransferHistory{
+		SourcePath: "/elsewhere/other.mkv", TargetPath: f.e02.SourcePath, TargetFileID: id, Mode: models.MediaModeExisting, Status: models.MediaTransferDone,
+		MediaType: models.MediaKindTV, TMDBID: 7, Season: 1, Episode: 1, Title: "别的剧", LibraryID: f.lib.ID,
+	}).Error)
+	sel := season2()
+	scan, err := e.svc.StartItemLinkScan(e.ctx, ItemLinkScanRequest{DeleteSelector: sel})
+	require.NoError(t, err)
+	v := e.waitItemScan(scan.ID)
+	var labels []string
+	for _, k := range v.Kept {
+		labels = append(labels, k.Label)
+	}
+	assert.Contains(t, labels, "《别的剧》S01E01")
+	res, err := e.svc.DeleteItem(e.ctx, DeleteRequest{
+		DeleteSelector: sel, HistoryIDs: []uint{f.e01.ID, f.e02.ID}, Torrents: purgeTorrents("h1", "h2", "x9"), Purge: true, LinkScanID: scan.ID,
+		Subscription: DeleteSubKeep,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "只删了种子：数据文件是整理记录《别的剧》S01E01在用的，数据留着", torrentStep(t, res, 1, "h2").Message)
+	assert.FileExists(t, f.e02.SourcePath, "别的记录在库里的文件留着")
+	assert.Contains(t, e.dl.removed, "id-h2:false")
 }
 
 // 整部剧的查找：所有季的库文件都是要找的文件；只选一季时别的季的不算。
