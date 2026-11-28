@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,8 +78,6 @@ func TestAppTorrentPurge(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&models.TorrentInfoArchive{}, &models.MediaPathMap{}, &models.MediaWatchDir{}, &models.MediaOrganizeSetting{},
 		&models.MediaReplaceJournal{}, &models.DownloaderDirectory{}))
 	srv.SetOrganizeService(org)
-	org.Start()
-	t.Cleanup(org.Stop)
 	library := models.MediaLibrary{Name: "剧集", Kind: models.MediaKindTV, Path: libDir, Enabled: true}
 	require.NoError(t, db.Create(&library).Error)
 	id, err := transfer.FileID(lib)
@@ -98,7 +97,15 @@ func TestAppTorrentPurge(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &v))
 		return &v, w.Code
 	}
-	_, code := start(`{"downloader_id":1,"task_id":"nope"}`)
+	_, code := start(`{"downloader_id":1,"task_id":"abc"}`)
+	assert.Equal(t, http.StatusServiceUnavailable, code, "整理入库没在运行")
+	org.Start()
+	t.Cleanup(org.Stop)
+	fake.listErr = errors.New("connection refused")
+	_, code = start(`{"downloader_id":1,"task_id":"abc"}`)
+	assert.Equal(t, http.StatusInternalServerError, code, "读不到下载器")
+	fake.listErr = nil
+	_, code = start(`{"downloader_id":1,"task_id":"nope"}`)
 	assert.Equal(t, http.StatusNotFound, code)
 	for _, bad := range []string{`{"downloader_id":0,"task_id":"abc"}`, `{"downloader_id":1}`, `{"downloader_id":1,"task_id":"abc","x":1}`} {
 		_, code = start(bad)
@@ -126,11 +133,19 @@ func TestAppTorrentPurge(t *testing.T) {
 
 	w := appWithID(t, srv.appPurgeScanGet, http.MethodGet, "/api/app/v1/torrents/purge/scans/nope", "nope", "")
 	assert.Equal(t, http.StatusNotFound, w.Code)
+	long := strings.Repeat("a", 65)
+	w = appWithID(t, srv.appPurgeScanGet, http.MethodGet, "/api/app/v1/torrents/purge/scans/"+long, long, "")
+	assert.Equal(t, http.StatusBadRequest, w.Code)
 	purge := func(body string) *httptest.ResponseRecorder {
 		return appAsWith(t, srv.appPurge, http.MethodPost, "/api/app/v1/torrents/purge", body, "app:write")
 	}
 	assert.Equal(t, http.StatusBadRequest, purge(`{"scan_id":"`+scan.ID+`","subscription":"delete"}`).Code)
 	assert.Equal(t, http.StatusBadRequest, purge(`{}`).Code)
+	assert.Equal(t, http.StatusBadRequest, purge(`{"scan_id":"`+scan.ID+`","x":1}`).Code)
+	many := make([]AppPurgeKey, 101)
+	body, err := json.Marshal(AppPurgeRequest{ScanID: scan.ID, ConfirmProtected: many})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusBadRequest, purge(string(body)).Code, "confirm_protected 最多 100 个")
 
 	// 查找以后种子又整理出一个文件：409，要重新查找
 	sub := lib + ".ass"
@@ -148,7 +163,7 @@ func TestAppTorrentPurge(t *testing.T) {
 	require.NoError(t, os.Remove(sub))
 	assert.FileExists(t, data)
 
-	w = purge(`{"scan_id":"` + scan.ID + `","subscription":"keep"}`)
+	w = purge(`{"scan_id":"` + scan.ID + `","subscription":"keep","confirm_protected":[{"downloader_id":1,"hash":"other"}]}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assertNoSecrets(t, w.Body.Bytes())
 	assert.NotContains(t, w.Body.String(), root, "不给完整路径")

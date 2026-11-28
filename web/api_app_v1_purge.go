@@ -217,6 +217,17 @@ func (s *Server) appPurge(w http.ResponseWriter, r *http.Request) {
 		appPurgeError(w, err)
 		return
 	}
+	names, roots := s.appPurgeNames(r.Context(), req.ScanID, svc)
+	out, outcome := appPurgeResultView(res, names, roots)
+	if outcome != "" {
+		appSetOutcome(r, outcome)
+	}
+	appJSON(w, out)
+}
+
+// appPurgeResultView 把删除结果换成 App 的样子（只给文件名与根目录的名字；names、roots 见 appPurgeNames），
+// 并给出审计的结果：每一步都失败是 error:all_failed，有失败的是 error:partial，都成功为空。
+func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]string) (AppPurgeResult, string) {
 	out := AppPurgeResult{Steps: make([]AppPurgeStep, 0, len(res.Steps)), Failed: res.Failed, ExtraSteps: []AppPurgeExtraStep{}, Left: []AppPurgeLeft{}}
 	for _, st := range res.Steps {
 		target := st.Target
@@ -228,11 +239,10 @@ func (s *Server) appPurge(w http.ResponseWriter, r *http.Request) {
 	failed := res.Failed
 	if l := res.Links; l != nil {
 		out.FreedBytes, out.Incomplete, out.Unsupported = l.FreedBytes, l.Incomplete, l.Unsupported
-		names, roots := s.appPurgeNames(r.Context(), req.ScanID, svc)
 		for _, st := range l.Steps {
 			root := roots[st.Path]
 			if root == "" {
-				root = baseOf(path.Dir(st.Path))
+				root = path.Base(path.Dir(strings.ReplaceAll(st.Path, "\\", "/")))
 			}
 			out.ExtraSteps = append(out.ExtraSteps, AppPurgeExtraStep{Name: baseOf(st.Path), Root: root, OK: st.OK, Message: appBaseNames(st.Message)})
 			if !st.OK {
@@ -252,11 +262,11 @@ func (s *Server) appPurge(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case failed > 0 && failed == len(out.Steps)+len(out.ExtraSteps):
-		appSetOutcome(r, "error:all_failed")
+		return out, "error:all_failed"
 	case failed > 0:
-		appSetOutcome(r, "error:partial")
+		return out, "error:partial"
 	}
-	appJSON(w, out)
+	return out, ""
 }
 
 // appPurgeNames 读查找结果：每个文件（按 inode）给人看的名字（库里的文件名，没有时用记着的第一个路径的文件名），
