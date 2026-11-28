@@ -8,12 +8,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal/media/hardlink"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/subscribe"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
@@ -28,6 +31,8 @@ var mediaItemRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/api/media/items/tv/1001/episode-groups"},
 	{http.MethodPost, "/api/media/items/delete/preview"},
 	{http.MethodPost, "/api/media/items/delete"},
+	{http.MethodPost, "/api/media/items/delete/link-scan"},
+	{http.MethodGet, "/api/media/link-scans/abc"},
 	{http.MethodGet, "/api/media/calendar"},
 }
 
@@ -165,4 +170,101 @@ func TestMediaItemAPI_Delete(t *testing.T) {
 	} {
 		assert.Equal(t, http.StatusBadRequest, serveAuthed(mux, http.MethodPost, c.path, c.body).Code, c.body)
 	}
+}
+
+// 彻底删除的查找：整理入库服务没在运行时 503；开始查找马上回任务，之后按编号看进度与结果（数组给 [] 不给 null）；编号不对 400、
+// 不在了 404；请求体多了字段、范围不对 400；查找以后库里的文件变了，执行时 409，重新查找以后照常删。
+func TestMediaItemAPI_LinkScan(t *testing.T) {
+	var org *organize.Service
+	srv, mux := newSubscribeEnv(t, func(c *subscribe.Config) {
+		org = organize.New(organize.Config{DB: c.DB})
+		c.Deleter = org
+		c.Guard = func(context.Context) (subscribe.Guard, error) { return noGuard{}, nil }
+	})
+	srv.registerMediaItemRoutes(mux)
+	db := global.GlobalDB.DB
+	require.NoError(t, db.AutoMigrate(&models.TorrentInfoArchive{}, &models.MediaPathMap{}, &models.MediaWatchDir{}, &models.MediaOrganizeSetting{},
+		&models.MediaReplaceJournal{}, &models.DownloaderDirectory{}))
+	dir := t.TempDir()
+	record := func(name string) models.MediaTransferHistory {
+		target := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(target, []byte(name), 0o644))
+		id, err := transfer.FileID(target)
+		require.NoError(t, err)
+		row := models.MediaTransferHistory{
+			SourcePath: "/dl/" + name, TargetPath: target, TargetFileID: id, Mode: models.MediaModeCopy, MediaType: models.MediaKindMovie, TMDBID: 278,
+			Status: models.MediaTransferDone, Size: int64(len(name)),
+		}
+		require.NoError(t, db.Create(&row).Error)
+		return row
+	}
+	row := record("肖申克的救赎 (1994).mkv")
+	const body = `{"media_type":"movie","tmdb_id":278}`
+	w := serveAuthed(mux, http.MethodPost, "/api/media/items/delete/link-scan", body)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "整理入库服务没在运行")
+	org.Start()
+	t.Cleanup(org.Stop)
+
+	scanOf := func() subscribe.ItemLinkScan {
+		t.Helper()
+		start := serveAuthed(mux, http.MethodPost, "/api/media/items/delete/link-scan", body)
+		require.Equal(t, http.StatusOK, start.Code, start.Body.String())
+		var scan subscribe.ItemLinkScan
+		require.NoError(t, json.Unmarshal(start.Body.Bytes(), &scan))
+		require.NotEmpty(t, scan.ID)
+		var got *httptest.ResponseRecorder
+		var derr error
+		require.Eventually(t, func() bool {
+			got = serveAuthed(mux, http.MethodGet, "/api/media/link-scans/"+scan.ID, "")
+			if got.Code != http.StatusOK {
+				return true
+			}
+			if derr = json.Unmarshal(got.Body.Bytes(), &scan); derr != nil {
+				return true
+			}
+			return scan.Status == organize.LinkDone || scan.Status == organize.LinkFailed
+		}, 10*time.Second, 20*time.Millisecond)
+		require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+		require.NoError(t, derr)
+		require.Equal(t, organize.LinkDone, scan.Status, scan.Error)
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(got.Body.Bytes(), &raw))
+		for _, k := range []string{"targets", "linked", "unknown", "problems", "linked_torrents"} {
+			assert.IsType(t, []any{}, raw[k], "%s 给 [] 不给 null", k)
+		}
+		return scan
+	}
+	scan := scanOf()
+	require.Len(t, scan.Targets, 1)
+	assert.Equal(t, []string{hardlink.Canon(row.TargetPath)}, scan.Targets[0].Known)
+
+	assert.Equal(t, http.StatusNotFound, serveAuthed(mux, http.MethodGet, "/api/media/link-scans/nope", "").Code)
+	assert.Equal(t, http.StatusBadRequest, serveAuthed(mux, http.MethodGet, "/api/media/link-scans/"+strings.Repeat("a", 65), "").Code)
+	for _, bad := range []string{
+		`{"media_type":"movie","tmdb_id":278,"x":1}`,
+		`{"media_type":"book","tmdb_id":1}`,
+		`{"media_type":"tv","tmdb_id":1,"season":1,"all_seasons":true}`,
+		`{`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, serveAuthed(mux, http.MethodPost, "/api/media/items/delete/link-scan", bad).Code, bad)
+	}
+
+	// 查找以后库里多了一个文件：要重新查找
+	row2 := record("肖申克的救赎 (1994) - 2.mkv")
+	purge := func(id string) *httptest.ResponseRecorder {
+		return serveAuthed(mux, http.MethodPost, "/api/media/items/delete",
+			fmt.Sprintf(`{"media_type":"movie","tmdb_id":278,"history_ids":[%d,%d],"purge":true,"link_scan_id":%q,"subscription":"keep"}`, row.ID, row2.ID, id))
+	}
+	w = purge(scan.ID)
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.FileExists(t, row.TargetPath)
+	scan = scanOf()
+	w = purge(scan.ID)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var res subscribe.DeleteResult
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+	assert.Zero(t, res.Failed, "%+v", res.Steps)
+	require.NotNil(t, res.Links)
+	assert.NoFileExists(t, row.TargetPath)
+	assert.NoFileExists(t, row2.TargetPath)
 }

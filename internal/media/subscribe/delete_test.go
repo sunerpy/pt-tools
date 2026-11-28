@@ -537,3 +537,103 @@ func TestProtectWhy(t *testing.T) {
 		assert.Equal(t, c.want, protectWhy(c.p, c.t), "%+v", c.p)
 	}
 }
+
+// 整部剧：所有季的订阅、库里的文件、种子与问题都在范围里，不知道是哪一季的种子不算「还有没选的」；只给剧集，不写季与集。
+func TestDeleteAllSeasons(t *testing.T) {
+	e := newEnv(t)
+	f := e.delFixture()
+	// 第 1 季：订阅、库里的一集（真的文件）、一个种子与一个问题；再来一个不知道是哪一季的种子
+	s1 := models.MediaSubscription{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 1, Title: "最后生还者", Status: models.MediaSubActive}
+	require.NoError(t, e.db.Create(&s1).Error)
+	target := filepath.Join(f.lib.Path, "最后生还者 (2023)", "Season 01", "S01E01.mkv")
+	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+	require.NoError(t, os.WriteFile(target, []byte("s1"), 0o644))
+	fid, err := transfer.FileID(target)
+	require.NoError(t, err)
+	r1 := models.MediaTransferHistory{
+		SourcePath: "/downloads/h6/e.mkv", TargetPath: target, TargetFileID: fid, MediaType: models.MediaKindTV, TMDBID: 100088, Season: 1, Episode: 1,
+		Status: models.MediaTransferDone, Mode: models.MediaModeCopy, InfoHash: "h6", DownloaderID: 1, LibraryID: f.lib.ID, Size: 2,
+		TorrentName: "The.Last.of.Us.S01E01.1080p-HHWEB", Title: "最后生还者",
+	}
+	require.NoError(t, e.db.Create(&r1).Error)
+	pushed := true
+	for _, ti := range []struct {
+		id, hash, title string
+		season          int
+	}{
+		{"61", "h6", "The.Last.of.Us.S01E01.1080p-HHWEB", 1},
+		{"71", "h7", "The.Last.of.Us.1080p-XX", 0},
+	} {
+		h := ti.hash
+		require.NoError(t, e.db.Create(&models.TorrentInfo{
+			SiteName: "hdsky", TorrentID: ti.id, TorrentHash: &h, DownloaderID: ptrUint(1), Title: ti.title, IsPushed: &pushed,
+			MediaType: models.MediaKindTV, TMDBID: 100088, MediaSeason: ti.season,
+		}).Error)
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour).Unix()
+	seeding := func(hash string) downloader.Torrent {
+		return downloader.Torrent{
+			ID: "id-" + hash, InfoHash: hash, Name: hash, Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding, SeedingTime: 100 * 3600,
+			DateAdded: old, SavePath: "/downloads", ContentPath: "/downloads/" + hash, Ratio: 1.5,
+		}
+	}
+	e.dl.setTorrents(append(append([]downloader.Torrent(nil), e.dl.torrents...), seeding("h6"), seeding("h7"))...)
+	for i, is := range []models.MediaIssue{{Season: 1, Episode: 1}, {Season: 2, Episode: 2}} {
+		is.Kind, is.Status, is.ServerID, is.ServerItemID = models.MediaIssueServerRemoved, models.MediaIssueOpen, 1, fmt.Sprintf("i%d", i)
+		is.MediaType, is.TMDBID = models.MediaKindTV, 100088
+		require.NoError(t, e.db.Create(&is).Error)
+	}
+
+	all := DeleteSelector{MediaType: models.MediaKindTV, TMDBID: 100088, AllSeasons: true}
+	p, err := e.svc.PreviewDelete(e.ctx, all)
+	require.NoError(t, err)
+	var ids []uint
+	for _, fl := range p.Files {
+		ids = append(ids, fl.ID)
+	}
+	assert.ElementsMatch(t, []uint{r1.ID, f.e01.ID, f.e02.ID}, ids, "所有季的库文件")
+	var seasons []int
+	for _, s := range p.Subscriptions {
+		seasons = append(seasons, s.Season)
+	}
+	assert.ElementsMatch(t, []int{1, 2}, seasons)
+	got := torrentsOf(p)
+	for _, k := range []TorrentKey{{1, "h1"}, {1, "h2"}, {1, "h3"}, {1, "h6"}, {1, "h7"}, {2, "h1"}} {
+		require.Contains(t, got, k)
+		assert.False(t, got[k].CoversMore, "%v：整部剧没有这次没选的", k)
+	}
+	assert.Len(t, p.Issues, 2)
+
+	// 只选第 2 季：第 1 季的不列；不知道是哪一季的种子照样列，写明说不准
+	p, err = e.svc.PreviewDelete(e.ctx, season2())
+	require.NoError(t, err)
+	assert.Len(t, p.Files, 2)
+	assert.Len(t, p.Subscriptions, 1)
+	got = torrentsOf(p)
+	assert.NotContains(t, got, TorrentKey{1, "h6"})
+	require.Contains(t, got, TorrentKey{1, "h7"})
+	assert.True(t, got[TorrentKey{1, "h7"}].CoversMore)
+	assert.Equal(t, "不知道是哪一季的种子", got[TorrentKey{1, "h7"}].More)
+	assert.Len(t, p.Issues, 1)
+
+	for _, bad := range []DeleteSelector{
+		{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, AllSeasons: true},
+		{MediaType: models.MediaKindTV, TMDBID: 100088, Episodes: []int{1}, AllSeasons: true},
+		{MediaType: models.MediaKindMovie, TMDBID: 1, AllSeasons: true},
+	} {
+		_, err = e.svc.PreviewDelete(e.ctx, bad)
+		require.ErrorIs(t, err, ErrInvalid, "%+v", bad)
+	}
+	assert.Equal(t, " 整部剧", scopeLabel(all))
+
+	// 删整部剧：所有季的订阅删掉，库里的文件都删了
+	res, err := e.svc.DeleteItem(e.ctx, DeleteRequest{DeleteSelector: all, HistoryIDs: []uint{r1.ID, f.e01.ID, f.e02.ID}, Subscription: DeleteSubDelete})
+	require.NoError(t, err)
+	assert.Zero(t, res.Failed, "%+v", res.Steps)
+	var left int64
+	require.NoError(t, e.db.Model(&models.MediaSubscription{}).Where("tmdb_id = ?", 100088).Count(&left).Error)
+	assert.Zero(t, left)
+	for _, p := range []string{target, f.e01.TargetPath, f.e02.TargetPath} {
+		assert.NoFileExists(t, p)
+	}
+}
