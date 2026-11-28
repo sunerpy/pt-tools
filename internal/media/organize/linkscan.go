@@ -68,6 +68,15 @@ type LinkScope struct {
 	Torrents      []LinkTorrent
 }
 
+// KeptLink 是找到的一个整理记录在库里的文件（记录不在这次删除的范围里，例如辅种的原种子整理进库的、没勾删的导入前就有的）：
+// 不当成其他位置的链接删，要删到那条记录的条目详情里删。Label 是那条记录给人看的写法（片名与季集）。
+type KeptLink struct {
+	Path     string `json:"path"`
+	Root     string `json:"root"`
+	RecordID uint   `json:"record_id"`
+	Label    string `json:"label"`
+}
+
 // LinkedTorrent 是用着找到的文件的别的种子：Linked 里的是证明了（文件列表里有这个路径、文件编号相同）的，
 // Unknown 里的是读不到文件列表、数据目录里又有这些文件的（Reason 写明）。Paths 是它涉及的路径。
 type LinkedTorrent struct {
@@ -92,7 +101,9 @@ type LinkScanView struct {
 	Unknown     []LinkedTorrent    `json:"unknown"`
 	Problems    []hardlink.Problem `json:"problems"`
 	Error       string             `json:"error,omitempty"`
-	// ExtraLinks、ExtraBytes 是找到的其他位置的链接数与它们（去重后的文件）的大小
+	// Kept 是找到的链接里整理记录在库里的文件（不在这次删除的范围里）：彻底删除不删它们，删完它们还在
+	Kept []KeptLink `json:"kept"`
+	// ExtraLinks、ExtraBytes 是找到的其他位置的链接数与它们（去重后的文件）的大小（不算 Kept）
 	ExtraLinks int        `json:"extra_links"`
 	ExtraBytes int64      `json:"extra_bytes"`
 	StartedAt  time.Time  `json:"started_at"`
@@ -101,10 +112,12 @@ type LinkScanView struct {
 
 // linkPlan 是按范围算出的查找内容：已知的路径（带来源与预期编号）、根目录、没进查找的问题、选中的种子与指纹。
 type linkPlan struct {
-	sources     []hardlink.Source
-	roots       []string
-	problems    []hardlink.Problem
-	own         map[string]bool
+	sources  []hardlink.Source
+	roots    []string
+	problems []hardlink.Problem
+	own      map[string]bool
+	// records 是范围里的整理记录（删的时候按记录删它们的文件，不当成 Kept）
+	records     map[uint]bool
 	fingerprint string
 }
 
@@ -190,7 +203,7 @@ func (s *Service) StartLinkScan(ctx context.Context, scope LinkScope) (LinkScanV
 		return LinkScanView{}, err
 	}
 	j := &linkJob{
-		view: LinkScanView{ID: id, Status: LinkQueued, StartedAt: now, Targets: []hardlink.Target{}, Linked: []LinkedTorrent{}, Unknown: []LinkedTorrent{}, Problems: []hardlink.Problem{}},
+		view: LinkScanView{ID: id, Status: LinkQueued, StartedAt: now, Targets: []hardlink.Target{}, Linked: []LinkedTorrent{}, Unknown: []LinkedTorrent{}, Problems: []hardlink.Problem{}, Kept: []KeptLink{}},
 		key:  scope.Key, plan: plan, seen: now,
 	}
 	select {
@@ -288,10 +301,18 @@ func (s *Service) runLinkJob(ctx context.Context, j *linkJob) {
 		j.view.Scanned, j.view.Root = n, root
 		s.links.mu.Unlock()
 	}})
+	kept, kerr := s.keepRecordLinks(ctx, targets, j.plan.records)
+	if kerr != nil {
+		s.links.mu.Lock()
+		defer s.links.mu.Unlock()
+		s.finishLinkJob(j, kerr.Error()+"：没法确认找到的链接是不是整理记录在库里的文件，这次不删")
+		return
+	}
 	linked, unknown, unreachable := s.detectLinked(ctx, targets, j.plan.own)
 	s.links.mu.Lock()
 	defer s.links.mu.Unlock()
 	j.targets = targets
+	j.view.Kept = kept
 	j.view.Scanned, j.view.Root = res.Scanned, ""
 	j.view.Incomplete, j.view.Unsupported = res.Incomplete, res.Unsupported
 	j.view.Targets = j.view.Targets[:0]
@@ -315,6 +336,94 @@ func (s *Service) runLinkJob(ctx context.Context, j *linkJob) {
 	s.finishLinkJob(j, "")
 }
 
+// keepRecordLinks 把找到的其他位置的链接里、范围以外的已整理记录（别的种子或别的条目整理进库的）在库里的文件
+// （主文件与字幕、原盘等附带的文件，按路径认）挪进已知路径：彻底删除不删它们，删完它们还在，所以算不上腾出空间。
+// 范围里的记录（scope）删的时候按记录删自己的文件，不在这里。按文件编号与路径从记录里找候选。
+func (s *Service) keepRecordLinks(ctx context.Context, targets hardlink.Targets, scope map[uint]bool) ([]KeptLink, error) {
+	kept := []KeptLink{}
+	found := map[string]*hardlink.Target{}
+	var paths, fids []string
+	for _, t := range targets.Sorted() {
+		if len(t.Extra) == 0 {
+			continue
+		}
+		for _, l := range t.Extra {
+			found[hardlink.Canon(l.Path)] = t
+			paths = append(paths, l.Path)
+		}
+		if t.FileID != "" {
+			fids = append(fids, t.FileID)
+		}
+	}
+	if len(found) == 0 {
+		return kept, nil
+	}
+	conds, args := []string{"target_path IN ?"}, []any{models.MediaTransferDone, paths}
+	if len(fids) > 0 {
+		conds = append(conds, "target_file_id IN ?")
+		args = append(args, fids)
+	}
+	for _, f := range fids {
+		// 文件编号只有十六进制数字与冒号，不会被当成 LIKE 的通配符；附带的文件记在 extras 里
+		conds = append(conds, "extras LIKE ?")
+		args = append(args, "%"+f+"%")
+	}
+	var rows []models.MediaTransferHistory
+	if err := s.cfg.DB.WithContext(ctx).Where("status = ? AND ("+strings.Join(conds, " OR ")+")", args...).Order("id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取整理记录失败: %w", err)
+	}
+	for i := range rows {
+		if scope[rows[i].ID] {
+			continue
+		}
+		for _, p := range recordLibraryPaths(&rows[i]) {
+			cp := hardlink.Canon(p)
+			t := found[cp]
+			if t == nil {
+				continue
+			}
+			delete(found, cp)
+			for k, l := range t.Extra {
+				if hardlink.Canon(l.Path) != cp {
+					continue
+				}
+				t.Extra = append(t.Extra[:k], t.Extra[k+1:]...)
+				t.Known = append(t.Known, cp)
+				sort.Strings(t.Known)
+				kept = append(kept, KeptLink{Path: l.Path, Root: l.Root, RecordID: rows[i].ID, Label: recordLabel(&rows[i])})
+				break
+			}
+		}
+	}
+	sort.Slice(kept, func(a, b int) bool { return kept[a].Path < kept[b].Path })
+	return kept, nil
+}
+
+// recordLibraryPaths 是整理记录在库里的文件：主文件（原盘的目标是目录，不算）与附带的文件。
+func recordLibraryPaths(r *models.MediaTransferHistory) []string {
+	var out []string
+	if _, disc := discMain(r); r.TargetPath != "" && !disc {
+		out = append(out, r.TargetPath)
+	}
+	for _, e := range decodeExtras(r.Extras) {
+		if e.Target != "" {
+			out = append(out, e.Target)
+		}
+	}
+	return out
+}
+
+// recordLabel 是整理记录给人看的写法：《片名》，剧集带上季集；没有片名时用记录编号。
+func recordLabel(r *models.MediaTransferHistory) string {
+	if r.Title == "" {
+		return fmt.Sprintf("整理记录 %d", r.ID)
+	}
+	if r.MediaType == models.MediaKindTV && r.Episode > 0 {
+		return fmt.Sprintf("《%s》S%02dE%02d", r.Title, r.Season, r.Episode)
+	}
+	return "《" + r.Title + "》"
+}
+
 func unreachableProblems(names []string) []hardlink.Problem {
 	out := make([]hardlink.Problem, 0, len(names))
 	for _, n := range names {
@@ -327,10 +436,13 @@ func unreachableProblems(names []string) []hardlink.Problem {
 // （导入前就有的要 AllowExisting）、库里还是当初整理出的那个文件；别的记成问题，不查找。选中种子的数据文件读下载器的文件列表、
 // 按路径映射换成本地路径；读不到的记成问题。
 func (s *Service) linkPlanFor(ctx context.Context, scope LinkScope) (linkPlan, error) {
-	plan := linkPlan{own: map[string]bool{}}
+	plan := linkPlan{own: map[string]bool{}, records: map[uint]bool{}}
 	ids := slices.Clone(scope.Records)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
+	for _, id := range ids {
+		plan.records[id] = true
+	}
 	if len(ids) > 0 {
 		var rows []models.MediaTransferHistory
 		if err := s.cfg.DB.WithContext(ctx).Where("id IN ?", ids).Order("id").Find(&rows).Error; err != nil {

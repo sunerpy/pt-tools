@@ -5,6 +5,7 @@ package organize
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -290,4 +291,85 @@ func TestLinkScanStopFailsQueued(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, LinkFailed, v.Status)
 	assert.Equal(t, "停了", v.Error)
+}
+
+// 只删种子（范围里没有它整理出的记录）：找到的链接里，整理记录在库里的文件（主文件与硬链接整理的字幕）挪进已知路径、写进 Kept，
+// 不算其他位置的链接，删的时候不删，删完还在；别的工具放的链接照常删。
+func TestLinkScanKeepsRecordFiles(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	e.settings(SettingsInput{MinVideoMB: 1})
+	e.oppenheimer()
+	_, err := e.svc.Organize(e.ctx, Request{DownloaderID: 1, Hash: oppHash})
+	require.NoError(t, err)
+	rec := e.history()[0]
+	src := filepath.Join(e.dlDir, oppName, oppName+".mkv")
+	sub := filepath.Join(e.dlDir, oppName, oppName+".chs.ass")
+	var libSub string
+	for _, x := range decodeExtras(rec.Extras) {
+		if x.Source == sub {
+			libSub = x.Target
+		}
+	}
+	require.NotEmpty(t, libSub, "字幕按硬链接整理进库")
+	require.True(t, sameFile(t, sub, libSub))
+	extra := filepath.Join(e.dlDir, "copies", "opp.mkv")
+	require.NoError(t, os.MkdirAll(filepath.Dir(extra), 0o755))
+	require.NoError(t, os.Link(src, extra))
+	e.svc.Start()
+	t.Cleanup(e.svc.Stop)
+
+	scope := LinkScope{Key: "torrent|1|" + oppHash, Torrents: []LinkTorrent{{DownloaderID: 1, Hash: oppHash}}}
+	v, err := e.svc.StartLinkScan(e.ctx, scope)
+	require.NoError(t, err)
+	v = e.waitLink(v.ID)
+	require.Equal(t, LinkDone, v.Status, v.Error)
+	label := recordLabel(&rec)
+	assert.Equal(t, []KeptLink{
+		{Path: rec.TargetPath, Root: filepath.Join(e.root, "media", "movies"), RecordID: rec.ID, Label: label},
+		{Path: libSub, Root: filepath.Join(e.root, "media", "movies"), RecordID: rec.ID, Label: label},
+	}, sortedKept(v.Kept))
+	main := targetOf(v, src)
+	require.NotNil(t, main)
+	assert.Equal(t, []string{src, rec.TargetPath}, sortedCopy(main.Known), "库里的文件挪进已知路径")
+	require.Len(t, main.Extra, 1)
+	assert.Equal(t, extra, main.Extra[0].Path)
+	assert.Equal(t, 1, v.ExtraLinks, "只算 copies 那个")
+	assert.Empty(t, targetOf(v, sub).Extra)
+
+	e.dl.remove(oppHash)
+	require.NoError(t, os.RemoveAll(filepath.Join(e.dlDir, oppName)))
+	p, err := e.svc.PurgeLinks(e.ctx, v.ID, nil)
+	require.NoError(t, err)
+	require.Len(t, p.Steps, 1)
+	assert.True(t, stepOf(p, extra).OK)
+	assert.NoFileExists(t, extra)
+	assert.FileExists(t, rec.TargetPath)
+	assert.FileExists(t, libSub)
+	assert.Equal(t, int64(7<<20), p.FreedBytes, "样片与花絮随种子删了；正片在库里还在，不算腾出来")
+	for _, l := range p.Left {
+		if l.Key == main.Key {
+			assert.Equal(t, []string{rec.TargetPath}, l.Remaining)
+		}
+	}
+	assert.Equal(t, models.MediaTransferDone, e.history()[0].Status, "整理记录不动")
+
+	// 范围里的记录按记录删自己的文件，不当成 Kept（原盘、换过的文件也一样）
+	kept, err := e.svc.keepRecordLinks(e.ctx, hardlink.Targets{"k": {Key: "k", FileID: rec.TargetFileID, Extra: []hardlink.Link{{Path: rec.TargetPath, Root: e.root}}}},
+		map[uint]bool{rec.ID: true})
+	require.NoError(t, err)
+	assert.Empty(t, kept)
+}
+
+func sortedKept(in []KeptLink) []KeptLink {
+	out := append([]KeptLink(nil), in...)
+	sort.Slice(out, func(a, b int) bool { return out[a].Path < out[b].Path })
+	return out
+}
+
+// 整理记录给人看的写法：剧集带季集，电影只有片名，没有片名时用编号。
+func TestRecordLabel(t *testing.T) {
+	assert.Equal(t, "《最后生还者》S02E01", recordLabel(&models.MediaTransferHistory{Title: "最后生还者", MediaType: models.MediaKindTV, Season: 2, Episode: 1}))
+	assert.Equal(t, "《奥本海默》", recordLabel(&models.MediaTransferHistory{Title: "奥本海默", MediaType: models.MediaKindMovie}))
+	assert.Equal(t, "整理记录 7", recordLabel(&models.MediaTransferHistory{ID: 7}))
 }
