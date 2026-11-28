@@ -5121,12 +5121,13 @@ export interface MediaCalendar {
   errors: string[];
 }
 
-/** 删除一部片选的范围：一部电影；剧集的一季，episodes 不为空时只是其中几集 */
+/** 删除一部片选的范围：一部电影；剧集的一季，episodes 不为空时只是其中几集；all_seasons 为真时是整部剧（season 写 0） */
 export interface DeleteSelector {
   media_type: MediaKind;
   tmdb_id: number;
   season: number;
   episodes?: number[];
+  all_seasons?: boolean;
 }
 
 /** 删除预览里的一条库文件（整理记录）：state 是 ours（当初放的）、missing（不在了）、changed（换成了别的，删的时候留着） */
@@ -5176,18 +5177,23 @@ export interface TorrentKey {
 /** 订阅怎么办：暂停（默认）、删除、保留继续追 */
 export type DeleteSubscriptionAction = "pause" | "delete" | "keep";
 
-/** 删除请求（POST /api/media/items/delete） */
+/**
+ * 删除请求（POST /api/media/items/delete）。purge 为真时是「彻底删除」：link_scan_id 是做完的硬链接查找，history_ids 要是
+ * 这一部在库里能删的全部文件，torrents 里可以有查找到的关联种子；删完种子与库文件以后再删查找到的其他位置的链接
+ */
 export interface DeleteRequest extends DeleteSelector {
   history_ids: number[];
   allow_existing: boolean;
   torrents: (TorrentKey & { delete_data: boolean })[];
   confirm_protected: TorrentKey[];
   subscription: DeleteSubscriptionAction;
+  purge?: boolean;
+  link_scan_id?: string;
 }
 
-/** 删除的一步：订阅、种子或一条整理记录（连库里的文件） */
+/** 删除的一步：订阅、种子或一条整理记录（连库里的文件）；links 是彻底删除里删其他位置的链接这一步整个没做成 */
 export interface DeleteStep {
-  kind: "subscription" | "torrent" | "file";
+  kind: "subscription" | "torrent" | "file" | "links";
   target: string;
   id?: number;
   downloader_id?: number;
@@ -5196,9 +5202,92 @@ export interface DeleteStep {
   message: string;
 }
 
+/** 删一个其他位置的链接的结果 */
+export interface LinkStep {
+  path: string;
+  ok: boolean;
+  message: string;
+  removed_dirs?: number;
+}
+
+/** 删完以后一个文件还剩下的：还在的路径与看不到的位置的链接数（null 是不知道） */
+export interface TargetLeft {
+  key: string;
+  size: number;
+  remaining: string[];
+  missing: number | null;
+}
+
+/** 彻底删除里其他位置的链接：每一步、每个文件还剩下的与腾出的空间 */
+export interface LinkPurge {
+  steps: LinkStep[];
+  left: TargetLeft[];
+  freed_bytes: number;
+  incomplete: boolean;
+  unsupported: boolean;
+}
+
 export interface DeleteResult {
   steps: DeleteStep[];
   failed: number;
+  links?: LinkPurge;
+}
+
+/** 硬链接查找里的一个文件（同一个 inode 一个）：known 是 pt-tools 记着的路径，extra 是找到的其他位置，missing 是看不到的位置的链接数 */
+export interface LinkTarget {
+  key: string;
+  file_id: string;
+  size: number;
+  nlink?: number;
+  nlink_known: boolean;
+  /** 这个文件从哪来：整理记录（库里的文件）或选中种子的数据文件 */
+  sources: {
+    kind: "record" | "torrent";
+    record_id?: number;
+    downloader_id?: number;
+    hash?: string;
+    path: string;
+  }[];
+  known: string[];
+  extra: { path: string; root: string }[];
+  missing: number | null;
+}
+
+/** 用着找到的文件的别的种子：paths 是它涉及的路径；reason 是读不到文件列表时的说明 */
+export interface LinkedTorrent {
+  downloader_id: number;
+  downloader: string;
+  hash: string;
+  name: string;
+  paths: string[];
+  reason?: string;
+}
+
+/** 查找结果里的关联种子现在的样子：不在下载器里了的 present 为假；能不能删按保护规则 */
+export interface LinkedTorrentView extends LinkedTorrent {
+  present: boolean;
+  deletable: boolean;
+  rule?: string;
+  why?: string;
+  protection?: string;
+}
+
+/** 「彻底删除」的硬链接查找（POST /api/media/items/delete/link-scan 开始，GET /api/media/link-scans/{id} 看） */
+export interface LinkScan {
+  id: string;
+  status: "queued" | "running" | "done" | "failed";
+  scanned: number;
+  root?: string;
+  incomplete: boolean;
+  unsupported: boolean;
+  targets: LinkTarget[];
+  linked: LinkedTorrent[];
+  unknown: LinkedTorrent[];
+  problems: { path: string; reason: string }[];
+  error?: string;
+  extra_links: number;
+  extra_bytes: number;
+  linked_torrents: LinkedTorrentView[];
 }
 
 /** 拉黑的一个种子：tmdb_id 为 0 时对所有条目生效（关键字搜索里拉黑的） */
@@ -5356,6 +5445,11 @@ export const subscribeApi = {
     api.post<DeletePreview>("/api/media/items/delete/preview", sel),
   /** 按勾选删除：每一步单独回结果 */
   deleteItem: (req: DeleteRequest) => api.post<DeleteResult>("/api/media/items/delete", req),
+  /** 「彻底删除」前在后台查找其他硬链接与关联种子，马上回任务 */
+  startLinkScan: (req: DeleteSelector & { allow_existing: boolean }) =>
+    api.post<LinkScan>("/api/media/items/delete/link-scan", req),
+  /** 查找的进度与结果 */
+  linkScan: (id: string) => api.get<LinkScan>(`/api/media/link-scans/${encodeURIComponent(id)}`),
   /** 订阅日历：from 到 to（YYYY-MM-DD，含两头，最多 62 天） */
   calendar: (from: string, to: string) =>
     api.get<MediaCalendar>(

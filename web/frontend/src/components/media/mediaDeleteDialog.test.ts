@@ -7,11 +7,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h, ref } from "vue";
 
-import type { DeleteFile, DeletePreview, DeleteTorrent } from "@/api";
+import type { DeleteFile, DeletePreview, DeleteTorrent, LinkScan } from "@/api";
 import { type MountedView, mountView } from "@/test-mount";
 import type { DeleteTarget } from "@/utils/mediaDelete";
 
-const api = vi.hoisted(() => ({ deletePreview: vi.fn(), deleteItem: vi.fn() }));
+const api = vi.hoisted(() => ({
+  deletePreview: vi.fn(),
+  deleteItem: vi.fn(),
+  startLinkScan: vi.fn(),
+  linkScan: vi.fn(),
+}));
 const ui = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 
 vi.mock("@/api", async (orig) => {
@@ -402,5 +407,262 @@ describe("删除弹窗", () => {
     q("delete-run")!.click();
     await vi.waitFor(() => expect(ui.error).toHaveBeenCalledWith("参数无效: 没有选要删的"));
     expect(q("delete-steps")).toBeNull();
+  });
+});
+
+const segment = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>("[data-testid=delete-mode] .el-segmented__item")].find(
+    (e) => (e.textContent ?? "").trim() === label,
+  )!;
+
+const scanOf = (over: Partial<LinkScan> = {}): LinkScan => ({
+  id: "s1",
+  status: "done",
+  scanned: 3200,
+  incomplete: false,
+  unsupported: false,
+  targets: [
+    {
+      key: "803:1",
+      file_id: "803:1:a:b",
+      size: 6 * GB,
+      nlink: 4,
+      nlink_known: true,
+      sources: [
+        { kind: "torrent", downloader_id: 1, hash: "aaa", path: "/downloads/aaa/e01.mkv" },
+        { kind: "record", record_id: 1, path: "/media/tv/长夜将尽 (2025)/Season 02/S02E01.mkv" },
+      ],
+      known: ["/downloads/aaa/e01.mkv", "/media/tv/长夜将尽 (2025)/Season 02/S02E01.mkv"],
+      extra: [
+        { path: "/downloads/copies/e01.mkv", root: "/downloads" },
+        { path: "/media/backup/e01.mkv", root: "/media" },
+      ],
+      missing: 1,
+    },
+  ],
+  linked: [],
+  unknown: [],
+  problems: [],
+  extra_links: 2,
+  extra_bytes: 6 * GB,
+  linked_torrents: [
+    {
+      downloader_id: 1,
+      downloader: "qb",
+      hash: "x9",
+      name: "The.Long.Night.S02E01.Other",
+      paths: ["/downloads/copies/e01.mkv"],
+      present: true,
+      deletable: true,
+    },
+    {
+      downloader_id: 1,
+      downloader: "qb",
+      hash: "gone",
+      name: "已经删了的辅种",
+      paths: ["/downloads/old/e01.mkv"],
+      present: false,
+      deletable: false,
+    },
+  ],
+  ...over,
+});
+
+describe("删除方式", () => {
+  it("下载器删除只勾种子、不动库里的文件；彻底删除先查找，找完前不能删，找到的辅种与其他位置的链接一起删，删完写腾出多少", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const preview: DeletePreview = {
+        ...board,
+        files: [...board.files, file(7, { mode: "existing", existing: true })],
+      };
+      await mountDialog(itemTarget(), preview);
+      expect(text("delete-mode-desc")).toBe("逐项选要删的");
+      expect(segment("自定义").classList.contains("is-selected")).toBe(true);
+
+      segment("下载器删除").click();
+      await flush();
+      expect(text("delete-mode-desc")).toContain("库里是硬链接时，空间腾不出来");
+      expect(box(q("delete-files-check")!).checked).toBe(false);
+      expect(box(q("delete-files-check")!).disabled).toBe(true);
+      expect(box(q("delete-existing-check")!).disabled).toBe(true);
+      expect(text("delete-files-kept")).toBe(
+        "下载器删除不动库里的文件：要腾出空间，用「彻底删除」",
+      );
+      expect(qa("delete-torrent-check").map((c) => box(c).checked)).toEqual([true, false, false]);
+      expect(text("delete-summary")).toBe("将删除 1 个种子（连数据），暂停追剧");
+      expect(q("delete-links")).toBeNull();
+
+      // 彻底删除：库里的文件（导入前就有的也勾，红字）、种子，开始查找；查找中不能删
+      api.startLinkScan.mockResolvedValue(scanOf({ status: "running", scanned: 120, targets: [] }));
+      api.linkScan.mockResolvedValue(scanOf());
+      segment("彻底删除").click();
+      await vi.waitFor(() => expect(api.startLinkScan).toHaveBeenCalled());
+      expect(api.startLinkScan).toHaveBeenCalledWith({
+        media_type: "tv",
+        tmdb_id: 100088,
+        season: 2,
+        allow_existing: true,
+      });
+      await flush();
+      expect(box(q("delete-files-check")!).checked).toBe(true);
+      expect(box(q("delete-files-check")!).disabled).toBe(true);
+      expect(box(q("delete-existing-check")!).checked).toBe(true);
+      expect(q("delete-existing")!.querySelector(".is-danger")!.textContent).toContain(
+        "导入前就在库里，删了就没有了",
+      );
+      expect(text("delete-links-progress")).toBe("正在查找其他位置的硬链接：已看 120 个文件…");
+      expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+      expect(qa("delete-torrent-how").every((el) => el.querySelector(".is-disabled"))).toBe(true);
+
+      // 每 2 秒看一次：找完了
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+      expect(api.linkScan).toHaveBeenCalledWith("s1");
+      expect(text("delete-links-found")).toBe("找到其他位置的 2 个硬链接（6 GB），一起删");
+      expect(qa("delete-links-warn").map((el) => el.textContent!.trim())).toEqual([
+        "1 个文件还有 1 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间",
+      ]);
+      q("delete-links-more")!.click();
+      await flush();
+      expect(q("delete-link-list")!.textContent).toContain("/media/backup/e01.mkv");
+      const linked = qa("delete-linked");
+      expect(linked, "不在下载器里的辅种不列").toHaveLength(1);
+      expect(linked[0]!.textContent).toContain("辅种 · The.Long.Night.S02E01.Other · qb");
+      expect(linked[0]!.textContent).toContain("用着同一份文件：e01.mkv");
+      expect(linked[0]!.textContent).toContain("连数据一起删");
+      expect(box(q("delete-linked-check")!).checked).toBe(true);
+      expect(text("delete-summary")).toBe(
+        "将删除 7 个库文件、2 个种子（连数据）、其他位置的 2 个硬链接，暂停追剧",
+      );
+      expect((q("delete-run") as HTMLButtonElement).disabled).toBe(false);
+
+      api.deleteItem.mockResolvedValue({
+        steps: [
+          {
+            kind: "torrent",
+            target: "aaa",
+            downloader_id: 1,
+            hash: "aaa",
+            ok: true,
+            message: "连数据删了",
+          },
+        ],
+        failed: 0,
+        links: {
+          steps: [
+            { path: "/downloads/copies/e01.mkv", ok: true, message: "已经不在了" },
+            { path: "/media/backup/e01.mkv", ok: false, message: "换成了别的文件或改过，没有删" },
+          ],
+          left: [{ key: "803:1", size: 6 * GB, remaining: ["/media/backup/e01.mkv"], missing: 1 }],
+          freed_bytes: 0,
+          incomplete: false,
+          unsupported: false,
+        },
+      });
+      q("delete-run")!.click();
+      await vi.waitFor(() => expect(q("delete-purged")).not.toBeNull());
+      expect(api.deleteItem.mock.calls[0]![0]).toEqual({
+        media_type: "tv",
+        tmdb_id: 100088,
+        season: 2,
+        history_ids: [1, 2, 3, 4, 5, 6, 7],
+        allow_existing: true,
+        torrents: [
+          { downloader_id: 1, hash: "aaa", delete_data: true },
+          { downloader_id: 1, hash: "x9", delete_data: true },
+        ],
+        confirm_protected: [],
+        subscription: "pause",
+        purge: true,
+        link_scan_id: "s1",
+      });
+      expect(text("delete-result")).toBe("1 步没做成，原因写在下面；做成了的不受影响");
+      const steps = qa("delete-link-step");
+      expect(steps).toHaveLength(2);
+      expect(steps[1]!.classList.contains("is-fail")).toBe(true);
+      expect(text("delete-freed")).toBe("没有腾出空间");
+      expect(qa("delete-left").map((el) => el.textContent!.trim())).toEqual([
+        "S02E01.mkv：还在：/media/backup/e01.mkv；还有 1 个链接在看不到的地方，空间没腾出来",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("彻底删除：受保护的辅种要勾「仍然删除」；查找失败能重新查找；删除被拒时重新读预览、再查找一遍", async () => {
+    api.startLinkScan.mockResolvedValueOnce({
+      ...scanOf(),
+      status: "failed",
+      error: "整理入库服务停了",
+    });
+    await mountDialog(itemTarget());
+    segment("彻底删除").click();
+    await vi.waitFor(() => expect(q("delete-links-error")).not.toBeNull());
+    expect(text("delete-links-error")).toContain("整理入库服务停了");
+    expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+
+    api.startLinkScan.mockResolvedValue(
+      scanOf({
+        unsupported: true,
+        incomplete: true,
+        extra_links: 0,
+        extra_bytes: 0,
+        targets: [],
+        unknown: [
+          { downloader_id: 2, downloader: "tr", hash: "u1", name: "读不到的种子", paths: ["/x"] },
+        ],
+        linked_torrents: [
+          {
+            downloader_id: 1,
+            downloader: "qb",
+            hash: "x9",
+            name: "The.Long.Night.S02E01.Other",
+            paths: ["/downloads/copies/e01.mkv"],
+            present: true,
+            deletable: false,
+            rule: "keep_tag",
+            why: "带保留标签 pt-tools-keep",
+          },
+        ],
+      }),
+    );
+    [...q("delete-links-error")!.querySelectorAll("button")]
+      .find((b) => b.textContent === "重新查找")!
+      .click();
+    await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+    expect(text("delete-links-found")).toBe("这个系统上找不了其他位置的硬链接");
+    expect(qa("delete-links-warn").map((el) => el.textContent!.trim())).toEqual([
+      "只删库里的文件与种子：别处还有硬链接的话，空间腾不出来",
+      "没找完（文件太多或用时太长）：没找到的链接不会删",
+      "读不到文件列表的种子（读不到的种子）可能在用这些文件：它们涉及的链接不删",
+    ]);
+    expect(q("delete-linked")!.textContent).toContain("受保护：带保留标签 pt-tools-keep");
+    expect(box(q("delete-linked-check")!).checked).toBe(false);
+    expect(box(q("delete-linked-check")!).disabled).toBe(true);
+    box(q("delete-linked-force")!).click();
+    await flush();
+    expect(box(q("delete-linked-check")!).checked).toBe(true);
+    expect(text("delete-summary")).toBe("将删除 6 个库文件、2 个种子（连数据），暂停追剧");
+
+    api.deleteItem.mockRejectedValueOnce(new Error("查找以后库或种子变了：重新查找"));
+    const before = api.deletePreview.mock.calls.length;
+    q("delete-run")!.click();
+    await vi.waitFor(() => expect(ui.error).toHaveBeenCalledWith("查找以后库或种子变了：重新查找"));
+    expect(api.deleteItem.mock.calls[0]![0]).toMatchObject({
+      purge: true,
+      link_scan_id: "s1",
+      confirm_protected: [{ downloader_id: 1, hash: "x9" }],
+    });
+    await vi.waitFor(() => expect(api.deletePreview.mock.calls.length).toBe(before + 1));
+    await vi.waitFor(() => expect(api.startLinkScan).toHaveBeenCalledTimes(3));
+    expect(segment("彻底删除").classList.contains("is-selected"), "留在彻底删除").toBe(true);
+  });
+
+  it("「删除这个种子」与「处理」打开时没有删除方式", async () => {
+    await mountDialog(
+      itemTarget({ preset: { kind: "torrent", key: { downloader_id: 1, hash: "aaa" } } }),
+    );
+    expect(q("delete-modes")).toBeNull();
   });
 });

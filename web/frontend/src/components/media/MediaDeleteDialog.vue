@@ -3,15 +3,25 @@
  * 删除一部片（媒体中心 M7，画板 03 的片段「删除这一季」）：条目详情大图里的「删除」、种子行的「删除这个种子」、
  * 库里的文件不见了与媒体服务器里删了的「处理」都打开它。打开时读删除预览（库里的文件、关联的种子与能不能删、订阅），
  * 按勾选删，每一步单独写结果。服务端执行时不信预览：现读下载器、重新算保护，预览以后才变成受保护的照样不删。
- * 桌面是 600 宽的弹窗，手机是全屏页。
+ * 大图的「删除」顶上有三种删除方式：下载器删除、彻底删除（先在后台查找其他位置的硬链接与用着同一份文件的辅种，找完才能删）、
+ * 自定义（逐项勾）。桌面是 600 宽的弹窗，手机是全屏页。
  */
-import { type DeletePreview, type DeleteResult, type DeleteTorrent, subscribeApi } from "@/api";
+import {
+  type DeletePreview,
+  type DeleteResult,
+  type LinkScan,
+  type TorrentKey,
+  subscribeApi,
+} from "@/api";
 import PtIcon from "@/components/PtIcon";
 import { useIsMobile } from "@/composables/useIsMobile";
 import {
+  DELETE_MODES,
   type DeleteChoice,
+  type DeleteMode,
   type DeleteTarget,
   type TorrentPick,
+  addLinked,
   canDelete,
   defaultChoice,
   deleteRequest,
@@ -20,19 +30,28 @@ import {
   deleteTorrentSub,
   deleteTorrentTitle,
   existingLine,
+  extraPaths,
   fileGroups,
   fileMeta,
   filesView,
   issueLine,
+  linkedRows,
+  linkedSub,
+  linkedTitle,
+  modeChoice,
+  modeDesc,
   protectedText,
+  purgeResult,
   resultText,
+  scanNotes,
+  scanProgress,
   sharedBy,
   stepKindLabel,
   subscriptionOptions,
   torrentKey,
 } from "@/utils/mediaDelete";
 import { ElMessage } from "element-plus";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 const props = defineProps<{ modelValue: boolean; target: DeleteTarget | null }>();
 const emit = defineEmits<{ "update:modelValue": [value: boolean]; done: [] }>();
@@ -53,21 +72,116 @@ const running = ref(false);
 const result = ref<DeleteResult | null>(null);
 let seq = 0;
 
+// ---- 删除方式与彻底删除的查找 ----
+/** 每 2 秒看一次查找的进度 */
+const SCAN_POLL_MS = 2000;
+const mode = ref<DeleteMode>("custom");
+const scan = ref<LinkScan | null>(null);
+const scanError = ref("");
+const showLinks = ref(false);
+let scanSeq = 0;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let polling = false;
+
+/** 删除方式只在大图的「删除」里给（「删除这个种子」与「处理」照旧逐项勾） */
+const showModes = computed(() => props.target?.preset.kind === "item");
+const purging = computed(() => mode.value === "purge");
+const scanDone = computed(() => scan.value?.status === "done");
+const linked = computed(() => (purging.value ? linkedRows(scan.value) : []));
+
+function stopScan() {
+  scanSeq++;
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  polling = false;
+  scan.value = null;
+  scanError.value = "";
+  showLinks.value = false;
+}
+
+function scanFinished(s: LinkScan) {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  if (s.status === "failed") {
+    scanError.value = s.error || "查找其他位置的硬链接失败";
+    return;
+  }
+  if (choice.value) addLinked(choice.value, linkedRows(s));
+}
+
+/** 开始查找（同一个范围服务端回同一次查找），每 2 秒看一次进度，找完以后补上关联种子的勾选 */
+async function startScan() {
+  const t = props.target;
+  const p = preview.value;
+  if (!t || !p) return;
+  stopScan();
+  const my = scanSeq;
+  try {
+    const allow = fileGroups(p.files).existing.length > 0;
+    const s = await subscribeApi.startLinkScan({ ...t.selector, allow_existing: allow });
+    if (my !== scanSeq) return;
+    scan.value = s;
+    if (s.status === "done" || s.status === "failed") {
+      scanFinished(s);
+      return;
+    }
+    pollTimer = setInterval(() => void poll(my, s.id), SCAN_POLL_MS);
+  } catch (e) {
+    if (my === scanSeq) scanError.value = errText(e, "查找其他位置的硬链接失败");
+  }
+}
+
+async function poll(my: number, id: string) {
+  if (polling) return;
+  polling = true;
+  try {
+    const s = await subscribeApi.linkScan(id);
+    if (my !== scanSeq) return;
+    scan.value = s;
+    if (s.status === "done" || s.status === "failed") scanFinished(s);
+  } catch (e) {
+    if (my !== scanSeq) return;
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+    scanError.value = errText(e, "读取查找进度失败");
+  } finally {
+    if (my === scanSeq) polling = false;
+  }
+}
+
+/** 换删除方式：按这种方式重设勾选；彻底删除开始查找 */
+function setMode(m: DeleteMode) {
+  const t = props.target;
+  const p = preview.value;
+  mode.value = m;
+  if (!t || !p) return;
+  choice.value = modeChoice(p, m, t.selector.media_type, linkedRows(scan.value));
+  if (m === "purge") void startScan();
+  else stopScan();
+}
+
+onBeforeUnmount(stopScan);
+
 async function load() {
   const t = props.target;
   if (!t) return;
   const my = ++seq;
+  const keep = showModes.value ? mode.value : "custom";
+  stopScan();
   loading.value = true;
   error.value = "";
   preview.value = null;
   choice.value = null;
   result.value = null;
   showFiles.value = false;
+  mode.value = "custom";
   try {
     const got = await subscribeApi.deletePreview(t.selector);
     if (my !== seq) return;
     preview.value = got;
     choice.value = defaultChoice(got, t.preset, t.selector.media_type);
+    // 重新读（例如查找以后库变了）时留在原来的删除方式上
+    if (keep !== "custom") setMode(keep);
   } catch (e) {
     if (my !== seq) return;
     error.value = errText(e, "读取删除预览失败");
@@ -76,34 +190,59 @@ async function load() {
   }
 }
 
-// 每次打开（父组件每次给一个新的 target）都重新读：预览以后下载器里的种子、保护可能变了
+// 每次打开（父组件每次给一个新的 target）都重新读：预览以后下载器里的种子、保护可能变了；关上时停掉查找
 watch(
   () => (props.modelValue ? props.target : null),
-  (t) => {
-    if (t) void load();
+  (t, old) => {
+    if (t) {
+      if (t !== old) mode.value = "custom";
+      void load();
+    } else stopScan();
   },
   { immediate: true },
 );
 
 const title = computed(() => (props.target ? deleteTitle(props.target) : "删除"));
-const req = computed(() =>
-  props.target && preview.value && choice.value
-    ? deleteRequest(props.target.selector, preview.value, choice.value)
-    : null,
-);
+const req = computed(() => {
+  if (!props.target || !preview.value || !choice.value) return null;
+  const plan =
+    purging.value && scan.value && scanDone.value
+      ? { scanID: scan.value.id, linked: linked.value }
+      : undefined;
+  return deleteRequest(props.target.selector, preview.value, choice.value, plan);
+});
+/** 彻底删除要等查找做完 */
 const ready = computed(() =>
-  Boolean(req.value && preview.value && canDelete(req.value, preview.value)),
+  Boolean(
+    req.value &&
+    preview.value &&
+    canDelete(req.value, preview.value) &&
+    (!purging.value || (scanDone.value && !scanError.value)),
+  ),
 );
 const summary = computed(() =>
-  req.value && preview.value ? deleteSummary(req.value, preview.value) : "",
+  req.value && preview.value
+    ? deleteSummary(req.value, preview.value, purging.value ? (scan.value?.extra_links ?? 0) : 0)
+    : "",
+);
+const notes = computed(() => (scan.value && scanDone.value ? scanNotes(scan.value) : null));
+const links = computed(() => extraPaths(scan.value));
+const purged = computed(() =>
+  result.value?.links ? purgeResult(result.value.links, scan.value) : null,
 );
 const files = computed(() =>
-  props.target && preview.value ? filesView(preview.value.files, props.target.selector) : null,
+  props.target && preview.value
+    ? filesView(preview.value.files, props.target.selector, purging.value)
+    : null,
 );
 const existing = computed(() => fileGroups(preview.value?.files ?? []).existing);
 const subOptions = computed(() =>
   props.target && preview.value
-    ? subscriptionOptions(preview.value, props.target.selector.media_type)
+    ? subscriptionOptions(
+        preview.value,
+        props.target.selector.media_type,
+        Boolean(props.target.selector.all_seasons),
+      )
     : [],
 );
 /** 每个种子还在用这份数据、这次又不删的种子（有的话只删种子） */
@@ -119,12 +258,12 @@ const issuesText = computed(() => {
   return `要处理的：${p.issues.map(issueLine).join("；")}。删掉库里的文件与整理记录以后，这些问题改成已处理。`;
 });
 
-function pick(t: DeleteTorrent): TorrentPick {
+function pick(t: TorrentKey): TorrentPick {
   return choice.value!.torrents[torrentKey(t)]!;
 }
 
 /** 受保护的种子：勾「仍然删除」时一并勾上删，取消时一并取消 */
-function setForce(t: DeleteTorrent, v: boolean) {
+function setForce(t: TorrentKey, v: boolean) {
   const p = pick(t);
   p.force = v;
   p.on = v;
@@ -136,10 +275,14 @@ async function run() {
   running.value = true;
   try {
     result.value = await subscribeApi.deleteItem(r);
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
     // 删完就让页面重新读，结果留在弹窗里看
     emit("done");
   } catch (e) {
     ElMessage.error(errText(e, "删除失败"));
+    // 彻底删除被拒（查找以后库或种子变了、查找结果过期）：重新读预览，再查找一遍
+    if (purging.value) void load();
   } finally {
     running.value = false;
   }
@@ -190,10 +333,45 @@ async function run() {
             <span class="md-step__msg">{{ st.message }}</span>
           </span>
         </li>
+        <li
+          v-for="st in result.links?.steps ?? []"
+          :key="`link-${st.path}`"
+          class="md-step"
+          :class="{ 'is-fail': !st.ok }"
+          data-testid="delete-link-step">
+          <PtIcon :name="st.ok ? 'circle-check' : 'circle-x'" :size="14" class="md-step__icon" />
+          <span class="md-step__kind">硬链接</span>
+          <span class="md-step__body">
+            <span class="md-step__target">{{ st.path }}</span>
+            <span class="md-step__msg">{{ st.message }}</span>
+          </span>
+        </li>
       </ul>
+      <div v-if="purged" class="md-purged" data-testid="delete-purged">
+        <div class="md-row__title" data-testid="delete-freed">{{ purged.freed }}</div>
+        <div
+          v-for="l in purged.left"
+          :key="l"
+          class="md-row__sub is-warn"
+          data-testid="delete-left">
+          {{ l }}
+        </div>
+      </div>
     </template>
 
     <template v-else-if="preview && choice && files">
+      <div v-if="showModes" class="md-modes" data-testid="delete-modes">
+        <el-segmented
+          :model-value="mode"
+          :options="DELETE_MODES"
+          block
+          aria-label="删除方式"
+          data-testid="delete-mode"
+          @change="(v: string | number | boolean) => setMode(v as DeleteMode)" />
+        <div class="md-row__sub md-modes__desc" data-testid="delete-mode-desc">
+          {{ modeDesc(mode) }}
+        </div>
+      </div>
       <div
         v-if="preview.errors.length"
         class="pt-note pt-note--warn md-note"
@@ -212,13 +390,19 @@ async function run() {
           <el-checkbox
             v-model="choice.files"
             class="md-check"
-            :disabled="!files.enabled"
+            :disabled="!files.enabled || mode !== 'custom'"
             aria-label="删除库里的文件"
             data-testid="delete-files-check" />
           <div class="md-row__text">
             <div class="md-row__title">删除库里的文件</div>
             <div class="md-row__sub">{{ files.line }}</div>
             <div v-for="n in files.notes" :key="n" class="md-row__sub">{{ n }}</div>
+            <div
+              v-if="mode === 'downloader' && preview.files.length"
+              class="md-row__sub"
+              data-testid="delete-files-kept">
+              下载器删除不动库里的文件：要腾出空间，用「彻底删除」
+            </div>
           </div>
           <button
             v-if="preview.files.length"
@@ -234,11 +418,14 @@ async function run() {
           <el-checkbox
             v-model="choice.existing"
             class="md-check"
+            :disabled="mode !== 'custom'"
             aria-label="也删导入前就有的文件"
             data-testid="delete-existing-check" />
           <div class="md-row__text">
             <div class="md-row__title">也删导入前就有的文件</div>
-            <div class="md-row__sub">{{ existingLine(preview.files) }}</div>
+            <div class="md-row__sub" :class="{ 'is-danger': purging }">
+              {{ existingLine(preview.files) }}
+            </div>
           </div>
         </div>
         <ul v-if="showFiles" class="md-files" data-testid="delete-file-list">
@@ -252,10 +439,59 @@ async function run() {
         </ul>
       </section>
 
+      <!-- 彻底删除：其他位置的硬链接（后台查找，找完才能删） -->
+      <section v-if="purging" class="md-sec md-sec--links" data-testid="delete-links">
+        <div class="md-sec__title">其他位置的硬链接</div>
+        <div
+          v-if="scanError"
+          class="md-row__sub is-danger md-links__line"
+          data-testid="delete-links-error">
+          <span>{{ scanError }}</span>
+          <button type="button" class="md-link" @click="startScan">重新查找</button>
+        </div>
+        <div
+          v-else-if="!scanDone"
+          class="md-row__sub md-links__line"
+          data-testid="delete-links-progress">
+          <PtIcon name="loader-circle" :size="12" class="pt-spin" />
+          <span>{{ scanProgress(scan) }}</span>
+        </div>
+        <template v-else-if="notes">
+          <div class="md-row">
+            <div class="md-row__text">
+              <div class="md-row__sub md-row__sub--t2" data-testid="delete-links-found">
+                {{ notes.found }}
+              </div>
+              <div
+                v-for="w in notes.warn"
+                :key="w"
+                class="md-row__sub is-warn"
+                data-testid="delete-links-warn">
+                {{ w }}
+              </div>
+            </div>
+            <button
+              v-if="links.length"
+              type="button"
+              class="md-link md-row__more"
+              :aria-expanded="showLinks"
+              data-testid="delete-links-more"
+              @click="showLinks = !showLinks">
+              {{ showLinks ? "收起" : "看路径" }}
+            </button>
+          </div>
+          <ul v-if="showLinks" class="md-files" data-testid="delete-link-list">
+            <li v-for="l in links" :key="l" class="md-file">
+              <span class="md-file__path">{{ l }}</span>
+            </li>
+          </ul>
+        </template>
+      </section>
+
       <!-- 种子：每台下载器上的每个种子一行，各自判断能不能删 -->
       <section class="md-sec md-sec--torrents" data-testid="delete-torrents">
         <div class="md-sec__title">种子（每台下载器分开判断）</div>
-        <div v-if="!preview.torrents.length" class="md-row__sub md-empty">
+        <div v-if="!preview.torrents.length && !linked.length" class="md-row__sub md-empty">
           下载器里没有关联的种子
         </div>
         <div
@@ -296,7 +532,7 @@ async function run() {
                 v-if="t.deletable || pick(t).force"
                 class="md-how"
                 :model-value="shared[torrentKey(t)]?.length ? false : pick(t).data"
-                :disabled="Boolean(shared[torrentKey(t)]?.length)"
+                :disabled="Boolean(shared[torrentKey(t)]?.length) || purging"
                 aria-label="连数据一起删还是只删种子"
                 data-testid="delete-torrent-how"
                 @update:model-value="(v: boolean) => (pick(t).data = v)">
@@ -309,6 +545,37 @@ async function run() {
                 :model-value="pick(t).force"
                 data-testid="delete-torrent-force"
                 @update:model-value="(v: string | number | boolean) => setForce(t, Boolean(v))"
+                >仍然删除</el-checkbox
+              >
+            </div>
+          </div>
+        </div>
+        <!-- 彻底删除：查找到的、用着同一份文件的辅种（连数据删） -->
+        <div v-for="l in linked" :key="torrentKey(l)" class="md-tor" data-testid="delete-linked">
+          <el-checkbox
+            :model-value="pick(l).on"
+            class="md-check"
+            :disabled="!l.deletable && !pick(l).force"
+            :aria-label="`删除种子 ${l.name}`"
+            data-testid="delete-linked-check"
+            @update:model-value="(v: string | number | boolean) => (pick(l).on = Boolean(v))" />
+          <div class="md-tor__main">
+            <div class="md-row__text">
+              <div class="md-row__title" :title="l.name">{{ linkedTitle(l) }}</div>
+              <div class="md-row__sub">{{ linkedSub(l) }}</div>
+              <div v-if="!l.deletable" class="md-row__sub md-guard" :title="l.protection">
+                <PtIcon name="shield" :size="12" class="md-guard__icon" />
+                <span>受保护：{{ l.why || l.protection || "读不到保护规则" }}</span>
+              </div>
+            </div>
+            <div class="md-tor__acts">
+              <span v-if="l.deletable || pick(l).force" class="md-how-fixed">连数据一起删</span>
+              <el-checkbox
+                v-if="!l.deletable"
+                class="md-force"
+                :model-value="pick(l).force"
+                data-testid="delete-linked-force"
+                @update:model-value="(v: string | number | boolean) => setForce(l, Boolean(v))"
                 >仍然删除</el-checkbox
               >
             </div>
@@ -597,6 +864,55 @@ async function run() {
 
 .md-sub .md-row__title.is-on {
   font-weight: 500;
+}
+
+/* 删除方式：三段（下载器删除 / 彻底删除 / 自定义）占满一行，下面一句说明 */
+.md-modes {
+  padding-top: 13px;
+}
+
+.md-modes__desc {
+  margin-top: 6px;
+}
+
+.md-row__sub.is-warn {
+  color: var(--pt-warn);
+}
+
+.md-row__sub.is-danger {
+  color: var(--pt-dang);
+}
+
+.md-row__sub--t2 {
+  color: var(--pt-t2);
+}
+
+/* 其他位置的硬链接：查找中一行进度，找完一行结果，下面是看不到的、没找完的提醒 */
+.md-sec--links {
+  padding-bottom: 13px;
+}
+
+.md-links__line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* 关联种子固定连数据删：和「连数据一起删」的下拉一样宽，字 12 */
+.md-how-fixed {
+  width: 120px;
+  font-size: var(--pt-fz-sm);
+  line-height: 28px;
+  color: var(--pt-t2);
+  text-align: center;
+}
+
+/* 彻底删除的结果：腾出了多少，没腾出来的写明 */
+.md-purged {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 13px;
 }
 
 /* 页脚：摘要在左，跟着勾选变 */
