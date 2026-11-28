@@ -547,7 +547,7 @@ func (s *Service) DeleteItem(ctx context.Context, req DeleteRequest) (*DeleteRes
 	}
 	q := sel.files()
 	for _, id := range ids {
-		res.add(s.deleteFileStep(ctx, q, id, req.AllowExisting))
+		res.add(s.deleteFileStep(ctx, q.Matches, "不是这一部的记录，没有删", id, req.AllowExisting))
 	}
 	if req.Purge {
 		s.purgeLinks(ctx, req.LinkScanID, res)
@@ -778,8 +778,9 @@ func (s *Service) keepLinksOf(ctx context.Context, k TorrentKey, deleting []uint
 	return s.cfg.Deleter.KeepLinks(ctx, ids)
 }
 
-// deleteFileStep 连库里的文件删一条整理记录：要是这一部（这一季、这几集）的；移动整理的照旧拒绝，导入的已有文件要 allowExisting。
-func (s *Service) deleteFileStep(ctx context.Context, q organize.FileQuery, id uint, allowExisting bool) DeleteStep {
+// deleteFileStep 连库里的文件删一条整理记录：要是这次删的范围里的（match，例如这一部的这一季、这几集，或者这个种子整理出的）；
+// 不是时写 mismatch。移动整理的照旧拒绝，导入的已有文件要 allowExisting。
+func (s *Service) deleteFileStep(ctx context.Context, match func(models.MediaTransferHistory) bool, mismatch string, id uint, allowExisting bool) DeleteStep {
 	st := DeleteStep{Kind: DeleteStepFile, ID: id, Target: fmt.Sprintf("整理记录 %d", id)}
 	var row models.MediaTransferHistory
 	if err := s.cfg.DB.WithContext(ctx).Where("id = ?", id).Limit(1).Find(&row).Error; err != nil {
@@ -793,8 +794,8 @@ func (s *Service) deleteFileStep(ctx context.Context, q organize.FileQuery, id u
 	if row.TargetPath != "" {
 		st.Target = row.TargetPath
 	}
-	if !q.Matches(row) {
-		st.Message = "不是这一部的记录，没有删"
+	if !match(row) {
+		st.Message = mismatch
 		return st
 	}
 	kept, err := s.cfg.Deleter.DeleteHistoryWith(ctx, id, organize.DeleteOptions{Files: true, AllowExisting: allowExisting})
