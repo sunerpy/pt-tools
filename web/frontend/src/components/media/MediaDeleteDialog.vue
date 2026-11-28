@@ -31,6 +31,7 @@ import {
   deleteTorrentTitle,
   existingLine,
   extraPaths,
+  scanBlocked,
   fileGroups,
   fileMeta,
   filesView,
@@ -217,7 +218,7 @@ const ready = computed(() =>
     req.value &&
     preview.value &&
     canDelete(req.value, preview.value) &&
-    (!purging.value || (scanDone.value && !scanError.value)),
+    (!purging.value || (scanDone.value && !scanError.value && !scanBlocked(scan.value))),
   ),
 );
 const summary = computed(() =>

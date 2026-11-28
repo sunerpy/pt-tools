@@ -5250,10 +5250,15 @@ export interface LinkTarget {
   }[];
   known: string[];
   extra: { path: string; root: string }[];
+  /** 找到的、但不删的链接（别的整理记录在库里的文件） */
+  kept?: string[];
   missing: number | null;
 }
 
-/** 用着找到的文件的别的种子：paths 是它涉及的路径；reason 是读不到文件列表时的说明 */
+/**
+ * 用着找到的文件的别的种子：paths 是它涉及的路径；reason 是可能在用（unknown）的原因；
+ * other、other_bytes 是只用着一部分（partial）的种子另外还有几个文件、多大
+ */
 export interface LinkedTorrent {
   downloader_id: number;
   downloader: string;
@@ -5261,6 +5266,8 @@ export interface LinkedTorrent {
   name: string;
   paths: string[];
   reason?: string;
+  other?: number;
+  other_bytes?: number;
 }
 
 /** 查找结果里的关联种子现在的样子：不在下载器里了的 present 为假；能不能删按保护规则 */
@@ -5285,8 +5292,14 @@ export interface LinkScan {
   unknown: LinkedTorrent[];
   problems: { path: string; reason: string }[];
   error?: string;
-  /** 找到的链接里整理记录在库里的文件（记录不在这次删除的范围里）：不删，删完还在；label 是那条记录（片名与季集） */
+  /** 别的整理记录在用的文件（找到的链接，或种子的数据文件就是它）：不删，删完还在；label 是那条记录（片名与季集） */
   kept: { path: string; root: string; record_id: number; label: string }[];
+  /** 用着这些文件、还有别的文件的种子：不删，它们用着的链接也不删 */
+  partial: LinkedTorrent[];
+  /** 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载） */
+  unreachable: string[];
+  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按文件名与大小判断） */
+  notes: string[];
   /** 其他位置的链接数与它们的大小（不算 kept） */
   extra_links: number;
   extra_bytes: number;

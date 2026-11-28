@@ -493,8 +493,9 @@ export function extraPaths(s: LinkScan | null): string[] {
 }
 
 /**
- * 查找结果的说明：找到了几个其他位置的链接；别的整理记录在库里的文件（不删）、看不到的位置还有链接的文件（删完也腾不出空间）、
- * 这个系统查不了、没找完、读不到文件列表的种子（它们涉及的链接不删）写进 warn。
+ * 查找结果的说明：找到了几个其他位置的链接；做不了的原因（有下载器读不到、目录有重复挂载）、别的整理记录在用的文件（不删）、
+ * 只用着一部分的种子与可能在用的种子（不删，它们用着的链接也不删）、看不到的位置还有链接的文件（删完也腾不出空间）、
+ * 这个系统查不了、没找完与判断方式的说明写进 warn。
  */
 export function scanNotes(s: LinkScan): { found: string; warn: string[] } {
   const found = s.extra_links
@@ -503,12 +504,27 @@ export function scanNotes(s: LinkScan): { found: string; warn: string[] } {
       ? "这个系统上找不了其他位置的硬链接"
       : "没有找到其他位置的硬链接";
   const warn: string[] = [];
+  const blocked = s.unreachable ?? [];
+  if (blocked.length) {
+    warn.push(`这次彻底删除做不了：${blocked.join("；")}。恢复以后重新查找`);
+  }
   const kept = s.kept ?? [];
   if (kept.length) {
     const labels = [...new Set(kept.map((k) => k.label))].join("、");
     warn.push(
-      `${kept.length} 个链接是别的整理记录在库里的文件（${labels}），不删、空间也腾不出来：要删到它的条目详情里删`,
+      `${kept.length} 个文件是别的整理记录在用的（${labels}），不删、空间也腾不出来：要删到它的条目详情里删`,
     );
+  }
+  for (const p of s.partial ?? []) {
+    warn.push(
+      `种子「${p.name || p.hash}」还用着这些文件，另外还有 ${p.other ?? 0} 个别的文件（${shortSize(p.other_bytes ?? 0)}）：不删，它用着的链接也不删`,
+    );
+  }
+  if (s.unknown.length) {
+    const names = s.unknown
+      .map((u) => `${u.name || u.hash}${u.reason ? `：${u.reason}` : ""}`)
+      .join("、");
+    warn.push(`可能在用这些文件的种子（${names}）不删，它们涉及的链接也不删`);
   }
   const hidden = s.targets.filter((t) => (t.missing ?? 0) > 0);
   if (hidden.length) {
@@ -519,11 +535,13 @@ export function scanNotes(s: LinkScan): { found: string; warn: string[] } {
   }
   if (s.unsupported) warn.push("只删库里的文件与种子：别处还有硬链接的话，空间腾不出来");
   if (s.incomplete) warn.push("没找完（文件太多或用时太长）：没找到的链接不会删");
-  if (s.unknown.length) {
-    const names = s.unknown.map((u) => u.name || u.hash).join("、");
-    warn.push(`读不到文件列表的种子（${names}）可能在用这些文件：它们涉及的链接不删`);
-  }
+  warn.push(...(s.notes ?? []));
   return { found, warn };
+}
+
+/** 查找结果里有做不了的原因时，彻底删除不能点 */
+export function scanBlocked(s: LinkScan | null): boolean {
+  return (s?.unreachable ?? []).length > 0;
 }
 
 /** 一个文件叫什么：库里的文件名（整理记录的路径），没有时用记着的第一个路径 */

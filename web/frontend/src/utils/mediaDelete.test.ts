@@ -36,6 +36,7 @@ import {
   protectedText,
   purgeResult,
   resultText,
+  scanBlocked,
   scanNotes,
   scanProgress,
   scopeText,
@@ -504,6 +505,9 @@ const scan = (over: Partial<LinkScan> = {}): LinkScan => ({
   unknown: [],
   problems: [],
   kept: [],
+  partial: [],
+  unreachable: [],
+  notes: [],
   extra_links: 0,
   extra_bytes: 0,
   linked_torrents: [],
@@ -611,9 +615,34 @@ describe("删除方式与彻底删除", () => {
     ).toEqual({
       found: "没有找到其他位置的硬链接",
       warn: [
-        "2 个链接是别的整理记录在库里的文件（《最后生还者》S01E01），不删、空间也腾不出来：要删到它的条目详情里删",
+        "2 个文件是别的整理记录在用的（《最后生还者》S01E01），不删、空间也腾不出来：要删到它的条目详情里删",
       ],
     });
+    const blocked = scan({
+      unreachable: ["读不到下载器「tr」的种子"],
+      partial: [
+        {
+          downloader_id: 1,
+          downloader: "qb",
+          hash: "p1",
+          name: "整季包",
+          paths: ["/downloads/P/e01.mkv"],
+          other: 9,
+          other_bytes: 9 * GB,
+        },
+      ],
+      notes: [
+        "下载器「tr」有 2 个种子的路径换不成本地路径（没有对应的路径映射）：只按文件名与大小判断它们在不在用这些文件",
+      ],
+    });
+    expect(scanNotes(blocked).warn).toEqual([
+      "这次彻底删除做不了：读不到下载器「tr」的种子。恢复以后重新查找",
+      "种子「整季包」还用着这些文件，另外还有 9 个别的文件（9 GB）：不删，它用着的链接也不删",
+      "下载器「tr」有 2 个种子的路径换不成本地路径（没有对应的路径映射）：只按文件名与大小判断它们在不在用这些文件",
+    ]);
+    expect(scanBlocked(blocked)).toBe(true);
+    expect(scanBlocked(scan())).toBe(false);
+    expect(scanBlocked(null)).toBe(false);
     const freed = purgeResult(
       {
         steps: [],

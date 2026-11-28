@@ -444,6 +444,9 @@ const scanOf = (over: Partial<LinkScan> = {}): LinkScan => ({
   unknown: [],
   problems: [],
   kept: [],
+  partial: [],
+  unreachable: [],
+  notes: [],
   extra_links: 2,
   extra_bytes: 6 * GB,
   linked_torrents: [
@@ -611,7 +614,14 @@ describe("删除方式", () => {
         extra_bytes: 0,
         targets: [],
         unknown: [
-          { downloader_id: 2, downloader: "tr", hash: "u1", name: "读不到的种子", paths: ["/x"] },
+          {
+            downloader_id: 2,
+            downloader: "tr",
+            hash: "u1",
+            name: "读不到的种子",
+            paths: ["/x"],
+            reason: "读不到文件列表",
+          },
         ],
         linked_torrents: [
           {
@@ -634,9 +644,9 @@ describe("删除方式", () => {
     await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
     expect(text("delete-links-found")).toBe("这个系统上找不了其他位置的硬链接");
     expect(qa("delete-links-warn").map((el) => el.textContent!.trim())).toEqual([
+      "可能在用这些文件的种子（读不到的种子：读不到文件列表）不删，它们涉及的链接也不删",
       "只删库里的文件与种子：别处还有硬链接的话，空间腾不出来",
       "没找完（文件太多或用时太长）：没找到的链接不会删",
-      "读不到文件列表的种子（读不到的种子）可能在用这些文件：它们涉及的链接不删",
     ]);
     expect(q("delete-linked")!.textContent).toContain("受保护：带保留标签 pt-tools-keep");
     expect(box(q("delete-linked-check")!).checked).toBe(false);
@@ -658,6 +668,17 @@ describe("删除方式", () => {
     await vi.waitFor(() => expect(api.deletePreview.mock.calls.length).toBe(before + 1));
     await vi.waitFor(() => expect(api.startLinkScan).toHaveBeenCalledTimes(3));
     expect(segment("彻底删除").classList.contains("is-selected"), "留在彻底删除").toBe(true);
+  });
+
+  it("彻底删除：有下载器读不到时写明这次做不了，删除不能点", async () => {
+    api.startLinkScan.mockResolvedValue(scanOf({ unreachable: ["读不到下载器「tr」的种子"] }));
+    await mountDialog(itemTarget());
+    segment("彻底删除").click();
+    await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+    expect(qa("delete-links-warn").map((el) => el.textContent!.trim())).toContain(
+      "这次彻底删除做不了：读不到下载器「tr」的种子。恢复以后重新查找",
+    );
+    expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("「删除这个种子」与「处理」打开时没有删除方式", async () => {
