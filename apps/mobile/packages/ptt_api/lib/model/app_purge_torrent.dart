@@ -21,6 +21,8 @@ class AppPurgeTorrent {
     required this.deletable,
     this.why,
     this.files = const [],
+    this.other,
+    this.otherBytes,
   });
 
   int downloaderId;
@@ -37,7 +39,7 @@ class AppPurgeTorrent {
   /// 不受保护；受保护的要在 confirm_protected 里确认才删
   bool deletable;
 
-  /// 受保护的原因
+  /// 受保护的原因；可能在用的种子（unknown）写为什么可能在用
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
   /// does not include a default value (using the "default:" property), however, the generated
@@ -49,6 +51,24 @@ class AppPurgeTorrent {
   /// 它用着的文件名（关联种子）
   List<String> files;
 
+  /// 只用着一部分的种子（partial）另外还有几个文件
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  int? other;
+
+  /// 那些文件多大
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  int? otherBytes;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppPurgeTorrent &&
     other.downloaderId == downloaderId &&
@@ -58,7 +78,9 @@ class AppPurgeTorrent {
     other.present == present &&
     other.deletable == deletable &&
     other.why == why &&
-    _deepEquality.equals(other.files, files);
+    _deepEquality.equals(other.files, files) &&
+    other.other == other &&
+    other.otherBytes == otherBytes;
 
   @override
   int get hashCode =>
@@ -70,10 +92,12 @@ class AppPurgeTorrent {
     (present.hashCode) +
     (deletable.hashCode) +
     (why == null ? 0 : why!.hashCode) +
-    (files.hashCode);
+    (files.hashCode) +
+    (other == null ? 0 : other!.hashCode) +
+    (otherBytes == null ? 0 : otherBytes!.hashCode);
 
   @override
-  String toString() => 'AppPurgeTorrent[downloaderId=$downloaderId, downloader=$downloader, hash=$hash, name=$name, present=$present, deletable=$deletable, why=$why, files=$files]';
+  String toString() => 'AppPurgeTorrent[downloaderId=$downloaderId, downloader=$downloader, hash=$hash, name=$name, present=$present, deletable=$deletable, why=$why, files=$files, other=$other, otherBytes=$otherBytes]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -89,6 +113,16 @@ class AppPurgeTorrent {
       json[r'why'] = null;
     }
       json[r'files'] = this.files;
+    if (this.other != null) {
+      json[r'other'] = this.other;
+    } else {
+      json[r'other'] = null;
+    }
+    if (this.otherBytes != null) {
+      json[r'other_bytes'] = this.otherBytes;
+    } else {
+      json[r'other_bytes'] = null;
+    }
     return json;
   }
 
@@ -131,6 +165,8 @@ class AppPurgeTorrent {
         files: json[r'files'] is Iterable
             ? (json[r'files'] as Iterable).cast<String>().toList(growable: false)
             : const [],
+        other: mapValueOfType<int>(json, r'other'),
+        otherBytes: mapValueOfType<int>(json, r'other_bytes'),
       );
     }
     return null;

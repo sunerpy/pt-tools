@@ -12,8 +12,9 @@ import '../theme.dart';
 import '../widgets/common.dart';
 
 /// 彻底删除一个种子：先在主机上查找它的其他硬链接与用着同一份文件的辅种（每 2 秒看一次进度），列出要删的种子、
-/// 库里的文件、其他位置的链接与看不到的链接；受保护的种子逐个勾「仍然删除」，下载过它的订阅默认暂停；
-/// 找完才能点「彻底删除」，删完写每一步、腾出了多少与没腾出来的文件。返回 true 表示删过（种子页要刷新）。
+/// 只用着一部分（不删）的种子、库里的文件、其他位置的链接与看不到的链接；受保护的种子逐个勾「仍然删除」，下载过它的订阅默认暂停；
+/// 找完、而且没有做不了的原因（有下载器读不到等）才能点「彻底删除」，删完写每一步、腾出了多少与没腾出来的文件。
+/// 返回 true 表示删过（种子页要刷新）。
 class TorrentPurgePage extends ConsumerStatefulWidget {
   const TorrentPurgePage({
     super.key,
@@ -65,6 +66,9 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
 
   bool get _done => _scan?.status == AppPurgeScanStatusEnum.done;
 
+  /// 找完了、没有做不了的原因，才能删
+  bool get _canRun => _done && (_scan?.unreachable.isEmpty ?? false);
+
   Future<void> _start() async {
     _timer?.cancel();
     setState(() {
@@ -115,7 +119,7 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
 
   Future<void> _run() async {
     final scan = _scan;
-    if (scan == null || !_done || _running) return;
+    if (scan == null || !_canRun || _running) return;
     final s = S.of(context);
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -146,9 +150,11 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
       });
     } on ApiException catch (e) {
       if (!mounted) return;
-      if (e.code == 409) {
-        // 查找以后种子或库里的文件变了：重新查找，提醒写在最上面（不用 SnackBar：会挡住底部的按钮）
-        setState(() => _notice = s.purgeStale);
+      if (e.code == 409 || e.code == 404) {
+        // 查找以后种子或库里的文件变了、查找结果过期了：重新查找，提醒写在最上面（不用 SnackBar：会挡住底部的按钮）
+        setState(
+          () => _notice = e.code == 409 ? s.purgeStale : s.purgeGoneScan,
+        );
         unawaited(_start());
       } else {
         messenger.showSnackBar(
@@ -201,7 +207,7 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
                     backgroundColor: Theme.of(context).colorScheme.error,
                     foregroundColor: Theme.of(context).colorScheme.onError,
                   ),
-                  onPressed: _done && !_running ? _run : null,
+                  onPressed: _canRun && !_running ? _run : null,
                   child: _running
                       ? const SizedBox.square(
                           dimension: 18,
@@ -243,6 +249,7 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
         _Header(s.purgeSectionTorrents),
         _torrentRow(context, scan.torrent, related: false),
         for (final t in scan.related) _torrentRow(context, t, related: true),
+        for (final t in scan.partial) _partialRow(context, t),
         const SizedBox(height: 16),
         _Header(s.purgeSectionFiles),
         if (scan.files.isEmpty)
@@ -266,6 +273,12 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
                     ].join(' · '),
                     style: muted,
                   ),
+                  if (!f.deletable)
+                    Text(
+                      s.purgeFileKept(f.note ?? ''),
+                      key: ValueKey('purge-file-kept-${f.id}'),
+                      style: warn,
+                    ),
                 ],
               ),
             ),
@@ -335,6 +348,15 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
       ];
     }
     return [
+      if (scan.unreachable.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            s.purgeBlocked(scan.unreachable.join('；')),
+            key: const ValueKey('purge-blocked'),
+            style: warn,
+          ),
+        ),
       Text(
         scan.extras.isEmpty
             ? s.purgeNoExtras
@@ -369,11 +391,53 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
       if (scan.unknown.isNotEmpty)
         _Note(
           s.purgeUnknown(
-            scan.unknown.map((u) => u.name.isEmpty ? u.hash : u.name).join('、'),
+            scan.unknown
+                .map(
+                  (u) =>
+                      '${u.name.isEmpty ? u.hash : u.name}'
+                      '${u.why == null || u.why!.isEmpty ? '' : '：${u.why}'}',
+                )
+                .join('、'),
           ),
           warn,
+          key: const ValueKey('purge-unknown'),
         ),
+      for (final n in scan.notes) _Note(n, muted),
     ];
+  }
+
+  /// 只用着一部分、还有别的文件的种子：不删，写明另外还有几个文件
+  Widget _partialRow(BuildContext context, AppPurgeTorrent t) {
+    final s = S.of(context);
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Padding(
+      key: ValueKey('purge-partial-${_key(t)}'),
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            s.purgePartial(t.name.isEmpty ? t.hash : t.name),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          Text(
+            [
+              if (t.downloader.isNotEmpty) t.downloader,
+              if (t.files.isNotEmpty) s.purgeUses(t.files.join('、')),
+            ].join(' · '),
+            style: muted,
+          ),
+          Text(
+            s.purgePartialDesc(t.other ?? 0, formatBytes(t.otherBytes ?? 0)),
+            style: theme.textTheme.bodySmall?.copyWith(color: context.pt.warn),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _torrentRow(

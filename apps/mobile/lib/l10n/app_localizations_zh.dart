@@ -1112,7 +1112,27 @@ class SZh extends S {
 
   @override
   String purgeKept(int count, String labels) {
-    return '$count 个链接是别的整理记录在库里的文件（$labels），不删、空间也腾不出来：要删到它的条目详情里删';
+    return '$count 个文件是别的整理记录在用的（$labels），不删、空间也腾不出来：要删到它的条目详情里删';
+  }
+
+  @override
+  String purgePartial(String name) {
+    return '也用着这些文件 · $name';
+  }
+
+  @override
+  String purgePartialDesc(int count, String size) {
+    return '另外还有 $count 个别的文件（$size），不删，它用着的链接也不删';
+  }
+
+  @override
+  String purgeBlocked(String reasons) {
+    return '这次彻底删除做不了：$reasons。恢复以后重新查找';
+  }
+
+  @override
+  String purgeFileKept(String note) {
+    return '不删：$note';
   }
 
   @override
@@ -1123,7 +1143,7 @@ class SZh extends S {
 
   @override
   String purgeUnknown(String names) {
-    return '读不到文件列表的种子（$names）可能在用这些文件：它们涉及的链接不删';
+    return '可能在用这些文件的种子（$names）不删，它们涉及的链接也不删';
   }
 
   @override
@@ -1140,6 +1160,9 @@ class SZh extends S {
 
   @override
   String get purgeStale => '查找以后种子或库里的文件变了，已经重新查找';
+
+  @override
+  String get purgeGoneScan => '查找结果不在了（只留 30 分钟），已经重新查找';
 
   @override
   String purgeDoneAll(int count) {

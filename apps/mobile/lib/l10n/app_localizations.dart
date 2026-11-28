@@ -2062,8 +2062,32 @@ abstract class S {
   /// No description provided for @purgeKept.
   ///
   /// In zh, this message translates to:
-  /// **'{count} 个链接是别的整理记录在库里的文件（{labels}），不删、空间也腾不出来：要删到它的条目详情里删'**
+  /// **'{count} 个文件是别的整理记录在用的（{labels}），不删、空间也腾不出来：要删到它的条目详情里删'**
   String purgeKept(int count, String labels);
+
+  /// No description provided for @purgePartial.
+  ///
+  /// In zh, this message translates to:
+  /// **'也用着这些文件 · {name}'**
+  String purgePartial(String name);
+
+  /// No description provided for @purgePartialDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'另外还有 {count} 个别的文件（{size}），不删，它用着的链接也不删'**
+  String purgePartialDesc(int count, String size);
+
+  /// No description provided for @purgeBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'这次彻底删除做不了：{reasons}。恢复以后重新查找'**
+  String purgeBlocked(String reasons);
+
+  /// No description provided for @purgeFileKept.
+  ///
+  /// In zh, this message translates to:
+  /// **'不删：{note}'**
+  String purgeFileKept(String note);
 
   /// No description provided for @purgeUnsupported.
   ///
@@ -2080,7 +2104,7 @@ abstract class S {
   /// No description provided for @purgeUnknown.
   ///
   /// In zh, this message translates to:
-  /// **'读不到文件列表的种子（{names}）可能在用这些文件：它们涉及的链接不删'**
+  /// **'可能在用这些文件的种子（{names}）不删，它们涉及的链接也不删'**
   String purgeUnknown(String names);
 
   /// No description provided for @purgeSectionSubs.
@@ -2112,6 +2136,12 @@ abstract class S {
   /// In zh, this message translates to:
   /// **'查找以后种子或库里的文件变了，已经重新查找'**
   String get purgeStale;
+
+  /// No description provided for @purgeGoneScan.
+  ///
+  /// In zh, this message translates to:
+  /// **'查找结果不在了（只留 30 分钟），已经重新查找'**
+  String get purgeGoneScan;
 
   /// No description provided for @purgeDoneAll.
   ///

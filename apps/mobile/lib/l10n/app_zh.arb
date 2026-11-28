@@ -794,7 +794,7 @@
       }
     }
   },
-  "purgeKept": "{count} 个链接是别的整理记录在库里的文件（{labels}），不删、空间也腾不出来：要删到它的条目详情里删",
+  "purgeKept": "{count} 个文件是别的整理记录在用的（{labels}），不删、空间也腾不出来：要删到它的条目详情里删",
   "@purgeKept": {
     "placeholders": {
       "count": {
@@ -805,9 +805,44 @@
       }
     }
   },
+  "purgePartial": "也用着这些文件 · {name}",
+  "@purgePartial": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "purgePartialDesc": "另外还有 {count} 个别的文件（{size}），不删，它用着的链接也不删",
+  "@purgePartialDesc": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeBlocked": "这次彻底删除做不了：{reasons}。恢复以后重新查找",
+  "@purgeBlocked": {
+    "placeholders": {
+      "reasons": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeFileKept": "不删：{note}",
+  "@purgeFileKept": {
+    "placeholders": {
+      "note": {
+        "type": "String"
+      }
+    }
+  },
   "purgeUnsupported": "这个系统上找不了其他硬链接：只删库里的文件与种子",
   "purgeIncomplete": "没找完（文件太多或用时太长）：没找到的链接不会删",
-  "purgeUnknown": "读不到文件列表的种子（{names}）可能在用这些文件：它们涉及的链接不删",
+  "purgeUnknown": "可能在用这些文件的种子（{names}）不删，它们涉及的链接也不删",
   "@purgeUnknown": {
     "placeholders": {
       "names": {
@@ -820,6 +855,7 @@
   "purgePauseSubsDesc": "不暂停的话，删掉的集会被当成缺的再去下",
   "purgeRun": "彻底删除",
   "purgeStale": "查找以后种子或库里的文件变了，已经重新查找",
+  "purgeGoneScan": "查找结果不在了（只留 30 分钟），已经重新查找",
   "purgeDoneAll": "删完了，{count} 步都做成了",
   "@purgeDoneAll": {
     "placeholders": {

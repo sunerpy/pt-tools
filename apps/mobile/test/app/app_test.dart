@@ -247,7 +247,7 @@ final _torrents = {
 };
 
 /// 彻底删除的查找：进行中时只有种子与库文件，做完以后有辅种（受保护）、其他位置的链接与看不到的链接
-Map<String, Object?> _purgeScan(String status) {
+Map<String, Object?> _purgeScan(String status, {bool blocked = false}) {
   final done = status == 'done';
   return {
     'id': 's1',
@@ -287,6 +287,18 @@ Map<String, Object?> _purgeScan(String status) {
         'size': 2147483648,
         'season': 0,
         'episode': 0,
+        'deletable': true,
+      },
+      {
+        'id': 8,
+        'name': 'Some Movie (2026).Featurette.mkv',
+        'library': '电影',
+        'mode': 'move',
+        'size': 1048576,
+        'season': 0,
+        'episode': 0,
+        'deletable': false,
+        'note': '移动整理的文件是唯一的一份，不在这里删',
       },
     ],
     'extras': [
@@ -302,6 +314,22 @@ Map<String, Object?> _purgeScan(String status) {
     'subscriptions': [
       {'id': 5, 'title': '某电影', 'status': 'active'},
     ],
+    'partial': [
+      if (done)
+        {
+          'downloader_id': 1,
+          'downloader': 'qb',
+          'hash': 'p1',
+          'name': 'Some.Movie.Collection',
+          'present': true,
+          'deletable': true,
+          'files': ['movie.mkv'],
+          'other': 3,
+          'other_bytes': 3221225472,
+        },
+    ],
+    'unreachable': [if (done && blocked) '读不到下载器「tr」的种子'],
+    'notes': <Object?>[],
   };
 }
 
@@ -454,6 +482,12 @@ class _World {
 
   /// 下一次 POST /torrents/purge 回 409（查找以后变了）
   bool purgeStale = false;
+
+  /// 下一次 POST /torrents/purge 回 404（查找结果过期了）
+  bool purgeGone = false;
+
+  /// 查找结果写着有下载器读不到（这次做不了）
+  bool purgeBlocked = false;
 
   /// 主机提供下载器的分类与标签（features 里有 downloader_labels）
   final bool labels;
@@ -679,7 +713,15 @@ class _World {
       '/api/app/v1/torrents/purge/scan' => _purgeScan('running'),
       '/api/app/v1/torrents/purge/scans/s1' => _purgeScan(
         ++purgeReads > 1 ? 'done' : 'running',
+        blocked: purgeBlocked,
       ),
+      '/api/app/v1/torrents/purge' when purgeGone => () {
+        purgeGone = false;
+        return const ApiReply(404, {
+          'error': 'not_found',
+          'message': '查找结果不在了（只留 30 分钟）：重新查找',
+        });
+      }(),
       '/api/app/v1/torrents/purge' when purgeStale => () {
         purgeStale = false;
         return const ApiReply(409, {
@@ -1210,7 +1252,7 @@ void main() {
     expect(find.text('找到 1 个（2.0 GiB），一起删'), findsOneWidget);
     expect(find.text('downloads/movie.mkv'), findsOneWidget);
     expect(
-      find.text('1 个链接是别的整理记录在库里的文件（《某电影》），不删、空间也腾不出来：要删到它的条目详情里删'),
+      find.text('1 个文件是别的整理记录在用的（《某电影》），不删、空间也腾不出来：要删到它的条目详情里删'),
       findsOneWidget,
     );
     expect(
@@ -1219,10 +1261,35 @@ void main() {
     );
     expect(find.text('辅种 · Some.Movie.Other'), findsOneWidget);
     expect(find.text('受保护：H&R 要求做种 3 天，还差 2 天'), findsOneWidget);
+    expect(find.text('也用着这些文件 · Some.Movie.Collection'), findsOneWidget);
+    expect(find.text('另外还有 3 个别的文件（3.0 GiB），不删，它用着的链接也不删'), findsOneWidget);
+    expect(find.text('不删：移动整理的文件是唯一的一份，不在这里删'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('暂停下载过它的订阅'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .last,
+    );
     expect(find.text('暂停下载过它的订阅'), findsOneWidget);
     expect(run().onPressed, isNotNull);
 
-    // 先碰上「查找以后变了」：提示并重新查找
+    // 先碰上「查找结果过期了」：提示并重新查找
+    w.purgeGone = true;
+    await tester.tap(find.byKey(const ValueKey('purge-run')));
+    await _settle(tester);
+    expect(find.text('查找结果不在了（只留 30 分钟），已经重新查找'), findsOneWidget);
+    expect(
+      bodiesOf(w, 'POST', '/api/app/v1/torrents/purge/scan'),
+      hasLength(2),
+    );
+    await tester.pump(purgePollInterval);
+    await _settle(tester);
+
+    // 再碰上「查找以后变了」：提示并重新查找
     w.purgeStale = true;
     await tester.ensureVisible(find.byKey(const ValueKey('purge-force-1|x9')));
     await tester.tap(find.byKey(const ValueKey('purge-force-1|x9')));
@@ -1232,7 +1299,7 @@ void main() {
     expect(find.text('查找以后种子或库里的文件变了，已经重新查找'), findsOneWidget);
     expect(
       bodiesOf(w, 'POST', '/api/app/v1/torrents/purge/scan'),
-      hasLength(2),
+      hasLength(3),
     );
     await tester.pump(purgePollInterval);
     await _settle(tester);
@@ -1269,6 +1336,28 @@ void main() {
       w.requests.where((r) => r.startsWith('GET /api/app/v1/torrents?')).length,
       greaterThan(before),
       reason: '删过以后种子列表重新读',
+    );
+  });
+
+  testWidgets('种子：查找结果写着有下载器读不到时，写明这次做不了，「彻底删除」不能点', (tester) async {
+    final w = await _pumpApp(tester, purge: true);
+    w.purgeBlocked = true;
+    await _settle(tester);
+    await openDelete(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-how-purge')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await _settle(tester);
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(purgePollInterval);
+      await _settle(tester);
+    }
+    expect(find.text('这次彻底删除做不了：读不到下载器「tr」的种子。恢复以后重新查找'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('purge-run')))
+          .onPressed,
+      isNull,
     );
   });
 

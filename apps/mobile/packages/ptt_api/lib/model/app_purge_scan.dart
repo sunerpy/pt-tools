@@ -29,6 +29,9 @@ class AppPurgeScan {
     required this.unseen,
     required this.unseenFiles,
     this.subscriptions = const [],
+    this.partial = const [],
+    this.unreachable = const [],
+    this.notes = const [],
   });
 
   String id;
@@ -57,7 +60,7 @@ class AppPurgeScan {
   /// 用着同一份文件、还在下载器里的关联种子（找完以后才有）
   List<AppPurgeTorrent> related;
 
-  /// 读不到文件列表、可能在用这些文件的种子（它们涉及的链接不删）
+  /// 可能在用这些文件的种子（读不到文件列表，或路径换不成本地路径、文件名与大小对得上；why 写原因）：不删，它们涉及的链接也不删
   List<AppPurgeTorrent> unknown;
 
   List<AppPurgeFile> files;
@@ -78,6 +81,15 @@ class AppPurgeScan {
 
   List<AppPurgeSubscription> subscriptions;
 
+  /// 用着这些文件、另外还有别的文件的种子（例如只有一集在里面的季包）：不删，它们用着的链接也不删
+  List<AppPurgeTorrent> partial;
+
+  /// 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载），写原因
+  List<String> unreachable;
+
+  /// 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按文件名与大小判断）
+  List<String> notes;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppPurgeScan &&
     other.id == id &&
@@ -95,7 +107,10 @@ class AppPurgeScan {
     other.extraBytes == extraBytes &&
     other.unseen == unseen &&
     other.unseenFiles == unseenFiles &&
-    _deepEquality.equals(other.subscriptions, subscriptions);
+    _deepEquality.equals(other.subscriptions, subscriptions) &&
+    _deepEquality.equals(other.partial, partial) &&
+    _deepEquality.equals(other.unreachable, unreachable) &&
+    _deepEquality.equals(other.notes, notes);
 
   @override
   int get hashCode =>
@@ -115,10 +130,13 @@ class AppPurgeScan {
     (extraBytes.hashCode) +
     (unseen.hashCode) +
     (unseenFiles.hashCode) +
-    (subscriptions.hashCode);
+    (subscriptions.hashCode) +
+    (partial.hashCode) +
+    (unreachable.hashCode) +
+    (notes.hashCode);
 
   @override
-  String toString() => 'AppPurgeScan[id=$id, status=$status, scanned=$scanned, error=$error, incomplete=$incomplete, unsupported=$unsupported, torrent=$torrent, related=$related, unknown=$unknown, files=$files, extras=$extras, kept=$kept, extraBytes=$extraBytes, unseen=$unseen, unseenFiles=$unseenFiles, subscriptions=$subscriptions]';
+  String toString() => 'AppPurgeScan[id=$id, status=$status, scanned=$scanned, error=$error, incomplete=$incomplete, unsupported=$unsupported, torrent=$torrent, related=$related, unknown=$unknown, files=$files, extras=$extras, kept=$kept, extraBytes=$extraBytes, unseen=$unseen, unseenFiles=$unseenFiles, subscriptions=$subscriptions, partial=$partial, unreachable=$unreachable, notes=$notes]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -142,6 +160,9 @@ class AppPurgeScan {
       json[r'unseen'] = this.unseen;
       json[r'unseen_files'] = this.unseenFiles;
       json[r'subscriptions'] = this.subscriptions;
+      json[r'partial'] = this.partial;
+      json[r'unreachable'] = this.unreachable;
+      json[r'notes'] = this.notes;
     return json;
   }
 
@@ -186,6 +207,12 @@ class AppPurgeScan {
         assert(json[r'unseen_files'] != null, 'Required key "AppPurgeScan[unseen_files]" has a null value in JSON.');
         assert(json.containsKey(r'subscriptions'), 'Required key "AppPurgeScan[subscriptions]" is missing from JSON.');
         assert(json[r'subscriptions'] != null, 'Required key "AppPurgeScan[subscriptions]" has a null value in JSON.');
+        assert(json.containsKey(r'partial'), 'Required key "AppPurgeScan[partial]" is missing from JSON.');
+        assert(json[r'partial'] != null, 'Required key "AppPurgeScan[partial]" has a null value in JSON.');
+        assert(json.containsKey(r'unreachable'), 'Required key "AppPurgeScan[unreachable]" is missing from JSON.');
+        assert(json[r'unreachable'] != null, 'Required key "AppPurgeScan[unreachable]" has a null value in JSON.');
+        assert(json.containsKey(r'notes'), 'Required key "AppPurgeScan[notes]" is missing from JSON.');
+        assert(json[r'notes'] != null, 'Required key "AppPurgeScan[notes]" has a null value in JSON.');
         return true;
       }());
 
@@ -206,6 +233,13 @@ class AppPurgeScan {
         unseen: mapValueOfType<int>(json, r'unseen')!,
         unseenFiles: mapValueOfType<int>(json, r'unseen_files')!,
         subscriptions: AppPurgeSubscription.listFromJson(json[r'subscriptions']),
+        partial: AppPurgeTorrent.listFromJson(json[r'partial']),
+        unreachable: json[r'unreachable'] is Iterable
+            ? (json[r'unreachable'] as Iterable).cast<String>().toList(growable: false)
+            : const [],
+        notes: json[r'notes'] is Iterable
+            ? (json[r'notes'] as Iterable).cast<String>().toList(growable: false)
+            : const [],
       );
     }
     return null;
@@ -268,6 +302,9 @@ class AppPurgeScan {
     'unseen',
     'unseen_files',
     'subscriptions',
+    'partial',
+    'unreachable',
+    'notes',
   };
 }
 

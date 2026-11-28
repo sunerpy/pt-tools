@@ -1132,7 +1132,27 @@ class SEn extends S {
 
   @override
   String purgeKept(int count, String labels) {
-    return '$count links are library files of other organize records ($labels); they stay and their space won\'t come back: delete them from that item\'s details';
+    return '$count files are used by other organize records ($labels); they stay and their space won\'t come back: delete them from that item\'s details';
+  }
+
+  @override
+  String purgePartial(String name) {
+    return 'Also uses these files · $name';
+  }
+
+  @override
+  String purgePartialDesc(int count, String size) {
+    return 'Has $count other files ($size); it is not deleted, and the links it uses stay';
+  }
+
+  @override
+  String purgeBlocked(String reasons) {
+    return 'Delete completely can\'t run this time: $reasons. Search again once that\'s fixed';
+  }
+
+  @override
+  String purgeFileKept(String note) {
+    return 'Not deleted: $note';
   }
 
   @override
@@ -1145,7 +1165,7 @@ class SEn extends S {
 
   @override
   String purgeUnknown(String names) {
-    return 'Torrents whose file list can\'t be read ($names) may use these files: their links stay';
+    return 'Torrents that may use these files ($names) are not deleted, and their links stay';
   }
 
   @override
@@ -1164,6 +1184,10 @@ class SEn extends S {
   @override
   String get purgeStale =>
       'The torrent or library files changed after the search, so it searched again';
+
+  @override
+  String get purgeGoneScan =>
+      'The search result expired (kept for 30 minutes), so it searched again';
 
   @override
   String purgeDoneAll(int count) {

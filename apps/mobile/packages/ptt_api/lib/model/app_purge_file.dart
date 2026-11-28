@@ -20,6 +20,8 @@ class AppPurgeFile {
     required this.size,
     required this.season,
     required this.episode,
+    required this.deletable,
+    this.note,
   });
 
   int id;
@@ -42,6 +44,17 @@ class AppPurgeFile {
 
   int episode;
 
+  /// 为假时这次不删（例如移动整理的文件是唯一的一份），note 写原因
+  bool deletable;
+
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? note;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppPurgeFile &&
     other.id == id &&
@@ -50,7 +63,9 @@ class AppPurgeFile {
     other.mode == mode &&
     other.size == size &&
     other.season == season &&
-    other.episode == episode;
+    other.episode == episode &&
+    other.deletable == deletable &&
+    other.note == note;
 
   @override
   int get hashCode =>
@@ -61,10 +76,12 @@ class AppPurgeFile {
     (mode.hashCode) +
     (size.hashCode) +
     (season.hashCode) +
-    (episode.hashCode);
+    (episode.hashCode) +
+    (deletable.hashCode) +
+    (note == null ? 0 : note!.hashCode);
 
   @override
-  String toString() => 'AppPurgeFile[id=$id, name=$name, library_=$library_, mode=$mode, size=$size, season=$season, episode=$episode]';
+  String toString() => 'AppPurgeFile[id=$id, name=$name, library_=$library_, mode=$mode, size=$size, season=$season, episode=$episode, deletable=$deletable, note=$note]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -79,6 +96,12 @@ class AppPurgeFile {
       json[r'size'] = this.size;
       json[r'season'] = this.season;
       json[r'episode'] = this.episode;
+      json[r'deletable'] = this.deletable;
+    if (this.note != null) {
+      json[r'note'] = this.note;
+    } else {
+      json[r'note'] = null;
+    }
     return json;
   }
 
@@ -105,6 +128,8 @@ class AppPurgeFile {
         assert(json[r'season'] != null, 'Required key "AppPurgeFile[season]" has a null value in JSON.');
         assert(json.containsKey(r'episode'), 'Required key "AppPurgeFile[episode]" is missing from JSON.');
         assert(json[r'episode'] != null, 'Required key "AppPurgeFile[episode]" has a null value in JSON.');
+        assert(json.containsKey(r'deletable'), 'Required key "AppPurgeFile[deletable]" is missing from JSON.');
+        assert(json[r'deletable'] != null, 'Required key "AppPurgeFile[deletable]" has a null value in JSON.');
         return true;
       }());
 
@@ -116,6 +141,8 @@ class AppPurgeFile {
         size: mapValueOfType<int>(json, r'size')!,
         season: mapValueOfType<int>(json, r'season')!,
         episode: mapValueOfType<int>(json, r'episode')!,
+        deletable: mapValueOfType<bool>(json, r'deletable')!,
+        note: mapValueOfType<String>(json, r'note'),
       );
     }
     return null;
@@ -169,6 +196,7 @@ class AppPurgeFile {
     'size',
     'season',
     'episode',
+    'deletable',
   };
 }
 
