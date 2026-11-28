@@ -1790,6 +1790,13 @@ components:
         name: { type: string }
         root: { type: string, description: 所在根目录的名字 }
         size: { type: integer, format: int64 }
+    AppPurgeKept:
+      type: object
+      required: [name, root, label]
+      properties:
+        name: { type: string }
+        root: { type: string, description: 所在根目录的名字 }
+        label: { type: string, description: 那条整理记录（片名与季集） }
     AppPurgeSubscription:
       type: object
       required: [id, title, status]
@@ -1811,6 +1818,7 @@ components:
           unknown,
           files,
           extras,
+          kept,
           extra_bytes,
           unseen,
           unseen_files,
@@ -1839,6 +1847,10 @@ components:
           type: array
           description: 找到的其他位置的链接
           items: { $ref: "#/components/schemas/AppPurgeExtra" }
+        kept:
+          type: array
+          description: 找到的链接里别的整理记录在库里的文件（例如辅种的原种子整理进库的那一集）：不删，删完还在，要删到它的条目详情里删
+          items: { $ref: "#/components/schemas/AppPurgeKept" }
         extra_bytes: { type: integer, format: int64 }
         unseen: { type: integer, description: 看不到的位置还有几个链接 }
         unseen_files: { type: integer, description: 有看不到的链接的文件数（删完也腾不出空间） }

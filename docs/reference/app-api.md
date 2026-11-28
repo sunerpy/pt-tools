@@ -220,7 +220,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 
 **`POST /torrents/purge/scan`** `{ "downloader_id": 1, "task_id": "取自 /torrents 的 task_id" }`：在后台开始查找，马上回查找的样子（同 `GET /torrents/purge/scans/{id}`）。同一个种子 30 分钟内再查回同一次查找。种子不在下载器里时回 404，整理入库服务没在运行时回 503。
 
-**`GET /torrents/purge/scans/{id}`**：`status` 是 `queued`、`running`、`done` 或 `failed`（`error` 写原因），`scanned` 是已经看了多少个文件。`torrent` 是这个种子（`present` 还在不在下载器里，`deletable` 为假时受保护、`why` 写原因）；`files` 是它整理进库的文件（`name`、`library`、`mode`、`size`、`season`、`episode`）；`subscriptions` 是下载过它的订阅。找完以后 `extras` 是其他位置的链接（`name`、`root`、`size`），`related` 是用着同一份文件的关联种子（`files` 是它用着的文件名），`unknown` 是读不到文件列表、可能在用这些文件的种子（它们涉及的链接不删）；`unseen` 是看不到的位置还有几个链接（`unseen_files` 个文件，这些文件删完也腾不出空间）；`incomplete` 为真时没找完，`unsupported` 为真时这个系统上找不了（只删记着的文件与种子）。查找结果只留 30 分钟，过期或不是种子的查找回 404。
+**`GET /torrents/purge/scans/{id}`**：`status` 是 `queued`、`running`、`done` 或 `failed`（`error` 写原因），`scanned` 是已经看了多少个文件。`torrent` 是这个种子（`present` 还在不在下载器里，`deletable` 为假时受保护、`why` 写原因）；`files` 是它整理进库的文件（`name`、`library`、`mode`、`size`、`season`、`episode`）；`subscriptions` 是下载过它的订阅。找完以后 `extras` 是其他位置的链接（`name`、`root`、`size`），`kept` 是找到的链接里别的整理记录在库里的文件（`name`、`root`、`label` 是那条记录的片名与季集，例如辅种的原种子整理进库的那一集：不删，删完还在），`related` 是用着同一份文件的关联种子（`files` 是它用着的文件名），`unknown` 是读不到文件列表、可能在用这些文件的种子（它们涉及的链接不删）；`unseen` 是看不到的位置还有几个链接（`unseen_files` 个文件，这些文件删完也腾不出空间）；`incomplete` 为真时没找完，`unsupported` 为真时这个系统上找不了（只删记着的文件与种子）。查找结果只留 30 分钟，过期或不是种子的查找回 404。
 
 **`POST /torrents/purge`**：
 

@@ -53,6 +53,13 @@ type AppPurgeExtra struct {
 	Size int64  `json:"size"`
 }
 
+// AppPurgeKept 是找到的一个别的整理记录在库里的文件（不删）：文件名、所在根目录的名字与那条记录（片名与季集）。
+type AppPurgeKept struct {
+	Name  string `json:"name"`
+	Root  string `json:"root"`
+	Label string `json:"label"`
+}
+
 // AppPurgeSubscription 是下载过这个种子的订阅（删的时候默认暂停）。
 type AppPurgeSubscription struct {
 	ID     uint   `json:"id"`
@@ -60,7 +67,8 @@ type AppPurgeSubscription struct {
 	Status string `json:"status"`
 }
 
-// AppPurgeScan 是一次查找：status 是 queued、running、done、failed；做完以前 extras（其他位置的链接）、related（关联种子）是空的。
+// AppPurgeScan 是一次查找：status 是 queued、running、done、failed；做完以前 extras（其他位置的链接）、related（关联种子）、
+// kept（别的整理记录在库里的文件，不删）是空的。
 // unseen 是看不到的位置还有几个链接（unseen_files 个文件），这些文件删完也腾不出空间；unsupported 为真时这个系统查不了。
 // 字段名不用 link：App API 的回应里这个词留给下载链接（不给 App）。
 type AppPurgeScan struct {
@@ -75,6 +83,7 @@ type AppPurgeScan struct {
 	Unknown       []AppPurgeTorrent      `json:"unknown"`
 	Files         []AppPurgeFile         `json:"files"`
 	Extras        []AppPurgeExtra        `json:"extras"`
+	Kept          []AppPurgeKept         `json:"kept"`
 	ExtraBytes    int64                  `json:"extra_bytes"`
 	Unseen        int                    `json:"unseen"`
 	UnseenFiles   int                    `json:"unseen_files"`
@@ -302,7 +311,7 @@ func targetName(t hardlink.Target) string {
 func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurgeScan) AppPurgeScan {
 	out := AppPurgeScan{
 		ID: v.ID, Status: v.Status, Scanned: v.Scanned, Error: appBaseNames(v.Error), Incomplete: v.Incomplete, Unsupported: v.Unsupported,
-		Related: []AppPurgeTorrent{}, Unknown: []AppPurgeTorrent{}, Files: []AppPurgeFile{}, Extras: []AppPurgeExtra{},
+		Related: []AppPurgeTorrent{}, Unknown: []AppPurgeTorrent{}, Files: []AppPurgeFile{}, Extras: []AppPurgeExtra{}, Kept: []AppPurgeKept{},
 		ExtraBytes: v.ExtraBytes, Subscriptions: []AppPurgeSubscription{},
 	}
 	view := func(l subscribe.LinkedView) AppPurgeTorrent {
@@ -345,6 +354,9 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 			out.Unseen += *t.Missing
 			out.UnseenFiles++
 		}
+	}
+	for _, k := range v.Kept {
+		out.Kept = append(out.Kept, AppPurgeKept{Name: baseOf(k.Path), Root: baseOf(k.Root), Label: k.Label})
 	}
 	for _, sub := range v.Subscriptions {
 		out.Subscriptions = append(out.Subscriptions, AppPurgeSubscription{ID: sub.ID, Title: sub.Title, Status: sub.Status})

@@ -30,6 +30,7 @@ func TestAppPurgeScanView(t *testing.T) {
 					{Key: "1:4", Size: 1024},
 				},
 				Unknown: []organize.LinkedTorrent{{DownloaderID: 2, Downloader: "tr", Hash: "u1", Name: "Other", Paths: []string{"/data/dl/Other/e.mkv"}}},
+				Kept:    []organize.KeptLink{{Path: "/data/media/tv/Show/S01E01.mkv", Root: "/data/media/tv", RecordID: 3, Label: "《Show》S01E01"}},
 			},
 			LinkedTorrents: []subscribe.LinkedView{
 				{LinkedTorrent: organize.LinkedTorrent{DownloaderID: 1, Downloader: "qb", Hash: "x9", Name: "e01.mkv", Paths: []string{"/data/dl/copies/e01.mkv"}}, Present: true, Why: "做种不到 /data/dl 的规定"},
@@ -53,6 +54,7 @@ func TestAppPurgeScanView(t *testing.T) {
 			{Name: "e01.mkv", Root: "dl", Size: 4096},
 			{Name: "e01.mkv", Root: "media", Size: 4096},
 		},
+		Kept:       []AppPurgeKept{{Name: "S01E01.mkv", Root: "tv", Label: "《Show》S01E01"}},
 		ExtraBytes: 4096, Unseen: 2, UnseenFiles: 1,
 		Subscriptions: []AppPurgeSubscription{{ID: 5, Title: "Show 第 1 季", Status: "active"}},
 	}, got)

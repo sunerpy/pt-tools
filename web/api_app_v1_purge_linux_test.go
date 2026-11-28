@@ -130,6 +130,7 @@ func TestAppTorrentPurge(t *testing.T) {
 	assert.Equal(t, []AppPurgeExtra{{Name: "S01E01.mkv", Root: "dl", Size: 2048}}, scan.Extras)
 	assert.Zero(t, scan.Unseen)
 	assert.Empty(t, scan.Related)
+	assert.Contains(t, string(raw), `"kept":[]`)
 
 	w := appWithID(t, srv.appPurgeScanGet, http.MethodGet, "/api/app/v1/torrents/purge/scans/nope", "nope", "")
 	assert.Equal(t, http.StatusNotFound, w.Code)
