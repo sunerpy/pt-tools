@@ -43,6 +43,9 @@ func Find(_ context.Context, _ []string, targets Targets, _ Options) Result {
 }
 
 // RemoveBeneath 在这个系统上不提供（没有不跟随软链接的按目录删除）；Find 不会找到其他链接，调用方不会走到这里。
-func RemoveBeneath(_, _, _ string) (int, error) {
+func RemoveBeneath(_, _, _ string, _ ...string) (int, error) {
 	return 0, ErrUnsupported
 }
+
+// MountProblems 在这个系统上不读挂载表（也不查找其他链接）。
+func MountProblems(_ []string) []Problem { return nil }

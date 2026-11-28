@@ -200,6 +200,15 @@ func TestRemoveBeneath(t *testing.T) {
 	assert.Equal(t, 1, n)
 	assert.DirExists(t, root)
 
+	// 嵌在根里的媒体库目录（stops）变空了也不删，它的上级也不删
+	lib := filepath.Join(root, "media", "tv")
+	ep := filepath.Join(lib, "Show", "S01E01.mkv")
+	write(t, ep, 8)
+	n, err = RemoveBeneath(root, ep, fileID(t, ep), lib+"/")
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "只删 Show")
+	assert.DirExists(t, lib)
+
 	// 中间目录是软链接（指向根外、里面是同一个 inode 的文件）：不删
 	target := filepath.Join(outside, "v.mkv")
 	write(t, target, 32)

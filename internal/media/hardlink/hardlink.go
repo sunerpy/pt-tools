@@ -58,7 +58,9 @@ type Target struct {
 	Sources    []Source `json:"sources"`
 	Known      []string `json:"known"`
 	Extra      []Link   `json:"extra"`
-	Missing    *int     `json:"missing"`
+	// Kept 是找到的、但不删的链接（调用方从 Extra 挪过来的，例如别的整理记录在库里的文件）：不算其他位置的链接，删完它还在
+	Kept    []string `json:"kept"`
+	Missing *int     `json:"missing"`
 	// dev 是文件所在的设备（查找时不进别的设备上的目录）
 	dev uint64
 }
@@ -68,7 +70,7 @@ func (t *Target) need() int {
 	if !t.NlinkKnown {
 		return 0
 	}
-	n := int(t.Nlink) - len(t.Known) - len(t.Extra)
+	n := int(t.Nlink) - len(t.Known) - len(t.Extra) - len(t.Kept)
 	return max(n, 0)
 }
 
@@ -114,7 +116,7 @@ func Inspect(sources []Source) (Targets, []Problem) {
 		t, ok := out[id.key]
 		if !ok {
 			t = &Target{
-				Key: id.key, FileID: id.fileID, Size: id.size, Nlink: id.nlink, NlinkKnown: id.nlinkKnown, Known: []string{}, Extra: []Link{},
+				Key: id.key, FileID: id.fileID, Size: id.size, Nlink: id.nlink, NlinkKnown: id.nlinkKnown, Known: []string{}, Extra: []Link{}, Kept: []string{},
 				dev: id.dev,
 			}
 			out[id.key] = t
@@ -275,6 +277,16 @@ func keyOf(fileID string) string {
 
 // Canon 是路径的规范写法（上级目录解开软链接，见 Inspect 的 Known）：拿别处来的路径和查找结果比较前先换成它。
 func Canon(p string) string { return canon(p) }
+
+// Stat 现读一个路径上的文件（不跟随软链接、只认普通文件）：key 同 Target.Key（同一个 inode 相同），
+// nlink 是链接数（nlinkKnown 为假时读不到）。
+func Stat(p string) (key string, nlink uint64, nlinkKnown bool, err error) {
+	id, err := identify(filepath.Clean(p))
+	if err != nil {
+		return "", 0, false, err
+	}
+	return id.key, id.nlink, id.nlinkKnown, nil
+}
 
 // Within 报告 p 是不是 root 本身或在 root 里面（两者都先用 Canon 规范化）。
 func Within(root, p string) bool { return within(root, p) }

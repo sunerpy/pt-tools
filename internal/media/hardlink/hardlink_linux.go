@@ -161,12 +161,12 @@ func hasLink(list []Link, p string) bool {
 }
 
 // RemoveBeneath 在根目录 root 里删掉 path（root 里的绝对路径），前提是它还是文件编号为 expectFileID 的普通文件；删掉以后
-// 由深到浅删掉变空的上级目录（不删 root 本身），返回删了几个目录。
+// 由深到浅删掉变空的上级目录（不删 root 本身，也不删 stops 里的目录与它们的上级，例如嵌在 root 里的媒体库目录），返回删了几个目录。
 //
 // 从 root 的真实位置起逐级打开中间目录（不跟随软链接，任何一级是软链接或不是目录就拒绝），在最后一级的目录里核对文件编号再删：
 // 中间目录被换成软链接时删不到 root 外面的文件或目录。空目录用父目录的句柄按名字删（AT_REMOVEDIR 只删空目录，被换成软链接时报错、停下）。
 // 残余：同一个目录里在核对与删除之间被换了名字，POSIX 没有「按 inode 删」——换进来的也只能是这个目录里的文件。
-func RemoveBeneath(root, path, expectFileID string) (int, error) {
+func RemoveBeneath(root, path, expectFileID string, stops ...string) (int, error) {
 	if expectFileID == "" {
 		return 0, fmt.Errorf("%w：没有预期的文件编号", ErrChanged)
 	}
@@ -216,12 +216,40 @@ func RemoveBeneath(root, path, expectFileID string) (int, error) {
 	if err := unix.Unlinkat(dir, base, 0); err != nil {
 		return 0, fmt.Errorf("删除 %s 失败：%w", path, err)
 	}
+	stop := map[string]bool{}
+	for _, d := range stops {
+		stop[canonDir(d)] = true
+	}
 	removed := 0
 	for i := len(comps) - 2; i >= 0; i-- {
+		if stop[filepath.Join(append([]string{realRoot}, comps[:i+1]...)...)] {
+			break
+		}
 		if unix.Unlinkat(fds[i], comps[i], unix.AT_REMOVEDIR) != nil {
 			break
 		}
 		removed++
 	}
 	return removed, nil
+}
+
+// canonDir 是目录的真实位置（解开软链接），解不开时用 Clean 的结果。
+func canonDir(d string) string {
+	d = filepath.Clean(d)
+	if real, err := filepath.EvalSymlinks(d); err == nil {
+		return real
+	}
+	return d
+}
+
+// MountProblems 读这个进程看到的挂载（/proc/self/mountinfo），找出根目录里同一块盘的重复挂载：两个根其实是同一处目录的两个名字，
+// 或者根里挂着同一块盘上别处的目录（bind mount）。这时同一个文件会有两个路径、按路径比较认不出来，调用方不该删其他位置的链接。
+// 读不到挂载表时不报问题（查不了就按没有重复挂载算，和以前一样）。
+func MountProblems(roots []string) []Problem {
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	return mountAliases(parseMountInfo(f), roots)
 }
