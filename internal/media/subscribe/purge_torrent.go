@@ -22,7 +22,7 @@ type TorrentPurgeTarget struct {
 	TaskID       string `json:"task_id"`
 }
 
-// TorrentPurgeRecord 是这个种子整理进库的一条记录。
+// TorrentPurgeRecord 是这个种子整理进库的一条记录：Deletable 为假时这次不删（Note 写原因，例如移动整理的文件是唯一的一份）。
 type TorrentPurgeRecord struct {
 	ID         uint   `json:"id"`
 	TargetPath string `json:"target_path"`
@@ -31,6 +31,19 @@ type TorrentPurgeRecord struct {
 	Size       int64  `json:"size"`
 	Season     int    `json:"season"`
 	Episode    int    `json:"episode"`
+	Deletable  bool   `json:"deletable"`
+	Note       string `json:"note,omitempty"`
+}
+
+// recordNote 是这次不删一条记录的原因（能删时为空）：移动整理的文件是唯一的一份，导入前就有的要到条目详情里另外勾。
+func recordNote(r *models.MediaTransferHistory) string {
+	switch r.Mode {
+	case models.MediaModeMove:
+		return "移动整理的文件是唯一的一份，不在这里删"
+	case models.MediaModeExisting:
+		return "导入前就有的文件，要到条目详情里另外勾了才删"
+	}
+	return ""
 }
 
 // TorrentPurgeSubscription 是下载过这个种子的订阅（删的时候默认暂停）。
@@ -86,15 +99,18 @@ func (s *Service) torrentRecords(ctx context.Context, dl uint, hash string) ([]m
 	return rows, nil
 }
 
-// torrentScope 是一个种子的查找范围：它整理出的记录与它自己（数据文件是已知路径）。
+// torrentScope 是一个种子的查找范围：它整理出的、这次要删的记录与它自己（数据文件是已知路径）；rows 是它整理出的全部记录。
 func (s *Service) torrentScope(ctx context.Context, dl uint, hash string) (organize.LinkScope, []models.MediaTransferHistory, error) {
 	scope := organize.LinkScope{Key: torrentScanKey(dl, hash), Torrents: []organize.LinkTorrent{{DownloaderID: dl, Hash: hash}}}
 	rows, err := s.torrentRecords(ctx, dl, hash)
 	if err != nil {
 		return scope, nil, err
 	}
-	for _, r := range rows {
-		scope.Records = append(scope.Records, r.ID)
+	for i := range rows {
+		// 这次不删的记录（移动整理的、导入前就有的）不算进范围：它们在库里的文件找到了也不删
+		if recordNote(&rows[i]) == "" {
+			scope.Records = append(scope.Records, rows[i].ID)
+		}
 	}
 	return scope, rows, nil
 }
@@ -181,15 +197,21 @@ func (s *Service) torrentPurgeView(ctx context.Context, v organize.LinkScanView)
 		if t, found := live.byHash[hash]; found {
 			main.Name = t.Name
 		}
+	} else {
+		// 下载器读不到：看不出种子还在不在，按在、受保护显示（删的时候照样现读）
+		main.Present, main.Deletable, main.Why = true, false, "读不到下载器："+err.Error()
 	}
 	out.Torrent = main
 	rows, err := s.torrentRecords(ctx, dl, hash)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
+	for i := range rows {
+		r := &rows[i]
+		note := recordNote(r)
 		out.Records = append(out.Records, TorrentPurgeRecord{
 			ID: r.ID, TargetPath: r.TargetPath, LibraryID: r.LibraryID, Mode: r.Mode, Size: r.Size, Season: r.Season, Episode: r.Episode,
+			Deletable: note == "", Note: note,
 		})
 	}
 	subs, err := s.torrentSubscriptions(ctx, dl, hash)
@@ -202,9 +224,11 @@ func (s *Service) torrentPurgeView(ctx context.Context, v organize.LinkScanView)
 	return out, nil
 }
 
-// PurgeTorrent 按做完的查找彻底删除一个种子：查找以后这个种子整理出的记录、种子还在不在或路径映射变了回 organize.ErrStale；
-// 先（默认）暂停下载过它的订阅，再在删除锁里现读下载器删这个种子与现在仍用着这些文件的关联种子（都连数据，受保护的要确认），
-// 再连文件删它整理出的记录，最后删找到的其他位置的链接（见 organize.PurgeLinks）。
+// PurgeTorrent 按做完的查找彻底删除一个种子：查找以后这个种子整理出的记录、种子还在不在或路径映射变了，或者有查找时没列出的种子
+// 也用上了这些文件，回 organize.ErrStale；有判断不了的（下载器读不到等）回 ErrBlocked，都在任何删除以前。
+// 先（默认）暂停下载过它的订阅，再在删除锁里现读下载器删这个种子与查找时列出、现在仍用着这些文件的关联种子（都连数据，受保护的
+// 要确认；数据还有不删的种子或别的整理记录在用时只删种子），再连文件删它整理出的记录（移动整理的不删），最后删找到的其他位置的链接
+// （见 organize.PurgeLinks）。
 func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*DeleteResult, error) {
 	req.ScanID = strings.TrimSpace(req.ScanID)
 	if req.ScanID == "" || len(req.ScanID) > 64 {
@@ -235,10 +259,20 @@ func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*D
 	if _, err = s.cfg.Deleter.CheckLinkScan(ctx, req.ScanID, scope); err != nil {
 		return nil, linkErr(err)
 	}
-	linked, err := s.cfg.Deleter.RelinkScan(ctx, req.ScanID)
+	chk, err := s.purgeCheck(ctx, req.ScanID)
 	if err != nil {
-		return nil, linkErr(err)
+		return nil, err
 	}
+	shown := map[string]bool{}
+	for _, l := range v.Linked {
+		shown[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = true
+	}
+	for _, l := range chk.Linked {
+		if !shown[organize.TorrentUseKey(l.DownloaderID, l.Hash)] {
+			return nil, fmt.Errorf("%w（种子「%s」查找以后也用上了这些文件）", organize.ErrStale, l.Name)
+		}
+	}
+	linked := chk.Linked
 	res := &DeleteResult{Steps: []DeleteStep{}}
 	if action == DeleteSubPause {
 		subs, serr := s.torrentSubscriptions(ctx, dl, hash)
@@ -261,11 +295,13 @@ func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*D
 		confirmed[k.normalized()] = true
 	}
 	ids := make([]uint, 0, len(rows))
-	for _, r := range rows {
-		ids = append(ids, r.ID)
+	for i := range rows {
+		if recordNote(&rows[i]) == "" {
+			ids = append(ids, rows[i].ID)
+		}
 	}
 	slices.Sort(ids)
-	s.deleteTorrents(ctx, refs, torrents, confirmed, ids, res)
+	s.deleteTorrents(ctx, refs, torrents, confirmed, ids, s.keepDataOf(ctx, chk, refs, torrents, confirmed), res)
 	ofTorrent := func(r models.MediaTransferHistory) bool {
 		return r.DownloaderID == dl && strings.EqualFold(r.InfoHash, hash)
 	}

@@ -713,3 +713,86 @@ func TestPurgeTorrentKeepsOtherRecords(t *testing.T) {
 	}
 	assert.Equal(t, []string{f.e01.TargetPath}, left)
 }
+
+// App 的彻底删除：查找以后才用上这些文件的种子（预览里没有）要重新查找；有下载器读不到时整次不做；
+// 移动整理的记录列出来、写明不删，它在库里的文件也不删；看结果时下载器读不到，种子按在、受保护显示。
+func TestPurgeTorrentSafety(t *testing.T) {
+	e := newEnv(t)
+	f := e.purgeFixture()
+	other := &fakeDL{}
+	dls := fakeDLs{dl: e.dl, others: map[uint]*fakeDL{2: other}}
+	e.svc.cfg.Downloaders = dls
+	org := organize.New(organize.Config{DB: e.db, Now: e.Now, Downloaders: orgDLs{dls}})
+	org.Start()
+	t.Cleanup(org.Stop)
+	e.svc.cfg.Deleter = org
+	move := filepath.Join(f.lib.Path, "移动整理", "e01.mkv")
+	require.NoError(t, os.MkdirAll(filepath.Dir(move), 0o755))
+	require.NoError(t, os.Link(f.e01.SourcePath, move))
+	moveID, err := transfer.FileID(move)
+	require.NoError(t, err)
+	moved := models.MediaTransferHistory{
+		SourcePath: "/elsewhere/moved.mkv", TargetPath: move, TargetFileID: moveID, Mode: models.MediaModeMove, Status: models.MediaTransferDone,
+		MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Episode: 1, InfoHash: "h1", DownloaderID: 1, LibraryID: f.lib.ID,
+	}
+	require.NoError(t, e.db.Create(&moved).Error)
+	scan, err := e.svc.StartTorrentPurgeScan(e.ctx, TorrentPurgeTarget{DownloaderID: 1, TaskID: "id-h1"})
+	require.NoError(t, err)
+	var v *TorrentPurgeScan
+	require.Eventually(t, func() bool {
+		v, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+		return err != nil || v.Status == organize.LinkDone || v.Status == organize.LinkFailed
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, err)
+	require.Equal(t, organize.LinkDone, v.Status, v.Error)
+	require.Len(t, v.Records, 2)
+	assert.True(t, v.Records[0].Deletable)
+	assert.Equal(t, TorrentPurgeRecord{
+		ID: moved.ID, TargetPath: move, LibraryID: f.lib.ID, Mode: models.MediaModeMove, Season: 2, Episode: 1,
+		Note: "移动整理的文件是唯一的一份，不在这里删",
+	}, v.Records[1])
+	var kept []string
+	for _, k := range v.Kept {
+		kept = append(kept, k.Path)
+	}
+	assert.Contains(t, kept, move, "移动整理的库文件不当成其他位置的链接")
+
+	// 查找以后又加了一个和 x9 同一个路径的辅种：要重新查找
+	e.dl.mu.Lock()
+	extra := e.dl.torrents[len(e.dl.torrents)-1]
+	extra.ID, extra.InfoHash, extra.Name = "id-q1", "q1", "新辅种"
+	e.dl.torrents = append(e.dl.torrents, extra)
+	e.dl.mu.Unlock()
+	e.dl.setFiles("id-q1", downloader.TorrentFile{Name: "e01.mkv", Size: f.e01Size, Progress: 1})
+	_, err = e.svc.PurgeTorrent(e.ctx, TorrentPurgeRequest{ScanID: scan.ID})
+	require.ErrorIs(t, err, organize.ErrStale)
+	assert.Contains(t, err.Error(), "种子「新辅种」查找以后也用上了这些文件")
+	assert.Empty(t, e.dl.removed)
+
+	e.dl.mu.Lock()
+	e.dl.torrents = e.dl.torrents[:len(e.dl.torrents)-1]
+	e.dl.mu.Unlock()
+
+	// 另一台下载器读不到：判断不了它的种子在不在用这些文件，删的时候整次不做
+	other.mu.Lock()
+	other.listErr = errors.New("connection refused")
+	other.mu.Unlock()
+	_, err = e.svc.PurgeTorrent(e.ctx, TorrentPurgeRequest{ScanID: scan.ID})
+	require.ErrorIs(t, err, ErrBlocked)
+	assert.Contains(t, err.Error(), "读不到下载器「qb2」的种子")
+	assert.Empty(t, e.dl.removed)
+
+	// 种子所在的下载器读不到：看结果时种子按在、受保护显示；删的时候范围对不上（读不到它的文件），要重新查找
+	e.dl.mu.Lock()
+	e.dl.listErr = errors.New("connection refused")
+	e.dl.mu.Unlock()
+	v, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+	require.NoError(t, err)
+	assert.True(t, v.Torrent.Present)
+	assert.False(t, v.Torrent.Deletable)
+	assert.Contains(t, v.Torrent.Why, "读不到下载器")
+	_, err = e.svc.PurgeTorrent(e.ctx, TorrentPurgeRequest{ScanID: scan.ID})
+	require.ErrorIs(t, err, organize.ErrStale)
+	assert.Empty(t, e.dl.removed)
+	assert.FileExists(t, move)
+}
