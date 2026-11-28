@@ -47,6 +47,8 @@ type fakeDownloader struct {
 	labels      []string
 	labelsErr   error
 	labelsCalls int
+	// onRemove 不为空时 RemoveTorrent 在回 removeErr 以前调它（模拟下载器删掉种子与数据）
+	onRemove func(id string, removeData bool)
 }
 
 func (f *fakeDownloader) Authenticate() error { return nil }
@@ -104,9 +106,15 @@ func (f *fakeDownloader) AddTorrentEx(_ string, _ downloader.AddTorrentOptions) 
 func (f *fakeDownloader) AddTorrentFileEx(_ []byte, _ downloader.AddTorrentOptions) (downloader.AddTorrentResult, error) {
 	return f.addResult, f.addErr
 }
-func (f *fakeDownloader) PauseTorrent(_ string) error          { return f.pauseErr }
-func (f *fakeDownloader) ResumeTorrent(_ string) error         { return f.resumeErr }
-func (f *fakeDownloader) RemoveTorrent(_ string, _ bool) error { return f.removeErr }
+func (f *fakeDownloader) PauseTorrent(_ string) error  { return f.pauseErr }
+func (f *fakeDownloader) ResumeTorrent(_ string) error { return f.resumeErr }
+func (f *fakeDownloader) RemoveTorrent(id string, removeData bool) error {
+	if f.onRemove != nil && f.removeErr == nil {
+		f.onRemove(id, removeData)
+	}
+	return f.removeErr
+}
+
 func (f *fakeDownloader) PauseTorrents(_ []string) error {
 	if f.batchPauseErr != nil {
 		return f.batchPauseErr

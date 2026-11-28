@@ -1,0 +1,343 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/sunerpy/pt-tools/internal/media/hardlink"
+	"github.com/sunerpy/pt-tools/internal/media/organize"
+	"github.com/sunerpy/pt-tools/internal/media/subscribe"
+)
+
+// App API v1 的「彻底删除」一个种子（种子页）：查找它的其他硬链接与关联种子（后台进行），看结果，再按结果删。
+// 路径只给文件名与所在根目录的名字，不给下载器与 NAS 上的完整路径；错误里的地址照样去掉。
+
+// AppPurgeScanRequest 是 POST /torrents/purge/scan：要彻底删除的种子。
+type AppPurgeScanRequest struct {
+	DownloaderID uint   `json:"downloader_id"`
+	TaskID       string `json:"task_id"`
+}
+
+// AppPurgeTorrent 是查找里的一个种子：要删的这个，或者用着同一份文件的关联种子（files 是它用着的文件名）。
+// present 为假时已经不在下载器里了；deletable 为假时受保护，why 写原因（要删得在 confirm_protected 里确认）。
+type AppPurgeTorrent struct {
+	DownloaderID uint     `json:"downloader_id"`
+	Downloader   string   `json:"downloader"`
+	Hash         string   `json:"hash"`
+	Name         string   `json:"name"`
+	Present      bool     `json:"present"`
+	Deletable    bool     `json:"deletable"`
+	Why          string   `json:"why,omitempty"`
+	Files        []string `json:"files"`
+}
+
+// AppPurgeFile 是这个种子整理进库的一个文件（名字、所在的媒体库、整理方式、大小、季集）。
+type AppPurgeFile struct {
+	ID      uint   `json:"id"`
+	Name    string `json:"name"`
+	Library string `json:"library,omitempty"`
+	Mode    string `json:"mode"`
+	Size    int64  `json:"size"`
+	Season  int    `json:"season"`
+	Episode int    `json:"episode"`
+}
+
+// AppPurgeExtra 是找到的一个其他位置的链接：文件名与所在根目录的名字。
+type AppPurgeExtra struct {
+	Name string `json:"name"`
+	Root string `json:"root"`
+	Size int64  `json:"size"`
+}
+
+// AppPurgeSubscription 是下载过这个种子的订阅（删的时候默认暂停）。
+type AppPurgeSubscription struct {
+	ID     uint   `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+// AppPurgeScan 是一次查找：status 是 queued、running、done、failed；做完以前 extras（其他位置的链接）、related（关联种子）是空的。
+// unseen 是看不到的位置还有几个链接（unseen_files 个文件），这些文件删完也腾不出空间；unsupported 为真时这个系统查不了。
+// 字段名不用 link：App API 的回应里这个词留给下载链接（不给 App）。
+type AppPurgeScan struct {
+	ID            string                 `json:"id"`
+	Status        string                 `json:"status"`
+	Scanned       int                    `json:"scanned"`
+	Error         string                 `json:"error,omitempty"`
+	Incomplete    bool                   `json:"incomplete"`
+	Unsupported   bool                   `json:"unsupported"`
+	Torrent       AppPurgeTorrent        `json:"torrent"`
+	Related       []AppPurgeTorrent      `json:"related"`
+	Unknown       []AppPurgeTorrent      `json:"unknown"`
+	Files         []AppPurgeFile         `json:"files"`
+	Extras        []AppPurgeExtra        `json:"extras"`
+	ExtraBytes    int64                  `json:"extra_bytes"`
+	Unseen        int                    `json:"unseen"`
+	UnseenFiles   int                    `json:"unseen_files"`
+	Subscriptions []AppPurgeSubscription `json:"subscriptions"`
+}
+
+// AppPurgeKey 认一个种子（下载器编号与 hash）：确认受保护的种子要删。
+type AppPurgeKey struct {
+	DownloaderID uint   `json:"downloader_id"`
+	Hash         string `json:"hash"`
+}
+
+// AppPurgeRequest 是 POST /torrents/purge：做完的查找、受保护的种子里确认了要删的、订阅怎么办（pause 暂停，默认；keep 不动）。
+type AppPurgeRequest struct {
+	ScanID           string        `json:"scan_id"`
+	ConfirmProtected []AppPurgeKey `json:"confirm_protected"`
+	Subscription     string        `json:"subscription"`
+}
+
+// AppPurgeStep 是删除的一步：订阅、种子或库里的一个文件（target 是名字）。
+type AppPurgeStep struct {
+	Kind    string `json:"kind"`
+	Target  string `json:"target"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
+// AppPurgeExtraStep 是删一个其他位置的链接的结果。
+type AppPurgeExtraStep struct {
+	Name    string `json:"name"`
+	Root    string `json:"root"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
+// AppPurgeLeft 是没腾出空间的一个文件：还在的路径有几个、看不到的位置还有几个链接（null 是不知道）。
+type AppPurgeLeft struct {
+	Name      string `json:"name"`
+	Remaining int    `json:"remaining"`
+	Missing   *int   `json:"missing"`
+}
+
+// AppPurgeResult 是 POST /torrents/purge 的回应：每一步、其他位置的链接、腾出的空间与没腾出来的文件。
+type AppPurgeResult struct {
+	Steps       []AppPurgeStep      `json:"steps"`
+	Failed      int                 `json:"failed"`
+	ExtraSteps  []AppPurgeExtraStep `json:"extra_steps"`
+	FreedBytes  int64               `json:"freed_bytes"`
+	Left        []AppPurgeLeft      `json:"left"`
+	Incomplete  bool                `json:"incomplete"`
+	Unsupported bool                `json:"unsupported"`
+}
+
+// appPathRe 是消息里的绝对路径（换成文件名）。
+var appPathRe = regexp.MustCompile(`/[^\s：:，,；;（）()「」]+`)
+
+// appBaseNames 把消息里的绝对路径换成文件名，再去掉地址与密钥。
+func appBaseNames(msg string) string {
+	return appRedactAddr(appPathRe.ReplaceAllStringFunc(msg, path.Base))
+}
+
+func baseOf(p string) string {
+	if p == "" {
+		return ""
+	}
+	return path.Base(strings.ReplaceAll(p, "\\", "/"))
+}
+
+// appPurgeError 写彻底删除的错误：参数不对 400，找不到（种子不在下载器里、查找过期）404，查找以后变了 409，整理入库没在运行 503。
+func appPurgeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, organize.ErrStale):
+		appError(w, http.StatusConflict, "stale", err.Error())
+	case errors.Is(err, organize.ErrUnavailable):
+		appError(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+	case errors.Is(err, subscribe.ErrInvalid):
+		appError(w, http.StatusBadRequest, "invalid_argument", appBaseNames(err.Error()))
+	case errors.Is(err, subscribe.ErrNotFound):
+		appError(w, http.StatusNotFound, "not_found", appBaseNames(err.Error()))
+	default:
+		appError(w, http.StatusInternalServerError, "internal", appBaseNames(err.Error()))
+	}
+}
+
+func (s *Server) appPurgeScanStart(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.appSubscribeService(w)
+	if !ok {
+		return
+	}
+	var req AppPurgeScanRequest
+	if !appDecode(w, r, &req) {
+		return
+	}
+	got, err := svc.StartTorrentPurgeScan(r.Context(), subscribe.TorrentPurgeTarget{DownloaderID: req.DownloaderID, TaskID: req.TaskID})
+	if err != nil {
+		appPurgeError(w, err)
+		return
+	}
+	appJSON(w, s.appPurgeScanView(r.Context(), got))
+}
+
+func (s *Server) appPurgeScanGet(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.appSubscribeService(w)
+	if !ok {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" || len(id) > 64 {
+		appError(w, http.StatusBadRequest, "invalid_argument", "查找编号不对")
+		return
+	}
+	got, err := svc.TorrentPurgeScan(r.Context(), id)
+	if err != nil {
+		appPurgeError(w, err)
+		return
+	}
+	appJSON(w, s.appPurgeScanView(r.Context(), got))
+}
+
+func (s *Server) appPurge(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.appSubscribeService(w)
+	if !ok {
+		return
+	}
+	var req AppPurgeRequest
+	if !appDecode(w, r, &req) {
+		return
+	}
+	if len(req.ConfirmProtected) > appMaxTargets {
+		appError(w, http.StatusBadRequest, "invalid_argument", "confirm_protected 最多 100 个")
+		return
+	}
+	in := subscribe.TorrentPurgeRequest{ScanID: req.ScanID, Subscription: req.Subscription}
+	for _, k := range req.ConfirmProtected {
+		in.ConfirmProtected = append(in.ConfirmProtected, subscribe.TorrentKey{DownloaderID: k.DownloaderID, Hash: k.Hash})
+	}
+	appSetAuditArgs(r, map[string]any{"scan_id": req.ScanID, "subscription": req.Subscription, "confirm_protected": len(req.ConfirmProtected)})
+	res, err := svc.PurgeTorrent(r.Context(), in)
+	if err != nil {
+		appPurgeError(w, err)
+		return
+	}
+	out := AppPurgeResult{Steps: make([]AppPurgeStep, 0, len(res.Steps)), Failed: res.Failed, ExtraSteps: []AppPurgeExtraStep{}, Left: []AppPurgeLeft{}}
+	for _, st := range res.Steps {
+		target := st.Target
+		if st.Kind == subscribe.DeleteStepFile {
+			target = baseOf(target)
+		}
+		out.Steps = append(out.Steps, AppPurgeStep{Kind: st.Kind, Target: appBaseNames(target), OK: st.OK, Message: appBaseNames(st.Message)})
+	}
+	failed := res.Failed
+	if l := res.Links; l != nil {
+		out.FreedBytes, out.Incomplete, out.Unsupported = l.FreedBytes, l.Incomplete, l.Unsupported
+		names, roots := s.appPurgeNames(r.Context(), req.ScanID, svc)
+		for _, st := range l.Steps {
+			root := roots[st.Path]
+			if root == "" {
+				root = baseOf(path.Dir(st.Path))
+			}
+			out.ExtraSteps = append(out.ExtraSteps, AppPurgeExtraStep{Name: baseOf(st.Path), Root: root, OK: st.OK, Message: appBaseNames(st.Message)})
+			if !st.OK {
+				failed++
+			}
+		}
+		for _, left := range l.Left {
+			if len(left.Remaining) == 0 && (left.Missing == nil || *left.Missing == 0) {
+				continue
+			}
+			name := names[left.Key]
+			if name == "" {
+				name = left.Key
+			}
+			out.Left = append(out.Left, AppPurgeLeft{Name: name, Remaining: len(left.Remaining), Missing: left.Missing})
+		}
+	}
+	switch {
+	case failed > 0 && failed == len(out.Steps)+len(out.ExtraSteps):
+		appSetOutcome(r, "error:all_failed")
+	case failed > 0:
+		appSetOutcome(r, "error:partial")
+	}
+	appJSON(w, out)
+}
+
+// appPurgeNames 读查找结果：每个文件（按 inode）给人看的名字（库里的文件名，没有时用记着的第一个路径的文件名），
+// 与每个找到的链接所在根目录的名字（同查找时给 App 的 extras）。
+func (s *Server) appPurgeNames(ctx context.Context, scanID string, svc *subscribe.Service) (names, roots map[string]string) {
+	names, roots = map[string]string{}, map[string]string{}
+	v, err := svc.TorrentPurgeScan(ctx, scanID)
+	if err != nil {
+		return names, roots
+	}
+	for _, t := range v.Targets {
+		names[t.Key] = targetName(t)
+		for _, l := range t.Extra {
+			roots[l.Path] = baseOf(l.Root)
+		}
+	}
+	return names, roots
+}
+
+func targetName(t hardlink.Target) string {
+	for _, src := range t.Sources {
+		if src.Kind == hardlink.SourceRecord {
+			return baseOf(src.Path)
+		}
+	}
+	if len(t.Known) > 0 {
+		return baseOf(t.Known[0])
+	}
+	return t.Key
+}
+
+// appPurgeScanView 把查找换成 App 的样子：只给文件名与根目录的名字。
+func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurgeScan) AppPurgeScan {
+	out := AppPurgeScan{
+		ID: v.ID, Status: v.Status, Scanned: v.Scanned, Error: appBaseNames(v.Error), Incomplete: v.Incomplete, Unsupported: v.Unsupported,
+		Related: []AppPurgeTorrent{}, Unknown: []AppPurgeTorrent{}, Files: []AppPurgeFile{}, Extras: []AppPurgeExtra{},
+		ExtraBytes: v.ExtraBytes, Subscriptions: []AppPurgeSubscription{},
+	}
+	view := func(l subscribe.LinkedView) AppPurgeTorrent {
+		t := AppPurgeTorrent{
+			DownloaderID: l.DownloaderID, Downloader: l.Downloader, Hash: l.Hash, Name: l.Name, Present: l.Present, Deletable: l.Deletable,
+			Why: appBaseNames(l.Why), Files: []string{},
+		}
+		for _, p := range l.Paths {
+			t.Files = append(t.Files, baseOf(p))
+		}
+		return t
+	}
+	out.Torrent = view(v.Torrent)
+	for _, l := range v.LinkedTorrents {
+		if l.Present {
+			out.Related = append(out.Related, view(l))
+		}
+	}
+	for _, u := range v.Unknown {
+		out.Unknown = append(out.Unknown, view(subscribe.LinkedView{LinkedTorrent: u}))
+	}
+	libs := map[uint]string{}
+	if s.organizer != nil {
+		if list, err := s.organizer.Libraries(ctx); err == nil {
+			for _, l := range list {
+				libs[l.ID] = l.Name
+			}
+		}
+	}
+	for _, f := range v.Records {
+		out.Files = append(out.Files, AppPurgeFile{
+			ID: f.ID, Name: baseOf(f.TargetPath), Library: libs[f.LibraryID], Mode: f.Mode, Size: f.Size, Season: f.Season, Episode: f.Episode,
+		})
+	}
+	for _, t := range v.Targets {
+		for _, l := range t.Extra {
+			out.Extras = append(out.Extras, AppPurgeExtra{Name: baseOf(l.Path), Root: baseOf(l.Root), Size: t.Size})
+		}
+		if t.Missing != nil && *t.Missing > 0 {
+			out.Unseen += *t.Missing
+			out.UnseenFiles++
+		}
+	}
+	for _, sub := range v.Subscriptions {
+		out.Subscriptions = append(out.Subscriptions, AppPurgeSubscription{ID: sub.ID, Title: sub.Title, Status: sub.Status})
+	}
+	return out
+}

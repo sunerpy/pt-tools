@@ -228,6 +228,64 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppTorrentActionsResult" }
         default: { $ref: "#/components/responses/Error" }
+  /torrents/purge/scan:
+    post:
+      operationId: torrentPurgeScan
+      tags: [App]
+      summary: 开始查找一个种子的其他硬链接与关联种子（彻底删除前）
+      description: |
+        后台查找，马上回查找的样子；之后用 GET /torrents/purge/scans/{id} 看进度。要找的文件是这个种子的数据文件与它整理进库的文件，
+        找的目录是 pt-tools 看得到的（媒体库、目录监控、路径映射的本地目录、种子的保存目录）。路径只给文件名与根目录的名字。
+        同一个种子 30 分钟内再查回同一次查找。种子不在下载器里时回 404；整理入库没在运行时回 503。
+        主机的 GET /meta 的 features 里有 torrent_purge 时才提供这个接口。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppPurgeScanRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppPurgeScan" }
+        default: { $ref: "#/components/responses/Error" }
+  /torrents/purge/scans/{id}:
+    get:
+      operationId: torrentPurgeScanGet
+      tags: [App]
+      summary: 查找的进度与结果
+      description: 查找结果只留 30 分钟，过期或不是种子的查找回 404。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, maxLength: 64 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppPurgeScan" }
+        default: { $ref: "#/components/responses/Error" }
+  /torrents/purge:
+    post:
+      operationId: torrentPurge
+      tags: [App]
+      summary: 按做完的查找彻底删除一个种子
+      description: |
+        先（默认）暂停下载过它的订阅，再删这个种子与现在仍用着这些文件的关联种子（都连数据，受保护的要在 confirm_protected 里确认），
+        再连文件删它整理进库的记录，最后删找到的其他位置的链接（删前逐个核对还是同一个文件、不是软链接）。
+        查找没做完回 400，查找以后种子整理出的文件、种子或路径映射变了回 409（stale，要重新查找）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppPurgeRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppPurgeResult" }
+        default: { $ref: "#/components/responses/Error" }
   /search:
     post:
       operationId: search
@@ -1691,6 +1749,164 @@ components:
         task_id: { type: string }
         success: { type: boolean }
         message: { type: string }
+    AppPurgeScanRequest:
+      type: object
+      required: [downloader_id, task_id]
+      additionalProperties: false
+      properties:
+        downloader_id: { type: integer, minimum: 1 }
+        task_id: { type: string, maxLength: 128 }
+    AppPurgeTorrent:
+      type: object
+      required: [downloader_id, downloader, hash, name, present, deletable, files]
+      properties:
+        downloader_id: { type: integer }
+        downloader: { type: string }
+        hash: { type: string }
+        name: { type: string }
+        present: { type: boolean, description: 还在下载器里 }
+        deletable:
+          { type: boolean, description: 不受保护；受保护的要在 confirm_protected 里确认才删 }
+        why: { type: string, description: 受保护的原因 }
+        files:
+          type: array
+          description: 它用着的文件名（关联种子）
+          items: { type: string }
+    AppPurgeFile:
+      type: object
+      required: [id, name, mode, size, season, episode]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        library: { type: string }
+        mode: { type: string }
+        size: { type: integer, format: int64 }
+        season: { type: integer }
+        episode: { type: integer }
+    AppPurgeExtra:
+      type: object
+      required: [name, root, size]
+      properties:
+        name: { type: string }
+        root: { type: string, description: 所在根目录的名字 }
+        size: { type: integer, format: int64 }
+    AppPurgeSubscription:
+      type: object
+      required: [id, title, status]
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        status: { type: string }
+    AppPurgeScan:
+      type: object
+      required:
+        [
+          id,
+          status,
+          scanned,
+          incomplete,
+          unsupported,
+          torrent,
+          related,
+          unknown,
+          files,
+          extras,
+          extra_bytes,
+          unseen,
+          unseen_files,
+          subscriptions,
+        ]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [queued, running, done, failed] }
+        scanned: { type: integer, description: 已经看了多少个文件 }
+        error: { type: string }
+        incomplete: { type: boolean, description: 没找完（文件太多或用时太长） }
+        unsupported: { type: boolean, description: 这个系统上找不了其他链接 }
+        torrent: { $ref: "#/components/schemas/AppPurgeTorrent" }
+        related:
+          type: array
+          description: 用着同一份文件、还在下载器里的关联种子（找完以后才有）
+          items: { $ref: "#/components/schemas/AppPurgeTorrent" }
+        unknown:
+          type: array
+          description: 读不到文件列表、可能在用这些文件的种子（它们涉及的链接不删）
+          items: { $ref: "#/components/schemas/AppPurgeTorrent" }
+        files:
+          type: array
+          items: { $ref: "#/components/schemas/AppPurgeFile" }
+        extras:
+          type: array
+          description: 找到的其他位置的链接
+          items: { $ref: "#/components/schemas/AppPurgeExtra" }
+        extra_bytes: { type: integer, format: int64 }
+        unseen: { type: integer, description: 看不到的位置还有几个链接 }
+        unseen_files: { type: integer, description: 有看不到的链接的文件数（删完也腾不出空间） }
+        subscriptions:
+          type: array
+          items: { $ref: "#/components/schemas/AppPurgeSubscription" }
+    AppPurgeKey:
+      type: object
+      required: [downloader_id, hash]
+      additionalProperties: false
+      properties:
+        downloader_id: { type: integer, minimum: 1 }
+        hash: { type: string, maxLength: 128 }
+    AppPurgeRequest:
+      type: object
+      required: [scan_id]
+      additionalProperties: false
+      properties:
+        scan_id: { type: string, maxLength: 64 }
+        confirm_protected:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/AppPurgeKey" }
+        subscription: { type: string, enum: [pause, keep], description: 订阅怎么办，默认 pause }
+    AppPurgeStep:
+      type: object
+      required: [kind, target, ok, message]
+      properties:
+        kind: { type: string, enum: [subscription, torrent, file, links] }
+        target: { type: string }
+        ok: { type: boolean }
+        message: { type: string }
+    AppPurgeExtraStep:
+      type: object
+      required: [name, root, ok, message]
+      properties:
+        name: { type: string }
+        root: { type: string }
+        ok: { type: boolean }
+        message: { type: string }
+    AppPurgeLeft:
+      type: object
+      required: [name, remaining, missing]
+      properties:
+        name: { type: string }
+        remaining: { type: integer, description: 还在的路径有几个 }
+        missing:
+          type: integer
+          nullable: true
+          description: 看不到的位置还有几个链接；null 是不知道
+    AppPurgeResult:
+      type: object
+      required: [steps, failed, extra_steps, freed_bytes, left, incomplete, unsupported]
+      properties:
+        steps:
+          type: array
+          items: { $ref: "#/components/schemas/AppPurgeStep" }
+        failed: { type: integer }
+        extra_steps:
+          type: array
+          items: { $ref: "#/components/schemas/AppPurgeExtraStep" }
+        freed_bytes: { type: integer, format: int64, description: 所有链接都删了的文件的大小之和 }
+        left:
+          type: array
+          description: 没腾出空间的文件
+          items: { $ref: "#/components/schemas/AppPurgeLeft" }
+        incomplete: { type: boolean }
+        unsupported: { type: boolean }
     AppSearchRequest:
       type: object
       required: [keyword]

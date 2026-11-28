@@ -60,6 +60,9 @@ An error responds with `{"error": "code", "message": "explanation"}`. `message` 
 | GET    | `/downloaders/seeding`                        | Read             | How many torrents each downloader is seeding and their size                   |
 | GET    | `/downloaders/{id}/labels`                    | Read             | The categories and tags a downloader has (to choose from when pushing)        |
 | POST   | `/torrents/actions`                           | Operate          | Pause, resume and delete torrents                                             |
+| POST   | `/torrents/purge/scan`                        | Operate          | Look for other hard links and related torrents before deleting one completely |
+| GET    | `/torrents/purge/scans/{id}`                  | Read             | Progress and result of that search                                            |
+| POST   | `/torrents/purge`                             | Operate          | Delete a torrent completely using the search result                           |
 | POST   | `/search`                                     | Read             | Multi-site search                                                             |
 | POST   | `/push`                                       | Operate          | Push a search result to a downloader                                          |
 | GET    | `/tasks`                                      | Read             | Task list (push records)                                                      |
@@ -210,6 +213,26 @@ Each item has `downloader_id`, `downloader`, `task_id`, `info_hash`, `title`, `p
 ```
 
 `action` is `pause`, `resume`, `delete` (removes the torrent and keeps its data) or `delete_with_files` (removes the data too); `targets` holds 1 to 100 torrents. The response has `succeeded`, `failed` and per-torrent `results` (`downloader_id`, `task_id`, `success`, `message`).
+
+### Deleting a torrent completely
+
+Library files are usually hard links: deleting a torrent with its data leaves the library files in place, so no space comes back. Deleting completely removes the torrent with its data, the files it organised into the library, related torrents (seeding copies) that use the same files, and the other hard links found in the folders pt-tools can see (media libraries, watched folders, the local folders of path mappings, the torrents' save folders), with the same rules as [Delete completely](../guide/media-detail.md#ways-to-delete) on the web title page. These three endpoints exist when `features` from `GET /meta` contains `torrent_purge`. Paths in the responses are only file names and the name of the folder they were found under, never full paths.
+
+**`POST /torrents/purge/scan`** `{ "downloader_id": 1, "task_id": "task_id from /torrents" }`: starts the search in the background and returns it at once (the same shape as `GET /torrents/purge/scans/{id}`). Searching the same torrent again within 30 minutes returns the same search. It responds with 404 when the torrent is not in the downloader and with 503 when the organise service is not running.
+
+**`GET /torrents/purge/scans/{id}`**: `status` is `queued`, `running`, `done` or `failed` (with the reason in `error`), and `scanned` is how many files have been looked at. `torrent` is the torrent itself (`present` says whether it is still in the downloader; when `deletable` is false it is protected and `why` says why); `files` are the files it organised into the library (`name`, `library`, `mode`, `size`, `season`, `episode`); `subscriptions` are the subscriptions that downloaded it. Once the search is done, `extras` are the other links (`name`, `root`, `size`), `related` are the related torrents using the same files (`files` holds the file names they use), and `unknown` are torrents whose file list cannot be read and that might be using these files (the links they cover are not deleted); `unseen` is how many links are where pt-tools cannot see (in `unseen_files` files, whose space will not come back); `incomplete` is true when the search did not finish, and `unsupported` is true when this system cannot search (only the recorded files and the torrents are deleted). Search results are kept for 30 minutes; an expired search or one that is not for a torrent returns 404.
+
+**`POST /torrents/purge`**:
+
+```json
+{
+  "scan_id": "from the search",
+  "confirm_protected": [{ "downloader_id": 1, "hash": "a protected torrent you confirm" }],
+  "subscription": "pause"
+}
+```
+
+pt-tools first pauses the subscriptions that downloaded it (`keep` leaves them alone; the default is `pause`), then deletes the torrent and the related torrents still using these files (all with their data; protected ones only when listed in `confirm_protected`), then deletes its organise records with their files, and the other links last: each link is checked again right before deletion (still the file that was found, not a symbolic link) and folders left empty are removed too; links a torrent still uses at that moment stay, and when a downloader cannot be read no other links are deleted this time. It responds with 400 when the search has not finished, and with 409 (`stale`) when the files organised from this torrent, the torrents or the path mappings changed after the search; search again. The response has the `steps` (`kind` is `subscription`, `torrent`, `file` or `links`, with `target`, `ok`, `message`) and `failed`, the other links in `extra_steps` (`name`, `root`, `ok`, `message`), the space freed in `freed_bytes`, and the files whose space did not come back in `left` (`name`, `remaining` paths still there, `missing` links where pt-tools cannot see, `null` when unknown). Complete deletions made with a token or a remote device are written to the audit log.
 
 ## Search and push
 
@@ -553,7 +576,7 @@ The same body as the preview. The change is worked out again from the current st
 
 ## Mobile editors and statistics export
 
-The `features` returned by `GET /meta` include `mobile_editors`, `brush_manage` and `stats_export`; period-based brush earnings ([`GET /brush/stats`](#get-brushstats)) are `brush_stats`; the subscription draft and trial search (see [Follow assistant](#follow-assistant) below) are `subscription_assist`; a downloader's categories and tags ([`GET /downloaders/{id}/labels`](#get-downloadersidlabels)) are `downloader_labels`. Clients prompt for an upgrade when a required feature is absent rather than falling back to session-only endpoints. The API compatibility level remains 1.
+The `features` returned by `GET /meta` include `mobile_editors`, `brush_manage` and `stats_export`; period-based brush earnings ([`GET /brush/stats`](#get-brushstats)) are `brush_stats`; the subscription draft and trial search (see [Follow assistant](#follow-assistant) below) are `subscription_assist`; a downloader's categories and tags ([`GET /downloaders/{id}/labels`](#get-downloadersidlabels)) are `downloader_labels`; [deleting a torrent completely](#deleting-a-torrent-completely) is `torrent_purge`. Clients prompt for an upgrade when a required feature is absent rather than falling back to session-only endpoints. The API compatibility level remains 1.
 
 | Method | Path                            | Permission | Purpose                                                                                                                                                                                                                                   |
 | ------ | ------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
