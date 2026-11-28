@@ -172,6 +172,8 @@ type Service struct {
 	mediaFor MediaFor
 	// afterOrganize 是整理完一个下载器里的种子、有文件入库以后的回调（订阅马上刷新这个种子，见 SetAfterOrganize）
 	afterOrganize func(infoHash string)
+	// links 是「彻底删除」的硬链接查找任务（见 linkscan.go）
+	links *linkState
 }
 
 // SetMediaFor 接上订阅的条目与媒体库的查询（为空时都自动识别、按类型自动选库）。
@@ -218,6 +220,7 @@ func New(cfg Config) *Service {
 		retrying: map[uint]bool{},
 		rt:       realtime{sync: make(chan chan struct{}, 1)},
 		idx:      newIndexState(),
+		links:    newLinkState(),
 	}
 }
 
