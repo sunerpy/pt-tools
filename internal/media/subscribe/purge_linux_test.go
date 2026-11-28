@@ -675,3 +675,41 @@ func TestPurgeTorrentConfirmProtected(t *testing.T) {
 	assert.NoFileExists(t, f.e02.SourcePath)
 	assert.Equal(t, f.e02Size, res.Links.FreedBytes, "E02 没有别的链接，删完就腾出来了")
 }
+
+// 彻底删除辅种（它没有整理记录）：找到的链接里原种子整理进库的那一集是别的整理记录的文件，写进 Kept、不删，记录还是已整理；
+// 辅种连数据删了，空间没腾出来（库里的文件还在）。
+func TestPurgeTorrentKeepsOtherRecords(t *testing.T) {
+	e := newEnv(t)
+	f := e.purgeFixture()
+	scan, err := e.svc.StartTorrentPurgeScan(e.ctx, TorrentPurgeTarget{DownloaderID: 1, TaskID: "id-x9"})
+	require.NoError(t, err)
+	var v *TorrentPurgeScan
+	require.Eventually(t, func() bool {
+		v, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+		return err != nil || v.Status == organize.LinkDone || v.Status == organize.LinkFailed
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, err)
+	require.Equal(t, organize.LinkDone, v.Status, v.Error)
+	assert.Empty(t, v.Records)
+	require.Len(t, v.Kept, 1)
+	assert.Equal(t, organize.KeptLink{Path: f.e01.TargetPath, Root: f.lib.Path, RecordID: f.e01.ID, Label: "《最后生还者》S02E01"}, v.Kept[0])
+	assert.Zero(t, v.ExtraLinks, "库里的那一集不算其他位置的链接")
+
+	res, err := e.svc.PurgeTorrent(e.ctx, TorrentPurgeRequest{ScanID: scan.ID})
+	require.NoError(t, err)
+	assert.Zero(t, res.Failed, "%+v", res.Steps)
+	assert.Equal(t, []string{"id-x9:true"}, e.dl.removed)
+	assert.NoFileExists(t, f.copies)
+	assert.FileExists(t, f.e01.TargetPath)
+	var row models.MediaTransferHistory
+	require.NoError(t, e.db.First(&row, f.e01.ID).Error)
+	assert.Equal(t, models.MediaTransferDone, row.Status)
+	require.NotNil(t, res.Links)
+	assert.Empty(t, res.Links.Steps)
+	assert.Zero(t, res.Links.FreedBytes)
+	var left []string
+	for _, l := range res.Links.Left {
+		left = append(left, l.Remaining...)
+	}
+	assert.Equal(t, []string{f.e01.TargetPath}, left)
+}
