@@ -4,6 +4,7 @@ package organize
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,7 +74,7 @@ func TestLinkDetectPartialAndUnmapped(t *testing.T) {
 	assert.Equal(t, "uuuu", v.Unknown[0].Hash)
 	assert.Equal(t, []string{a, pack}, v.Unknown[0].Paths)
 	assert.Equal(t, "路径换不成本地路径，文件名与大小对得上", v.Unknown[0].Reason)
-	assert.Equal(t, []string{"下载器「qb」有 2 个种子的路径换不成本地路径（没有对应的路径映射）：只按文件名与大小判断它们在不在用这些文件"}, v.Notes)
+	assert.Equal(t, []string{"下载器「qb」有 2 个种子的路径换不成本地路径（没有对应的路径映射）：只按种子名、文件名与大小判断它们在不在用这些文件，配上路径映射才认得准"}, v.Notes)
 	assert.Empty(t, v.Unreachable)
 
 	chk, err := e.svc.PurgeCheck(e.ctx, v.ID)
@@ -104,9 +105,11 @@ func TestLinkDetectPartialAndUnmapped(t *testing.T) {
 	assert.Equal(t, []string{"读不到下载器「qb」的种子"}, chk.Unreachable)
 }
 
-// 种子里还有这次没选的内容（OnlyRecords）：只查找和范围里的记录是同一个文件的数据文件，别的集不算；指纹和不限的不同。
-func TestLinkScanOnlyRecords(t *testing.T) {
+// 按记录认的种子（ByRecords）：正片里有这次没选的集时，只查找和范围里的记录是同一个文件的数据文件，别的集不算，复查里写明它
+// 还有没选的内容（连数据删时只删种子）；正片都在范围里时整个种子都算（连样片）。指纹和不按记录认的不同。
+func TestLinkScanByRecords(t *testing.T) {
 	e := newEnv(t)
+	e.settings(SettingsInput{MinVideoMB: 1})
 	e.addTorrent("pppp", "P", map[string]int{"P/S01E01.mkv": 2, "P/S02E01.mkv": 3}, nil)
 	s1, s2 := filepath.Join(e.dlDir, "P", "S01E01.mkv"), filepath.Join(e.dlDir, "P", "S02E01.mkv")
 	lib := filepath.Join(e.tv, "Show", "Season 01", "S01E01.mkv")
@@ -123,7 +126,7 @@ func TestLinkScanOnlyRecords(t *testing.T) {
 	e.svc.Start()
 	t.Cleanup(e.svc.Stop)
 
-	scope := LinkScope{Key: "item|tv|1|1", Records: []uint{rec.ID}, Torrents: []LinkTorrent{{DownloaderID: 1, Hash: "pppp", OnlyRecords: true}}}
+	scope := LinkScope{Key: "item|tv|1|1", Records: []uint{rec.ID}, Torrents: []LinkTorrent{{DownloaderID: 1, Hash: "pppp", ByRecords: true}}}
 	v, err := e.svc.StartLinkScan(e.ctx, scope)
 	require.NoError(t, err)
 	v = e.waitLink(v.ID)
@@ -133,12 +136,26 @@ func TestLinkScanOnlyRecords(t *testing.T) {
 	require.Len(t, v.Targets[0].Extra, 1)
 	assert.Equal(t, filepath.Join(e.dlDir, "copies", "S01E01.mkv"), v.Targets[0].Extra[0].Path)
 	assert.Nil(t, targetOf(v, s2))
+	chk, err := e.svc.PurgeCheck(e.ctx, v.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{TorrentUseKey(1, "pppp"): true}, chk.Restricted)
 
 	plain, err := e.svc.linkPlanFor(e.ctx, LinkScope{Key: scope.Key, Records: scope.Records, Torrents: []LinkTorrent{{DownloaderID: 1, Hash: "pppp"}}})
 	require.NoError(t, err)
 	only, err := e.svc.linkPlanFor(e.ctx, scope)
 	require.NoError(t, err)
 	assert.NotEqual(t, plain.fingerprint, only.fingerprint)
+
+	// 第 2 季的那一集只有 3 MB（样片大小设成 4 MB 时算样片）：正片都在范围里，整个种子都算
+	e.settings(SettingsInput{MinVideoMB: 4})
+	e.svc.ForgetLinkScan(v.ID)
+	v, err = e.svc.StartLinkScan(e.ctx, scope)
+	require.NoError(t, err)
+	v = e.waitLink(v.ID)
+	assert.NotNil(t, targetOf(v, s2), "S02E01 当成样片，跟着种子一起算")
+	chk, err = e.svc.PurgeCheck(e.ctx, v.ID)
+	require.NoError(t, err)
+	assert.Empty(t, chk.Restricted)
 }
 
 // 范围以外的软链接整理记录指向选中种子的数据文件：写进 Kept 并在复查的 Pinned 里（种子只删种子，数据留着）；
@@ -270,4 +287,82 @@ func TestLinkDetectUnreachable(t *testing.T) {
 		recordKeepPaths(&models.MediaTransferHistory{Mode: models.MediaModeSymlink, TargetPath: "/lib/x.mkv", SourcePath: "/dl/x.mkv", Extras: extras}))
 	assert.Equal(t, []string{"/lib/x.mkv", "/lib/x.ass"},
 		recordKeepPaths(&models.MediaTransferHistory{Mode: models.MediaModeHardlink, TargetPath: "/lib/x.mkv", SourcePath: "/dl/x.mkv", Extras: extras}))
+}
+
+// 范围里文件很多（上千个）时整理记录分批查，不会因为条件太多查不了。
+func TestRecordLinksManyTargets(t *testing.T) {
+	e := newEnv(t)
+	targets := hardlink.Targets{}
+	for i := range 1500 {
+		key := fmt.Sprintf("1:%x", i)
+		targets[key] = &hardlink.Target{Key: key, FileID: fmt.Sprintf("1:%x:1:1", i), Known: []string{filepath.Join(e.dlDir, fmt.Sprintf("f%d.mkv", i))}}
+	}
+	kept, pinned, err := e.svc.recordLinks(e.ctx, targets, nil)
+	require.NoError(t, err)
+	assert.Empty(t, kept)
+	assert.Empty(t, pinned)
+}
+
+// 停用的下载器的目录：查找写明，里面找到的链接不删，复查里给出这个目录；有下载器读不到的查找不再复用，过时的查找可以丢掉。
+func TestLinkScanDisabledZonesAndReuse(t *testing.T) {
+	e := newEnv(t)
+	e.addTorrent("aaaa", "A", map[string]int{"A/e01.mkv": 2}, nil)
+	a := filepath.Join(e.dlDir, "A", "e01.mkv")
+	zone := filepath.Join(e.dlDir, "qb9")
+	inZone := filepath.Join(zone, "e01.mkv")
+	e.link(a, inZone)
+	require.NoError(t, e.db.Create(&models.MediaPathMap{DownloaderID: 9, DownloaderPrefix: "/x", LocalPrefix: zone}).Error)
+	require.NoError(t, e.db.Create(&models.DownloaderSetting{ID: 9, Name: "旧盒子", Type: "qbittorrent", URL: "http://old", Enabled: false}).Error)
+	e.svc.Start()
+	t.Cleanup(e.svc.Stop)
+
+	scope := LinkScope{Key: "torrent|1|aaaa", Torrents: []LinkTorrent{{DownloaderID: 1, Hash: "aaaa"}}}
+	v, err := e.svc.StartLinkScan(e.ctx, scope)
+	require.NoError(t, err)
+	v = e.waitLink(v.ID)
+	require.Equal(t, LinkDone, v.Status, v.Error)
+	assert.Contains(t, v.Notes, "停用的下载器「旧盒子」的目录里有这些文件：判断不了它的种子在不在用，里面的链接不删，数据在里面的种子只删种子")
+	chk, err := e.svc.PurgeCheck(e.ctx, v.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "旧盒子", chk.ZoneOf(inZone))
+	assert.Empty(t, chk.ZoneOf(a))
+	e.dl.remove("aaaa")
+	require.NoError(t, os.RemoveAll(filepath.Join(e.dlDir, "A")))
+	p, err := e.svc.PurgeLinks(e.ctx, v.ID, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "在停用的下载器「旧盒子」的目录里，判断不了它的种子在不在用，没有删", stepOf(p, inZone).Message)
+	assert.FileExists(t, inZone)
+
+	// 只有整理记录的范围：查找时下载器读不到，结果不复用；读得到以后重新查找是新的一次
+	lib := filepath.Join(e.tv, "Show", "S01E01.mkv")
+	e.link(inZone, lib)
+	id, err := transfer.FileID(lib)
+	require.NoError(t, err)
+	rec := models.MediaTransferHistory{
+		SourcePath: "/elsewhere/s.mkv", TargetPath: lib, TargetFileID: id, Mode: models.MediaModeCopy, Status: models.MediaTransferDone,
+		MediaType: models.MediaKindTV, TMDBID: 9, Season: 1, Episode: 1,
+	}
+	require.NoError(t, e.db.Create(&rec).Error)
+	only := LinkScope{Key: "item|tv|9", Records: []uint{rec.ID}}
+	e.dl.mu.Lock()
+	e.dl.listErr = assert.AnError
+	e.dl.mu.Unlock()
+	first, err := e.svc.StartLinkScan(e.ctx, only)
+	require.NoError(t, err)
+	first = e.waitLink(first.ID)
+	assert.Equal(t, []string{"读不到下载器「qb」的种子"}, first.Unreachable)
+	e.dl.mu.Lock()
+	e.dl.listErr = nil
+	e.dl.mu.Unlock()
+	second, err := e.svc.StartLinkScan(e.ctx, only)
+	require.NoError(t, err)
+	assert.NotEqual(t, first.ID, second.ID, "读不到下载器的结果不复用")
+	second = e.waitLink(second.ID)
+	assert.Empty(t, second.Unreachable)
+	again, err := e.svc.StartLinkScan(e.ctx, only)
+	require.NoError(t, err)
+	assert.Equal(t, second.ID, again.ID)
+	e.svc.ForgetLinkScan(second.ID)
+	_, err = e.svc.LinkScan(second.ID)
+	require.ErrorIs(t, err, ErrNotFound)
 }

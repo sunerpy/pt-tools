@@ -39,5 +39,12 @@ func TestMountAliases(t *testing.T) {
 		{Path: "/data/watch/complete", Reason: "在 /data 里，挂的是同一块盘上的 /mnt/user/data/downloads/complete（重复挂载）"},
 	}, mountAliases(mounts, []string{"/data", "/media", "/movies"}))
 	assert.Empty(t, mountAliases(mounts, []string{"/data/tv", "/movies", "/config"}), "/data/tv 就是它本来的位置；别的盘不算")
+	// unRAID：同一个 shfs 上两个共享，一个挂在另一个里面：挂进来的不在任何根的区域里，不算
+	unraid := []mountEntry{
+		{dev: "0:21", root: "/", point: "/"},
+		{dev: "0:45", root: "/data", point: "/data"},
+		{dev: "0:45", root: "/downloads", point: "/data/downloads"},
+	}
+	assert.Empty(t, mountAliases(unraid, []string{"/data"}))
 	assert.Empty(t, mountAliases(nil, []string{"/data"}), "读不到挂载表")
 }

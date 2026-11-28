@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -51,12 +52,13 @@ var (
 	ErrUnavailable = errors.New("整理入库服务没有在运行")
 )
 
-// LinkTorrent 认一个下载器里的种子。OnlyRecords 为真时（种子里还有这次没选的内容，例如整季包、合集）只查找它的数据文件里
-// 和范围里的整理记录是同一个文件的那些，别的文件不算进这次彻底删除。
+// LinkTorrent 认一个下载器里的种子。ByRecords 为真时（条目的彻底删除）先看它的正片（视频，不算样片）是不是都和范围里的整理记录
+// 是同一个文件：都是的话整个种子都算（连说明、字幕、样片）；不是的话（整季包、多季包、合集里还有这次没选的）只算和范围里的
+// 记录是同一个文件的那些，这个种子连数据删时只删种子、数据留着。
 type LinkTorrent struct {
 	DownloaderID uint   `json:"downloader_id"`
 	Hash         string `json:"hash"`
-	OnlyRecords  bool   `json:"only_records,omitempty"`
+	ByRecords    bool   `json:"by_records,omitempty"`
 }
 
 func (t LinkTorrent) key() string {
@@ -131,8 +133,8 @@ type linkPlan struct {
 	own      map[string]bool
 	// records 是范围里的整理记录（删的时候按记录删它们的文件，不当成 Kept）
 	records map[uint]bool
-	// restricted 是只认和范围里的记录同一个文件的种子（见 LinkTorrent.OnlyRecords）
-	restricted map[string]bool
+	// byRecords 是按记录认的种子（见 LinkTorrent.ByRecords）
+	byRecords map[string]bool
 	// stops 是全部根目录（整理以前，包括被别的根包含的）：清空目录时碰到它们就停
 	stops       []string
 	fingerprint string
@@ -145,7 +147,9 @@ type linkJob struct {
 	targets hardlink.Targets
 	// blockers 是查找时发现的、这次不能删的原因（目录有重复挂载）
 	blockers []string
-	seen     time.Time
+	// restricted 是按记录认、种子里还有这次没选的内容的种子：只算和范围里的记录同一个文件的那些，连数据删时只删种子
+	restricted map[string]bool
+	seen       time.Time
 }
 
 // linkState 是查找任务：jobs 按编号存，queue 是排队的任务（后台协程一个个做）。
@@ -212,7 +216,8 @@ func (s *Service) StartLinkScan(ctx context.Context, scope LinkScope) (LinkScanV
 	s.pruneLinkJobsLocked()
 	now := s.cfg.Now()
 	for _, j := range s.links.jobs {
-		if j.plan.fingerprint == plan.fingerprint && j.view.Status != LinkFailed {
+		// 有下载器读不到的结果不再用：重新查找时重新判断
+		if j.plan.fingerprint == plan.fingerprint && j.view.Status != LinkFailed && len(j.view.Unreachable) == 0 {
 			j.seen = now
 			return j.snapshot(), nil
 		}
@@ -322,7 +327,8 @@ func (s *Service) runLinkJob(ctx context.Context, j *linkJob) {
 	j.view.Status = LinkRunning
 	s.links.mu.Unlock()
 	targets, problems := hardlink.Inspect(j.plan.sources)
-	dropRestricted(targets, j.plan.restricted)
+	restricted := s.restrictTorrents(ctx, targets, j.plan.byRecords)
+	dropRestricted(targets, restricted)
 	aliases := hardlink.MountProblems(j.plan.roots)
 	res := hardlink.Find(ctx, j.plan.roots, targets, hardlink.Options{Progress: func(n int, root string) {
 		s.links.mu.Lock()
@@ -338,10 +344,11 @@ func (s *Service) runLinkJob(ctx context.Context, j *linkJob) {
 	}
 	kept := keepLinks(targets, keptLinks, pinned)
 	det := s.detectLinked(ctx, targets, j.plan.own)
+	det.notes = append(det.notes, zoneNotes(targets, s.disabledZones(ctx))...)
 	blockers := aliasBlockers(aliases)
 	s.links.mu.Lock()
 	defer s.links.mu.Unlock()
-	j.targets, j.blockers = targets, blockers
+	j.targets, j.blockers, j.restricted = targets, blockers, restricted
 	j.view.Kept, j.view.Partial, j.view.Notes = kept, det.partial, det.notes
 	j.view.Unreachable = append(slices.Clone(det.unreachable), blockers...)
 	j.view.Scanned, j.view.Root = res.Scanned, ""
@@ -384,6 +391,10 @@ func (s *Service) recordLinks(ctx context.Context, targets hardlink.Targets, sco
 			known[p] = true
 			paths = append(paths, p)
 		}
+		// 记录里存的是原样的路径（没有解开软链接），也拿它查
+		for _, src := range t.Sources {
+			paths = append(paths, src.Path)
+		}
 		if t.FileID != "" {
 			fids = append(fids, t.FileID)
 		}
@@ -391,19 +402,9 @@ func (s *Service) recordLinks(ctx context.Context, targets hardlink.Targets, sco
 	if len(paths) == 0 {
 		return kept, pinned, nil
 	}
-	conds, args := []string{"target_path IN ?", "source_path IN ?"}, []any{models.MediaTransferRemoved, paths, paths}
-	if len(fids) > 0 {
-		conds = append(conds, "target_file_id IN ?")
-		args = append(args, fids)
-	}
-	for _, f := range fids {
-		// 文件编号只有十六进制数字与冒号，不会被当成 LIKE 的通配符；附带的文件记在 extras 里
-		conds = append(conds, "extras LIKE ?")
-		args = append(args, "%"+f+"%")
-	}
-	var rows []models.MediaTransferHistory
-	if err := s.cfg.DB.WithContext(ctx).Where("status <> ? AND ("+strings.Join(conds, " OR ")+")", args...).Order("id").Find(&rows).Error; err != nil {
-		return nil, nil, fmt.Errorf("读取整理记录失败: %w", err)
+	rows, err := s.recordsUsing(ctx, paths, fids)
+	if err != nil {
+		return nil, nil, err
 	}
 	for i := range rows {
 		r := &rows[i]
@@ -424,6 +425,46 @@ func (s *Service) recordLinks(ctx context.Context, targets hardlink.Targets, sco
 		}
 	}
 	return kept, pinned, nil
+}
+
+// recordsUsing 读路径或文件编号对得上的、没有删的整理记录（库里的文件、源文件是这些路径，或者主文件、附带的文件是这些编号）。
+// 分批查：一条查询里的条件太多时 SQLite 报「Expression tree is too large」。
+func (s *Service) recordsUsing(ctx context.Context, paths, fids []string) ([]models.MediaTransferHistory, error) {
+	const pathBatch, fidBatch = 400, 200
+	seen := map[uint]bool{}
+	var out []models.MediaTransferHistory
+	add := func(where string, args ...any) error {
+		var rows []models.MediaTransferHistory
+		if err := s.cfg.DB.WithContext(ctx).Where("status <> ? AND ("+where+")", append([]any{models.MediaTransferRemoved}, args...)...).Find(&rows).Error; err != nil {
+			return fmt.Errorf("读取整理记录失败: %w", err)
+		}
+		for _, r := range rows {
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				out = append(out, r)
+			}
+		}
+		return nil
+	}
+	paths = slices.Compact(slices.Sorted(slices.Values(paths)))
+	for chunk := range slices.Chunk(paths, pathBatch) {
+		if err := add("target_path IN ? OR source_path IN ?", chunk, chunk); err != nil {
+			return nil, err
+		}
+	}
+	for chunk := range slices.Chunk(fids, fidBatch) {
+		conds, args := []string{"target_file_id IN ?"}, []any{chunk}
+		for _, f := range chunk {
+			// 文件编号只有十六进制数字与冒号，不会被当成 LIKE 的通配符；附带的文件记在 extras 里
+			conds = append(conds, "extras LIKE ?")
+			args = append(args, "%"+f+"%")
+		}
+		if err := add(strings.Join(conds, " OR "), args...); err != nil {
+			return nil, err
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
+	return out, nil
 }
 
 // recordKeepPaths 是整理记录用着的文件：库里的主文件（原盘的目标是目录，不算）与附带的文件；软链接整理的，再加上链接指向的源文件。
@@ -470,7 +511,36 @@ func keepLinks(targets hardlink.Targets, kept, pinned map[string]KeptLink) []Kep
 	return out
 }
 
-// dropRestricted 去掉只来自 OnlyRecords 种子的文件（不是范围里的记录在库里的文件）：这次彻底删除不管它们。
+// restrictTorrents 判断按记录认的种子里哪些还有这次没选的内容：它的正片（视频，不小于整理设置里的样片大小）里有和范围里的记录
+// 不是同一个文件的。
+func (s *Service) restrictTorrents(ctx context.Context, targets hardlink.Targets, byRecords map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	if len(byRecords) == 0 {
+		return out
+	}
+	minVideo := int64(DefaultMinVideoMB) << 20
+	if set, err := s.Settings(ctx); err == nil && set.MinVideoMB > 0 {
+		minVideo = int64(set.MinVideoMB) << 20
+	}
+	for _, t := range targets {
+		inScope := false
+		for _, src := range t.Sources {
+			if src.Kind == hardlink.SourceRecord {
+				inScope = true
+				break
+			}
+		}
+		for _, src := range t.Sources {
+			key := LinkTorrent{DownloaderID: src.DownloaderID, Hash: src.Hash}.key()
+			if src.Kind == hardlink.SourceTorrent && byRecords[key] && !inScope && transfer.IsVideo(src.Path) && t.Size >= minVideo {
+				out[key] = true
+			}
+		}
+	}
+	return out
+}
+
+// dropRestricted 去掉只来自还有没选内容的种子的文件（不是范围里的记录在库里的文件）：这次彻底删除不管它们。
 func dropRestricted(targets hardlink.Targets, restricted map[string]bool) {
 	if len(restricted) == 0 {
 		return
@@ -487,6 +557,26 @@ func dropRestricted(targets hardlink.Targets, restricted map[string]bool) {
 			delete(targets, key)
 		}
 	}
+}
+
+// zoneNotes 写明哪些停用的下载器的目录里有这些文件：里面的链接不删，数据在里面的种子只删种子。
+func zoneNotes(targets hardlink.Targets, zones map[string]string) []string {
+	if len(zones) == 0 {
+		return nil
+	}
+	hit := map[string]bool{}
+	for _, t := range targets {
+		for _, p := range targetPaths(t) {
+			if name := zoneOf(zones, p); name != "" {
+				hit[name] = true
+			}
+		}
+	}
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(hit)) {
+		out = append(out, fmt.Sprintf("停用的下载器「%s」的目录里有这些文件：判断不了它的种子在不在用，里面的链接不删，数据在里面的种子只删种子", name))
+	}
+	return out
 }
 
 // aliasBlockers 把重复挂载写成一条「这次做不了」的原因。
@@ -524,7 +614,7 @@ func unreachableProblems(names []string) []hardlink.Problem {
 // （导入前就有的要 AllowExisting）、库里还是当初整理出的那个文件；别的记成问题，不查找。选中种子的数据文件读下载器的文件列表、
 // 按路径映射换成本地路径；读不到的记成问题。
 func (s *Service) linkPlanFor(ctx context.Context, scope LinkScope) (linkPlan, error) {
-	plan := linkPlan{own: map[string]bool{}, records: map[uint]bool{}, restricted: map[string]bool{}}
+	plan := linkPlan{own: map[string]bool{}, records: map[uint]bool{}, byRecords: map[string]bool{}}
 	ids := slices.Clone(scope.Records)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
@@ -550,8 +640,8 @@ func (s *Service) linkPlanFor(ctx context.Context, scope LinkScope) (linkPlan, e
 			continue
 		}
 		plan.own[t.key()] = true
-		if t.OnlyRecords {
-			plan.restricted[t.key()] = true
+		if t.ByRecords {
+			plan.byRecords[t.key()] = true
 		}
 		if _, ok := byDL[t.DownloaderID]; !ok {
 			order = append(order, t.DownloaderID)
@@ -573,7 +663,7 @@ func (s *Service) linkPlanFor(ctx context.Context, scope LinkScope) (linkPlan, e
 			plan.stops = append(plan.stops, r)
 		}
 	}
-	plan.fingerprint = linkFingerprint(scope.Key, plan.sources, plan.roots, plan.restricted)
+	plan.fingerprint = linkFingerprint(scope.Key, plan.sources, plan.roots, plan.byRecords)
 	return plan, nil
 }
 
@@ -716,14 +806,61 @@ func (s *Service) linkRoots(ctx context.Context, extra []string) ([]string, erro
 	return out, nil
 }
 
+// disabledZones 是停用的下载器的路径映射的本地目录（规范化的路径 → 下载器名字）：pt-tools 读不到这些下载器，判断不了它们的种子
+// 在不在用里面的文件。读不到时回空（照旧按启用的下载器判断）。
+func (s *Service) disabledZones(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	if s.cfg.Downloaders == nil {
+		return out
+	}
+	list, err := s.cfg.Downloaders.List(ctx)
+	if err != nil {
+		return out
+	}
+	enabled := map[uint]bool{}
+	for _, d := range list {
+		enabled[d.ID] = true
+	}
+	var maps []models.MediaPathMap
+	if err := s.cfg.DB.WithContext(ctx).Find(&maps).Error; err != nil {
+		return out
+	}
+	names := map[uint]string{}
+	var ids []uint
+	for _, m := range maps {
+		if !enabled[m.DownloaderID] && strings.TrimSpace(m.LocalPrefix) != "" {
+			ids = append(ids, m.DownloaderID)
+		}
+	}
+	if len(ids) > 0 {
+		var settings []models.DownloaderSetting
+		if err := s.cfg.DB.WithContext(ctx).Where("id IN ?", ids).Find(&settings).Error; err == nil {
+			for _, d := range settings {
+				names[d.ID] = d.Name
+			}
+		}
+	}
+	for _, m := range maps {
+		if enabled[m.DownloaderID] || strings.TrimSpace(m.LocalPrefix) == "" {
+			continue
+		}
+		name := names[m.DownloaderID]
+		if name == "" {
+			name = fmt.Sprintf("编号 %d", m.DownloaderID)
+		}
+		out[hardlink.Canon(m.LocalPrefix)] = name
+	}
+	return out
+}
+
 // linkFingerprint 是范围、已知路径（来源、编号、路径、预期编号）与根目录的摘要：查找以后它们变了，就不能用这次的结果删。
-func linkFingerprint(key string, sources []hardlink.Source, roots []string, restricted map[string]bool) string {
-	lines := make([]string, 0, len(sources)+len(restricted))
+func linkFingerprint(key string, sources []hardlink.Source, roots []string, byRecords map[string]bool) string {
+	lines := make([]string, 0, len(sources)+len(byRecords))
 	for _, src := range sources {
 		lines = append(lines, fmt.Sprintf("%s|%d|%d|%s|%s|%s", src.Kind, src.RecordID, src.DownloaderID, src.Hash, src.Path, src.ExpectFileID))
 	}
-	for k := range restricted {
-		lines = append(lines, "only-records|"+k)
+	for k := range byRecords {
+		lines = append(lines, "by-records|"+k)
 	}
 	sort.Strings(lines)
 	h := sha256.New()
@@ -832,7 +969,7 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 			}
 		}
 		if unmapped > 0 {
-			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子的路径换不成本地路径（没有对应的路径映射）：只按文件名与大小判断它们在不在用这些文件", setting.Name, unmapped))
+			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子的路径换不成本地路径（没有对应的路径映射）：只按种子名、文件名与大小判断它们在不在用这些文件，配上路径映射才认得准", setting.Name, unmapped))
 		}
 	}
 	return out
@@ -995,6 +1132,7 @@ func (s *Service) PurgeLinks(ctx context.Context, id string, deleted []LinkTorre
 	for p, k := range kept {
 		protect[p] = fmt.Sprintf("是整理记录%s在库里的文件，没有删", k.Label)
 	}
+	zones := s.disabledZones(ctx)
 	for _, t := range targets.Sorted() {
 		for _, l := range t.Extra {
 			st := LinkStep{Path: l.Path}
@@ -1003,6 +1141,8 @@ func (s *Service) PurgeLinks(ctx context.Context, id string, deleted []LinkTorre
 				st.Message = strings.Join(blocked, "；") + "：这次不删其他位置的链接"
 			case protect[hardlink.Canon(l.Path)] != "":
 				st.Message = protect[hardlink.Canon(l.Path)]
+			case zoneOf(zones, l.Path) != "":
+				st.Message = fmt.Sprintf("在停用的下载器「%s」的目录里，判断不了它的种子在不在用，没有删", zoneOf(zones, l.Path))
 			default:
 				st = removeLink(l, t.FileID, stops)
 			}
@@ -1124,6 +1264,8 @@ func (s *Service) waitDeleted(ctx context.Context, targets hardlink.Targets, del
 // 可能在用的种子（这两种不删，它们用着的路径也不删）。Unreachable 不为空时（有下载器读不到、目录有重复挂载、读不到整理记录）
 // 这次不该删。Uses 是每个种子（下载器编号|hash，hash 小写）用着的路径：选中的种子是它的数据文件，别的是查到的；
 // Pinned 是选中种子的数据文件里、范围以外的整理记录用着的（在库里就是它，或者软链接指向它）：这些种子只删种子，数据留着。
+// Restricted 是按记录认、种子里还有这次没选的内容的种子（连数据删时只删种子）；Zones 是停用的下载器的目录（路径 → 下载器名字）：
+// 判断不了它的种子在不在用，数据在里面的种子只删种子。
 type PurgeCheck struct {
 	Linked      []LinkedTorrent
 	Partial     []LinkedTorrent
@@ -1131,6 +1273,31 @@ type PurgeCheck struct {
 	Unreachable []string
 	Uses        map[string][]string
 	Pinned      map[string]KeptLink
+	Restricted  map[string]bool
+	Zones       map[string]string
+}
+
+// ZoneOf 是路径所在的停用的下载器的名字（不在时为空）。
+func (c *PurgeCheck) ZoneOf(p string) string {
+	return zoneOf(c.Zones, p)
+}
+
+func zoneOf(zones map[string]string, p string) string {
+	for dir, name := range zones {
+		if hardlink.Within(dir, p) {
+			return name
+		}
+	}
+	return ""
+}
+
+// ForgetLinkScan 丢掉一次查找（删除时发现它已经过时）：之后同一个范围再查是新的一次。
+func (s *Service) ForgetLinkScan(id string) {
+	s.links.mu.Lock()
+	defer s.links.mu.Unlock()
+	if j := s.links.jobs[id]; j != nil && j.view.Status != LinkQueued && j.view.Status != LinkRunning {
+		delete(s.links.jobs, id)
+	}
 }
 
 // TorrentUseKey 是 PurgeCheck.Uses 的键。
@@ -1143,13 +1310,14 @@ func (s *Service) PurgeCheck(ctx context.Context, id string) (*PurgeCheck, error
 	s.links.mu.Lock()
 	j := s.links.jobs[id]
 	var targets hardlink.Targets
-	var own map[string]bool
+	var own, restricted map[string]bool
 	var records map[uint]bool
 	var blockers []string
 	done := false
 	if j != nil {
 		j.seen = s.cfg.Now()
 		targets, own, records, blockers, done = j.targets, j.plan.own, j.plan.records, slices.Clone(j.blockers), j.view.Status == LinkDone
+		restricted = maps.Clone(j.restricted)
 	}
 	s.links.mu.Unlock()
 	if j == nil {
@@ -1161,7 +1329,10 @@ func (s *Service) PurgeCheck(ctx context.Context, id string) (*PurgeCheck, error
 	det := s.detectLinked(ctx, targets, own)
 	out := &PurgeCheck{
 		Linked: det.linked, Partial: det.partial, Unknown: det.unknown, Unreachable: append(slices.Clone(det.unreachable), blockers...),
-		Uses: map[string][]string{}, Pinned: map[string]KeptLink{},
+		Uses: map[string][]string{}, Pinned: map[string]KeptLink{}, Restricted: restricted, Zones: s.disabledZones(ctx),
+	}
+	if out.Restricted == nil {
+		out.Restricted = map[string]bool{}
 	}
 	for _, t := range targets {
 		for _, src := range t.Sources {

@@ -375,6 +375,7 @@ func TestDeleteItemPurgeKeepsPinnedData(t *testing.T) {
 		labels = append(labels, k.Label)
 	}
 	assert.Contains(t, labels, "《别的剧》S01E01")
+	assert.Contains(t, v.KeepData, KeepDataNote{DownloaderID: 1, Hash: "h2", Reason: "数据文件是整理记录《别的剧》S01E01在用的"}, "预览写明只删种子")
 	res, err := e.svc.DeleteItem(e.ctx, DeleteRequest{
 		DeleteSelector: sel, HistoryIDs: []uint{f.e01.ID, f.e02.ID}, Torrents: purgeTorrents("h1", "h2", "x9"), Purge: true, LinkScanID: scan.ID,
 		Subscription: DeleteSubKeep,
@@ -383,6 +384,48 @@ func TestDeleteItemPurgeKeepsPinnedData(t *testing.T) {
 	assert.Equal(t, "只删了种子：数据文件是整理记录《别的剧》S01E01在用的，数据留着", torrentStep(t, res, 1, "h2").Message)
 	assert.FileExists(t, f.e02.SourcePath, "别的记录在库里的文件留着")
 	assert.Contains(t, e.dl.removed, "id-h2:false")
+}
+
+// 整季包里还有这次没选的集（正片不都在范围里）：只查找和范围里的记录是同一个文件的那些，预览写明只删种子；勾上它删时只删种子，
+// 没选的集留着。
+func TestDeleteItemPurgeRestrictedPack(t *testing.T) {
+	e := newEnv(t)
+	f := e.purgeFixture()
+	org := e.svc.cfg.Deleter.(*organize.Service)
+	_, err := org.SaveSettings(e.ctx, organize.SettingsInput{MinVideoMB: 1})
+	require.NoError(t, err)
+	pack := filepath.Join(f.dl, "pk")
+	require.NoError(t, os.MkdirAll(pack, 0o755))
+	require.NoError(t, os.Link(f.e01.SourcePath, filepath.Join(pack, "e01.mkv")))
+	other := filepath.Join(pack, "s03e01.mkv")
+	require.NoError(t, os.WriteFile(other, make([]byte, 2<<20), 0o644))
+	e.dl.mu.Lock()
+	list := append([]downloader.Torrent(nil), e.dl.torrents...)
+	e.dl.mu.Unlock()
+	e.dl.setTorrents(append(list, downloader.Torrent{
+		ID: "id-pk", InfoHash: "pk", Name: "pk", Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding, SeedingTime: 100 * 3600,
+		DateAdded: time.Now().Add(-30 * 24 * time.Hour).Unix(), SavePath: f.dl, ContentPath: pack,
+	})...)
+	e.dl.setFiles("id-pk", downloader.TorrentFile{Name: "pk/e01.mkv", Size: f.e01Size, Progress: 1}, downloader.TorrentFile{Name: "pk/s03e01.mkv", Size: 2 << 20, Progress: 1})
+	pushed, h := true, "pk"
+	require.NoError(t, e.db.Create(&models.TorrentInfo{
+		SiteName: "hdsky", TorrentID: "99", TorrentHash: &h, DownloaderID: ptrUint(1), Title: "The.Last.of.Us.S02.Complete", IsPushed: &pushed,
+		MediaType: models.MediaKindTV, TMDBID: 100088, MediaSeason: 2,
+	}).Error)
+	sel := season2()
+	scan, err := e.svc.StartItemLinkScan(e.ctx, ItemLinkScanRequest{DeleteSelector: sel})
+	require.NoError(t, err)
+	v := e.waitItemScan(scan.ID)
+	assert.Nil(t, targetWith(v, other), "没选的那一集不算")
+	assert.Contains(t, v.KeepData, KeepDataNote{DownloaderID: 1, Hash: "pk", Reason: "种子里还有这次没选的内容"})
+	res, err := e.svc.DeleteItem(e.ctx, DeleteRequest{
+		DeleteSelector: sel, HistoryIDs: []uint{f.e01.ID, f.e02.ID}, Torrents: purgeTorrents("h1", "h2", "x9", "pk"), Purge: true, LinkScanID: scan.ID,
+		Subscription: DeleteSubKeep,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "只删了种子：种子里还有这次没选的内容，数据留着", torrentStep(t, res, 1, "pk").Message)
+	assert.FileExists(t, other)
+	assert.Contains(t, e.dl.removed, "id-pk:false")
 }
 
 // 整部剧的查找：所有季的库文件都是要找的文件；只选一季时别的季的不算。

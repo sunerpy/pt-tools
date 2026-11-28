@@ -89,7 +89,8 @@ func fsPath(m mountEntry, p string) string {
 
 // mountAliases 找出根目录（已经整理过，互不包含）里同一块盘的重复挂载：
 //   - 两个根在同一块盘上是包含关系（例如 /data 与 /media 分别挂的是盘上的 /mnt/data 与 /mnt/data/media），路径上却不是；
-//   - 根里面有同一块盘上的挂载，挂进来的不是它在这个位置本来的目录（把别处的目录 bind mount 进来）。
+//   - 根里面有同一块盘上的挂载，挂进来的不是它在这个位置本来的目录、而是某个根在盘上的区域里的别处（把别处的目录 bind mount 进来）；
+//     挂进来的目录不在任何根的区域里（例如 unRAID 把另一个共享挂在 /data/downloads）时，没有文件有两个路径，不算。
 func mountAliases(mounts []mountEntry, roots []string) []Problem {
 	type loc struct {
 		owner mountEntry
@@ -117,6 +118,15 @@ func mountAliases(mounts []mountEntry, roots []string) []Problem {
 			}
 		}
 	}
+	// 根在盘上的区域：嵌套挂载挂进来的目录也在某个根的区域里时，同一个文件才有两个路径
+	reachable := func(dev, fs string) bool {
+		for _, l := range locs {
+			if l.ok && l.owner.dev == dev && (lexWithin(l.fs, fs) || lexWithin(fs, l.fs)) {
+				return true
+			}
+		}
+		return false
+	}
 	for i, r := range roots {
 		if !locs[i].ok {
 			continue
@@ -125,7 +135,7 @@ func mountAliases(mounts []mountEntry, roots []string) []Problem {
 			if m.dev != locs[i].owner.dev || m.point == r || !lexWithin(r, m.point) {
 				continue
 			}
-			if want := fsPath(locs[i].owner, m.point); m.root != want {
+			if want := fsPath(locs[i].owner, m.point); m.root != want && reachable(m.dev, m.root) {
 				out = append(out, Problem{Path: m.point, Reason: fmt.Sprintf("在 %s 里，挂的是同一块盘上的 %s（重复挂载）", r, m.root)})
 			}
 		}

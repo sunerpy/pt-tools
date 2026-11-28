@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sunerpy/pt-tools/internal/media/organize"
@@ -33,6 +35,40 @@ type LinkedView struct {
 type ItemLinkScan struct {
 	organize.LinkScanView
 	LinkedTorrents []LinkedView `json:"linked_torrents"`
+	// KeepData 是做完以后现在复查出的、不管这次怎么勾都只删种子、数据留着的种子（见 definiteKeep）
+	KeepData []KeepDataNote `json:"keep_data"`
+}
+
+// KeepDataNote 是一个连数据删时只删种子、数据留着的种子与原因。
+type KeepDataNote struct {
+	DownloaderID uint   `json:"downloader_id"`
+	Hash         string `json:"hash"`
+	Reason       string `json:"reason"`
+}
+
+// withRecheck 做完的查找现在再复查一次（见 organize.PurgeCheck）：现在读不到的下载器加进 Unreachable（删除按钮跟着不能点），
+// 写上确定只删种子的种子。复查本身做不了时（查找不在了）原样回。
+func (s *Service) withRecheck(ctx context.Context, v *ItemLinkScan) {
+	v.KeepData = []KeepDataNote{}
+	if v.Status != organize.LinkDone {
+		return
+	}
+	chk, err := s.cfg.Deleter.PurgeCheck(ctx, v.ID)
+	if err != nil {
+		return
+	}
+	v.Unreachable = slices.Clone(v.Unreachable)
+	for _, u := range chk.Unreachable {
+		if !slices.Contains(v.Unreachable, u) {
+			v.Unreachable = append(v.Unreachable, u)
+		}
+	}
+	keep := definiteKeep(chk)
+	for _, k := range slices.Sorted(maps.Keys(keep)) {
+		dl, hash, _ := strings.Cut(k, "|")
+		id, _ := strconv.ParseUint(dl, 10, 64)
+		v.KeepData = append(v.KeepData, KeepDataNote{DownloaderID: uint(id), Hash: hash, Reason: keep[k]})
+	}
 }
 
 // linkErr 把整理入库的错误换成订阅的（参数不对、找不到）；指纹对不上与服务没运行原样回（接口按它们回 409 与 503）。
@@ -78,9 +114,8 @@ func (s *Service) itemLinkScope(ctx context.Context, sel DeleteSelector, allowEx
 		}
 		for _, r := range byDL[id] {
 			if _, ok := live.byHash[r.hash]; ok {
-				// 种子里还有这次没选的集（整季包、合集）：只查找和范围里的记录是同一个文件的那些
-				more, _ := sel.coversMore(r)
-				scope.Torrents = append(scope.Torrents, organize.LinkTorrent{DownloaderID: id, Hash: r.hash, OnlyRecords: more})
+				// 按记录认：种子的正片里有这次没选的（整季包、多季包、合集）时只查找和范围里的记录是同一个文件的那些
+				scope.Torrents = append(scope.Torrents, organize.LinkTorrent{DownloaderID: id, Hash: r.hash, ByRecords: true})
 			}
 		}
 	}
@@ -104,7 +139,7 @@ func (s *Service) StartItemLinkScan(ctx context.Context, in ItemLinkScanRequest)
 	if err != nil {
 		return nil, linkErr(err)
 	}
-	return &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}}, nil
+	return &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}, KeepData: []KeepDataNote{}}, nil
 }
 
 // LinkScan 是查找的进度与结果；做完以后现读关联种子所在的下载器，按保护规则写能不能删。
@@ -116,9 +151,10 @@ func (s *Service) LinkScan(ctx context.Context, id string) (*ItemLinkScan, error
 	if err != nil {
 		return nil, linkErr(err)
 	}
-	out := &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}}
+	out := &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}, KeepData: []KeepDataNote{}}
 	if v.Status == organize.LinkDone {
 		out.LinkedTorrents = s.linkedViews(ctx, v.Linked)
+		s.withRecheck(ctx, out)
 	}
 	return out, nil
 }
@@ -201,9 +237,56 @@ func (s *Service) purgeCheck(ctx context.Context, id string) (*organize.PurgeChe
 	return chk, nil
 }
 
-// keepDataOf 算出连数据删会删到别人数据的种子：要连数据删的种子的数据文件里，有路径是范围以外的整理记录用着的（Pinned），
-// 或者还有这次不会删的种子用着同一个路径（没选的、只删种子的、受保护没确认的、不是这一部的、只用着一部分的、可能在用的）。
-// 这些种子只删种子、数据留着；值是原因。allowed 是这次能删的种子（这一部的与关联种子）。
+// definiteKeep 是不管这次怎么勾都要留数据的种子（下载器编号|hash → 原因）：种子里还有这次没选的内容（Restricted）；数据文件是范围以外的
+// 整理记录在用的（Pinned）；数据在停用的下载器的目录里；用着同一个路径的还有只用着一部分、可能在用的种子（这两种不删）。
+func definiteKeep(chk *organize.PurgeCheck) map[string]string {
+	out := map[string]string{}
+	never := map[string]string{}
+	for _, l := range slices.Concat(chk.Partial, chk.Unknown) {
+		never[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = l.Name
+	}
+	users := map[string][]string{}
+	for k, paths := range chk.Uses {
+		for _, p := range paths {
+			users[p] = append(users[p], k)
+		}
+	}
+	for k, paths := range chk.Uses {
+		if _, skip := never[k]; skip {
+			continue
+		}
+		reason := ""
+		if chk.Restricted[k] {
+			reason = "种子里还有这次没选的内容"
+		}
+		for _, p := range paths {
+			if reason != "" {
+				break
+			}
+			if pin, found := chk.Pinned[p]; found {
+				reason = "数据文件是整理记录" + pin.Label + "在用的"
+				break
+			}
+			if z := chk.ZoneOf(p); z != "" {
+				reason = "数据在停用的下载器「" + z + "」的目录里"
+				break
+			}
+			for _, u := range users[p] {
+				if name, found := never[u]; found && u != k {
+					reason = "数据还有种子「" + name + "」在用"
+					break
+				}
+			}
+		}
+		if reason != "" {
+			out[k] = reason
+		}
+	}
+	return out
+}
+
+// keepDataOf 算出连数据删会删到别人数据的种子：definiteKeep 里的，以及数据文件还有这次不会删的种子用着同一个路径的（没选的、
+// 只删种子的、受保护没确认的、不是这一部的）。这些种子只删种子、数据留着；值是原因。allowed 是这次能删的种子（这一部的与关联种子）。
 func (s *Service) keepDataOf(ctx context.Context, chk *organize.PurgeCheck, allowed []*torrentRef, torrents []DeleteTorrentReq, confirmed map[TorrentKey]bool) map[TorrentKey]string {
 	out := map[TorrentKey]string{}
 	if chk == nil {
@@ -242,16 +325,17 @@ func (s *Service) keepDataOf(ctx context.Context, chk *organize.PurgeCheck, allo
 			names[organize.TorrentUseKey(r.downloaderID, r.hash)] = r.title
 		}
 	}
+	definite := definiteKeep(chk)
 	for _, t := range torrents {
 		if !t.DeleteData {
 			continue
 		}
 		k := organize.TorrentUseKey(t.DownloaderID, t.Hash)
+		if why := definite[k]; why != "" {
+			out[t.TorrentKey] = why
+			continue
+		}
 		for _, p := range chk.Uses[k] {
-			if pin, found := chk.Pinned[p]; found {
-				out[t.TorrentKey] = "数据文件是整理记录" + pin.Label + "在用的"
-				break
-			}
 			for _, u := range users[p] {
 				if u == k || will[u] {
 					continue

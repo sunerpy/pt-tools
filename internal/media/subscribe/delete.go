@@ -56,6 +56,7 @@ type LibraryDeleter interface {
 	LinkScan(id string) (organize.LinkScanView, error)
 	CheckLinkScan(ctx context.Context, id string, scope organize.LinkScope) (organize.LinkScanView, error)
 	PurgeCheck(ctx context.Context, id string) (*organize.PurgeCheck, error)
+	ForgetLinkScan(id string)
 	PurgeLinks(ctx context.Context, id string, deleted []organize.LinkTorrent) (*organize.LinkPurge, error)
 }
 
