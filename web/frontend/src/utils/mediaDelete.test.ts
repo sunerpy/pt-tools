@@ -503,6 +503,7 @@ const scan = (over: Partial<LinkScan> = {}): LinkScan => ({
   linked: [],
   unknown: [],
   problems: [],
+  kept: [],
   extra_links: 0,
   extra_bytes: 0,
   linked_torrents: [],
@@ -591,6 +592,27 @@ describe("删除方式与彻底删除", () => {
     expect(scanNotes(scan({ targets: [target], extra_links: 1, extra_bytes: GB }))).toEqual({
       found: "找到其他位置的 1 个硬链接（1 GB），一起删",
       warn: ["1 个文件还有 2 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间"],
+    });
+    const kept = (path: string, label: string) => ({
+      path,
+      root: "/media/tv",
+      record_id: 9,
+      label,
+    });
+    expect(
+      scanNotes(
+        scan({
+          kept: [
+            kept("/media/tv/Show/S01E01.mkv", "《最后生还者》S01E01"),
+            kept("/media/tv/Show/S01E01.chs.ass", "《最后生还者》S01E01"),
+          ],
+        }),
+      ),
+    ).toEqual({
+      found: "没有找到其他位置的硬链接",
+      warn: [
+        "2 个链接是别的整理记录在库里的文件（《最后生还者》S01E01），不删、空间也腾不出来：要删到它的条目详情里删",
+      ],
     });
     const freed = purgeResult(
       {

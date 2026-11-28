@@ -5285,6 +5285,9 @@ export interface LinkScan {
   unknown: LinkedTorrent[];
   problems: { path: string; reason: string }[];
   error?: string;
+  /** 找到的链接里整理记录在库里的文件（记录不在这次删除的范围里）：不删，删完还在；label 是那条记录（片名与季集） */
+  kept: { path: string; root: string; record_id: number; label: string }[];
+  /** 其他位置的链接数与它们的大小（不算 kept） */
   extra_links: number;
   extra_bytes: number;
   linked_torrents: LinkedTorrentView[];

@@ -493,8 +493,8 @@ export function extraPaths(s: LinkScan | null): string[] {
 }
 
 /**
- * 查找结果的说明：找到了几个其他位置的链接；看不到的位置还有链接的文件（删完也腾不出空间）、这个系统查不了、没找完、
- * 读不到文件列表的种子（它们涉及的链接不删）写进 warn。
+ * 查找结果的说明：找到了几个其他位置的链接；别的整理记录在库里的文件（不删）、看不到的位置还有链接的文件（删完也腾不出空间）、
+ * 这个系统查不了、没找完、读不到文件列表的种子（它们涉及的链接不删）写进 warn。
  */
 export function scanNotes(s: LinkScan): { found: string; warn: string[] } {
   const found = s.extra_links
@@ -503,6 +503,13 @@ export function scanNotes(s: LinkScan): { found: string; warn: string[] } {
       ? "这个系统上找不了其他位置的硬链接"
       : "没有找到其他位置的硬链接";
   const warn: string[] = [];
+  const kept = s.kept ?? [];
+  if (kept.length) {
+    const labels = [...new Set(kept.map((k) => k.label))].join("、");
+    warn.push(
+      `${kept.length} 个链接是别的整理记录在库里的文件（${labels}），不删、空间也腾不出来：要删到它的条目详情里删`,
+    );
+  }
   const hidden = s.targets.filter((t) => (t.missing ?? 0) > 0);
   if (hidden.length) {
     const links = hidden.reduce((n, t) => n + (t.missing ?? 0), 0);

@@ -443,6 +443,7 @@ const scanOf = (over: Partial<LinkScan> = {}): LinkScan => ({
   linked: [],
   unknown: [],
   problems: [],
+  kept: [],
   extra_links: 2,
   extra_bytes: 6 * GB,
   linked_torrents: [
