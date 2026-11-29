@@ -47,11 +47,17 @@ type Guard interface {
 // GuardFunc 按现在的设置建保护规则；返回错误时分不清哪些种子受保护，一律当作受保护、不删。
 type GuardFunc func(ctx context.Context) (Guard, error)
 
-// LibraryDeleter 是删除一部片要用的整理入库的动作（生产环境是 *organize.Service）。
+// LibraryDeleter 是删除一部片要用的整理入库的动作（生产环境是 *organize.Service）：库里的文件与「彻底删除」的硬链接查找。
 type LibraryDeleter interface {
 	LibraryFiles(ctx context.Context, q organize.FileQuery) ([]organize.LibraryFile, error)
 	DeleteHistoryWith(ctx context.Context, id uint, opt organize.DeleteOptions) ([]string, error)
 	KeepLinks(ctx context.Context, ids []uint) error
+	StartLinkScan(ctx context.Context, scope organize.LinkScope) (organize.LinkScanView, error)
+	LinkScan(id string) (organize.LinkScanView, error)
+	CheckLinkScan(ctx context.Context, id string, scope organize.LinkScope) (organize.LinkScanView, error)
+	PurgeCheck(ctx context.Context, id string) (*organize.PurgeCheck, error)
+	ForgetLinkScan(id string)
+	PurgeLinks(ctx context.Context, id string, deleted []organize.LinkTorrent) (*organize.LinkPurge, error)
 }
 
 func (s *Service) guard(ctx context.Context) (Guard, error) {
@@ -92,12 +98,13 @@ func guardView(v *ItemTorrent, t downloader.Torrent, g Guard) Protection {
 	return p
 }
 
-// DeleteSelector 选要删的：一部电影；剧集的一季，Episodes 不为空时只是其中几集。
+// DeleteSelector 选要删的：一部电影；剧集的一季，Episodes 不为空时只是其中几集；AllSeasons 为真时是整部剧（所有季）。
 type DeleteSelector struct {
-	MediaType string `json:"media_type"`
-	TMDBID    int    `json:"tmdb_id"`
-	Season    int    `json:"season"`
-	Episodes  []int  `json:"episodes"`
+	MediaType  string `json:"media_type"`
+	TMDBID     int    `json:"tmdb_id"`
+	Season     int    `json:"season"`
+	Episodes   []int  `json:"episodes"`
+	AllSeasons bool   `json:"all_seasons,omitempty"`
 }
 
 // maxDeleteEpisodes 是一次最多选几集
@@ -106,12 +113,15 @@ const maxDeleteEpisodes = 500
 func (sel DeleteSelector) normalized() (DeleteSelector, error) {
 	switch sel.MediaType {
 	case models.MediaKindMovie:
-		if sel.Season != 0 || len(sel.Episodes) > 0 {
+		if sel.Season != 0 || len(sel.Episodes) > 0 || sel.AllSeasons {
 			return sel, fmt.Errorf("%w: 电影没有季与集", ErrInvalid)
 		}
 	case models.MediaKindTV:
 		if sel.Season < 0 || sel.Season > 200 {
 			return sel, fmt.Errorf("%w: 季号不对", ErrInvalid)
+		}
+		if sel.AllSeasons && (sel.Season != 0 || len(sel.Episodes) > 0) {
+			return sel, fmt.Errorf("%w: 整部剧不用写季与集", ErrInvalid)
 		}
 	default:
 		return sel, fmt.Errorf("%w: 类型要选电影或剧集", ErrInvalid)
@@ -134,13 +144,13 @@ func (sel DeleteSelector) normalized() (DeleteSelector, error) {
 }
 
 func (sel DeleteSelector) files() organize.FileQuery {
-	return organize.FileQuery{MediaType: sel.MediaType, TMDBID: sel.TMDBID, Season: sel.Season, Episodes: sel.Episodes}
+	return organize.FileQuery{MediaType: sel.MediaType, TMDBID: sel.TMDBID, Season: sel.Season, Episodes: sel.Episodes, AllSeasons: sel.AllSeasons}
 }
 
 // inScope 报告关联的种子在不在选的范围里：剧集是这一季（不知道是哪一季的也算），选了集时种子里要有其中的集（整季包、
 // 不知道是哪几集的也算）。
 func (sel DeleteSelector) inScope(r *torrentRef) bool {
-	if sel.MediaType != models.MediaKindTV {
+	if sel.MediaType != models.MediaKindTV || sel.AllSeasons {
 		return true
 	}
 	if r.season != sel.Season && r.season != 0 {
@@ -154,7 +164,8 @@ func (sel DeleteSelector) inScope(r *torrentRef) bool {
 
 // coversMore 报告种子里是不是还有这次没选的集（或者说不准）：这样的种子预览里默认不勾，返回说明。
 func (sel DeleteSelector) coversMore(r *torrentRef) (bool, string) {
-	if sel.MediaType != models.MediaKindTV {
+	if sel.MediaType != models.MediaKindTV || sel.AllSeasons {
+		// 整部剧：不知道是哪一季的种子也在范围里，没有「这次没选的」
 		return false, ""
 	}
 	if r.season == 0 {
@@ -183,7 +194,7 @@ func (sel DeleteSelector) coversMore(r *torrentRef) (bool, string) {
 
 // issueInScope 报告问题是不是选的范围里的（剧集是这一季，选了集时是其中的集）。
 func (sel DeleteSelector) issueInScope(is models.MediaIssue) bool {
-	if sel.MediaType != models.MediaKindTV {
+	if sel.MediaType != models.MediaKindTV || sel.AllSeasons {
 		return true
 	}
 	return is.Season == sel.Season && (len(sel.Episodes) == 0 || slices.Contains(sel.Episodes, is.Episode))
@@ -255,7 +266,7 @@ type ShareRef struct {
 // deleteScope 是选的范围里的订阅与关联的种子（剧集只看这一季的订阅）。
 func (s *Service) deleteScope(ctx context.Context, sel DeleteSelector) ([]models.MediaSubscription, []*torrentRef, error) {
 	q := s.cfg.DB.WithContext(ctx).Where("media_type = ? AND tmdb_id = ?", sel.MediaType, sel.TMDBID)
-	if sel.MediaType == models.MediaKindTV {
+	if sel.MediaType == models.MediaKindTV && !sel.AllSeasons {
 		q = q.Where("season = ?", sel.Season)
 	}
 	var subs []models.MediaSubscription
@@ -422,6 +433,8 @@ const (
 
 // DeleteRequest 是删除的请求：选择器、要连文件删的整理记录（预览里看到的那些，空的不删库文件）、导入的已有文件也删、
 // 要删的种子与受保护的种子里确认了要删的（按下载器编号与 hash）、订阅怎么办（为空时暂停）。
+// Purge 为真时是「彻底删除」：LinkScanID 是做完的硬链接查找，要删这一部在库里的全部文件，种子里可以有查找到的关联种子，
+// 删完种子与库文件以后再删查找到的其他位置的链接（见 organize.PurgeLinks）。
 type DeleteRequest struct {
 	DeleteSelector
 	HistoryIDs       []uint             `json:"history_ids"`
@@ -429,6 +442,8 @@ type DeleteRequest struct {
 	Torrents         []DeleteTorrentReq `json:"torrents"`
 	ConfirmProtected []TorrentKey       `json:"confirm_protected"`
 	Subscription     string             `json:"subscription"`
+	Purge            bool               `json:"purge"`
+	LinkScanID       string             `json:"link_scan_id"`
 }
 
 // 删除的一步（DeleteStep.Kind）。
@@ -436,6 +451,8 @@ const (
 	DeleteStepSubscription = "subscription"
 	DeleteStepTorrent      = "torrent"
 	DeleteStepFile         = "file"
+	// DeleteStepLinks 是彻底删除里删其他位置的链接这一步整个没做成（例如查找结果过期）
+	DeleteStepLinks = "links"
 )
 
 // DeleteStep 是删除的一步：一个订阅、一个种子或一条整理记录（连库里的文件），各自成功或失败。
@@ -448,12 +465,15 @@ type DeleteStep struct {
 	Hash         string `json:"hash,omitempty"`
 	OK           bool   `json:"ok"`
 	Message      string `json:"message"`
+	// dataDeleted 是这个种子连数据删掉了（彻底删除时等它的数据消失）
+	dataDeleted bool
 }
 
-// DeleteResult 是删除的结果：每一步（订阅、种子、库文件的顺序）与失败了几步。
+// DeleteResult 是删除的结果：每一步（订阅、种子、库文件的顺序）与失败了几步；彻底删除时 Links 是其他位置的链接的处理与还剩下的。
 type DeleteResult struct {
-	Steps  []DeleteStep `json:"steps"`
-	Failed int          `json:"failed"`
+	Steps  []DeleteStep        `json:"steps"`
+	Failed int                 `json:"failed"`
+	Links  *organize.LinkPurge `json:"links,omitempty"`
 }
 
 func (r *DeleteResult) add(st DeleteStep) {
@@ -507,6 +527,15 @@ func (s *Service) DeleteItem(ctx context.Context, req DeleteRequest) (*DeleteRes
 	if len(ids) == 0 && len(torrents) == 0 && (action == DeleteSubKeep || len(subs) == 0) {
 		return nil, fmt.Errorf("%w: 没有选要删的", ErrInvalid)
 	}
+	var keep map[TorrentKey]string
+	if req.Purge {
+		chk, linked, perr := s.checkPurge(ctx, sel, req, ids)
+		if perr != nil {
+			return nil, perr
+		}
+		refs = append(refs, linked...)
+		keep = s.keepDataOf(ctx, chk, refs, torrents, confirmed)
+	}
 	res := &DeleteResult{Steps: []DeleteStep{}}
 	if action != DeleteSubKeep {
 		for i := range subs {
@@ -514,11 +543,14 @@ func (s *Service) DeleteItem(ctx context.Context, req DeleteRequest) (*DeleteRes
 		}
 	}
 	if len(torrents) > 0 {
-		s.deleteTorrents(ctx, refs, torrents, confirmed, ids, res)
+		s.deleteTorrents(ctx, refs, torrents, confirmed, ids, keep, res)
 	}
 	q := sel.files()
 	for _, id := range ids {
 		res.add(s.deleteFileStep(ctx, q, id, req.AllowExisting))
+	}
+	if req.Purge {
+		s.purgeLinks(ctx, req.LinkScanID, res)
 	}
 	s.cfg.Logger.Infof("[媒体库] 网页上删除 %s %d%s：%s", sel.MediaType, sel.TMDBID, scopeLabel(sel), stepsSummary(res))
 	return res, nil
@@ -528,6 +560,9 @@ func (s *Service) DeleteItem(ctx context.Context, req DeleteRequest) (*DeleteRes
 func scopeLabel(sel DeleteSelector) string {
 	if sel.MediaType != models.MediaKindTV {
 		return ""
+	}
+	if sel.AllSeasons {
+		return " 整部剧"
 	}
 	out := fmt.Sprintf(" 第 %d 季", sel.Season)
 	if len(sel.Episodes) > 0 {
@@ -587,7 +622,10 @@ func subscriptionTitle(sub *models.MediaSubscription) string {
 }
 
 // deleteTorrents 一台台下载器删种子：在删除锁里现读下载器的种子、重新算保护与共用数据，再删。
-func (s *Service) deleteTorrents(ctx context.Context, refs []*torrentRef, torrents []DeleteTorrentReq, confirmed map[TorrentKey]bool, keepIDs []uint, res *DeleteResult) {
+// keep 里的种子（彻底删除时算出的，见 keepDataOf）只删种子、数据留着，值是原因。
+func (s *Service) deleteTorrents(ctx context.Context, refs []*torrentRef, torrents []DeleteTorrentReq, confirmed map[TorrentKey]bool, keepIDs []uint,
+	keep map[TorrentKey]string, res *DeleteResult,
+) {
 	related := map[TorrentKey]*torrentRef{}
 	for _, r := range refs {
 		related[TorrentKey{DownloaderID: r.downloaderID, Hash: r.hash}] = r
@@ -602,7 +640,7 @@ func (s *Service) deleteTorrents(ctx context.Context, refs []*torrentRef, torren
 	}
 	g, gerr := s.guard(ctx)
 	for _, id := range order {
-		s.deleteOnDownloader(ctx, id, byDL[id], related, confirmed, keepIDs, g, gerr, res)
+		s.deleteOnDownloader(ctx, id, byDL[id], related, confirmed, keepIDs, keep, g, gerr, res)
 	}
 }
 
@@ -615,7 +653,7 @@ type doomedTorrent struct {
 }
 
 func (s *Service) deleteOnDownloader(ctx context.Context, id uint, list []DeleteTorrentReq, related map[TorrentKey]*torrentRef,
-	confirmed map[TorrentKey]bool, keepIDs []uint, g Guard, gerr error, res *DeleteResult,
+	confirmed map[TorrentKey]bool, keepIDs []uint, keep map[TorrentKey]string, g Guard, gerr error, res *DeleteResult,
 ) {
 	step := func(t DeleteTorrentReq, title string) DeleteStep {
 		if title == "" {
@@ -680,18 +718,21 @@ func (s *Service) deleteOnDownloader(ctx context.Context, id uint, list []Delete
 		deleting[downloader.TorrentKey(d.t)] = true
 	}
 	for _, d := range doomed {
-		res.add(s.removeTorrent(ctx, live, d, deleting, keepIDs))
+		res.add(s.removeTorrent(ctx, live, d, deleting, keepIDs, keep[d.req.TorrentKey]))
 	}
 }
 
 // removeTorrent 删一个复查过的种子：要连数据删、但同一台下载器里还有别的种子（不算这次一起删的）用着这份数据时只删种子；
 // 连数据删以前，这个种子整理出的、这次不删的硬链接记录标上留着（打开了「删种时一并删除入库链接」也不删）。
 // 删掉的订阅种子还没入库的改成失败：「保留，继续追」时这几集马上重新算缺的。
-func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTorrent, deleting map[string]bool, keepIDs []uint) DeleteStep {
+func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTorrent, deleting map[string]bool, keepIDs []uint, keepWhy string) DeleteStep {
 	st := DeleteStep{Kind: DeleteStepTorrent, Target: d.title, DownloaderID: d.req.DownloaderID, Hash: d.req.Hash}
 	withData, shared := d.req.DeleteData, false
 	if withData && live.sharing.Shares(d.t, deleting) {
 		withData, shared = false, true
+	}
+	if withData && keepWhy != "" {
+		withData = false
 	}
 	if withData {
 		if err := s.keepLinksOf(ctx, d.req.TorrentKey, keepIDs); err != nil {
@@ -704,11 +745,14 @@ func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTor
 		return st
 	}
 	msg := "只删了种子，数据留着"
+	st.dataDeleted = withData
 	switch {
 	case withData:
 		msg = "连数据删了"
 	case shared:
 		msg = "只删了种子：数据还有别的种子在用，留着"
+	case keepWhy != "" && d.req.DeleteData:
+		msg = "只删了种子：" + keepWhy + "，数据留着"
 	}
 	if d.note != "" {
 		msg += "；" + d.note

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sunerpy/pt-tools/internal/media/subscribe"
@@ -25,6 +26,8 @@ func (s *Server) registerMediaItemRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/media/items/tv/{tmdb_id}/episode-groups", s.auth(s.apiMediaItemEpisodeGroups))
 	mux.HandleFunc("POST /api/media/items/delete/preview", s.auth(s.apiMediaItemDeletePreview))
 	mux.HandleFunc("POST /api/media/items/delete", s.auth(s.apiMediaItemDelete))
+	mux.HandleFunc("POST /api/media/items/delete/link-scan", s.auth(s.apiMediaItemLinkScan))
+	mux.HandleFunc("GET /api/media/link-scans/{id}", s.auth(s.apiMediaLinkScan))
 	mux.HandleFunc("GET /api/media/calendar", s.auth(s.apiMediaCalendar))
 }
 
@@ -62,6 +65,48 @@ func (s *Server) apiMediaItemDelete(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), mediaDeleteTimeout)
 	defer cancel()
 	got, err := svc.DeleteItem(ctx, in)
+	if err != nil {
+		writeSubscribeError(w, err)
+		return
+	}
+	writeJSON(w, got)
+}
+
+// apiMediaItemLinkScan handles POST /api/media/items/delete/link-scan {media_type, tmdb_id, season, episodes, all_seasons, allow_existing}：
+// 「彻底删除」前在后台查找删除范围的其他硬链接与关联种子（见 subscribe.StartItemLinkScan），马上回任务；之后用 GET /api/media/link-scans/{id} 看。
+func (s *Server) apiMediaItemLinkScan(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.subscribeService(w)
+	if !ok {
+		return
+	}
+	var in subscribe.ItemLinkScanRequest
+	if !decodeStrictBody(w, r, &in) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), mediaItemTimeout)
+	defer cancel()
+	got, err := svc.StartItemLinkScan(ctx, in)
+	if err != nil {
+		writeSubscribeError(w, err)
+		return
+	}
+	writeJSON(w, got)
+}
+
+// apiMediaLinkScan handles GET /api/media/link-scans/{id}：查找的进度与结果（做完以后关联种子带上能不能删）。
+func (s *Server) apiMediaLinkScan(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.subscribeService(w)
+	if !ok {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" || len(id) > 64 {
+		http.Error(w, "查找编号无效", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), mediaItemTimeout)
+	defer cancel()
+	got, err := svc.LinkScan(ctx, id)
 	if err != nil {
 		writeSubscribeError(w, err)
 		return

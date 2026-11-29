@@ -13,12 +13,14 @@ import (
 
 // 条目详情里的「删除一部片」（媒体中心 M7）要用的整理记录：预览列出库里的文件，删的时候逐条走 DeleteHistoryWith。
 
-// FileQuery 选一个条目的整理记录：电影按 TMDB 编号；剧集还要季，Episodes 不为空时只要和这几集有交集的。
+// FileQuery 选一个条目的整理记录：电影按 TMDB 编号；剧集还要季，Episodes 不为空时只要和这几集有交集的；
+// AllSeasons 为真时是整部剧（所有季，Season 与 Episodes 不看）。
 type FileQuery struct {
-	MediaType string
-	TMDBID    int
-	Season    int
-	Episodes  []int
+	MediaType  string
+	TMDBID     int
+	Season     int
+	Episodes   []int
+	AllSeasons bool
 }
 
 // 库里的文件现在的样子（LibraryFile.State）。
@@ -56,7 +58,7 @@ func (q FileQuery) Matches(r models.MediaTransferHistory) bool {
 	if r.MediaType != q.MediaType || r.TMDBID != q.TMDBID || q.TMDBID <= 0 {
 		return false
 	}
-	if q.MediaType != models.MediaKindTV {
+	if q.MediaType != models.MediaKindTV || q.AllSeasons {
 		return true
 	}
 	if r.Season != q.Season {
@@ -78,7 +80,7 @@ func (s *Service) LibraryFiles(ctx context.Context, q FileQuery) ([]LibraryFile,
 		return out, nil
 	}
 	db := s.cfg.DB.WithContext(ctx).Where("media_type = ? AND tmdb_id = ? AND status <> ?", q.MediaType, q.TMDBID, models.MediaTransferRemoved)
-	if q.MediaType == models.MediaKindTV {
+	if q.MediaType == models.MediaKindTV && !q.AllSeasons {
 		db = db.Where("season = ?", q.Season)
 	}
 	var rows []models.MediaTransferHistory
