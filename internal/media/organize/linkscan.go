@@ -123,6 +123,8 @@ type LinkScanView struct {
 	ExtraBytes int64      `json:"extra_bytes"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	// Key 是查找的范围（LinkScope.Key），不放进接口：调用方按它认这次查找是谁的
+	Key string `json:"-"`
 }
 
 // linkPlan 是按范围算出的查找内容：已知的路径（带来源与预期编号）、根目录、没进查找的问题、选中的种子与指纹。
@@ -310,6 +312,7 @@ func (s *Service) pruneLinkJobsLocked() {
 // snapshot 是任务现在的样子（调用方持有 links.mu）。
 func (j *linkJob) snapshot() LinkScanView {
 	v := j.view
+	v.Key = j.key
 	v.Targets = slices.Clone(v.Targets)
 	v.Linked = slices.Clone(v.Linked)
 	v.Unknown = slices.Clone(v.Unknown)

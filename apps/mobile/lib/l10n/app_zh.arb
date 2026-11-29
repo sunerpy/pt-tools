@@ -715,5 +715,252 @@
   "assistantExpired": "已过期",
   "assistantReadOnly": "这台设备只能查询：改动类操作要在网页上确认。",
   "assistantDecided": "这个操作已经处理过了",
-  "assistantPrivacy": "对话与工具结果会发给所选的模型服务商"
+  "assistantPrivacy": "对话与工具结果会发给所选的模型服务商",
+  "deleteHowTorrent": "只删种子（保留数据）",
+  "deleteHowData": "下载器删除（连数据）",
+  "deleteHowDataDesc": "库里是硬链接时，空间腾不出来",
+  "deleteHowPurge": "彻底删除",
+  "deleteHowPurgeDesc": "连它整理进库的文件与其他位置的硬链接一起删，把空间腾出来；先看一遍要删的再确认",
+  "deleteNext": "下一步",
+  "purgeTitle": "彻底删除",
+  "purgeQueued": "正在排队查找其他位置的硬链接…",
+  "purgeScanning": "正在查找其他位置的硬链接：已看 {count} 个文件…",
+  "@purgeScanning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeScanFailed": "查找失败：{message}",
+  "@purgeScanFailed": {
+    "placeholders": {
+      "message": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeRescan": "重新查找",
+  "purgeSectionTorrents": "种子（连数据一起删）",
+  "purgeRelated": "辅种 · {name}",
+  "@purgeRelated": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeUses": "用着同一份文件：{names}",
+  "@purgeUses": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeProtected": "受保护：{reason}",
+  "@purgeProtected": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeForce": "仍然删除",
+  "purgeGone": "已经不在下载器里了",
+  "purgeSectionFiles": "库里的文件",
+  "purgeNoFiles": "这个种子没有整理进库的文件",
+  "purgeSectionExtras": "其他位置的硬链接",
+  "purgeExtrasFound": "找到 {count} 个（{size}），一起删",
+  "@purgeExtrasFound": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeNoExtras": "没有找到其他位置的硬链接",
+  "purgeExtrasSome": "找到 {count} 个（{size}），删其中 {deleted} 个，{kept} 个还有种子在用、不删",
+  "@purgeExtrasSome": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      },
+      "deleted": {
+        "type": "int"
+      },
+      "kept": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeExtrasAllHeld": "找到 {count} 个（{size}），都还有种子在用，不删",
+  "@purgeExtrasAllHeld": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeExtraHeld": "{path}（不删：还有种子在用）",
+  "@purgeExtraHeld": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeUnseen": "{count} 个文件还有 {links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间",
+  "@purgeUnseen": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "links": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeKept": "{count} 个文件是别的整理记录在用的（{labels}），不删、空间也腾不出来：要删到它的条目详情里删",
+  "@purgeKept": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "labels": {
+        "type": "String"
+      }
+    }
+  },
+  "purgePartial": "也用着这些文件 · {name}",
+  "@purgePartial": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "purgePartialDesc": "另外还有 {count} 个别的文件（{size}），不删，它用着的链接也不删",
+  "@purgePartialDesc": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeBlocked": "这次彻底删除做不了：{reasons}。恢复以后重新查找",
+  "@purgeBlocked": {
+    "placeholders": {
+      "reasons": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeFileKept": "不删：{note}",
+  "@purgeFileKept": {
+    "placeholders": {
+      "note": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeKeepData": "删的时候只删种子、数据留着：{reason}",
+  "@purgeKeepData": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeUnsupported": "这个系统上找不了其他硬链接：只删库里的文件与种子",
+  "purgeIncomplete": "没找完（文件太多或用时太长）：没找到的链接不会删",
+  "purgeUnknown": "可能在用这些文件的种子（{names}）不删，它们涉及的链接也不删",
+  "@purgeUnknown": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeSectionSubs": "订阅",
+  "purgePauseSubs": "暂停下载过它的订阅",
+  "purgePauseSubsDesc": "不暂停的话，删掉的集会被当成缺的再去下",
+  "purgeRun": "彻底删除",
+  "purgeStale": "查找以后种子或库里的文件变了，已经重新查找",
+  "purgeGoneScan": "查找结果不在了（只留 30 分钟），已经重新查找",
+  "purgeDoneAll": "删完了，{count} 步都做成了",
+  "@purgeDoneAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeDoneSome": "{count} 步没做成，原因写在下面；做成了的不受影响",
+  "@purgeDoneSome": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeDoneSkipped": "删完了，{count} 步都做成了；另外 {skipped} 个链接没删，原因写在下面",
+  "@purgeDoneSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeFreed": "腾出了 {size}",
+  "@purgeFreed": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeNotFreed": "没有腾出空间",
+  "purgeLeftRemaining": "{name}：还有 {count} 个路径没删，空间没腾出来",
+  "@purgeLeftRemaining": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeLeftUnseen": "{name}：还有 {count} 个链接在看不到的地方，空间没腾出来",
+  "@purgeLeftUnseen": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeStepSubscription": "订阅",
+  "purgeStepTorrent": "种子",
+  "purgeStepFile": "库文件",
+  "purgeStepLinks": "硬链接",
+  "purgeClose": "完成"
 }

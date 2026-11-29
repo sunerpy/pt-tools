@@ -3874,6 +3874,178 @@ class AppApi {
     return null;
   }
 
+  /// 按做完的查找彻底删除一个种子
+  ///
+  /// 先现读各下载器复查：有下载器读不到、目录有重复挂载时回 503（unavailable），什么都不删。然后（默认）暂停下载过它的订阅， 再删这个种子与查找时列出、现在仍用着这些文件的关联种子（都连数据，受保护的要在 confirm_protected 里确认；数据还有不删的种子 或别的整理记录在用时只删种子，数据留着），再连文件删它整理进库的记录（deletable 为假的不删），最后删找到的其他位置的链接 （删前逐个核对还是同一个文件、不是软链接）。只用着一部分的种子（partial）与可能在用的种子（unknown）不删，它们用着的链接也不删。 查找没做完回 400，查找结果不在了回 404，查找以后种子整理出的文件、种子或路径映射变了，或者有查找时没列出的种子也用上了这些文件， 回 409（stale，要重新查找）。
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [AppPurgeRequest] appPurgeRequest (required):
+  Future<Response> torrentPurgeWithHttpInfo(AppPurgeRequest appPurgeRequest, { Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/torrents/purge';
+
+    // ignore: prefer_final_locals
+    Object? postBody = appPurgeRequest;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 按做完的查找彻底删除一个种子
+  ///
+  /// 先现读各下载器复查：有下载器读不到、目录有重复挂载时回 503（unavailable），什么都不删。然后（默认）暂停下载过它的订阅， 再删这个种子与查找时列出、现在仍用着这些文件的关联种子（都连数据，受保护的要在 confirm_protected 里确认；数据还有不删的种子 或别的整理记录在用时只删种子，数据留着），再连文件删它整理进库的记录（deletable 为假的不删），最后删找到的其他位置的链接 （删前逐个核对还是同一个文件、不是软链接）。只用着一部分的种子（partial）与可能在用的种子（unknown）不删，它们用着的链接也不删。 查找没做完回 400，查找结果不在了回 404，查找以后种子整理出的文件、种子或路径映射变了，或者有查找时没列出的种子也用上了这些文件， 回 409（stale，要重新查找）。
+  ///
+  /// Parameters:
+  ///
+  /// * [AppPurgeRequest] appPurgeRequest (required):
+  Future<AppPurgeResult?> torrentPurge(AppPurgeRequest appPurgeRequest, { Future<void>? abortTrigger, }) async {
+    final response = await torrentPurgeWithHttpInfo(appPurgeRequest, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppPurgeResult',) as AppPurgeResult;
+
+    }
+    return null;
+  }
+
+  /// 开始查找一个种子的其他硬链接与关联种子（彻底删除前）
+  ///
+  /// 后台查找，马上回查找的样子；之后用 GET /torrents/purge/scans/{id} 看进度。要找的文件是这个种子的数据文件与它整理进库的文件， 找的目录是 pt-tools 看得到的（媒体库、目录监控、路径映射的本地目录、种子的保存目录）。路径只给文件名与根目录的名字。 同一个种子 30 分钟内再查回同一次查找。种子不在下载器里时回 404；整理入库没在运行时回 503。 主机的 GET /meta 的 features 里有 torrent_purge 时才提供这个接口。
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [AppPurgeScanRequest] appPurgeScanRequest (required):
+  Future<Response> torrentPurgeScanWithHttpInfo(AppPurgeScanRequest appPurgeScanRequest, { Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/torrents/purge/scan';
+
+    // ignore: prefer_final_locals
+    Object? postBody = appPurgeScanRequest;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 开始查找一个种子的其他硬链接与关联种子（彻底删除前）
+  ///
+  /// 后台查找，马上回查找的样子；之后用 GET /torrents/purge/scans/{id} 看进度。要找的文件是这个种子的数据文件与它整理进库的文件， 找的目录是 pt-tools 看得到的（媒体库、目录监控、路径映射的本地目录、种子的保存目录）。路径只给文件名与根目录的名字。 同一个种子 30 分钟内再查回同一次查找。种子不在下载器里时回 404；整理入库没在运行时回 503。 主机的 GET /meta 的 features 里有 torrent_purge 时才提供这个接口。
+  ///
+  /// Parameters:
+  ///
+  /// * [AppPurgeScanRequest] appPurgeScanRequest (required):
+  Future<AppPurgeScan?> torrentPurgeScan(AppPurgeScanRequest appPurgeScanRequest, { Future<void>? abortTrigger, }) async {
+    final response = await torrentPurgeScanWithHttpInfo(appPurgeScanRequest, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppPurgeScan',) as AppPurgeScan;
+
+    }
+    return null;
+  }
+
+  /// 查找的进度与结果
+  ///
+  /// 查找结果只留 30 分钟，过期或不是种子的查找回 404。
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [String] id (required):
+  Future<Response> torrentPurgeScanGetWithHttpInfo(String id, { Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/torrents/purge/scans/{id}'
+      .replaceAll('{id}', id);
+
+    // ignore: prefer_final_locals
+    Object? postBody;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>[];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'GET',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 查找的进度与结果
+  ///
+  /// 查找结果只留 30 分钟，过期或不是种子的查找回 404。
+  ///
+  /// Parameters:
+  ///
+  /// * [String] id (required):
+  Future<AppPurgeScan?> torrentPurgeScanGet(String id, { Future<void>? abortTrigger, }) async {
+    final response = await torrentPurgeScanGetWithHttpInfo(id, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppPurgeScan',) as AppPurgeScan;
+
+    }
+    return null;
+  }
+
   /// 这一集不受版本锁限制（换别的组或分辨率，并马上搜一次），或恢复版本锁
   ///
   /// Note: This method returns the HTTP [Response].

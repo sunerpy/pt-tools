@@ -1920,6 +1920,324 @@ abstract class S {
   /// In zh, this message translates to:
   /// **'对话与工具结果会发给所选的模型服务商'**
   String get assistantPrivacy;
+
+  /// No description provided for @deleteHowTorrent.
+  ///
+  /// In zh, this message translates to:
+  /// **'只删种子（保留数据）'**
+  String get deleteHowTorrent;
+
+  /// No description provided for @deleteHowData.
+  ///
+  /// In zh, this message translates to:
+  /// **'下载器删除（连数据）'**
+  String get deleteHowData;
+
+  /// No description provided for @deleteHowDataDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'库里是硬链接时，空间腾不出来'**
+  String get deleteHowDataDesc;
+
+  /// No description provided for @deleteHowPurge.
+  ///
+  /// In zh, this message translates to:
+  /// **'彻底删除'**
+  String get deleteHowPurge;
+
+  /// No description provided for @deleteHowPurgeDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'连它整理进库的文件与其他位置的硬链接一起删，把空间腾出来；先看一遍要删的再确认'**
+  String get deleteHowPurgeDesc;
+
+  /// No description provided for @deleteNext.
+  ///
+  /// In zh, this message translates to:
+  /// **'下一步'**
+  String get deleteNext;
+
+  /// No description provided for @purgeTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'彻底删除'**
+  String get purgeTitle;
+
+  /// No description provided for @purgeQueued.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在排队查找其他位置的硬链接…'**
+  String get purgeQueued;
+
+  /// No description provided for @purgeScanning.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在查找其他位置的硬链接：已看 {count} 个文件…'**
+  String purgeScanning(int count);
+
+  /// No description provided for @purgeScanFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'查找失败：{message}'**
+  String purgeScanFailed(String message);
+
+  /// No description provided for @purgeRescan.
+  ///
+  /// In zh, this message translates to:
+  /// **'重新查找'**
+  String get purgeRescan;
+
+  /// No description provided for @purgeSectionTorrents.
+  ///
+  /// In zh, this message translates to:
+  /// **'种子（连数据一起删）'**
+  String get purgeSectionTorrents;
+
+  /// No description provided for @purgeRelated.
+  ///
+  /// In zh, this message translates to:
+  /// **'辅种 · {name}'**
+  String purgeRelated(String name);
+
+  /// No description provided for @purgeUses.
+  ///
+  /// In zh, this message translates to:
+  /// **'用着同一份文件：{names}'**
+  String purgeUses(String names);
+
+  /// No description provided for @purgeProtected.
+  ///
+  /// In zh, this message translates to:
+  /// **'受保护：{reason}'**
+  String purgeProtected(String reason);
+
+  /// No description provided for @purgeForce.
+  ///
+  /// In zh, this message translates to:
+  /// **'仍然删除'**
+  String get purgeForce;
+
+  /// No description provided for @purgeGone.
+  ///
+  /// In zh, this message translates to:
+  /// **'已经不在下载器里了'**
+  String get purgeGone;
+
+  /// No description provided for @purgeSectionFiles.
+  ///
+  /// In zh, this message translates to:
+  /// **'库里的文件'**
+  String get purgeSectionFiles;
+
+  /// No description provided for @purgeNoFiles.
+  ///
+  /// In zh, this message translates to:
+  /// **'这个种子没有整理进库的文件'**
+  String get purgeNoFiles;
+
+  /// No description provided for @purgeSectionExtras.
+  ///
+  /// In zh, this message translates to:
+  /// **'其他位置的硬链接'**
+  String get purgeSectionExtras;
+
+  /// No description provided for @purgeExtrasFound.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），一起删'**
+  String purgeExtrasFound(int count, String size);
+
+  /// No description provided for @purgeNoExtras.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有找到其他位置的硬链接'**
+  String get purgeNoExtras;
+
+  /// No description provided for @purgeExtrasSome.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），删其中 {deleted} 个，{kept} 个还有种子在用、不删'**
+  String purgeExtrasSome(int count, String size, int deleted, int kept);
+
+  /// No description provided for @purgeExtrasAllHeld.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），都还有种子在用，不删'**
+  String purgeExtrasAllHeld(int count, String size);
+
+  /// No description provided for @purgeExtraHeld.
+  ///
+  /// In zh, this message translates to:
+  /// **'{path}（不删：还有种子在用）'**
+  String purgeExtraHeld(String path);
+
+  /// No description provided for @purgeUnseen.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 个文件还有 {links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间'**
+  String purgeUnseen(int count, int links);
+
+  /// No description provided for @purgeKept.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 个文件是别的整理记录在用的（{labels}），不删、空间也腾不出来：要删到它的条目详情里删'**
+  String purgeKept(int count, String labels);
+
+  /// No description provided for @purgePartial.
+  ///
+  /// In zh, this message translates to:
+  /// **'也用着这些文件 · {name}'**
+  String purgePartial(String name);
+
+  /// No description provided for @purgePartialDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'另外还有 {count} 个别的文件（{size}），不删，它用着的链接也不删'**
+  String purgePartialDesc(int count, String size);
+
+  /// No description provided for @purgeBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'这次彻底删除做不了：{reasons}。恢复以后重新查找'**
+  String purgeBlocked(String reasons);
+
+  /// No description provided for @purgeFileKept.
+  ///
+  /// In zh, this message translates to:
+  /// **'不删：{note}'**
+  String purgeFileKept(String note);
+
+  /// No description provided for @purgeKeepData.
+  ///
+  /// In zh, this message translates to:
+  /// **'删的时候只删种子、数据留着：{reason}'**
+  String purgeKeepData(String reason);
+
+  /// No description provided for @purgeUnsupported.
+  ///
+  /// In zh, this message translates to:
+  /// **'这个系统上找不了其他硬链接：只删库里的文件与种子'**
+  String get purgeUnsupported;
+
+  /// No description provided for @purgeIncomplete.
+  ///
+  /// In zh, this message translates to:
+  /// **'没找完（文件太多或用时太长）：没找到的链接不会删'**
+  String get purgeIncomplete;
+
+  /// No description provided for @purgeUnknown.
+  ///
+  /// In zh, this message translates to:
+  /// **'可能在用这些文件的种子（{names}）不删，它们涉及的链接也不删'**
+  String purgeUnknown(String names);
+
+  /// No description provided for @purgeSectionSubs.
+  ///
+  /// In zh, this message translates to:
+  /// **'订阅'**
+  String get purgeSectionSubs;
+
+  /// No description provided for @purgePauseSubs.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂停下载过它的订阅'**
+  String get purgePauseSubs;
+
+  /// No description provided for @purgePauseSubsDesc.
+  ///
+  /// In zh, this message translates to:
+  /// **'不暂停的话，删掉的集会被当成缺的再去下'**
+  String get purgePauseSubsDesc;
+
+  /// No description provided for @purgeRun.
+  ///
+  /// In zh, this message translates to:
+  /// **'彻底删除'**
+  String get purgeRun;
+
+  /// No description provided for @purgeStale.
+  ///
+  /// In zh, this message translates to:
+  /// **'查找以后种子或库里的文件变了，已经重新查找'**
+  String get purgeStale;
+
+  /// No description provided for @purgeGoneScan.
+  ///
+  /// In zh, this message translates to:
+  /// **'查找结果不在了（只留 30 分钟），已经重新查找'**
+  String get purgeGoneScan;
+
+  /// No description provided for @purgeDoneAll.
+  ///
+  /// In zh, this message translates to:
+  /// **'删完了，{count} 步都做成了'**
+  String purgeDoneAll(int count);
+
+  /// No description provided for @purgeDoneSome.
+  ///
+  /// In zh, this message translates to:
+  /// **'{count} 步没做成，原因写在下面；做成了的不受影响'**
+  String purgeDoneSome(int count);
+
+  /// No description provided for @purgeDoneSkipped.
+  ///
+  /// In zh, this message translates to:
+  /// **'删完了，{count} 步都做成了；另外 {skipped} 个链接没删，原因写在下面'**
+  String purgeDoneSkipped(int count, int skipped);
+
+  /// No description provided for @purgeFreed.
+  ///
+  /// In zh, this message translates to:
+  /// **'腾出了 {size}'**
+  String purgeFreed(String size);
+
+  /// No description provided for @purgeNotFreed.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有腾出空间'**
+  String get purgeNotFreed;
+
+  /// No description provided for @purgeLeftRemaining.
+  ///
+  /// In zh, this message translates to:
+  /// **'{name}：还有 {count} 个路径没删，空间没腾出来'**
+  String purgeLeftRemaining(String name, int count);
+
+  /// No description provided for @purgeLeftUnseen.
+  ///
+  /// In zh, this message translates to:
+  /// **'{name}：还有 {count} 个链接在看不到的地方，空间没腾出来'**
+  String purgeLeftUnseen(String name, int count);
+
+  /// No description provided for @purgeStepSubscription.
+  ///
+  /// In zh, this message translates to:
+  /// **'订阅'**
+  String get purgeStepSubscription;
+
+  /// No description provided for @purgeStepTorrent.
+  ///
+  /// In zh, this message translates to:
+  /// **'种子'**
+  String get purgeStepTorrent;
+
+  /// No description provided for @purgeStepFile.
+  ///
+  /// In zh, this message translates to:
+  /// **'库文件'**
+  String get purgeStepFile;
+
+  /// No description provided for @purgeStepLinks.
+  ///
+  /// In zh, this message translates to:
+  /// **'硬链接'**
+  String get purgeStepLinks;
+
+  /// No description provided for @purgeClose.
+  ///
+  /// In zh, this message translates to:
+  /// **'完成'**
+  String get purgeClose;
 }
 
 class _SDelegate extends LocalizationsDelegate<S> {
