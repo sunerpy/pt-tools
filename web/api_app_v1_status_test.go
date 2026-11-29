@@ -370,4 +370,5 @@ func TestAppDownloaderLabelsRouteAndTunnel(t *testing.T) {
 	var meta AppMeta
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meta))
 	assert.Contains(t, meta.Features, "downloader_labels")
+	assert.Contains(t, meta.Features, "torrent_purge")
 }

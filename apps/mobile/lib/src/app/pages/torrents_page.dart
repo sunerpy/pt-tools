@@ -12,9 +12,11 @@ import '../sorting.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/sort.dart';
+import 'torrent_purge_page.dart';
 
 /// 种子：下载器里的种子，按状态筛选、按标题搜、按字段排序（主机排好再分页，选过的排序记在本机）；
-/// 完全控制的设备可以暂停、继续、删除（删除要确认）。每 5 秒刷新一次，筛选、刷新都保持排序。
+/// 完全控制的设备可以暂停、继续、删除（删除要确认：只删种子、下载器删除连数据，主机支持时还有彻底删除，
+/// 先看一遍要删的再确认）。每 5 秒刷新一次，筛选、刷新都保持排序。
 class TorrentsPage extends ConsumerStatefulWidget {
   const TorrentsPage({super.key});
 
@@ -61,12 +63,28 @@ class _TorrentsPageState extends ConsumerState<TorrentsPage> {
     final messenger = ScaffoldMessenger.of(context);
     var a = action;
     if (action == 'delete') {
-      final withFiles = await showDialog<bool>(
+      final purge =
+          ref.read(metaProvider).value?.features.contains('torrent_purge') ==
+          true;
+      final how = await showDialog<DeleteHow>(
         context: context,
-        builder: (_) => _DeleteDialog(title: t.title),
+        builder: (_) => _DeleteDialog(title: t.title, purge: purge),
       );
-      if (withFiles == null) return;
-      a = withFiles ? 'delete_with_files' : 'delete';
+      if (how == null || !mounted) return;
+      if (how == DeleteHow.purge) {
+        final deleted = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => TorrentPurgePage(
+              downloaderId: t.downloaderId,
+              taskId: t.taskId,
+              title: t.title,
+            ),
+          ),
+        );
+        if (deleted == true) ref.invalidate(torrentsProvider);
+        return;
+      }
+      a = how == DeleteHow.withData ? 'delete_with_files' : 'delete';
     }
     try {
       final res = await ref
@@ -332,37 +350,54 @@ class _TorrentTile extends StatelessWidget {
   }
 }
 
-/// 删除确认：返回 true 表示连同数据一起删。
+/// 删除怎么删：只删种子、下载器删除（连数据）、彻底删除（连入库的文件与其他硬链接，另开一页确认）。
+enum DeleteHow { torrentOnly, withData, purge }
+
+/// 删除确认：选怎么删（主机支持时才有彻底删除），返回选的方式。
 class _DeleteDialog extends StatefulWidget {
-  const _DeleteDialog({required this.title});
+  const _DeleteDialog({required this.title, required this.purge});
   final String title;
+  final bool purge;
 
   @override
   State<_DeleteDialog> createState() => _DeleteDialogState();
 }
 
 class _DeleteDialogState extends State<_DeleteDialog> {
-  bool _withFiles = false;
+  DeleteHow _how = DeleteHow.torrentOnly;
 
   @override
   Widget build(BuildContext context) {
     final s = S.of(context);
+    final muted = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    Widget option(DeleteHow how, String title, [String? desc]) =>
+        RadioListTile<DeleteHow>(
+          key: ValueKey('delete-how-${how.name}'),
+          contentPadding: EdgeInsets.zero,
+          value: how,
+          title: Text(title),
+          subtitle: desc == null ? null : Text(desc, style: muted),
+        );
     return AlertDialog(
       title: Text(s.deleteTitle),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.title, maxLines: 3, overflow: TextOverflow.ellipsis),
-          const SizedBox(height: 8),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _withFiles,
-            onChanged: (v) => setState(() => _withFiles = v ?? false),
-            title: Text(s.deleteWithFiles),
-            controlAffinity: ListTileControlAffinity.leading,
+      content: SingleChildScrollView(
+        child: RadioGroup<DeleteHow>(
+          groupValue: _how,
+          onChanged: (v) => setState(() => _how = v ?? _how),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.title, maxLines: 3, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 8),
+              option(DeleteHow.torrentOnly, s.deleteHowTorrent),
+              option(DeleteHow.withData, s.deleteHowData, s.deleteHowDataDesc),
+              if (widget.purge)
+                option(DeleteHow.purge, s.deleteHowPurge, s.deleteHowPurgeDesc),
+            ],
           ),
-        ],
+        ),
       ),
       actions: [
         TextButton(
@@ -370,12 +405,13 @@ class _DeleteDialogState extends State<_DeleteDialog> {
           child: Text(s.cancel),
         ),
         FilledButton(
+          key: const ValueKey('delete-confirm'),
           style: FilledButton.styleFrom(
             backgroundColor: Theme.of(context).colorScheme.error,
             foregroundColor: Theme.of(context).colorScheme.onError,
           ),
-          onPressed: () => Navigator.pop(context, _withFiles),
-          child: Text(s.actionDelete),
+          onPressed: () => Navigator.pop(context, _how),
+          child: Text(_how == DeleteHow.purge ? s.deleteNext : s.actionDelete),
         ),
       ],
     );

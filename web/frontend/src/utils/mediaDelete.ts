@@ -11,6 +11,10 @@ import type {
   DeleteStep,
   DeleteSubscriptionAction,
   DeleteTorrent,
+  LinkedTorrentView,
+  LinkPurge,
+  LinkScan,
+  LinkTarget,
   MediaIssue,
   MediaKind,
   TorrentKey,
@@ -34,18 +38,23 @@ export interface DeleteTarget {
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-/** 弹窗标题：「删除《长夜将尽》第 2 季」「删除《长夜将尽》第 2 季 E03」「删除《长夜将尽》特别篇」「删除《沙丘2》」 */
+/**
+ * 弹窗标题：「删除《长夜将尽》第 2 季」「删除《长夜将尽》第 2 季 E03」「删除《长夜将尽》特别篇」「删除《长夜将尽》整部剧」
+ * 「删除《沙丘2》」
+ */
 export function deleteTitle(t: DeleteTarget): string {
   const sel = t.selector;
   const head = `删除《${t.title}》`;
   if (sel.media_type !== "tv") return head;
+  if (sel.all_seasons) return `${head}整部剧`;
   const season = sel.season === 0 ? "特别篇" : `第 ${sel.season} 季`;
   return sel.episodes?.length ? `${head}${season} ${epList(sel.episodes)}` : `${head}${season}`;
 }
 
-/** 选的范围怎么说：「这部电影」「这一季」「这几集」 */
+/** 选的范围怎么说：「这部电影」「这部剧」（整部剧）「这一季」「这几集」 */
 export function scopeText(sel: DeleteSelector): string {
   if (sel.media_type !== "tv") return "这部电影";
+  if (sel.all_seasons) return "这部剧";
   return sel.episodes?.length ? "这几集" : "这一季";
 }
 
@@ -160,24 +169,44 @@ export function sharedBy(t: DeleteTorrent, c: DeleteChoice): string[] {
     .map((s) => s.name || s.hash);
 }
 
-/** 按勾选拼请求体：受保护的种子勾了「仍然删除」才删，并按（下载器编号, hash）写进确认；共用数据的只删种子 */
+/** 彻底删除的请求要带的：做完的查找与查找到的关联种子 */
+export interface PurgePlan {
+  scanID: string;
+  linked: readonly LinkedTorrentView[];
+}
+
+/**
+ * 按勾选拼请求体：受保护的种子勾了「仍然删除」才删，并按（下载器编号, hash）写进确认；共用数据的只删种子。
+ * 彻底删除时带上查找编号，勾了的关联种子（还在下载器里的）连数据删。
+ */
 export function deleteRequest(
   sel: DeleteSelector,
   p: DeletePreview,
   c: DeleteChoice,
+  purge?: PurgePlan,
 ): DeleteRequest {
   const g = fileGroups(p.files);
   const files = [...(c.files ? g.placed : []), ...(c.existing ? g.existing : [])];
   const torrents: DeleteRequest["torrents"] = [];
   const confirm: TorrentKey[] = [];
+  const seen = new Set<string>();
   for (const t of p.torrents) {
     const pick = c.torrents[torrentKey(t)];
     if (!pick?.on || (!t.deletable && !pick.force)) continue;
     const key = { downloader_id: t.downloader_id, hash: t.hash };
+    seen.add(torrentKey(t));
     torrents.push({ ...key, delete_data: pick.data && !sharedBy(t, c).length });
     if (!t.deletable) confirm.push(key);
   }
-  return {
+  for (const l of purge?.linked ?? []) {
+    const pick = c.torrents[torrentKey(l)];
+    if (!l.present || seen.has(torrentKey(l)) || !pick?.on || (!l.deletable && !pick.force))
+      continue;
+    const key = { downloader_id: l.downloader_id, hash: l.hash };
+    torrents.push({ ...key, delete_data: true });
+    if (!l.deletable) confirm.push(key);
+  }
+  const out: DeleteRequest = {
     ...sel,
     history_ids: files.map((f) => f.id),
     allow_existing: c.existing && g.existing.length > 0,
@@ -185,6 +214,8 @@ export function deleteRequest(
     confirm_protected: confirm,
     subscription: p.subscriptions.length ? c.subscription : "keep",
   };
+  if (purge) Object.assign(out, { purge: true, link_scan_id: purge.scanID });
+  return out;
 }
 
 /** 有没有要做的：删库文件、删种子，或者删除订阅、暂停在找的订阅 */
@@ -217,7 +248,11 @@ function noPauseWhy(p: DeletePreview): string {
 }
 
 /** 订阅的三个选项（画板 03 的片段）：暂停（推荐）、删除、保留；没有要暂停的订阅时「暂停」那一项写明不用暂停 */
-export function subscriptionOptions(p: DeletePreview, kind: MediaKind): SubscriptionOption[] {
+export function subscriptionOptions(
+  p: DeletePreview,
+  kind: MediaKind,
+  allSeasons = false,
+): SubscriptionOption[] {
   const noun = subNoun(p);
   const tv = kind === "tv";
   let pauseDesc = tv
@@ -226,7 +261,11 @@ export function subscriptionOptions(p: DeletePreview, kind: MediaKind): Subscrip
   if (!pausable(p, kind)) pauseDesc = noPauseWhy(p);
   return [
     { value: "pause", label: `暂停${noun}`, desc: pauseDesc },
-    { value: "delete", label: "删除订阅", desc: tv ? "以后不再找这一季" : "以后不再找这部电影" },
+    {
+      value: "delete",
+      label: "删除订阅",
+      desc: tv ? (allSeasons ? "以后不再找这部剧" : "以后不再找这一季") : "以后不再找这部电影",
+    },
     {
       value: "keep",
       label: noun === "追剧" ? "保留，继续追" : "保留订阅",
@@ -235,8 +274,11 @@ export function subscriptionOptions(p: DeletePreview, kind: MediaKind): Subscrip
   ];
 }
 
-/** 底部的摘要，跟着勾选变：「将删除 6 个库文件、1 个种子（连数据），暂停追剧」 */
-export function deleteSummary(req: DeleteRequest, p: DeletePreview): string {
+/**
+ * 底部的摘要，跟着勾选变：「将删除 6 个库文件、1 个种子（连数据），暂停追剧」；彻底删除时 extraLinks 是查找到的其他位置的链接数
+ * （「将删除 6 个库文件、2 个种子（连数据）、其他位置的 3 个硬链接」）
+ */
+export function deleteSummary(req: DeleteRequest, p: DeletePreview, extraLinks = 0): string {
   const parts: string[] = [];
   if (req.history_ids.length) parts.push(`${req.history_ids.length} 个库文件`);
   const n = req.torrents.length;
@@ -245,6 +287,7 @@ export function deleteSummary(req: DeleteRequest, p: DeletePreview): string {
     const how = data === n ? "连数据" : data === 0 ? "只删种子" : `${data} 个连数据`;
     parts.push(`${n} 个种子（${how}）`);
   }
+  if (req.purge && extraLinks > 0) parts.push(`其他位置的 ${extraLinks} 个硬链接`);
   let sub = "";
   if (req.subscription === "pause" && pausable(p, req.media_type)) sub = `暂停${subNoun(p)}`;
   else if (p.subscriptions.length && req.subscription === "delete") sub = "删除订阅";
@@ -265,10 +308,12 @@ const sizeOf = (files: readonly DeleteFile[]) =>
 /**
  * 「删除库里的文件」那一行的说明：「6 个文件 · 41.2 GB · 都是硬链接，种子里的数据不受影响」；notes 是另起一行的补充
  * （换成了别的文件的只删记录、不在了的、移动整理的不在这里删）。没有能删的文件时写明为什么，勾选框不能勾。
+ * 彻底删除时种子的数据也一起删，不写「种子里的数据不受影响」。
  */
 export function filesView(
   files: readonly DeleteFile[],
   sel: DeleteSelector,
+  purge = false,
 ): { line: string; notes: string[]; enabled: boolean } {
   const { placed, existing, locked } = fileGroups(files);
   const notes: string[] = [];
@@ -291,7 +336,7 @@ export function filesView(
   const line = [
     `${placed.length} 个文件`,
     size > 0 ? shortSize(size) : "",
-    `${how}，种子里的数据不受影响`,
+    purge ? how : `${how}，种子里的数据不受影响`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -354,15 +399,213 @@ const STEP_KIND: Record<DeleteStep["kind"], string> = {
   subscription: "订阅",
   torrent: "种子",
   file: "库文件",
+  links: "硬链接",
 };
 
 export function stepKindLabel(kind: DeleteStep["kind"]): string {
   return STEP_KIND[kind] ?? kind;
 }
 
-/** 删完以后的一句话：都成功了，或者几步没做成 */
+/** 没做成的步数：彻底删除时其他位置的链接也一个算一步，有意不删的（skipped）不算 */
+export function resultFailed(r: DeleteResult): number {
+  return r.failed + (r.links?.steps ?? []).filter((st) => !st.ok && !st.skipped).length;
+}
+
+/** 删完以后的一句话：都成功了（有意不删的链接另说一句），或者几步没做成 */
 export function resultText(r: DeleteResult): string {
-  if (!r.steps.length) return "没有要做的";
-  if (!r.failed) return `删完了，${r.steps.length} 步都做成了`;
-  return `${r.failed} 步没做成，原因写在下面；做成了的不受影响`;
+  const links = r.links?.steps ?? [];
+  const skipped = links.filter((st) => !st.ok && st.skipped).length;
+  const n = r.steps.length + links.length - skipped;
+  const failed = resultFailed(r);
+  if (failed) return `${failed} 步没做成，原因写在下面；做成了的不受影响`;
+  const rest = skipped ? `另外 ${skipped} 个链接没删，原因写在下面` : "";
+  if (!n) return rest || "没有要做的";
+  return `删完了，${n} 步都做成了${rest ? `；${rest}` : ""}`;
+}
+
+/** 删除方式（只在大图的「删除」里给）：下载器删除只删种子与数据，彻底删除连库里的文件与找到的其他硬链接一起删，自定义是逐项勾 */
+export type DeleteMode = "downloader" | "purge" | "custom";
+
+export const DELETE_MODES: { value: DeleteMode; label: string }[] = [
+  { value: "downloader", label: "下载器删除" },
+  { value: "purge", label: "彻底删除" },
+  { value: "custom", label: "自定义" },
+];
+
+/** 每种删除方式的一句话说明 */
+export function modeDesc(mode: DeleteMode): string {
+  if (mode === "downloader")
+    return "只删下载器里的种子与数据，库里的文件留着；库里是硬链接时，空间腾不出来";
+  if (mode === "purge")
+    return "库里的文件、种子连数据、用着同一份文件的辅种，以及在 pt-tools 看得到的目录里找到的其他硬链接一起删，把空间腾出来";
+  return "逐项选要删的";
+}
+
+/**
+ * 按删除方式重设勾选：自定义同打开时的默认；下载器删除只勾能删的种子（连数据，种子里还有这次没选的集的不勾），不动库里的文件；
+ * 彻底删除再勾上库里的全部文件（导入前就有的也勾）与查找到的、能删的关联种子。订阅都是暂停（没有要暂停的订阅时保留）。
+ */
+export function modeChoice(
+  p: DeletePreview,
+  mode: DeleteMode,
+  kind: MediaKind,
+  linked: readonly LinkedTorrentView[] = [],
+): DeleteChoice {
+  const c = defaultChoice(p, { kind: "item" }, kind);
+  if (mode === "custom") return c;
+  const g = fileGroups(p.files);
+  c.files = mode === "purge" && g.placed.length > 0;
+  c.existing = mode === "purge" && g.existing.length > 0;
+  if (mode === "purge") addLinked(c, linked);
+  return c;
+}
+
+/** 查找做完以后补上关联种子的勾选（已经有的不动）：还在下载器里、能删的默认勾 */
+export function addLinked(c: DeleteChoice, linked: readonly LinkedTorrentView[]): void {
+  for (const l of linked) {
+    const k = torrentKey(l);
+    if (l.present && !c.torrents[k]) c.torrents[k] = { on: l.deletable, force: false, data: true };
+  }
+}
+
+/** 还在下载器里的关联种子（不在了的不用删） */
+export function linkedRows(s: LinkScan | null): LinkedTorrentView[] {
+  return s?.status === "done" ? s.linked_torrents.filter((l) => l.present) : [];
+}
+
+const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
+
+/** 关联种子那一行：「辅种 · The.Long.Night.S02E01.Other · qb」与「用着同一份文件：S02E01.mkv」 */
+export function linkedTitle(l: LinkedTorrentView): string {
+  return ["辅种", l.name || l.hash, l.downloader].filter(Boolean).join(" · ");
+}
+
+export function linkedSub(l: LinkedTorrentView): string {
+  const names = [...new Set(l.paths.map(baseName))];
+  const shown = names.slice(0, 3).join("、");
+  return `用着同一份文件：${shown}${names.length > 3 ? ` 等 ${names.length} 个` : ""}`;
+}
+
+/** 查找的进度：「正在查找其他位置的硬链接：已看 12345 个文件」 */
+export function scanProgress(s: LinkScan | null): string {
+  if (!s || s.status === "queued") return "正在排队查找其他位置的硬链接…";
+  return s.scanned > 0
+    ? `正在查找其他位置的硬链接：已看 ${s.scanned} 个文件…`
+    : "正在查找其他位置的硬链接…";
+}
+
+/** 查找到的其他位置的链接（路径） */
+export function extraPaths(s: LinkScan | null): string[] {
+  return (s?.targets ?? []).flatMap((t) => t.extra.map((e) => e.path));
+}
+
+/**
+ * 删的时候不删的路径：只用着一部分的种子与可能在用的种子用着的；给了这次的请求时，还有不在请求里的关联种子（这次不删）用着的。
+ */
+export function heldLinks(s: LinkScan | null, req?: DeleteRequest | null): Set<string> {
+  const out = new Set<string>();
+  if (!s) return out;
+  for (const t of [...(s.partial ?? []), ...s.unknown]) for (const p of t.paths) out.add(p);
+  if (req) {
+    const del = new Set(req.torrents.map(torrentKey));
+    for (const l of s.linked_torrents) {
+      if (l.present && !del.has(torrentKey(l))) for (const p of l.paths) out.add(p);
+    }
+  }
+  return out;
+}
+
+/** 这次会删的其他位置的链接数：找到的减去不删的（见 heldLinks） */
+export function purgeableLinks(s: LinkScan | null, held: Set<string>): number {
+  return extraPaths(s).filter((p) => !held.has(p)).length;
+}
+
+/** 找到的链接里有不删的时候怎么写 */
+function foundHow(s: LinkScan, held: Set<string>): string {
+  const keep = extraPaths(s).filter((p) => held.has(p)).length;
+  if (!keep) return "一起删";
+  if (keep >= s.extra_links) return "都还有种子在用，不删";
+  return `删其中 ${s.extra_links - keep} 个，${keep} 个还有种子在用、不删`;
+}
+
+/**
+ * 查找结果的说明：找到了几个其他位置的链接、删其中几个（held 是不删的路径，见 heldLinks）；做不了的原因（有下载器读不到、
+ * 目录有重复挂载）、别的整理记录在用的文件（不删）、只删种子、数据留着的种子（names 是种子的名字，按 torrentKey）、
+ * 只用着一部分的种子与可能在用的种子（不删，它们用着的链接也不删）、看不到的位置还有链接的文件（删完也腾不出空间）、
+ * 这个系统查不了、没找完与判断方式的说明写进 warn。
+ */
+export function scanNotes(
+  s: LinkScan,
+  names: Map<string, string> = new Map(),
+  held: Set<string> = heldLinks(s),
+): { found: string; warn: string[] } {
+  const found = s.extra_links
+    ? `找到其他位置的 ${s.extra_links} 个硬链接（${shortSize(s.extra_bytes)}），${foundHow(s, held)}`
+    : s.unsupported
+      ? "这个系统上找不了其他位置的硬链接"
+      : "没有找到其他位置的硬链接";
+  const warn: string[] = [];
+  const blocked = s.unreachable ?? [];
+  if (blocked.length) {
+    warn.push(`这次彻底删除做不了：${blocked.join("；")}。恢复以后重新查找`);
+  }
+  const kept = s.kept ?? [];
+  if (kept.length) {
+    const labels = [...new Set(kept.map((k) => k.label))].join("、");
+    warn.push(
+      `${kept.length} 个文件是别的整理记录在用的（${labels}），不删、空间也腾不出来：要删到它的条目详情里删`,
+    );
+  }
+  for (const k of s.keep_data ?? []) {
+    const key = torrentKey(k);
+    const name =
+      names.get(key) ?? s.linked_torrents.find((l) => torrentKey(l) === key)?.name ?? k.hash;
+    warn.push(`种子「${name}」只删种子、数据留着：${k.reason}`);
+  }
+  for (const p of s.partial ?? []) {
+    warn.push(
+      `种子「${p.name || p.hash}」还用着这些文件，另外还有 ${p.other ?? 0} 个别的文件（${shortSize(p.other_bytes ?? 0)}）：不删，它用着的链接也不删`,
+    );
+  }
+  if (s.unknown.length) {
+    const names = s.unknown
+      .map((u) => `${u.name || u.hash}${u.reason ? `：${u.reason}` : ""}`)
+      .join("、");
+    warn.push(`可能在用这些文件的种子（${names}）不删，它们涉及的链接也不删`);
+  }
+  const hidden = s.targets.filter((t) => (t.missing ?? 0) > 0);
+  if (hidden.length) {
+    const links = hidden.reduce((n, t) => n + (t.missing ?? 0), 0);
+    warn.push(
+      `${hidden.length} 个文件还有 ${links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间`,
+    );
+  }
+  if (s.unsupported) warn.push("只删库里的文件与种子：别处还有硬链接的话，空间腾不出来");
+  if (s.incomplete) warn.push("没找完（文件太多或用时太长）：没找到的链接不会删");
+  warn.push(...(s.notes ?? []));
+  return { found, warn };
+}
+
+/** 查找结果里有做不了的原因时，彻底删除不能点 */
+export function scanBlocked(s: LinkScan | null): boolean {
+  return (s?.unreachable ?? []).length > 0;
+}
+
+/** 一个文件叫什么：库里的文件名（整理记录的路径），没有时用记着的第一个路径 */
+const targetName = (t: LinkTarget) =>
+  baseName(t.sources?.find((src) => src.kind === "record")?.path ?? t.known[0] ?? t.key);
+
+/** 彻底删除的结果：腾出了多少，以及没腾出来的文件（还在的路径、看不到的位置的链接） */
+export function purgeResult(l: LinkPurge, s: LinkScan | null): { freed: string; left: string[] } {
+  const names = new Map((s?.targets ?? []).map((t) => [t.key, targetName(t)]));
+  const left: string[] = [];
+  for (const t of l.left) {
+    const parts: string[] = [];
+    if (t.remaining.length) parts.push(`还在：${t.remaining.join("、")}`);
+    if ((t.missing ?? 0) > 0) parts.push(`还有 ${t.missing} 个链接在看不到的地方`);
+    if (parts.length) left.push(`${names.get(t.key) ?? t.key}：${parts.join("；")}，空间没腾出来`);
+  }
+  if (l.unsupported) left.push("这个系统上找不了其他位置的硬链接，空间腾没腾出来不知道");
+  if (l.incomplete) left.push("查找没做完，没找到的链接还在");
+  return { freed: l.freed_bytes > 0 ? `腾出了 ${shortSize(l.freed_bytes)}` : "没有腾出空间", left };
 }

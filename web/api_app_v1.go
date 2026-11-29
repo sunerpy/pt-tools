@@ -61,6 +61,10 @@ func (s *Server) appRoutes() []appRoute {
 		{http.MethodGet, "/downloaders/{id}/labels", r, s.appDownloaderLabels},
 		{http.MethodGet, "/updates", r, s.appUpdates},
 		{http.MethodPost, "/torrents/actions", w, s.appTorrentActions},
+		// 彻底删除一个种子（连它整理进库的文件与找到的其他硬链接）：先查找（后台进行，开始要 app:write），看结果，再删
+		{http.MethodPost, "/torrents/purge/scan", w, s.appPurgeScanStart},
+		{http.MethodGet, "/torrents/purge/scans/{id}", r, s.appPurgeScanGet},
+		{http.MethodPost, "/torrents/purge", w, s.appPurge},
 		// 搜索用 POST 传条件，但只读
 		{http.MethodPost, "/search", r, s.appSearch},
 		{http.MethodPost, "/push", w, s.appPush},
@@ -81,6 +85,7 @@ func (s *Server) appRoutes() []appRoute {
 		{http.MethodPost, "/media/history/{id}/retry", w, s.appMediaHistoryRetry},
 		{http.MethodPost, "/media/history/{id}/scrape", w, s.appMediaHistoryScrape},
 		{http.MethodGet, "/media/libraries", r, s.appMediaLibraries},
+		{http.MethodGet, "/media/libraries/{id}/items", r, s.appMediaLibraryItems},
 		{http.MethodPost, "/media/recognize", r, s.appMediaRecognize},
 		{http.MethodPost, "/media/organize/preview", r, s.appOrganizePreview},
 		{http.MethodPost, "/media/organize", w, s.appOrganize},
@@ -360,7 +365,7 @@ type AppPrincipalV struct {
 }
 
 // appFeatures 是这个版本的 App API 提供的功能组。
-var appFeatures = []string{"overview", "sites", "torrents", "downloaders", "tasks", "search", "push", "attendance", "brush", "media", "subscriptions", "updates", "assistant", "templates", "mobile_editors", "brush_manage", "stats_export", "brush_stats", "subscription_assist", "downloader_seeding", "downloader_labels"}
+var appFeatures = []string{"overview", "sites", "torrents", "downloaders", "tasks", "search", "push", "attendance", "brush", "media", "subscriptions", "updates", "assistant", "templates", "mobile_editors", "brush_manage", "stats_export", "brush_stats", "subscription_assist", "downloader_seeding", "downloader_labels", "torrent_purge", "media_library"}
 
 func (s *Server) appMeta(w http.ResponseWriter, r *http.Request) {
 	p := middleware.PrincipalFrom(r.Context())
