@@ -43,7 +43,7 @@ type LibraryItem struct {
 	Season    int    `json:"season,omitempty"`
 	// Episodes 是库里有的集号（升序、去重），电影为空
 	Episodes []int `json:"episodes"`
-	// Files 是这一项整理好的记录数（一个视频一条）
+	// Files 是这一项在库里的文件数（一个视频一个；同一个文件有几条整理好的记录时只算一次）
 	Files int   `json:"files"`
 	Size  int64 `json:"size"`
 	// PosterPath 是 TMDB 的海报（相对路径），取不到时为空
@@ -58,10 +58,18 @@ type LibraryItemPage struct {
 	Total int64         `json:"total"`
 }
 
-// libraryItemSelect 是按条目合并的列：电影的季记成 0；集号记成「episode-episode_end」，在 Go 里展开。
-const libraryItemSelect = `media_type AS g_type, tmdb_id AS g_tmdb, CASE WHEN media_type = ? THEN season ELSE 0 END AS g_season,
-	MAX(title) AS title, MAX(year) AS year, COUNT(*) AS files, SUM(size) AS size,
-	GROUP_CONCAT(DISTINCT episode || '-' || episode_end) AS episodes, MAX(julianday(created_at)) AS latest`
+// libraryFileSelect 先按库里的文件合并记录：同一个文件（目标路径相同）有几条整理好的记录时（例如同一份数据的辅种保存在
+// 别的目录、各自整理过）只算一个，没有目标路径的记录各算一个。电影的季记成 0；集号记成「episode-episode_end」，在 Go 里展开；
+// hit 是这个文件的记录里有没有标题含关键字的（没有关键字时都算）。
+const libraryFileSelect = `media_type, tmdb_id, CASE WHEN media_type = ? THEN season ELSE 0 END AS g_season,
+	CASE WHEN target_path = '' THEN 'id:' || id ELSE target_path END AS g_file,
+	MAX(title) AS title, MAX(year) AS year, MAX(size) AS size,
+	GROUP_CONCAT(DISTINCT episode || '-' || episode_end) AS episodes, MAX(julianday(created_at)) AS latest,
+	MAX(CASE WHEN ? = '' OR title LIKE ? ESCAPE '\' THEN 1 ELSE 0 END) AS hit`
+
+// libraryItemSelect 再按条目合并：电影一部一项，剧集一季一项。
+const libraryItemSelect = `media_type AS g_type, tmdb_id AS g_tmdb, g_season, MAX(title) AS title, MAX(year) AS year,
+	COUNT(*) AS files, SUM(size) AS size, GROUP_CONCAT(episodes) AS episodes, MAX(latest) AS latest`
 
 // LibraryItems 列出一个媒体库里整理好（status=done）、认出条目的内容，按最近入库的时刻倒序分页（时间按时刻比较，
 // 不按文本：记录里的时间带各自的时区）。导入的已有文件也算。停用的库照样能看；库不存在时返回 ErrNotFound。
@@ -86,16 +94,17 @@ func (s *Service) LibraryItems(ctx context.Context, q LibraryItemsQuery) (Librar
 	if lib.ID == 0 {
 		return LibraryItemPage{}, fmt.Errorf("%w: 媒体库", ErrNotFound)
 	}
+	like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(kw) + "%"
 	grouped := func() *gorm.DB {
-		g := s.cfg.DB.WithContext(ctx).Model(&models.MediaTransferHistory{}).
+		files := s.cfg.DB.WithContext(ctx).Model(&models.MediaTransferHistory{}).
 			Where("library_id = ? AND status = ? AND tmdb_id > 0", lib.ID, models.MediaTransferDone).
-			Select(libraryItemSelect, models.MediaKindTV).
-			Group("g_type, g_tmdb, g_season")
-		if kw != "" {
-			like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(kw) + "%"
-			g = g.Having(`MAX(CASE WHEN title LIKE ? ESCAPE '\' THEN 1 ELSE 0 END) = 1`, like)
-		}
-		return g
+			Select(libraryFileSelect, models.MediaKindTV, kw, like).
+			Group("media_type, tmdb_id, g_season, g_file")
+		// 关键字只决定哪些组命中：组里有一条记录的标题含关键字就整组列出
+		return s.cfg.DB.WithContext(ctx).Table("(?) AS f", files).
+			Select(libraryItemSelect).
+			Group("g_type, g_tmdb, g_season").
+			Having("MAX(hit) = 1")
 	}
 	var page LibraryItemPage
 	if err := s.cfg.DB.WithContext(ctx).Table("(?) AS g", grouped()).Count(&page.Total).Error; err != nil {

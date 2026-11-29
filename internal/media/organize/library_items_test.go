@@ -55,6 +55,15 @@ func TestLibraryItems(t *testing.T) {
 		models.MediaTransferHistory{
 			LibraryID: other.ID, MediaType: models.MediaKindMovie, TMDBID: 13, Title: "阿甘正传", Status: models.MediaTransferDone, CreatedAt: at(5, time.UTC),
 		},
+		// 同一个库文件有两条整理好的记录（同一份数据的辅种保存在别的目录、各自整理过）：文件数与大小只算一次
+		models.MediaTransferHistory{
+			LibraryID: other.ID, MediaType: models.MediaKindMovie, TMDBID: 13, Title: "阿甘正传", Status: models.MediaTransferDone,
+			Mode: models.MediaModeHardlink, TargetPath: "/media/old/Forrest Gump (1994).mkv", Size: 40, CreatedAt: at(4, time.UTC),
+		},
+		models.MediaTransferHistory{
+			LibraryID: other.ID, MediaType: models.MediaKindMovie, TMDBID: 13, Title: "阿甘正传", Status: models.MediaTransferDone,
+			Mode: models.MediaModeHardlink, TargetPath: "/media/old/Forrest Gump (1994).mkv", Size: 40, CreatedAt: at(6, time.UTC),
+		},
 		// 剧集：第 1 季 E01、E02–E03、E05、重复的 E02（换过版本的两条都在），第 2 季 E01
 		models.MediaTransferHistory{
 			LibraryID: tv, MediaType: models.MediaKindTV, TMDBID: tlouTMDB, Title: "最后生还者", Year: 2023, Season: 1, Episode: 5,
@@ -122,7 +131,9 @@ func TestLibraryItems(t *testing.T) {
 	// 停用的库照样能看；不存在的库、关键字太长
 	page, err = e.svc.LibraryItems(e.ctx, LibraryItemsQuery{LibraryID: other.ID})
 	require.NoError(t, err)
-	assert.Len(t, page.Items, 1)
+	assert.Equal(t, []string{"movie 13 S0 阿甘正传 0 eps=[] files=2 size=40 "}, libraryItemLines(page),
+		"两条记录指向同一个库文件时只算一个文件；没有目标路径的记录各算一个")
+	assert.True(t, page.Items[0].LatestAt.Equal(at(6, time.UTC)), page.Items[0].LatestAt)
 	_, err = e.svc.LibraryItems(e.ctx, LibraryItemsQuery{LibraryID: 9999})
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = e.svc.LibraryItems(e.ctx, LibraryItemsQuery{})
