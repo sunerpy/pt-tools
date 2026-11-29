@@ -289,6 +289,10 @@ class ApiClient {
           return AppMediaHistoryPage.fromJson(value);
         case 'AppMediaLibrary':
           return AppMediaLibrary.fromJson(value);
+        case 'AppMediaLibraryItem':
+          return AppMediaLibraryItem.fromJson(value);
+        case 'AppMediaLibraryItemPage':
+          return AppMediaLibraryItemPage.fromJson(value);
         case 'AppMediaMatch':
           return AppMediaMatch.fromJson(value);
         case 'AppMediaMeta':
@@ -323,6 +327,32 @@ class ApiClient {
           return AppPrincipal.fromJson(value);
         case 'AppProgress':
           return AppProgress.fromJson(value);
+        case 'AppPurgeExtra':
+          return AppPurgeExtra.fromJson(value);
+        case 'AppPurgeExtraStep':
+          return AppPurgeExtraStep.fromJson(value);
+        case 'AppPurgeFile':
+          return AppPurgeFile.fromJson(value);
+        case 'AppPurgeKept':
+          return AppPurgeKept.fromJson(value);
+        case 'AppPurgeKey':
+          return AppPurgeKey.fromJson(value);
+        case 'AppPurgeLeft':
+          return AppPurgeLeft.fromJson(value);
+        case 'AppPurgeRequest':
+          return AppPurgeRequest.fromJson(value);
+        case 'AppPurgeResult':
+          return AppPurgeResult.fromJson(value);
+        case 'AppPurgeScan':
+          return AppPurgeScan.fromJson(value);
+        case 'AppPurgeScanRequest':
+          return AppPurgeScanRequest.fromJson(value);
+        case 'AppPurgeStep':
+          return AppPurgeStep.fromJson(value);
+        case 'AppPurgeSubscription':
+          return AppPurgeSubscription.fromJson(value);
+        case 'AppPurgeTorrent':
+          return AppPurgeTorrent.fromJson(value);
         case 'AppPushRequest':
           return AppPushRequest.fromJson(value);
         case 'AppPushResult':

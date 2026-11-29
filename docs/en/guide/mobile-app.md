@@ -29,18 +29,18 @@ After pairing, the window in the web UI shows that the device is paired and the 
 
 ## What you can do
 
-| Page                       | Content                                                                                                                                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview                   | Uploaded, billed download, ratio, bonus, seeding and unread messages across enabled sites, today's numbers, downloader speeds and free space, and how many torrents each downloader is seeding and their size |
-| Torrents                   | Torrents in your downloaders, filtered by state or title, in the sort order you choose; pause, resume, delete (with a confirmation, optionally with the data)                                                 |
-| Search                     | Search all enabled sites and re-sort the results; when sending one, choose the downloader, save directory, category and tags (with the usual disk-space and seeding-capacity checks)                          |
-| Media                      | Subscriptions (progress, missing episodes, search now, pause, delete), recently added items, and Explore (trending, popular, search, subscribe directly)                                                      |
-| More → AI assistant        | Chat with the AI assistant built into pt-tools; devices with full control can confirm actions, see [AI assistant](assistant.md#in-the-app)                                                                    |
-| More → Sites               | Login status (days left before the inactivity limit), today's check-in, user data and unread messages; check in now                                                                                           |
-| More → Tasks, Brush        | Send history, and brush tasks with their active torrents and totals                                                                                                                                           |
-| More → Downloaders         | Downloader speeds, free space and versions                                                                                                                                                                    |
-| More → Appearance          | Four themes (Light, Dark, Warm, Graphite) or follow the system (Light when it is light, Dark when it is dark); saved on this phone only                                                                       |
-| More → Connection & device | Connection method and address, host, this device's name and permissions; reconnect, forget this host                                                                                                          |
+| Page                       | Content                                                                                                                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview                   | Uploaded, billed download, ratio, bonus, seeding and unread messages across enabled sites, today's numbers, downloader speeds and free space, and how many torrents each downloader is seeding and their size        |
+| Torrents                   | Torrents in your downloaders, filtered by state or title, in the sort order you choose; pause, resume, delete (with a confirmation, see [Deleting a torrent](#deleting-a-torrent) below)                             |
+| Search                     | Search all enabled sites and re-sort the results; when sending one, choose the downloader, save directory, category and tags (with the usual disk-space and seeding-capacity checks)                                 |
+| Media                      | Subscriptions (progress, missing episodes, search now, pause, delete), Library (the movies and shows organised into each library), recently added items, and Explore (trending, popular, search, subscribe directly) |
+| More → AI assistant        | Chat with the AI assistant built into pt-tools; devices with full control can confirm actions, see [AI assistant](assistant.md#in-the-app)                                                                           |
+| More → Sites               | Login status (days left before the inactivity limit), today's check-in, user data and unread messages; check in now                                                                                                  |
+| More → Tasks, Brush        | Send history, and brush tasks with their active torrents and totals                                                                                                                                                  |
+| More → Downloaders         | Downloader speeds, free space and versions                                                                                                                                                                           |
+| More → Appearance          | Four themes (Light, Dark, Warm, Graphite) or follow the system (Light when it is light, Dark when it is dark); saved on this phone only                                                                              |
+| More → Connection & device | Connection method and address, host, this device's name and permissions; reconnect, forget this host                                                                                                                 |
 
 The download figures on Overview and under More → Sites are the billed download (what the sites count toward your ratio after free and discount promotions), not the amount actually transferred. See [Two kinds of download figures](user-stats.md#two-kinds-of-download-figures).
 
@@ -48,7 +48,19 @@ Downloader seeding at the bottom of Overview shows the same figures as the card 
 
 Pull down on Explore to refresh it. It also reloads when you come back to it from another page, so a subscription you deleted in the web UI no longer shows as Subscribed.
 
+Library lists what has been organised into a library: one item per movie and one per season of a show, [imported existing files](media-library.md#importing-an-existing-library) included. Pick a library in the row at the top (only enabled libraries are listed; swipe sideways when there are many). Each item shows the year, how many episodes are in the library and which ones (for shows), the size and when the latest file was added. You can search by title (the title recorded when organising), pull down to refresh, and scroll to the bottom to load more. The page is absent when the host runs an older version.
+
 Read-only devices don't see write actions (pause, delete, send, check in, subscribe).
+
+### Deleting a torrent
+
+Delete on a torrent row first asks how:
+
+- **Torrent only (keep the data)**: the data stays in the downloader.
+- **Downloader delete (with the data)**: the downloader's data is deleted too. When the library files are hard links, they stay and the space does not come back.
+- **Delete completely**: also deletes the files this torrent organised into the library, seeding copies that use the same files, and the other hard links found in the folders pt-tools can see, with the same rules as [Delete completely](media-detail.md#ways-to-delete) on the web title page. Older hosts do not offer it.
+
+Delete completely opens a page: the host looks for the links in the background (showing how many files it has checked, refreshed every 2 seconds), and Delete completely becomes available when the search finishes. The page lists the torrents to delete (protected seeding copies each need Delete anyway), torrents that use only some of these files and have other files too (for example a season pack: they are not deleted, and the page says how many other files they have), the library files (moved files are not deleted, and the page says why), the other links found (files used by other organize records stay, for example the episode the original of a seeding copy was organised into, and the page names the record), and how many links are where pt-tools cannot see (those files' space will not come back). When a torrent that is not being deleted still uses one of the other links (a torrent that uses only some of these files, one that might be using them, or a protected seeding copy without Delete anyway), that line says it stays because a torrent still uses it, and the summary above says how many will be deleted. The subscriptions that downloaded the torrent are paused by default, and you can turn that off. When a downloader cannot be read, the page says Delete completely cannot run this time and the button stays disabled; a torrent that will be deleted without its data (for example because a torrent that is not being deleted still uses it) shows the reason under it. Afterwards it shows each step, how much space was freed and which files' space did not come back; links kept on purpose (for example because a torrent still uses them) are marked with a shield and do not count as failed steps. When the torrent or the library files changed after the search, or the search result expired, the app says so and searches again.
 
 ## Sorting and push options
 

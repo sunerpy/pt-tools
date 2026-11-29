@@ -60,6 +60,9 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | GET    | `/downloaders/seeding`                        | 读取        | 每台下载器正在做种的个数与体积               |
 | GET    | `/downloaders/{id}/labels`                    | 读取        | 一台下载器现有的分类与标签（推送时选）       |
 | POST   | `/torrents/actions`                           | 操作        | 暂停、继续、删除种子                         |
+| POST   | `/torrents/purge/scan`                        | 操作        | 彻底删除一个种子前查找其他硬链接与关联种子   |
+| GET    | `/torrents/purge/scans/{id}`                  | 读取        | 查找的进度与结果                             |
+| POST   | `/torrents/purge`                             | 操作        | 按查找结果彻底删除一个种子                   |
 | POST   | `/search`                                     | 读取        | 多站搜索                                     |
 | POST   | `/push`                                       | 操作        | 把搜索到的种子推送到下载器                   |
 | GET    | `/tasks`                                      | 读取        | 任务列表（推送记录）                         |
@@ -69,6 +72,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | POST   | `/media/history/{id}/retry`                   | 操作        | 重新整理一条整理记录对应的种子               |
 | POST   | `/media/history/{id}/scrape`                  | 操作        | 重新刮削一条整理记录所在的电影或剧集         |
 | GET    | `/media/libraries`                            | 读取        | 媒体库                                       |
+| GET    | `/media/libraries/{id}/items`                 | 读取        | 一个媒体库里整理好的电影与剧集               |
 | POST   | `/media/recognize`                            | 读取        | 识别一个种子标题                             |
 | POST   | `/media/organize/preview`                     | 读取        | 预览整理下载器里的一个种子                   |
 | POST   | `/media/organize`                             | 操作        | 把下载器里的一个种子整理进媒体库             |
@@ -211,6 +215,26 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 
 `action` 是 `pause`（暂停）、`resume`（继续）、`delete`（删除种子，保留数据）或 `delete_with_files`（连数据一起删除）；`targets` 有 1 到 100 个。回应有 `succeeded`、`failed` 与每个种子的 `results`（`downloader_id`、`task_id`、`success`、`message`）。
 
+### 彻底删除一个种子
+
+媒体库入库多是硬链接：连数据删了种子，库里的文件还在，空间腾不出来。彻底删除把这个种子连数据、它整理进库的文件、用着同一份文件的关联种子（辅种），以及在 pt-tools 看得到的目录（媒体库、目录监控、路径映射的本地目录、种子的保存目录）里找到的其他硬链接一起删，规则同网页条目详情的[彻底删除](../guide/media-detail.md#删除方式)。`GET /meta` 的 `features` 里有 `torrent_purge` 时才有这三个接口。回应里的路径只给文件名与所在根目录的名字，不给完整路径。
+
+**`POST /torrents/purge/scan`** `{ "downloader_id": 1, "task_id": "取自 /torrents 的 task_id" }`：在后台开始查找，马上回查找的样子（同 `GET /torrents/purge/scans/{id}`）。同一个种子 30 分钟内再查回同一次查找。种子不在下载器里时回 404，整理入库服务没在运行、读不到种子所在的下载器时回 503。查找时有下载器读不到的结果不再沿用，再查是新的一次。
+
+**`GET /torrents/purge/scans/{id}`**：`status` 是 `queued`、`running`、`done` 或 `failed`（`error` 写原因），`scanned` 是已经看了多少个文件。`torrent` 是这个种子（`present` 还在不在下载器里，`deletable` 为假时受保护、`why` 写原因，`keep_data` 不为空时删的时候只删种子、数据留着并写原因；关联种子也有这一项）；`files` 是它整理进库的文件（`name`、`library`、`mode`、`size`、`season`、`episode`；`deletable` 为假时这次不删，例如移动整理的文件是唯一的一份，`note` 写原因）；`subscriptions` 是下载过它的订阅。找完以后 `extras` 是其他位置的链接（`name`、`root`、`size`；`used_by` 是用着它的种子：关联种子、只用着一部分的种子与可能在用的种子，其中有这次不删的时候这个链接也不删），`kept` 是别的整理记录在用的文件（`name`、`root`、`label` 是那条记录的片名与季集，例如辅种的原种子整理进库的那一集：不删，删完还在），`related` 是用着同一份文件的关联种子（`files` 是它用着的文件名），`partial` 是只用着一部分、另外还有别的文件的种子（`other` 个文件、`other_bytes` 字节，例如季包：不删，它用着的链接也不删），`unknown` 是可能在用这些文件的种子（读不到文件列表，或路径换不成本地路径、文件名与大小对得上，`why` 写原因；不删，它们涉及的链接也不删）；`unreachable` 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载；找完以后每次看都现读一遍下载器），`notes` 是判断方式的说明；`unseen` 是看不到的位置还有几个链接（`unseen_files` 个文件，这些文件删完也腾不出空间）；`incomplete` 为真时没找完，`unsupported` 为真时这个系统上找不了（只删记着的文件与种子）。查找结果只留 30 分钟，过期或不是种子的查找回 404。
+
+**`POST /torrents/purge`**：
+
+```json
+{
+  "scan_id": "取自查找",
+  "confirm_protected": [{ "downloader_id": 1, "hash": "受保护、确认要删的种子" }],
+  "subscription": "pause"
+}
+```
+
+先现读各下载器复查：有下载器读不到、目录有重复挂载时回 503，什么都不删。然后暂停下载过它的订阅（`subscription` 是 `keep` 时不动，默认 `pause`），再删这个种子与查找时列出、现在仍用着这些文件的关联种子（都连数据；受保护的要在 `confirm_protected` 里；数据还有不删的种子用着同一个路径、或者是别的整理记录在用的，只删种子，数据留着），再连文件删它整理进库的记录（`deletable` 为假的不删），最后删找到的其他链接：每个链接删之前再核对还是当初找到的那个文件、不是软链接，删完顺带删掉变空的目录；那时还有种子在用的链接、别的整理记录在用的链接不删。查找没做完回 400，查找结果不在了回 404，查找以后这个种子整理出的文件、种子或路径映射变了，或者有查找时没列出的种子也用上了这些文件，回 409（`stale`），要重新查找（后一种情况这次查找作废，再查是新的一次）。回应有每一步 `steps`（`kind` 是 `subscription`、`torrent`、`file` 或 `links`，`target`、`ok`、`message`）与 `failed`，其他链接的 `extra_steps`（`name`、`root`、`ok`、`message`；`skipped` 为真时是有意不删的，例如还有种子在用，不算没做成），腾出的空间 `freed_bytes`，没腾出空间的文件 `left`（`name`、还在的路径数 `remaining`、看不到的链接数 `missing`，`null` 是不知道）。令牌与远程设备做的彻底删除记进操作审计。
+
 ## 搜索与推送
 
 ### POST /search
@@ -290,6 +314,12 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 ### GET /media/libraries
 
 每个媒体库一项：`id`、`name`、`kind`（`movie` 或 `tv`）、`anime`（只收动画）、`path`（pt-tools 里看到的库目录）、`mode`（整理方式，空的是整理设置里的默认方式）、`scrape`（刮削）、`classify_dir`（按二级分类放进子目录）、`overwrite_mode`（空的不替换旧版本，`larger` 新文件更大时替换）、`enabled`，以及新建订阅时带出的下载设置 `download_downloader_id`（0 是不指定）、`download_save_path`、`download_category`、`download_tags`（空的是不指定），见[新建订阅时带出的下载设置](../guide/media-library.md#新建订阅时带出的下载设置)。
+
+### GET /media/libraries/{id}/items
+
+一个媒体库（`id` 取自 `GET /media/libraries`，停用的库也能看）里整理好的内容，按条目合并：电影一部一项，剧集一季一项；整理进库的和[导入的已有文件](../guide/media-library.md#导入已有的媒体库)都算，失败、跳过、已删除的记录与没认出条目的不算。最近入库的在前，分页同其他列表（`page`、`page_size` 最多 100）。每项有 `media_type`、`tmdb_id`、`title`（整理时记下的片名，没记下时用 TMDB 的）、`year`、`season`（电影是 0）、`episodes`（库里有的集号，升序、去重；电影是空数组）、`files`（整理进库的文件数）、`size`（这些文件的大小合计）、`poster_path`（TMDB 海报的相对路径，用 `GET /images/tmdb/{size}/{file}` 取图；取不到时没有）、`latest_at`（最近一次入库的时间）。不带路径与种子名。
+
+`q` 按整理时记下的片名搜索：这一项里有一条记录的片名含它就列出，`files`、`size`、`episodes` 仍按整项算；只在显示时由 TMDB 补上的片名不参与搜索。海报从 TMDB 取（有缓存），一页最多等 8 秒，取不到的项没有 `poster_path`，不影响回应。媒体库不存在时回 404，编号、分页或 `q`（超过 200 字节）不对时回 400。`GET /meta` 的 `features` 里有 `media_library` 时才有这个接口。
 
 ### POST /media/recognize
 
@@ -553,7 +583,7 @@ TMDB 的图片：`file` 是 `poster_path` 去掉开头的 `/`，`size` 是海报
 
 ## 手机编辑与统计导出
 
-`GET /meta` 的 `features` 增加 `mobile_editors`、`brush_manage`、`stats_export`；按周期分段的刷流收益（[`GET /brush/stats`](#get-brushstats)）是 `brush_stats`；新建订阅的草稿与试搜索（见下文[追剧助手](#追剧助手)）是 `subscription_assist`；下载器的分类与标签（[`GET /downloaders/{id}/labels`](#get-downloadersidlabels)）是 `downloader_labels`。缺少能力时客户端提示升级，不尝试把请求转发到普通网页接口。App API 兼容级别保持 1。
+`GET /meta` 的 `features` 增加 `mobile_editors`、`brush_manage`、`stats_export`；按周期分段的刷流收益（[`GET /brush/stats`](#get-brushstats)）是 `brush_stats`；新建订阅的草稿与试搜索（见下文[追剧助手](#追剧助手)）是 `subscription_assist`；下载器的分类与标签（[`GET /downloaders/{id}/labels`](#get-downloadersidlabels)）是 `downloader_labels`；[彻底删除一个种子](#彻底删除一个种子)是 `torrent_purge`；媒体库里整理好的内容（[`GET /media/libraries/{id}/items`](#get-medialibrariesiditems)）是 `media_library`。缺少能力时客户端提示升级，不尝试把请求转发到普通网页接口。App API 兼容级别保持 1。
 
 | 方法   | 路径                            | 权限 | 用途                                                                                                                                                          |
 | ------ | ------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |

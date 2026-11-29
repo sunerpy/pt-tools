@@ -656,7 +656,7 @@ describe("条目详情", () => {
     expect(q("mi-issue-handle-server")).toBeNull();
   });
 
-  it("删除：大图的「删除」打开这一季的删除弹窗，删完重新读；种子行「删除这个种子」只勾那一个", async () => {
+  it("删除：大图的「删除」下拉打开这一季的删除弹窗，删完重新读；种子行「删除这个种子」只勾那一个", async () => {
     const preview = {
       files: [],
       torrents: [{ ...tlou.torrents[0], covers_more: false, shares: [] }],
@@ -669,8 +669,12 @@ describe("条目详情", () => {
     api.deletePreview.mockResolvedValue(preview);
     await mountAt("/media/item/tv/100088?season=2");
     await vi.waitFor(() => expect(q("mi-ep-1")).not.toBeNull());
-    expect(q("mi-delete")!.getAttribute("aria-label")).toBe("删除第 2 季");
+    expect(q("mi-delete")!.getAttribute("aria-label")).toBe("删除");
     q("mi-delete")!.click();
+    await vi.waitFor(() => expect(q("mi-delete-season")).not.toBeNull());
+    expect(q("mi-delete-season")!.textContent!.trim()).toBe("删除第 2 季");
+    expect(q("mi-delete-all")!.textContent!.trim()).toBe("删除整部剧");
+    q("mi-delete-season")!.click();
     await vi.waitFor(() => expect(q("delete-torrents")).not.toBeNull());
     expect(api.deletePreview).toHaveBeenCalledWith({
       media_type: "tv",
@@ -701,6 +705,27 @@ describe("条目详情", () => {
     await vi.waitFor(() => expect(api.deletePreview).toHaveBeenCalled());
     await vi.waitFor(() =>
       expect(q("delete-summary")!.textContent).toBe("将删除 1 个种子（连数据）"),
+    );
+    q("delete-dialog")?.querySelector<HTMLElement>(".el-dialog__headerbtn")?.click();
+    await flush();
+
+    // 删除整部剧：选择器不写季，标题写「整部剧」
+    api.deletePreview.mockClear();
+    q("mi-delete")!.click();
+    await vi.waitFor(() => expect(q("mi-delete-all")).not.toBeNull());
+    q("mi-delete-all")!.click();
+    await vi.waitFor(() =>
+      expect(api.deletePreview).toHaveBeenCalledWith({
+        media_type: "tv",
+        tmdb_id: 100088,
+        season: 0,
+        all_seasons: true,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector(".md-dialog .el-dialog__title")!.textContent).toBe(
+        "删除《长夜将尽》整部剧",
+      ),
     );
   });
 
@@ -796,6 +821,7 @@ describe("条目详情", () => {
     q("mi-more")!.click();
     await vi.waitFor(() => expect(q("mi-more-delete")).not.toBeNull());
     expect(q("mi-more-delete")!.textContent!.trim()).toBe("删除第 2 季");
+    expect(q("mi-more-delete-all")!.textContent!.trim()).toBe("删除整部剧");
     q("mi-more-delete")!.click();
     await vi.waitFor(() => expect(api.deletePreview).toHaveBeenCalledTimes(1));
     expect(document.querySelector(".md-dialog")!.classList.contains("is-fullscreen")).toBe(true);

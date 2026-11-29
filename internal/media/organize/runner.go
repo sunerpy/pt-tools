@@ -143,6 +143,7 @@ func (s *Service) Start() {
 	s.wg.Go(func() { s.loop(ctx) })
 	s.wg.Go(func() { s.realtimeLoop(ctx) })
 	s.wg.Go(func() { s.indexLoop(ctx) })
+	s.wg.Go(func() { s.linkWorker(ctx) })
 }
 
 // Stop 停止后台循环，等正在整理的种子做完；在跑的导入扫描取消掉。

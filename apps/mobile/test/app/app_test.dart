@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import 'package:pt_tools_app/src/app/app.dart';
 import 'package:pt_tools_app/src/app/appearance.dart';
 import 'package:pt_tools_app/src/app/pages/assistant_page.dart';
+import 'package:pt_tools_app/src/app/pages/torrent_purge_page.dart';
 import 'package:pt_tools_app/src/app/providers.dart';
 import 'package:pt_tools_app/src/app/sorting.dart';
 import 'package:pt_tools_app/src/app/storage.dart';
@@ -245,6 +246,159 @@ final _torrents = {
   'failures': [],
 };
 
+/// 彻底删除的查找：进行中时只有种子与库文件，做完以后有辅种（受保护）、其他位置的链接与看不到的链接
+Map<String, Object?> _purgeScan(String status, {bool blocked = false}) {
+  final done = status == 'done';
+  return {
+    'id': 's1',
+    'status': status,
+    'scanned': done ? 3200 : 120,
+    'incomplete': false,
+    'unsupported': false,
+    'torrent': {
+      'downloader_id': 1,
+      'downloader': 'qb',
+      'hash': 'h1',
+      'name': 'Some.Movie.2026.1080p',
+      'present': true,
+      'deletable': true,
+      'files': <Object?>[],
+      if (done) 'keep_data': '数据还有种子「Some.Movie.Collection」在用',
+    },
+    'related': [
+      if (done)
+        {
+          'downloader_id': 1,
+          'downloader': 'qb',
+          'hash': 'x9',
+          'name': 'Some.Movie.Other',
+          'present': true,
+          'deletable': false,
+          'why': 'H&R 要求做种 3 天，还差 2 天',
+          'files': ['movie.mkv'],
+        },
+    ],
+    'unknown': <Object?>[],
+    'files': [
+      {
+        'id': 7,
+        'name': 'Some Movie (2026).mkv',
+        'library': '电影',
+        'mode': 'hardlink',
+        'size': 2147483648,
+        'season': 0,
+        'episode': 0,
+        'deletable': true,
+      },
+      {
+        'id': 8,
+        'name': 'Some Movie (2026).Featurette.mkv',
+        'library': '电影',
+        'mode': 'move',
+        'size': 1048576,
+        'season': 0,
+        'episode': 0,
+        'deletable': false,
+        'note': '移动整理的文件是唯一的一份，不在这里删',
+      },
+    ],
+    // 第一个是辅种 x9 用着的（受保护，勾了「仍然删除」才删），第二个是只用着一部分的 p1 用着的（不删），第三个没有种子在用
+    'extras': [
+      if (done) ...[
+        {
+          'name': 'movie.mkv',
+          'root': 'downloads',
+          'size': 2147483648,
+          'used_by': [
+            {'downloader_id': 1, 'hash': 'x9'},
+          ],
+        },
+        {
+          'name': 'movie.mkv',
+          'root': 'collection',
+          'size': 2147483648,
+          'used_by': [
+            {'downloader_id': 1, 'hash': 'p1'},
+          ],
+        },
+        {
+          'name': 'movie.mkv',
+          'root': 'backup',
+          'size': 2147483648,
+          'used_by': <Object?>[],
+        },
+      ],
+    ],
+    'kept': [
+      if (done)
+        {'name': 'Some Movie (2026).mkv', 'root': 'movies', 'label': '《某电影》'},
+    ],
+    'extra_bytes': done ? 2147483648 : 0,
+    'unseen': done ? 1 : 0,
+    'unseen_files': done ? 1 : 0,
+    'subscriptions': [
+      {'id': 5, 'title': '某电影', 'status': 'active'},
+    ],
+    'partial': [
+      if (done)
+        {
+          'downloader_id': 1,
+          'downloader': 'qb',
+          'hash': 'p1',
+          'name': 'Some.Movie.Collection',
+          'present': true,
+          'deletable': true,
+          'files': ['movie.mkv'],
+          'other': 3,
+          'other_bytes': 3221225472,
+        },
+    ],
+    'unreachable': [if (done && blocked) '读不到下载器「tr」的种子'],
+    'notes': <Object?>[],
+  };
+}
+
+final _purgeResult = {
+  'steps': [
+    {'kind': 'subscription', 'target': '某电影', 'ok': true, 'message': '暂停了'},
+    {
+      'kind': 'torrent',
+      'target': 'Some.Movie.2026.1080p',
+      'ok': true,
+      'message': '连数据删了',
+    },
+    {
+      'kind': 'torrent',
+      'target': 'Some.Movie.Other',
+      'ok': true,
+      'message': '连数据删了；受保护（H&R 要求做种 3 天，还差 2 天），确认了删除',
+    },
+    {
+      'kind': 'file',
+      'target': 'Some Movie (2026).mkv',
+      'ok': true,
+      'message': '删了库里的文件与整理记录',
+    },
+  ],
+  'failed': 0,
+  'extra_steps': [
+    {'name': 'movie.mkv', 'root': 'downloads', 'ok': true, 'message': '删了'},
+    {
+      'name': 'movie.mkv',
+      'root': 'collection',
+      'ok': false,
+      'skipped': true,
+      'message': '种子「Some.Movie.Collection」还在用它，没有删',
+    },
+  ],
+  'freed_bytes': 0,
+  'left': [
+    {'name': 'Some Movie (2026).mkv', 'remaining': 0, 'missing': 1},
+  ],
+  'incomplete': false,
+  'unsupported': false,
+};
+
 /// 搜索结果：主机给的先后是 A、B、C（C 没有发布时间）
 final _searchResult = {
   'items': [
@@ -347,9 +501,38 @@ class _World {
     this.brushStats = false,
     this.downloaderSeeding = false,
     this.labels = false,
+    this.mediaLibrary = false,
     this.downloaders = const [],
+    this.purge = false,
   });
   final bool mobileFeatures;
+
+  /// 主机提供彻底删除（features 里有 torrent_purge）
+  final bool purge;
+
+  /// 读了几次查找的进度（第一次回进行中，以后回做完）
+  int purgeReads = 0;
+
+  /// 下一次 POST /torrents/purge 回 409（查找以后变了）
+  bool purgeStale = false;
+
+  /// 下一次 POST /torrents/purge 回 404（查找结果过期了）
+  bool purgeGone = false;
+
+  /// 查找结果写着有下载器读不到（这次做不了）
+  bool purgeBlocked = false;
+
+  /// 主机提供媒体库的内容（features 里有 media_library）
+  final bool mediaLibrary;
+
+  /// 媒体库内容：设了某个库的 Completer 时，这个库的请求等它完成才回（模拟回得慢）
+  final holdLibrary = <int, Completer<void>>{};
+
+  /// 剧集库那一项的片名（下拉刷新以后换一个，看列表是不是换成了新的）
+  String tvTitle = '最后生还者';
+
+  /// 电影库最前面新入库了几部（取完第 1 页以后设，模拟翻页期间库里有了新的）
+  int movieShift = 0;
 
   /// 主机提供下载器的分类与标签（features 里有 downloader_labels）
   final bool labels;
@@ -423,6 +606,8 @@ class _World {
             if (brushStats) 'brush_stats',
             if (downloaderSeeding) 'downloader_seeding',
             if (labels) 'downloader_labels',
+            if (purge) 'torrent_purge',
+            if (mediaLibrary) 'media_library',
           ],
       '/api/app/v1/overview' => _overview,
       '/api/app/v1/downloaders' => {'items': downloaders},
@@ -434,6 +619,21 @@ class _World {
         'downloader': 'qb',
       },
       '/api/app/v1/mobile/options' => _mobileOptions,
+      '/api/app/v1/media/libraries' => [
+        _library(2, '剧集', 'tv'),
+        _library(3, '电影', 'movie'),
+        _library(4, '旧电影', 'movie', enabled: false),
+        _library(5, '空库', 'movie'),
+      ],
+      final lp
+          when lp.startsWith('/api/app/v1/media/libraries/') &&
+              lp.endsWith('/items') =>
+        () {
+          final id = int.parse(lp.split('/')[6]);
+          final reply = _libraryItems(id, Uri.parse(path).queryParameters);
+          final hold = holdLibrary[id];
+          return hold == null ? reply : hold.future.then<Object?>((_) => reply);
+        }(),
       '/api/app/v1/downloaders/1/labels' when failLabels > 0 => () {
         failLabels--;
         return const ApiReply(502, {
@@ -571,6 +771,26 @@ class _World {
         'failed': 0,
         'results': [],
       },
+      '/api/app/v1/torrents/purge/scan' => _purgeScan('running'),
+      '/api/app/v1/torrents/purge/scans/s1' => _purgeScan(
+        ++purgeReads > 1 ? 'done' : 'running',
+        blocked: purgeBlocked,
+      ),
+      '/api/app/v1/torrents/purge' when purgeGone => () {
+        purgeGone = false;
+        return const ApiReply(404, {
+          'error': 'not_found',
+          'message': '查找结果不在了（只留 30 分钟）：重新查找',
+        });
+      }(),
+      '/api/app/v1/torrents/purge' when purgeStale => () {
+        purgeStale = false;
+        return const ApiReply(409, {
+          'error': 'stale',
+          'message': '查找以后库或种子变了：重新查找',
+        });
+      }(),
+      '/api/app/v1/torrents/purge' => _purgeResult,
       '/api/app/v1/assistant/status' => {
         'enabled': assistantEnabled,
         'model': assistantEnabled ? 'deepseek-flash' : '',
@@ -634,6 +854,84 @@ class _World {
     };
   }
 
+  Map<String, Object?> _library(
+    int id,
+    String name,
+    String kind, {
+    bool enabled = true,
+  }) => {
+    'id': id,
+    'name': name,
+    'kind': kind,
+    'anime': false,
+    'path': '/medias/$name',
+    'mode': '',
+    'scrape': true,
+    'classify_dir': false,
+    'overwrite_mode': '',
+    'enabled': enabled,
+    'download_downloader_id': 0,
+    'download_save_path': '',
+    'download_category': '',
+    'download_tags': '',
+  };
+
+  /// 媒体库的内容：电影库 35 部（每页 30），剧集库一季，空库什么都没有；q 按片名筛
+  Map<String, Object?> _libraryItems(int id, Map<String, String> query) {
+    final all = <Map<String, Object?>>[
+      if (id == 2)
+        {
+          'media_type': 'tv',
+          'tmdb_id': 100088,
+          'title': tvTitle,
+          'year': 2023,
+          'season': 1,
+          'episodes': [1, 2, 3, 5],
+          'files': 4,
+          'size': 4 << 30,
+          'latest_at': 1795000000,
+        },
+      if (id == 3)
+        for (var i = 1; i <= movieShift; i++)
+          {
+            'media_type': 'movie',
+            'tmdb_id': 2000 + i,
+            'title': '新电影 $i',
+            'year': 2026,
+            'season': 0,
+            'episodes': <int>[],
+            'files': 1,
+            'size': 1 << 30,
+            'latest_at': 1796000000 - i,
+          },
+      if (id == 3)
+        for (var i = 1; i <= 35; i++)
+          {
+            'media_type': 'movie',
+            'tmdb_id': 1000 + i,
+            'title': '电影 $i',
+            'year': 2000 + i,
+            'season': 0,
+            'episodes': <int>[],
+            'files': i == 1 ? 2 : 1,
+            'size': 1 << 30,
+            'latest_at': 1795000000 - i,
+          },
+    ];
+    final q = query['q'];
+    final hits = q == null
+        ? all
+        : all.where((it) => (it['title'] as String).contains(q)).toList();
+    final page = int.parse(query['page'] ?? '1');
+    final size = int.parse(query['page_size'] ?? '20');
+    return {
+      'items': hits.skip((page - 1) * size).take(size).toList(),
+      'total': hits.length,
+      'page': page,
+      'page_size': size,
+    };
+  }
+
   Future<MsgChannel> dial(Uri url, Duration timeout) async {
     final (dev, host) = Pipe.pair();
     final fake = FakeHost(host, hostKey, _hostId, mode: mode, api: api);
@@ -664,6 +962,8 @@ Future<_World> _pumpApp(
   bool brushStats = false,
   bool downloaderSeeding = false,
   bool labels = false,
+  bool purge = false,
+  bool mediaLibrary = false,
   List<Map<String, Object?>> downloaders = const [],
   HostStore? store,
   Future<void>? hostLoaded,
@@ -683,7 +983,9 @@ Future<_World> _pumpApp(
     brushStats: brushStats,
     downloaderSeeding: downloaderSeeding,
     labels: labels,
+    mediaLibrary: mediaLibrary,
     downloaders: downloaders,
+    purge: purge,
   );
   // 和 main 一样：启动前读出选过的排序
   final sortStore = sorts ?? MemorySortStore();
@@ -1017,10 +1319,215 @@ void main() {
     await tester.tap(find.text('删除').last);
     await tester.pumpAndSettle();
     expect(find.text('删除这个种子？'), findsOneWidget);
-    expect(find.text('连同已下载的数据一起删除'), findsOneWidget);
+    expect(find.text('只删种子（保留数据）'), findsOneWidget);
+    expect(find.text('下载器删除（连数据）'), findsOneWidget);
+    expect(find.text('彻底删除'), findsNothing, reason: '主机没有 torrent_purge');
     await tester.tap(find.text('取消'));
     await _settle(tester, 3);
     expect(w.requests.where((r) => r.contains('/torrents/actions')), isEmpty);
+  });
+
+  /// 发到主机的一个接口的请求体（按先后）
+  List<Map<String, Object?>> bodiesOf(_World w, String method, String path) => [
+    for (final h in w.hosts)
+      for (final r in h.requests)
+        if (r['method'] == method && r['path'] == path)
+          jsonDecode(utf8.decode(h.bodies[r['id']]!.toBytes()))
+              as Map<String, Object?>,
+  ];
+
+  Future<void> openDelete(WidgetTester tester) async {
+    await tester.tap(find.text('种子'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除').last);
+    await tester.pumpAndSettle();
+  }
+
+  // 2026-11-29 用户：硬链接入库的要能「下载器删除」与「彻底删除」，入口要有手机 App 的种子页
+  testWidgets('种子：主机支持彻底删除时有三种删法，下载器删除发 delete_with_files', (tester) async {
+    final w = await _pumpApp(tester, purge: true);
+    await _settle(tester);
+    await openDelete(tester);
+    expect(find.text('彻底删除'), findsOneWidget);
+    expect(find.text('库里是硬链接时，空间腾不出来'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('delete-how-withData')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await _settle(tester);
+    final sent = bodiesOf(w, 'POST', '/api/app/v1/torrents/actions');
+    expect(sent.single['action'], 'delete_with_files');
+  });
+
+  testWidgets('种子：彻底删除先查找（每 2 秒看一次进度），找完才能删；受保护的辅种要勾「仍然删除」，删完写每一步与没腾出来的', (
+    tester,
+  ) async {
+    final w = await _pumpApp(tester, purge: true);
+    await _settle(tester);
+    await openDelete(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-how-purge')));
+    await tester.pumpAndSettle();
+    expect(find.text('下一步'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await _settle(tester);
+    expect(bodiesOf(w, 'POST', '/api/app/v1/torrents/purge/scan').single, {
+      'downloader_id': 1,
+      'task_id': 'h1',
+    });
+    expect(find.text('正在查找其他位置的硬链接：已看 120 个文件…'), findsOneWidget);
+    expect(find.text('Some Movie (2026).mkv'), findsOneWidget);
+    FilledButton run() =>
+        tester.widget<FilledButton>(find.byKey(const ValueKey('purge-run')));
+    expect(run().onPressed, isNull, reason: '找完以前不能删');
+
+    // 第一次看还在找，第二次找完了
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(purgePollInterval);
+      await _settle(tester);
+    }
+    expect(
+      w.requests.where((r) => r == 'GET /api/app/v1/torrents/purge/scans/s1'),
+      hasLength(2),
+    );
+    // 辅种受保护、没勾「仍然删除」：它用着的链接也不删；只用着一部分的种子用着的不删
+    expect(find.text('找到 3 个（2.0 GiB），删其中 1 个，2 个还有种子在用、不删'), findsOneWidget);
+    expect(find.text('downloads/movie.mkv（不删：还有种子在用）'), findsOneWidget);
+    expect(find.text('collection/movie.mkv（不删：还有种子在用）'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('backup/movie.mkv'),
+      100,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .last,
+    );
+    expect(find.text('backup/movie.mkv'), findsOneWidget);
+    expect(
+      find.text('1 个文件是别的整理记录在用的（《某电影》），不删、空间也腾不出来：要删到它的条目详情里删'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('1 个文件还有 1 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间'),
+      findsOneWidget,
+    );
+    expect(find.text('辅种 · Some.Movie.Other'), findsOneWidget);
+    expect(find.text('受保护：H&R 要求做种 3 天，还差 2 天'), findsOneWidget);
+    expect(find.text('也用着这些文件 · Some.Movie.Collection'), findsOneWidget);
+    expect(
+      find.text('删的时候只删种子、数据留着：数据还有种子「Some.Movie.Collection」在用'),
+      findsOneWidget,
+    );
+    expect(find.text('另外还有 3 个别的文件（3.0 GiB），不删，它用着的链接也不删'), findsOneWidget);
+    expect(find.text('不删：移动整理的文件是唯一的一份，不在这里删'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('暂停下载过它的订阅'),
+      200,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .last,
+    );
+    expect(find.text('暂停下载过它的订阅'), findsOneWidget);
+    expect(run().onPressed, isNotNull);
+
+    // 先碰上「查找结果过期了」：提示并重新查找
+    w.purgeGone = true;
+    await tester.tap(find.byKey(const ValueKey('purge-run')));
+    await _settle(tester);
+    expect(find.text('查找结果不在了（只留 30 分钟），已经重新查找'), findsOneWidget);
+    expect(
+      bodiesOf(w, 'POST', '/api/app/v1/torrents/purge/scan'),
+      hasLength(2),
+    );
+    await tester.pump(purgePollInterval);
+    await _settle(tester);
+
+    // 再碰上「查找以后变了」：提示并重新查找
+    w.purgeStale = true;
+    await tester.ensureVisible(find.byKey(const ValueKey('purge-force-1|x9')));
+    await tester.tap(find.byKey(const ValueKey('purge-force-1|x9')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('purge-run')));
+    await _settle(tester);
+    expect(find.text('查找以后种子或库里的文件变了，已经重新查找'), findsOneWidget);
+    expect(
+      bodiesOf(w, 'POST', '/api/app/v1/torrents/purge/scan'),
+      hasLength(3),
+    );
+    await tester.pump(purgePollInterval);
+    await _settle(tester);
+    expect(
+      find.text('找到 3 个（2.0 GiB），删其中 1 个，2 个还有种子在用、不删'),
+      findsOneWidget,
+      reason: '重新查找以后「仍然删除」要重新勾',
+    );
+
+    await tester.ensureVisible(find.byKey(const ValueKey('purge-force-1|x9')));
+    await tester.tap(find.byKey(const ValueKey('purge-force-1|x9')));
+    await tester.pump();
+    expect(
+      find.text('找到 3 个（2.0 GiB），删其中 2 个，1 个还有种子在用、不删'),
+      findsOneWidget,
+      reason: '勾了辅种的「仍然删除」：它用着的链接照删',
+    );
+    expect(find.text('downloads/movie.mkv'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('purge-run')));
+    await _settle(tester);
+    final sent = bodiesOf(w, 'POST', '/api/app/v1/torrents/purge');
+    expect(sent.last, {
+      'scan_id': 's1',
+      'confirm_protected': [
+        {'downloader_id': 1, 'hash': 'x9'},
+      ],
+      'subscription': 'pause',
+    });
+    expect(find.text('删完了，5 步都做成了；另外 1 个链接没删，原因写在下面'), findsOneWidget);
+    expect(find.text('种子「Some.Movie.Collection」还在用它，没有删'), findsOneWidget);
+    expect(find.text('没有腾出空间'), findsOneWidget);
+    expect(
+      find.text('Some Movie (2026).mkv：还有 1 个链接在看不到的地方，空间没腾出来'),
+      findsOneWidget,
+    );
+    expect(find.text('downloads/movie.mkv'), findsOneWidget);
+    final before = w.requests
+        .where((r) => r.startsWith('GET /api/app/v1/torrents?'))
+        .length;
+    await tester.tap(find.byKey(const ValueKey('purge-close')));
+    await _settle(tester, 20);
+    expect(find.byKey(const ValueKey('purge-result')), findsNothing);
+    expect(find.text('Some.Movie.2026.1080p'), findsOneWidget, reason: '回到种子页');
+    expect(
+      w.requests.where((r) => r.startsWith('GET /api/app/v1/torrents?')).length,
+      greaterThan(before),
+      reason: '删过以后种子列表重新读',
+    );
+  });
+
+  testWidgets('种子：查找结果写着有下载器读不到时，写明这次做不了，「彻底删除」不能点', (tester) async {
+    final w = await _pumpApp(tester, purge: true);
+    w.purgeBlocked = true;
+    await _settle(tester);
+    await openDelete(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-how-purge')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await _settle(tester);
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(purgePollInterval);
+      await _settle(tester);
+    }
+    expect(find.text('这次彻底删除做不了：读不到下载器「tr」的种子。恢复以后重新查找'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('purge-run')))
+          .onPressed,
+      isNull,
+    );
   });
 
   testWidgets('种子：只读设备没有操作菜单', (tester) async {
@@ -1794,6 +2301,169 @@ void main() {
     await tester.tap(find.text('媒体'));
     await _settle(tester);
     expect(find.text('已订阅'), findsOneWidget);
+  });
+
+  /// 媒体 → 媒体库
+  Future<void> openLibrary(WidgetTester tester) async {
+    await tester.tap(find.text('媒体'));
+    await _settle(tester);
+    await tester.tap(find.text('媒体库'));
+    await _settle(tester);
+  }
+
+  /// 这个库的内容请求了第几页（带不带关键字）
+  bool askedPage(_World w, int lib, int page, {String? q}) =>
+      w.requests.any((r) {
+        if (!r.startsWith('GET /api/app/v1/media/libraries/$lib/items')) {
+          return false;
+        }
+        final qp = Uri.parse(r.substring(4)).queryParameters;
+        return qp['page'] == '$page' && qp['q'] == q;
+      });
+
+  testWidgets('媒体库：主机没有 media_library 时只有三个标签', (tester) async {
+    await _pumpApp(tester);
+    await _settle(tester);
+    await tester.tap(find.text('媒体'));
+    await _settle(tester);
+    expect(find.text('媒体库'), findsNothing);
+    expect(find.text('最近入库'), findsOneWidget);
+  });
+
+  testWidgets('媒体库：第二个标签；只列启用的库，默认第一个；剧集写集数与集号', (tester) async {
+    final w = await _pumpApp(tester, mediaLibrary: true);
+    await _settle(tester);
+    await tester.tap(find.text('媒体'));
+    await _settle(tester);
+    final x = [
+      '订阅',
+      '媒体库',
+      '最近入库',
+      '探索',
+    ].map((t) => tester.getCenter(find.widgetWithText(Tab, t)).dx).toList();
+    expect(x, orderedEquals([...x]..sort()), reason: '订阅、媒体库、最近入库、探索');
+    await tester.tap(find.text('媒体库'));
+    await _settle(tester);
+    expect(find.byKey(const Key('library-chip-2')), findsOneWidget);
+    expect(find.byKey(const Key('library-chip-3')), findsOneWidget);
+    expect(find.byKey(const Key('library-chip-5')), findsOneWidget);
+    expect(
+      find.byKey(const Key('library-chip-4')),
+      findsNothing,
+      reason: '停用的库不列',
+    );
+    expect(find.text('旧电影'), findsNothing);
+    expect(askedPage(w, 2, 1), isTrue, reason: '默认第一个启用的库');
+    expect(find.text('最后生还者 S01'), findsOneWidget);
+    expect(find.textContaining('4 集 · E01–E03, E05'), findsOneWidget);
+  });
+
+  testWidgets('媒体库：滑到底取下一页；搜索带关键字从第 1 页取；空库写明', (tester) async {
+    final w = await _pumpApp(tester, mediaLibrary: true);
+    await _settle(tester);
+    await openLibrary(tester);
+    await tester.tap(find.byKey(const Key('library-chip-3')));
+    await _settle(tester);
+    expect(askedPage(w, 3, 1), isTrue);
+    expect(find.text('电影 1'), findsOneWidget);
+    expect(
+      find.textContaining('2 个文件'),
+      findsOneWidget,
+      reason: '电影多于一个文件时写文件数',
+    );
+    expect(askedPage(w, 3, 2), isFalse, reason: '还没滑到底');
+
+    final list = find.byKey(const ValueKey<(int, String?)>((3, null)));
+    for (var i = 0; i < 8 && find.text('电影 35').evaluate().isEmpty; i++) {
+      await tester.drag(list, const Offset(0, -1500));
+      await _settle(tester, 4);
+    }
+    expect(askedPage(w, 3, 2), isTrue, reason: '滑到底取第 2 页');
+    expect(find.text('电影 35'), findsOneWidget, reason: '第 2 页接在后面');
+    expect(askedPage(w, 3, 3), isFalse, reason: '取完了不再要');
+
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const Key('library-search')),
+        matching: find.byType(TextField),
+      ),
+      '电影 3',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _settle(tester);
+    expect(askedPage(w, 3, 1, q: '电影 3'), isTrue, reason: '带关键字，从第 1 页取');
+    // 搜索框里也是「电影 3」：只看列表里的
+    expect(find.widgetWithText(ListTile, '电影 3'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, '电影 30'), findsOneWidget);
+    expect(find.text('电影 1'), findsNothing, reason: '列表换成了搜索结果');
+
+    await tester.tap(find.byKey(const Key('library-chip-5')));
+    await _settle(tester);
+    expect(find.text('没有找到'), findsOneWidget, reason: '换库以后关键字还在');
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('library-search')),
+        matching: find.byType(IconButton),
+      ),
+    );
+    await _settle(tester);
+    expect(find.text('这个库里没有整理进来的内容'), findsOneWidget);
+  });
+
+  testWidgets('媒体库：翻页期间库里有了新的，下一页不重复列出前面的，总数按最后一页的算', (tester) async {
+    final w = await _pumpApp(tester, mediaLibrary: true);
+    await _settle(tester);
+    await openLibrary(tester);
+    await tester.tap(find.byKey(const Key('library-chip-3')));
+    await _settle(tester);
+    expect(askedPage(w, 3, 1), isTrue);
+    // 取完第 1 页（电影 1–30，共 35 部）以后最前面新入库了一部：第 2 页从「电影 30」开始，总数 36
+    w.movieShift = 1;
+    final list = find.byKey(const ValueKey<(int, String?)>((3, null)));
+    for (var i = 0; i < 8 && find.text('电影 35').evaluate().isEmpty; i++) {
+      await tester.drag(list, const Offset(0, -1500));
+      await _settle(tester, 4);
+    }
+    expect(askedPage(w, 3, 2), isTrue);
+    expect(find.text('电影 35'), findsOneWidget);
+    expect(find.text('电影 30'), findsOneWidget, reason: '第 2 页里又有的「电影 30」不再列一遍');
+    expect(askedPage(w, 3, 3), isTrue, reason: '第 2 页说一共 36 部、列出了 35 部：接着取');
+  });
+
+  testWidgets('媒体库：下拉刷新从第 1 页重新取，换成新的结果', (tester) async {
+    final w = await _pumpApp(tester, mediaLibrary: true);
+    await _settle(tester);
+    await openLibrary(tester);
+    expect(find.text('最后生还者 S01'), findsOneWidget);
+    final before = w.requests
+        .where((r) => r.contains('/libraries/2/items'))
+        .length;
+    w.tvTitle = '最后生还者（新）';
+    await tester.fling(find.text('最后生还者 S01'), const Offset(0, 400), 1200);
+    await tester.pump();
+    await _settle(tester, 12);
+    expect(
+      w.requests.where((r) => r.contains('/libraries/2/items')).length,
+      greaterThan(before),
+    );
+    expect(askedPage(w, 2, 1), isTrue);
+    expect(find.text('最后生还者（新） S01'), findsOneWidget);
+    expect(find.text('最后生还者 S01'), findsNothing, reason: '旧的结果换掉了');
+  });
+
+  testWidgets('媒体库：换了库以后，旧库晚回来的结果不盖掉新的', (tester) async {
+    final w = await _pumpApp(tester, mediaLibrary: true);
+    w.holdLibrary[2] = Completer<void>();
+    await _settle(tester);
+    await openLibrary(tester);
+    expect(find.text('最后生还者 S01'), findsNothing, reason: '剧集库还没回');
+    await tester.tap(find.byKey(const Key('library-chip-3')));
+    await _settle(tester);
+    expect(find.text('电影 1'), findsOneWidget);
+    w.holdLibrary.remove(2)!.complete();
+    await _settle(tester);
+    expect(find.text('电影 1'), findsOneWidget, reason: '还是电影库');
+    expect(find.text('最后生还者 S01'), findsNothing);
   });
 
   for (final (on, group, res, line) in const [

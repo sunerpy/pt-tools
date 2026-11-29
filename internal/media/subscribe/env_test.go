@@ -356,6 +356,9 @@ type fakeDL struct {
 	// paths 是下载器设置里的保存路径（GetClientPaths）；pathsErr 不为空时读不出来
 	paths    []string
 	pathsErr error
+	// drop 为真时删掉的种子从列表里去掉（同真的下载器）；onRemove 在删完以后调用（模拟下载器删数据）
+	drop     bool
+	onRemove func(id string, removeData bool)
 }
 
 func (f *fakeDL) GetClientPaths() ([]string, error) {
@@ -441,7 +444,20 @@ func (f *fakeDL) setTorrents(list ...downloader.Torrent) {
 func (f *fakeDL) RemoveTorrent(id string, removeData bool) error {
 	f.mu.Lock()
 	f.removed = append(f.removed, fmt.Sprintf("%s:%v", id, removeData))
+	if f.drop {
+		kept := make([]downloader.Torrent, 0, len(f.torrents))
+		for _, t := range f.torrents {
+			if t.ID != id {
+				kept = append(kept, t)
+			}
+		}
+		f.torrents = kept
+	}
+	hook := f.onRemove
 	f.mu.Unlock()
+	if hook != nil {
+		hook(id, removeData)
+	}
 	return nil
 }
 

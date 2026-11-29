@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/subscribe"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
@@ -75,8 +76,10 @@ func writeSubscribeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, subscribe.ErrNotFound), errors.Is(err, tmdb.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, subscribe.ErrBusy):
+	case errors.Is(err, subscribe.ErrBusy), errors.Is(err, organize.ErrStale):
 		status = http.StatusConflict
+	case errors.Is(err, organize.ErrUnavailable), errors.Is(err, subscribe.ErrBlocked):
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, tmdb.ErrRateLimited):
 		status = http.StatusTooManyRequests
 	case errors.Is(err, context.DeadlineExceeded):

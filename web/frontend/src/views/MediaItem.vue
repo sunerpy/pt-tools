@@ -360,6 +360,8 @@ async function onMore(cmd: string) {
     await rescrape();
   } else if (cmd === "delete") {
     openDelete({ kind: "item" });
+  } else if (cmd === "delete-all") {
+    openDeleteAll();
   }
 }
 
@@ -451,6 +453,19 @@ function openDelete(preset: DeletePreset, selector?: DeleteTarget["selector"]) {
     preset,
   };
   deleteOpen.value = true;
+}
+
+/** 剧集的「删除」下拉：删除这一季、删除整部剧（所有季） */
+function onDeleteCommand(cmd: string) {
+  if (cmd === "all") openDeleteAll();
+  else openDelete({ kind: "item" });
+}
+
+function openDeleteAll() {
+  openDelete(
+    { kind: "item" },
+    { media_type: "tv", tmdb_id: tmdbID.value, season: 0, all_seasons: true },
+  );
 }
 
 /** 种子行的「删除这个种子」：只勾这一个 */
@@ -671,7 +686,34 @@ const failedFaces = ref(new Set<string>());
                 <PtIcon name="rotate-ccw" :size="16" />
               </button>
             </el-tooltip>
-            <el-tooltip v-if="!compactActs && canDeleteItem" :content="deleteTip" placement="top">
+            <!-- 剧集的「删除」是下拉：这一季、整部剧；电影直接打开 -->
+            <el-dropdown
+              v-if="!compactActs && canDeleteItem && kind === 'tv'"
+              trigger="click"
+              data-testid="mi-delete-menu"
+              @command="onDeleteCommand">
+              <button
+                type="button"
+                class="mi-btn mi-btn--glass mi-btn--square"
+                aria-label="删除"
+                data-testid="mi-delete">
+                <PtIcon name="trash-2" :size="16" />
+              </button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="season" data-testid="mi-delete-season">{{
+                    deleteTip
+                  }}</el-dropdown-item>
+                  <el-dropdown-item command="all" data-testid="mi-delete-all"
+                    >删除整部剧</el-dropdown-item
+                  >
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <el-tooltip
+              v-else-if="!compactActs && canDeleteItem"
+              :content="deleteTip"
+              placement="top">
               <button
                 type="button"
                 class="mi-btn mi-btn--glass mi-btn--square"
@@ -705,6 +747,12 @@ const failedFaces = ref(new Set<string>());
                       data-testid="mi-more-delete"
                       >{{ deleteTip }}</el-dropdown-item
                     >
+                    <el-dropdown-item
+                      v-if="canDeleteItem && kind === 'tv'"
+                      command="delete-all"
+                      data-testid="mi-more-delete-all"
+                      >删除整部剧</el-dropdown-item
+                    >
                   </template>
                   <el-dropdown-item command="tmdb">在 TMDB 打开</el-dropdown-item>
                   <el-dropdown-item command="copy">复制 TMDB 编号</el-dropdown-item>
@@ -735,6 +783,12 @@ const failedFaces = ref(new Set<string>());
                 command="delete"
                 data-testid="mi-more-delete"
                 >{{ deleteTip }}</el-dropdown-item
+              >
+              <el-dropdown-item
+                v-if="canDeleteItem && kind === 'tv'"
+                command="delete-all"
+                data-testid="mi-more-delete-all"
+                >删除整部剧</el-dropdown-item
               >
               <el-dropdown-item command="tmdb">在 TMDB 打开</el-dropdown-item>
               <el-dropdown-item command="copy">复制 TMDB 编号</el-dropdown-item>
