@@ -246,13 +246,25 @@ class _LibraryState extends ConsumerState<_Library> {
       });
     }
     final first = ref.watch(libraryItemsProvider(_query(lib.id, 1)));
-    final items = <AppMediaLibraryItem>[...?first.value?.items];
+    // 几页是不同时候取的：这期间库里有了新入库的，后面一页会带上前面已经列出的项，按条目去重；
+    // 总数用最后取到的那一页的（第 1 页的总数可能已经旧了）
+    final items = <AppMediaLibraryItem>[];
+    final seen = <String>{};
+    void addPage(AsyncValue<AppMediaLibraryItemPage> page) {
+      for (final it in page.value?.items ?? const <AppMediaLibraryItem>[]) {
+        if (seen.add('${it.mediaType}|${it.tmdbId}|${it.season}')) {
+          items.add(it);
+        }
+      }
+    }
+
+    addPage(first);
     var last = first;
     for (var p = 2; p <= _pages && last.hasValue; p++) {
       last = ref.watch(libraryItemsProvider(_query(lib.id, p)));
-      items.addAll(last.value?.items ?? const []);
+      addPage(last);
     }
-    final total = first.value?.total ?? 0;
+    final total = last.value?.total ?? first.value?.total ?? 0;
     // 最后一页取到了东西、加起来还不到总数时才接着取（库在这期间变少了，取到空页就停）
     final more =
         last.hasValue &&

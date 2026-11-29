@@ -531,6 +531,9 @@ class _World {
   /// 剧集库那一项的片名（下拉刷新以后换一个，看列表是不是换成了新的）
   String tvTitle = '最后生还者';
 
+  /// 电影库最前面新入库了几部（取完第 1 页以后设，模拟翻页期间库里有了新的）
+  int movieShift = 0;
+
   /// 主机提供下载器的分类与标签（features 里有 downloader_labels）
   final bool labels;
 
@@ -888,6 +891,19 @@ class _World {
           'size': 4 << 30,
           'latest_at': 1795000000,
         },
+      if (id == 3)
+        for (var i = 1; i <= movieShift; i++)
+          {
+            'media_type': 'movie',
+            'tmdb_id': 2000 + i,
+            'title': '新电影 $i',
+            'year': 2026,
+            'season': 0,
+            'episodes': <int>[],
+            'files': 1,
+            'size': 1 << 30,
+            'latest_at': 1796000000 - i,
+          },
       if (id == 3)
         for (var i = 1; i <= 35; i++)
           {
@@ -2392,6 +2408,26 @@ void main() {
     );
     await _settle(tester);
     expect(find.text('这个库里没有整理进来的内容'), findsOneWidget);
+  });
+
+  testWidgets('媒体库：翻页期间库里有了新的，下一页不重复列出前面的，总数按最后一页的算', (tester) async {
+    final w = await _pumpApp(tester, mediaLibrary: true);
+    await _settle(tester);
+    await openLibrary(tester);
+    await tester.tap(find.byKey(const Key('library-chip-3')));
+    await _settle(tester);
+    expect(askedPage(w, 3, 1), isTrue);
+    // 取完第 1 页（电影 1–30，共 35 部）以后最前面新入库了一部：第 2 页从「电影 30」开始，总数 36
+    w.movieShift = 1;
+    final list = find.byKey(const ValueKey<(int, String?)>((3, null)));
+    for (var i = 0; i < 8 && find.text('电影 35').evaluate().isEmpty; i++) {
+      await tester.drag(list, const Offset(0, -1500));
+      await _settle(tester, 4);
+    }
+    expect(askedPage(w, 3, 2), isTrue);
+    expect(find.text('电影 35'), findsOneWidget);
+    expect(find.text('电影 30'), findsOneWidget, reason: '第 2 页里又有的「电影 30」不再列一遍');
+    expect(askedPage(w, 3, 3), isTrue, reason: '第 2 页说一共 36 部、列出了 35 部：接着取');
   });
 
   testWidgets('媒体库：下拉刷新从第 1 页重新取，换成新的结果', (tester) async {
