@@ -96,7 +96,7 @@ docker run -d \
 
 #### 飞牛应用
 
-从 1.2.0 起，每个 [Release](https://github.com/sunerpy/pt-tools/releases/latest) 都附带飞牛应用包：x86 设备下载 `pt-tools-fnos-x86.fpk`，ARM 设备下载 `pt-tools-fnos-arm.fpk`（ARM 包还没在真机上验证过）。
+从 1.2.0 起，每个 [Release](https://github.com/sunerpy/pt-tools/releases/latest) 都附带飞牛应用包：x86 设备下载 `pt-tools-fnos-x86.fpk`，ARM 设备下载 `pt-tools-fnos-arm.fpk`（ARM 包没有在真机上验证过）。
 
 1. 打开「应用中心」，点左下角的「手动安装」，选存储空间，再点「从电脑上传」，选下载的 fpk。
 2. 包没有飞牛的签名，会弹出「未经验证应用的安全提示」，点「同意」继续。
