@@ -64,6 +64,21 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
 
   String _key(AppPurgeTorrent t) => '${t.downloaderId}|${t.hash}';
 
+  /// 这次不删的链接：用着它的种子里有只用着一部分的、可能在用的，或者受保护又没勾「仍然删除」的辅种
+  bool _held(AppPurgeScan scan, AppPurgeExtra x) {
+    for (final by in x.usedBy) {
+      final k = '${by.downloaderId}|${by.hash}';
+      if (scan.partial.any((t) => _key(t) == k) ||
+          scan.unknown.any((t) => _key(t) == k) ||
+          scan.related.any(
+            (t) => _key(t) == k && !t.deletable && !_force.contains(k),
+          )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool get _done => _scan?.status == AppPurgeScanStatusEnum.done;
 
   /// 找完了、没有做不了的原因，才能删
@@ -357,19 +372,16 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
             style: warn,
           ),
         ),
-      Text(
-        scan.extras.isEmpty
-            ? s.purgeNoExtras
-            : s.purgeExtrasFound(
-                scan.extras.length,
-                formatBytes(scan.extraBytes),
-              ),
-        key: const ValueKey('purge-extras'),
-      ),
+      Text(_extrasLine(s, scan), key: const ValueKey('purge-extras')),
       for (final x in scan.extras)
         Padding(
           padding: const EdgeInsets.only(top: 4),
-          child: Text('${x.root}/${x.name}', style: muted),
+          child: Text(
+            _held(scan, x)
+                ? s.purgeExtraHeld('${x.root}/${x.name}')
+                : '${x.root}/${x.name}',
+            style: muted,
+          ),
         ),
       if (scan.kept.isNotEmpty)
         _Note(
@@ -404,6 +416,17 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
         ),
       for (final n in scan.notes) _Note(n, muted),
     ];
+  }
+
+  /// 找到的其他位置的链接：几个、多大，其中有不删的（见 _held）时写删其中几个
+  String _extrasLine(S s, AppPurgeScan scan) {
+    final n = scan.extras.length;
+    if (n == 0) return s.purgeNoExtras;
+    final size = formatBytes(scan.extraBytes);
+    final kept = scan.extras.where((x) => _held(scan, x)).length;
+    if (kept == 0) return s.purgeExtrasFound(n, size);
+    if (kept >= n) return s.purgeExtrasAllHeld(n, size);
+    return s.purgeExtrasSome(n, size, n - kept, kept);
   }
 
   /// 只用着一部分、还有别的文件的种子：不删，写明另外还有几个文件
@@ -598,50 +621,74 @@ class _ResultView extends StatelessWidget {
       color: theme.colorScheme.onSurfaceVariant,
     );
     final warn = theme.textTheme.bodySmall?.copyWith(color: context.pt.warn);
-    final failed = result.failed + result.extraSteps.where((x) => !x.ok).length;
-    final total = result.steps.length + result.extraSteps.length;
+    // 有意不删的链接（还有种子在用等）不算没做成，也不算做了的步数
+    final skipped = result.extraSteps
+        .where((x) => !x.ok && (x.skipped ?? false))
+        .length;
+    final failed =
+        result.failed +
+        result.extraSteps.where((x) => !x.ok && !(x.skipped ?? false)).length;
+    final total = result.steps.length + result.extraSteps.length - skipped;
     String kind(AppPurgeStepKindEnum k) => switch (k) {
       AppPurgeStepKindEnum.subscription => s.purgeStepSubscription,
       AppPurgeStepKindEnum.torrent => s.purgeStepTorrent,
       AppPurgeStepKindEnum.file => s.purgeStepFile,
       _ => s.purgeStepLinks,
     };
-    Widget step(bool ok, String label, String target, String message) =>
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              PtIcon(
-                ok ? PtGlyph.checkCircle : PtGlyph.errorCircle,
-                size: 16,
-                color: ok ? context.pt.ok : context.pt.danger,
-              ),
-              const SizedBox(width: 8),
-              SizedBox(width: 52, child: Text(label, style: muted)),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(target),
-                    Text(
-                      message,
-                      style: ok
-                          ? muted
-                          : muted?.copyWith(color: context.pt.danger),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+    Widget step(
+      bool ok,
+      String label,
+      String target,
+      String message, {
+      bool skipped = false,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          PtIcon(
+            ok
+                ? PtGlyph.checkCircle
+                : skipped
+                ? PtGlyph.shield
+                : PtGlyph.errorCircle,
+            size: 16,
+            color: ok
+                ? context.pt.ok
+                : skipped
+                ? theme.colorScheme.onSurfaceVariant
+                : context.pt.danger,
           ),
-        );
+          const SizedBox(width: 8),
+          SizedBox(width: 52, child: Text(label, style: muted)),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(target),
+                Text(
+                  message,
+                  style: ok || skipped
+                      ? muted
+                      : muted?.copyWith(color: context.pt.danger),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
     return ListView(
       key: const ValueKey('purge-result'),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
         Text(
-          failed == 0 ? s.purgeDoneAll(total) : s.purgeDoneSome(failed),
+          failed > 0
+              ? s.purgeDoneSome(failed)
+              : skipped > 0
+              ? s.purgeDoneSkipped(total, skipped)
+              : s.purgeDoneAll(total),
+          key: const ValueKey('purge-result-title'),
           style: theme.textTheme.titleSmall,
         ),
         const SizedBox(height: 4),
@@ -662,7 +709,13 @@ class _ResultView extends StatelessWidget {
         for (final st in result.steps)
           step(st.ok, kind(st.kind), st.target, st.message),
         for (final x in result.extraSteps)
-          step(x.ok, s.purgeStepLinks, '${x.root}/${x.name}', x.message),
+          step(
+            x.ok,
+            s.purgeStepLinks,
+            '${x.root}/${x.name}',
+            x.message,
+            skipped: x.skipped ?? false,
+          ),
       ],
     );
   }

@@ -3,7 +3,7 @@
 占位符写成 {name}；数字占位符在 INT 里列出。"""
 import json, re, pathlib
 
-INT = {"count", "ok", "failed", "days", "level", "supported", "ms", "inLibrary", "aired", "added", "removed", "links"}
+INT = {"count", "ok", "failed", "days", "level", "supported", "ms", "inLibrary", "aired", "added", "removed", "links", "deleted", "kept", "skipped"}
 
 S = [
     ("mobileNoBaseline", "此周期暂无可比较的快照", "No comparable snapshots for this period yet"),
@@ -334,6 +334,9 @@ S = [
     ("purgeSectionExtras", "其他位置的硬链接", "Other hard links"),
     ("purgeExtrasFound", "找到 {count} 个（{size}），一起删", "Found {count} ({size}); deleted too"),
     ("purgeNoExtras", "没有找到其他位置的硬链接", "No other hard links found"),
+    ("purgeExtrasSome", "找到 {count} 个（{size}），删其中 {deleted} 个，{kept} 个还有种子在用、不删", "Found {count} ({size}); {deleted} will be deleted, {kept} stay because a torrent still uses them"),
+    ("purgeExtrasAllHeld", "找到 {count} 个（{size}），都还有种子在用，不删", "Found {count} ({size}); a torrent still uses each of them, so they stay"),
+    ("purgeExtraHeld", "{path}（不删：还有种子在用）", "{path} (stays: a torrent still uses it)"),
     ("purgeUnseen", "{count} 个文件还有 {links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间", "{count} files still have {links} links where pt-tools can't see, so their space won't come back"),
     ("purgeKept", "{count} 个文件是别的整理记录在用的（{labels}），不删、空间也腾不出来：要删到它的条目详情里删", "{count} files are used by other organize records ({labels}); they stay and their space won't come back: delete them from that item's details"),
     ("purgePartial", "也用着这些文件 · {name}", "Also uses these files · {name}"),
@@ -352,6 +355,7 @@ S = [
     ("purgeGoneScan", "查找结果不在了（只留 30 分钟），已经重新查找", "The search result expired (kept for 30 minutes), so it searched again"),
     ("purgeDoneAll", "删完了，{count} 步都做成了", "Done: all {count} steps succeeded"),
     ("purgeDoneSome", "{count} 步没做成，原因写在下面；做成了的不受影响", "{count} steps failed (reasons below); the others are done"),
+    ("purgeDoneSkipped", "删完了，{count} 步都做成了；另外 {skipped} 个链接没删，原因写在下面", "Done: all {count} steps succeeded; {skipped} other links stay (reasons below)"),
     ("purgeFreed", "腾出了 {size}", "Freed {size}"),
     ("purgeNotFreed", "没有腾出空间", "No space freed"),
     ("purgeLeftRemaining", "{name}：还有 {count} 个路径没删，空间没腾出来", "{name}: {count} paths remain, so its space didn't come back"),

@@ -2053,6 +2053,24 @@ abstract class S {
   /// **'没有找到其他位置的硬链接'**
   String get purgeNoExtras;
 
+  /// No description provided for @purgeExtrasSome.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），删其中 {deleted} 个，{kept} 个还有种子在用、不删'**
+  String purgeExtrasSome(int count, String size, int deleted, int kept);
+
+  /// No description provided for @purgeExtrasAllHeld.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），都还有种子在用，不删'**
+  String purgeExtrasAllHeld(int count, String size);
+
+  /// No description provided for @purgeExtraHeld.
+  ///
+  /// In zh, this message translates to:
+  /// **'{path}（不删：还有种子在用）'**
+  String purgeExtraHeld(String path);
+
   /// No description provided for @purgeUnseen.
   ///
   /// In zh, this message translates to:
@@ -2160,6 +2178,12 @@ abstract class S {
   /// In zh, this message translates to:
   /// **'{count} 步没做成，原因写在下面；做成了的不受影响'**
   String purgeDoneSome(int count);
+
+  /// No description provided for @purgeDoneSkipped.
+  ///
+  /// In zh, this message translates to:
+  /// **'删完了，{count} 步都做成了；另外 {skipped} 个链接没删，原因写在下面'**
+  String purgeDoneSkipped(int count, int skipped);
 
   /// No description provided for @purgeFreed.
   ///

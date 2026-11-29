@@ -302,8 +302,32 @@ Map<String, Object?> _purgeScan(String status, {bool blocked = false}) {
         'note': '移动整理的文件是唯一的一份，不在这里删',
       },
     ],
+    // 第一个是辅种 x9 用着的（受保护，勾了「仍然删除」才删），第二个是只用着一部分的 p1 用着的（不删），第三个没有种子在用
     'extras': [
-      if (done) {'name': 'movie.mkv', 'root': 'downloads', 'size': 2147483648},
+      if (done) ...[
+        {
+          'name': 'movie.mkv',
+          'root': 'downloads',
+          'size': 2147483648,
+          'used_by': [
+            {'downloader_id': 1, 'hash': 'x9'},
+          ],
+        },
+        {
+          'name': 'movie.mkv',
+          'root': 'collection',
+          'size': 2147483648,
+          'used_by': [
+            {'downloader_id': 1, 'hash': 'p1'},
+          ],
+        },
+        {
+          'name': 'movie.mkv',
+          'root': 'backup',
+          'size': 2147483648,
+          'used_by': <Object?>[],
+        },
+      ],
     ],
     'kept': [
       if (done)
@@ -359,6 +383,13 @@ final _purgeResult = {
   'failed': 0,
   'extra_steps': [
     {'name': 'movie.mkv', 'root': 'downloads', 'ok': true, 'message': '删了'},
+    {
+      'name': 'movie.mkv',
+      'root': 'collection',
+      'ok': false,
+      'skipped': true,
+      'message': '种子「Some.Movie.Collection」还在用它，没有删',
+    },
   ],
   'freed_bytes': 0,
   'left': [
@@ -1250,8 +1281,21 @@ void main() {
       w.requests.where((r) => r == 'GET /api/app/v1/torrents/purge/scans/s1'),
       hasLength(2),
     );
-    expect(find.text('找到 1 个（2.0 GiB），一起删'), findsOneWidget);
-    expect(find.text('downloads/movie.mkv'), findsOneWidget);
+    // 辅种受保护、没勾「仍然删除」：它用着的链接也不删；只用着一部分的种子用着的不删
+    expect(find.text('找到 3 个（2.0 GiB），删其中 1 个，2 个还有种子在用、不删'), findsOneWidget);
+    expect(find.text('downloads/movie.mkv（不删：还有种子在用）'), findsOneWidget);
+    expect(find.text('collection/movie.mkv（不删：还有种子在用）'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('backup/movie.mkv'),
+      100,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .last,
+    );
+    expect(find.text('backup/movie.mkv'), findsOneWidget);
     expect(
       find.text('1 个文件是别的整理记录在用的（《某电影》），不删、空间也腾不出来：要删到它的条目详情里删'),
       findsOneWidget,
@@ -1308,11 +1352,21 @@ void main() {
     );
     await tester.pump(purgePollInterval);
     await _settle(tester);
-    expect(find.text('找到 1 个（2.0 GiB），一起删'), findsOneWidget);
+    expect(
+      find.text('找到 3 个（2.0 GiB），删其中 1 个，2 个还有种子在用、不删'),
+      findsOneWidget,
+      reason: '重新查找以后「仍然删除」要重新勾',
+    );
 
     await tester.ensureVisible(find.byKey(const ValueKey('purge-force-1|x9')));
     await tester.tap(find.byKey(const ValueKey('purge-force-1|x9')));
     await tester.pump();
+    expect(
+      find.text('找到 3 个（2.0 GiB），删其中 2 个，1 个还有种子在用、不删'),
+      findsOneWidget,
+      reason: '勾了辅种的「仍然删除」：它用着的链接照删',
+    );
+    expect(find.text('downloads/movie.mkv'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('purge-run')));
     await _settle(tester);
     final sent = bodiesOf(w, 'POST', '/api/app/v1/torrents/purge');
@@ -1323,7 +1377,8 @@ void main() {
       ],
       'subscription': 'pause',
     });
-    expect(find.text('删完了，5 步都做成了'), findsOneWidget);
+    expect(find.text('删完了，5 步都做成了；另外 1 个链接没删，原因写在下面'), findsOneWidget);
+    expect(find.text('种子「Some.Movie.Collection」还在用它，没有删'), findsOneWidget);
     expect(find.text('没有腾出空间'), findsOneWidget);
     expect(
       find.text('Some Movie (2026).mkv：还有 1 个链接在看不到的地方，空间没腾出来'),

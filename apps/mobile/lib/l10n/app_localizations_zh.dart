@@ -1106,6 +1106,21 @@ class SZh extends S {
   String get purgeNoExtras => '没有找到其他位置的硬链接';
 
   @override
+  String purgeExtrasSome(int count, String size, int deleted, int kept) {
+    return '找到 $count 个（$size），删其中 $deleted 个，$kept 个还有种子在用、不删';
+  }
+
+  @override
+  String purgeExtrasAllHeld(int count, String size) {
+    return '找到 $count 个（$size），都还有种子在用，不删';
+  }
+
+  @override
+  String purgeExtraHeld(String path) {
+    return '$path（不删：还有种子在用）';
+  }
+
+  @override
   String purgeUnseen(int count, int links) {
     return '$count 个文件还有 $links 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间';
   }
@@ -1177,6 +1192,11 @@ class SZh extends S {
   @override
   String purgeDoneSome(int count) {
     return '$count 步没做成，原因写在下面；做成了的不受影响';
+  }
+
+  @override
+  String purgeDoneSkipped(int count, int skipped) {
+    return '删完了，$count 步都做成了；另外 $skipped 个链接没删，原因写在下面';
   }
 
   @override

@@ -1126,6 +1126,21 @@ class SEn extends S {
   String get purgeNoExtras => 'No other hard links found';
 
   @override
+  String purgeExtrasSome(int count, String size, int deleted, int kept) {
+    return 'Found $count ($size); $deleted will be deleted, $kept stay because a torrent still uses them';
+  }
+
+  @override
+  String purgeExtrasAllHeld(int count, String size) {
+    return 'Found $count ($size); a torrent still uses each of them, so they stay';
+  }
+
+  @override
+  String purgeExtraHeld(String path) {
+    return '$path (stays: a torrent still uses it)';
+  }
+
+  @override
   String purgeUnseen(int count, int links) {
     return '$count files still have $links links where pt-tools can\'t see, so their space won\'t come back';
   }
@@ -1202,6 +1217,11 @@ class SEn extends S {
   @override
   String purgeDoneSome(int count) {
     return '$count steps failed (reasons below); the others are done';
+  }
+
+  @override
+  String purgeDoneSkipped(int count, int skipped) {
+    return 'Done: all $count steps succeeded; $skipped other links stay (reasons below)';
   }
 
   @override

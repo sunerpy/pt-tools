@@ -783,6 +783,42 @@
     }
   },
   "purgeNoExtras": "没有找到其他位置的硬链接",
+  "purgeExtrasSome": "找到 {count} 个（{size}），删其中 {deleted} 个，{kept} 个还有种子在用、不删",
+  "@purgeExtrasSome": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      },
+      "deleted": {
+        "type": "int"
+      },
+      "kept": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeExtrasAllHeld": "找到 {count} 个（{size}），都还有种子在用，不删",
+  "@purgeExtrasAllHeld": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "purgeExtraHeld": "{path}（不删：还有种子在用）",
+  "@purgeExtraHeld": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "purgeUnseen": "{count} 个文件还有 {links} 个链接在 pt-tools 看不到的地方，删完也腾不出这些文件的空间",
   "@purgeUnseen": {
     "placeholders": {
@@ -876,6 +912,17 @@
   "@purgeDoneSome": {
     "placeholders": {
       "count": {
+        "type": "int"
+      }
+    }
+  },
+  "purgeDoneSkipped": "删完了，{count} 步都做成了；另外 {skipped} 个链接没删，原因写在下面",
+  "@purgeDoneSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "skipped": {
         "type": "int"
       }
     }
