@@ -91,6 +91,7 @@ func TestLinkDetectPartialAndUnmapped(t *testing.T) {
 	p, err := e.svc.PurgeLinks(e.ctx, v.ID, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "种子「P」还在用它，没有删", stepOf(p, pack).Message)
+	assert.True(t, stepOf(p, pack).Skipped)
 	assert.True(t, stepOf(p, cross).OK, stepOf(p, cross).Message)
 	assert.FileExists(t, pack)
 	assert.FileExists(t, filepath.Join(e.dlDir, "P", "e02.mkv"))
@@ -233,6 +234,7 @@ func TestPurgeLinksRecheckStopsAndLeft(t *testing.T) {
 	p, err := e.svc.PurgeLinks(e.ctx, v.ID, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "是整理记录《后来的片子》在库里的文件，没有删", stepOf(p, later).Message)
+	assert.True(t, stepOf(p, later).Skipped)
 	assert.FileExists(t, later)
 	st := stepOf(p, inLib)
 	assert.True(t, st.OK, st.Message)
@@ -331,6 +333,7 @@ func TestLinkScanDisabledZonesAndReuse(t *testing.T) {
 	p, err := e.svc.PurgeLinks(e.ctx, v.ID, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "在停用的下载器「旧盒子」的目录里，判断不了它的种子在不在用，没有删", stepOf(p, inZone).Message)
+	assert.True(t, stepOf(p, inZone).Skipped)
 	assert.FileExists(t, inZone)
 
 	// 只有整理记录的范围：查找时下载器读不到，结果不复用；读得到以后重新查找是新的一次

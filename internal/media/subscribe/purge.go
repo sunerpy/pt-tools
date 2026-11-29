@@ -139,10 +139,10 @@ func (s *Service) StartItemLinkScan(ctx context.Context, in ItemLinkScanRequest)
 	if err != nil {
 		return nil, linkErr(err)
 	}
-	return &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}, KeepData: []KeepDataNote{}}, nil
+	return s.itemScanView(ctx, v), nil
 }
 
-// LinkScan 是查找的进度与结果；做完以后现读关联种子所在的下载器，按保护规则写能不能删。
+// LinkScan 是查找的进度与结果（见 itemScanView）。
 func (s *Service) LinkScan(ctx context.Context, id string) (*ItemLinkScan, error) {
 	if s.cfg.Deleter == nil {
 		return nil, errors.New("整理入库服务没有启动")
@@ -151,12 +151,18 @@ func (s *Service) LinkScan(ctx context.Context, id string) (*ItemLinkScan, error
 	if err != nil {
 		return nil, linkErr(err)
 	}
+	return s.itemScanView(ctx, v), nil
+}
+
+// itemScanView 是给接口的查找结果。做完了的（同一个范围再开始查找时回的也是做完的那次）现读关联种子所在的下载器，
+// 按保护规则写能不能删，再复查一次（见 withRecheck）。
+func (s *Service) itemScanView(ctx context.Context, v organize.LinkScanView) *ItemLinkScan {
 	out := &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}, KeepData: []KeepDataNote{}}
 	if v.Status == organize.LinkDone {
 		out.LinkedTorrents = s.linkedViews(ctx, v.Linked)
 		s.withRecheck(ctx, out)
 	}
-	return out, nil
+	return out
 }
 
 // linkedViews 现读这些种子所在的下载器，写上还在不在、按保护规则能不能删（读不到保护规则时一律受保护）。

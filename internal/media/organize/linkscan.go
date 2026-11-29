@@ -1058,10 +1058,12 @@ func (idx pathIndex) guess(dl downloader.Downloader, t downloader.Torrent, ref L
 	return ref, true
 }
 
-// LinkStep 是删一个找到的链接的结果。
+// LinkStep 是删一个找到的链接的结果。Skipped 是有意不删的（还有种子在用或可能在用、是整理记录在库里的文件、在停用的下载器的目录里），
+// 不算没做成；下载器读不到、文件换了、删不掉的是没做成。
 type LinkStep struct {
 	Path        string `json:"path"`
 	OK          bool   `json:"ok"`
+	Skipped     bool   `json:"skipped,omitempty"`
 	Message     string `json:"message"`
 	RemovedDirs int    `json:"removed_dirs,omitempty"`
 }
@@ -1140,9 +1142,9 @@ func (s *Service) PurgeLinks(ctx context.Context, id string, deleted []LinkTorre
 			case len(blocked) > 0:
 				st.Message = strings.Join(blocked, "；") + "：这次不删其他位置的链接"
 			case protect[hardlink.Canon(l.Path)] != "":
-				st.Message = protect[hardlink.Canon(l.Path)]
+				st.Skipped, st.Message = true, protect[hardlink.Canon(l.Path)]
 			case zoneOf(zones, l.Path) != "":
-				st.Message = fmt.Sprintf("在停用的下载器「%s」的目录里，判断不了它的种子在不在用，没有删", zoneOf(zones, l.Path))
+				st.Skipped, st.Message = true, fmt.Sprintf("在停用的下载器「%s」的目录里，判断不了它的种子在不在用，没有删", zoneOf(zones, l.Path))
 			default:
 				st = removeLink(l, t.FileID, stops)
 			}
@@ -1156,7 +1158,8 @@ func (s *Service) PurgeLinks(ctx context.Context, id string, deleted []LinkTorre
 		}
 		out.Left = append(out.Left, left)
 	}
-	s.cfg.Logger.Infof("[整理入库] 彻底删除：删了 %d 个其他位置的链接（共 %d 个），腾出 %d 字节", okSteps(out.Steps), len(out.Steps), out.FreedBytes)
+	s.cfg.Logger.Infof("[整理入库] 彻底删除：删了 %d 个其他位置的链接（共 %d 个，有意不删 %d 个），腾出 %d 字节",
+		okSteps(out.Steps), len(out.Steps), skippedSteps(out.Steps), out.FreedBytes)
 	return out, nil
 }
 
@@ -1207,6 +1210,16 @@ func okSteps(steps []LinkStep) int {
 	n := 0
 	for _, st := range steps {
 		if st.OK {
+			n++
+		}
+	}
+	return n
+}
+
+func skippedSteps(steps []LinkStep) int {
+	n := 0
+	for _, st := range steps {
+		if st.Skipped {
 			n++
 		}
 	}

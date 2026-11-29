@@ -120,6 +120,7 @@ func TestLinkScanAndPurge(t *testing.T) {
 	require.NoError(t, err)
 	st := stepOf(p, extra)
 	assert.False(t, st.OK)
+	assert.True(t, st.Skipped, "还有种子在用：有意不删")
 	assert.Contains(t, st.Message, "还在用它")
 	assert.FileExists(t, extra)
 
@@ -131,6 +132,7 @@ func TestLinkScanAndPurge(t *testing.T) {
 	p, err = e.svc.PurgeLinks(e.ctx, v.ID, nil)
 	require.NoError(t, err)
 	assert.Contains(t, stepOf(p, extra).Message, "读不到文件列表")
+	assert.True(t, stepOf(p, extra).Skipped)
 	assert.FileExists(t, extra)
 	e.dl.remove("dddd")
 
@@ -141,6 +143,7 @@ func TestLinkScanAndPurge(t *testing.T) {
 	p, err = e.svc.PurgeLinks(e.ctx, v.ID, nil)
 	require.NoError(t, err)
 	assert.Contains(t, stepOf(p, extra).Message, "这次不删")
+	assert.False(t, stepOf(p, extra).Skipped, "下载器读不到是没做成")
 	assert.FileExists(t, extra)
 	e.dl.mu.Lock()
 	e.dl.listErr = nil
