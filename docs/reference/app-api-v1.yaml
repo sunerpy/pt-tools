@@ -1799,11 +1799,15 @@ components:
         note: { type: string }
     AppPurgeExtra:
       type: object
-      required: [name, root, size]
+      required: [name, root, size, used_by]
       properties:
         name: { type: string }
         root: { type: string, description: 所在根目录的名字 }
         size: { type: integer, format: int64 }
+        used_by:
+          type: array
+          description: 用着它的种子（关联种子、只用着一部分的种子、可能在用的种子）；其中有不删的（只用着一部分的、可能在用的、受保护又没确认的关联种子）时这个链接也不删
+          items: { $ref: "#/components/schemas/AppPurgeKey" }
     AppPurgeKept:
       type: object
       required: [name, root, label]
@@ -1919,6 +1923,11 @@ components:
         name: { type: string }
         root: { type: string }
         ok: { type: boolean }
+        skipped:
+          {
+            type: boolean,
+            description: 有意不删的（还有种子在用、是整理记录在库里的文件、在停用的下载器的目录里），不算没做成,
+          }
         message: { type: string }
     AppPurgeLeft:
       type: object

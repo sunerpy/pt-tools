@@ -16,6 +16,7 @@ class AppPurgeExtra {
     required this.name,
     required this.root,
     required this.size,
+    this.usedBy = const [],
   });
 
   String name;
@@ -25,27 +26,33 @@ class AppPurgeExtra {
 
   int size;
 
+  /// 用着它的种子（关联种子、只用着一部分的种子、可能在用的种子）；其中有不删的（只用着一部分的、可能在用的、受保护又没确认的关联种子）时这个链接也不删
+  List<AppPurgeKey> usedBy;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppPurgeExtra &&
     other.name == name &&
     other.root == root &&
-    other.size == size;
+    other.size == size &&
+    _deepEquality.equals(other.usedBy, usedBy);
 
   @override
   int get hashCode =>
     // ignore: unnecessary_parenthesis
     (name.hashCode) +
     (root.hashCode) +
-    (size.hashCode);
+    (size.hashCode) +
+    (usedBy.hashCode);
 
   @override
-  String toString() => 'AppPurgeExtra[name=$name, root=$root, size=$size]';
+  String toString() => 'AppPurgeExtra[name=$name, root=$root, size=$size, usedBy=$usedBy]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
       json[r'name'] = this.name;
       json[r'root'] = this.root;
       json[r'size'] = this.size;
+      json[r'used_by'] = this.usedBy;
     return json;
   }
 
@@ -66,6 +73,8 @@ class AppPurgeExtra {
         assert(json[r'root'] != null, 'Required key "AppPurgeExtra[root]" has a null value in JSON.');
         assert(json.containsKey(r'size'), 'Required key "AppPurgeExtra[size]" is missing from JSON.');
         assert(json[r'size'] != null, 'Required key "AppPurgeExtra[size]" has a null value in JSON.');
+        assert(json.containsKey(r'used_by'), 'Required key "AppPurgeExtra[used_by]" is missing from JSON.');
+        assert(json[r'used_by'] != null, 'Required key "AppPurgeExtra[used_by]" has a null value in JSON.');
         return true;
       }());
 
@@ -73,6 +82,7 @@ class AppPurgeExtra {
         name: mapValueOfType<String>(json, r'name')!,
         root: mapValueOfType<String>(json, r'root')!,
         size: mapValueOfType<int>(json, r'size')!,
+        usedBy: AppPurgeKey.listFromJson(json[r'used_by']),
       );
     }
     return null;
@@ -123,6 +133,7 @@ class AppPurgeExtra {
     'name',
     'root',
     'size',
+    'used_by',
   };
 }
 

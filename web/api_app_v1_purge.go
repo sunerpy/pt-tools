@@ -56,11 +56,13 @@ type AppPurgeFile struct {
 	Note      string `json:"note,omitempty"`
 }
 
-// AppPurgeExtra 是找到的一个其他位置的链接：文件名与所在根目录的名字。
+// AppPurgeExtra 是找到的一个其他位置的链接：文件名与所在根目录的名字。used_by 是用着它的种子（关联种子、只用着一部分的种子、
+// 可能在用的种子）：用着它的种子有不删的（只用着一部分的、可能在用的，以及受保护又没确认的关联种子）时，这个链接也不删。
 type AppPurgeExtra struct {
-	Name string `json:"name"`
-	Root string `json:"root"`
-	Size int64  `json:"size"`
+	Name   string        `json:"name"`
+	Root   string        `json:"root"`
+	Size   int64         `json:"size"`
+	UsedBy []AppPurgeKey `json:"used_by"`
 }
 
 // AppPurgeKept 是找到的一个别的整理记录在库里的文件（不删）：文件名、所在根目录的名字与那条记录（片名与季集）。
@@ -125,11 +127,13 @@ type AppPurgeStep struct {
 	Message string `json:"message"`
 }
 
-// AppPurgeExtraStep 是删一个其他位置的链接的结果。
+// AppPurgeExtraStep 是删一个其他位置的链接的结果。skipped 是有意不删的（还有种子在用、是整理记录在库里的文件、
+// 在停用的下载器的目录里），不算没做成。
 type AppPurgeExtraStep struct {
 	Name    string `json:"name"`
 	Root    string `json:"root"`
 	OK      bool   `json:"ok"`
+	Skipped bool   `json:"skipped,omitempty"`
 	Message string `json:"message"`
 }
 
@@ -307,7 +311,7 @@ func (s *Server) appPurge(w http.ResponseWriter, r *http.Request) {
 }
 
 // appPurgeResultView 把删除结果换成 App 的样子（只给文件名与根目录的名字；names、roots、sc 见 appPurgeNames），
-// 并给出审计的结果：每一步都失败是 error:all_failed，有失败的是 error:partial，都成功为空。
+// 并给出审计的结果：做了的每一步都失败是 error:all_failed，有失败的是 error:partial，都成功为空（有意不删的链接不算做了的）。
 func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]string, sc appScrubber) (AppPurgeResult, string) {
 	out := AppPurgeResult{Steps: make([]AppPurgeStep, 0, len(res.Steps)), Failed: res.Failed, ExtraSteps: []AppPurgeExtraStep{}, Left: []AppPurgeLeft{}}
 	for _, st := range res.Steps {
@@ -317,7 +321,7 @@ func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]str
 		}
 		out.Steps = append(out.Steps, AppPurgeStep{Kind: st.Kind, Target: sc.scrub(target), OK: st.OK, Message: sc.scrub(st.Message)})
 	}
-	failed := res.Failed
+	failed, skipped := res.Failed, 0
 	if l := res.Links; l != nil {
 		out.FreedBytes, out.Incomplete, out.Unsupported = l.FreedBytes, l.Incomplete, l.Unsupported
 		for _, st := range l.Steps {
@@ -325,8 +329,14 @@ func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]str
 			if root == "" {
 				root = path.Base(path.Dir(strings.ReplaceAll(st.Path, "\\", "/")))
 			}
-			out.ExtraSteps = append(out.ExtraSteps, AppPurgeExtraStep{Name: baseOf(st.Path), Root: root, OK: st.OK, Message: sc.scrub(st.Message)})
-			if !st.OK {
+			out.ExtraSteps = append(out.ExtraSteps, AppPurgeExtraStep{
+				Name: baseOf(st.Path), Root: root, OK: st.OK, Skipped: !st.OK && st.Skipped, Message: sc.scrub(st.Message),
+			})
+			switch {
+			case st.OK:
+			case st.Skipped:
+				skipped++
+			default:
 				failed++
 			}
 		}
@@ -342,7 +352,7 @@ func appPurgeResultView(res *subscribe.DeleteResult, names, roots map[string]str
 		}
 	}
 	switch {
-	case failed > 0 && failed == len(out.Steps)+len(out.ExtraSteps):
+	case failed > 0 && failed == len(out.Steps)+len(out.ExtraSteps)-skipped:
 		return out, "error:all_failed"
 	case failed > 0:
 		return out, "error:partial"
@@ -460,9 +470,26 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 			Deletable: f.Deletable, Note: f.Note,
 		})
 	}
+	// 每个路径有哪些种子在用（关联种子、只用着一部分的、可能在用的）
+	users := map[string][]AppPurgeKey{}
+	use := func(l organize.LinkedTorrent) {
+		k := AppPurgeKey{DownloaderID: l.DownloaderID, Hash: l.Hash}
+		for _, p := range l.Paths {
+			if !slices.Contains(users[p], k) {
+				users[p] = append(users[p], k)
+			}
+		}
+	}
+	for _, l := range v.LinkedTorrents {
+		use(l.LinkedTorrent)
+	}
+	for _, l := range slices.Concat(v.Partial, v.Unknown) {
+		use(l)
+	}
 	for _, t := range v.Targets {
 		for _, l := range t.Extra {
-			out.Extras = append(out.Extras, AppPurgeExtra{Name: baseOf(l.Path), Root: baseOf(l.Root), Size: t.Size})
+			used := append([]AppPurgeKey{}, users[l.Path]...)
+			out.Extras = append(out.Extras, AppPurgeExtra{Name: baseOf(l.Path), Root: baseOf(l.Root), Size: t.Size, UsedBy: used})
 		}
 		if t.Missing != nil && *t.Missing > 0 {
 			out.Unseen += *t.Missing

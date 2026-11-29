@@ -16,6 +16,7 @@ class AppPurgeExtraStep {
     required this.name,
     required this.root,
     required this.ok,
+    this.skipped,
     required this.message,
   });
 
@@ -25,6 +26,15 @@ class AppPurgeExtraStep {
 
   bool ok;
 
+  /// 有意不删的（还有种子在用、是整理记录在库里的文件、在停用的下载器的目录里），不算没做成
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  bool? skipped;
+
   String message;
 
   @override
@@ -32,6 +42,7 @@ class AppPurgeExtraStep {
     other.name == name &&
     other.root == root &&
     other.ok == ok &&
+    other.skipped == skipped &&
     other.message == message;
 
   @override
@@ -40,16 +51,22 @@ class AppPurgeExtraStep {
     (name.hashCode) +
     (root.hashCode) +
     (ok.hashCode) +
+    (skipped == null ? 0 : skipped!.hashCode) +
     (message.hashCode);
 
   @override
-  String toString() => 'AppPurgeExtraStep[name=$name, root=$root, ok=$ok, message=$message]';
+  String toString() => 'AppPurgeExtraStep[name=$name, root=$root, ok=$ok, skipped=$skipped, message=$message]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
       json[r'name'] = this.name;
       json[r'root'] = this.root;
       json[r'ok'] = this.ok;
+    if (this.skipped != null) {
+      json[r'skipped'] = this.skipped;
+    } else {
+      json[r'skipped'] = null;
+    }
       json[r'message'] = this.message;
     return json;
   }
@@ -80,6 +97,7 @@ class AppPurgeExtraStep {
         name: mapValueOfType<String>(json, r'name')!,
         root: mapValueOfType<String>(json, r'root')!,
         ok: mapValueOfType<bool>(json, r'ok')!,
+        skipped: mapValueOfType<bool>(json, r'skipped'),
         message: mapValueOfType<String>(json, r'message')!,
       );
     }

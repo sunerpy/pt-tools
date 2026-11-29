@@ -23,7 +23,12 @@ func TestAppPurgeScanView(t *testing.T) {
 				Targets: []hardlink.Target{
 					{
 						Key: "1:2", Size: 4096,
-						Extra:   []hardlink.Link{{Path: "/data/dl/backup/e01.mkv", Root: "/data/dl"}, {Path: "/data/media/copy/e01.mkv", Root: "/data/media"}},
+						Extra: []hardlink.Link{
+							{Path: "/data/dl/backup/e01.mkv", Root: "/data/dl"},
+							{Path: "/data/media/copy/e01.mkv", Root: "/data/media"},
+							{Path: "/data/dl/copies/e01.mkv", Root: "/data/dl"},
+							{Path: "/data/dl/Pack/e01.mkv", Root: "/data/dl"},
+						},
 						Missing: intPtr(2),
 					},
 					{Key: "1:3", Size: 2048, Missing: intPtr(0)},
@@ -64,8 +69,10 @@ func TestAppPurgeScanView(t *testing.T) {
 		Unreachable: []string{"读不到下载器「tr」的种子：Get \"<地址>\": dial tcp <地址>: connect: connection refused"},
 		Notes:       []string{"查找的目录里有同一块盘的重复挂载（tv）"},
 		Extras: []AppPurgeExtra{
-			{Name: "e01.mkv", Root: "dl", Size: 4096},
-			{Name: "e01.mkv", Root: "media", Size: 4096},
+			{Name: "e01.mkv", Root: "dl", Size: 4096, UsedBy: []AppPurgeKey{}},
+			{Name: "e01.mkv", Root: "media", Size: 4096, UsedBy: []AppPurgeKey{}},
+			{Name: "e01.mkv", Root: "dl", Size: 4096, UsedBy: []AppPurgeKey{{DownloaderID: 1, Hash: "x9"}}},
+			{Name: "e01.mkv", Root: "dl", Size: 4096, UsedBy: []AppPurgeKey{{DownloaderID: 1, Hash: "p1"}}},
 		},
 		Kept:       []AppPurgeKept{{Name: "S01E01.mkv", Root: "tv", Label: "《Show》S01E01"}},
 		ExtraBytes: 4096, Unseen: 2, UnseenFiles: 1,
@@ -90,6 +97,7 @@ func TestAppPurgeResultView(t *testing.T) {
 			Steps: []organize.LinkStep{
 				{Path: "/data/dl/backup/e01.mkv", OK: true, Message: "删了"},
 				{Path: "/data/other/keep/e01.mkv", Message: "删除 /data/other/keep/e01.mkv 失败：permission denied"},
+				{Path: "/data/dl/Pack/e01.mkv", Skipped: true, Message: "种子「Pack」还在用它，没有删"},
 			},
 			Left: []organize.TargetLeft{
 				{Key: "1:2", Remaining: []string{}, Missing: intPtr(1)},
@@ -111,6 +119,7 @@ func TestAppPurgeResultView(t *testing.T) {
 		ExtraSteps: []AppPurgeExtraStep{
 			{Name: "e01.mkv", Root: "dl", OK: true, Message: "删了"},
 			{Name: "e01.mkv", Root: "keep", Message: "删除 e01.mkv 失败：permission denied"},
+			{Name: "e01.mkv", Root: "Pack", Skipped: true, Message: "种子「Pack」还在用它，没有删"},
 		},
 		FreedBytes: 1024, Incomplete: true,
 		Left: []AppPurgeLeft{{Name: "S01E01.mkv", Missing: intPtr(1)}, {Name: "1:3", Remaining: 1}},
@@ -130,6 +139,17 @@ func TestAppPurgeResultView(t *testing.T) {
 	_, outcome = appPurgeResultView(&subscribe.DeleteResult{Steps: []subscribe.DeleteStep{{Kind: subscribe.DeleteStepTorrent, OK: true}}}, nil, nil, newAppScrubber())
 	assert.Empty(t, outcome)
 	_, outcome = appPurgeResultView(&subscribe.DeleteResult{Links: &organize.LinkPurge{Steps: []organize.LinkStep{{Path: "C:\\dl\\a\\e.mkv"}}}}, nil, nil, newAppScrubber())
+	assert.Equal(t, "error:all_failed", outcome)
+	// 有意不删的链接不算没做成，也不算做了的
+	held := organize.LinkStep{Path: "/data/dl/Pack/e01.mkv", Skipped: true, Message: "种子「Pack」还在用它，没有删"}
+	_, outcome = appPurgeResultView(&subscribe.DeleteResult{
+		Steps: []subscribe.DeleteStep{{Kind: subscribe.DeleteStepTorrent, OK: true}}, Links: &organize.LinkPurge{Steps: []organize.LinkStep{held}},
+	}, nil, nil, newAppScrubber())
+	assert.Empty(t, outcome)
+	_, outcome = appPurgeResultView(&subscribe.DeleteResult{
+		Steps: []subscribe.DeleteStep{{Kind: subscribe.DeleteStepTorrent, Message: "受保护，没有删"}}, Failed: 1,
+		Links: &organize.LinkPurge{Steps: []organize.LinkStep{held}},
+	}, nil, nil, newAppScrubber())
 	assert.Equal(t, "error:all_failed", outcome)
 }
 
