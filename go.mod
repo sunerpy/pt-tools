@@ -16,7 +16,7 @@ require (
 	github.com/glebarez/sqlite v1.11.0
 	github.com/golang/mock v1.6.0
 	github.com/google/jsonschema-go v0.4.3
-	github.com/gorilla/websocket v1.5.3
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/larksuite/oapi-sdk-go/v3 v3.13.0
 	github.com/leanovate/gopter v0.2.11
 	github.com/mmcdole/gofeed v1.5.0
