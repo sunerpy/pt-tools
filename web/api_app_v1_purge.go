@@ -26,7 +26,8 @@ type AppPurgeScanRequest struct {
 
 // AppPurgeTorrent 是查找里的一个种子：要删的这个，或者用着同一份文件的关联种子（files 是它用着的文件名）。
 // present 为假时已经不在下载器里了；deletable 为假时受保护，why 写原因（要删得在 confirm_protected 里确认）。
-// 只用着一部分的种子（partial）的 other、other_bytes 是它另外还有几个文件、多大；可能在用的种子（unknown）的 why 写原因。
+// 只用着一部分的种子（partial）的 other、other_bytes 是它另外还有几个文件、多大；可能在用的种子（unknown）的 why 写原因；
+// keep_data 不为空时删的时候只删种子、数据留着（写原因，例如数据还有不删的种子在用）。
 type AppPurgeTorrent struct {
 	DownloaderID uint     `json:"downloader_id"`
 	Downloader   string   `json:"downloader"`
@@ -38,6 +39,8 @@ type AppPurgeTorrent struct {
 	Files        []string `json:"files"`
 	Other        int      `json:"other,omitempty"`
 	OtherBytes   int64    `json:"other_bytes,omitempty"`
+	// KeepData 不为空时这个种子删的时候只删种子、数据留着（写原因）
+	KeepData string `json:"keep_data,omitempty"`
 }
 
 // AppPurgeFile 是这个种子整理进库的一个文件（名字、所在的媒体库、整理方式、大小、季集）；deletable 为假时这次不删，note 写原因。
@@ -150,9 +153,9 @@ type AppPurgeResult struct {
 
 var (
 	// appPathRe 是消息里剩下的绝对路径（换成文件名）。
-	appPathRe = regexp.MustCompile(`/[^\s：:，,；;（）()「」]+`)
+	appPathRe = regexp.MustCompile(`/[^\s：:，,；;、（）()「」]+`)
 	// appWinPathRe 是消息里的 Windows 路径（盘符开头）。
-	appWinPathRe = regexp.MustCompile(`\b[A-Za-z]:\\[^\s：:，,；;（）()「」]*`)
+	appWinPathRe = regexp.MustCompile(`\b[A-Za-z]:\\[^\s：:，,；;、（）()「」]*`)
 )
 
 // appScrubber 去掉消息里的完整路径与地址：先去地址与密钥（不然地址会被当成路径拆开），再把已知的完整路径（从长到短，
@@ -383,6 +386,9 @@ func scrubberOf(v *subscribe.TorrentPurgeScan) appScrubber {
 	for _, r := range v.Records {
 		paths = append(paths, r.TargetPath)
 	}
+	for _, p := range v.Problems {
+		paths = append(paths, p.Path)
+	}
 	for _, l := range slices.Concat(v.Linked, v.Partial, v.Unknown) {
 		paths = append(paths, l.Paths...)
 	}
@@ -412,10 +418,15 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 		Related: []AppPurgeTorrent{}, Partial: []AppPurgeTorrent{}, Unknown: []AppPurgeTorrent{}, Files: []AppPurgeFile{}, Extras: []AppPurgeExtra{},
 		Kept: []AppPurgeKept{}, ExtraBytes: v.ExtraBytes, Subscriptions: []AppPurgeSubscription{}, Unreachable: []string{}, Notes: []string{},
 	}
+	keep := map[string]string{}
+	for _, k := range v.KeepData {
+		keep[organize.TorrentUseKey(k.DownloaderID, k.Hash)] = k.Reason
+	}
 	view := func(l subscribe.LinkedView) AppPurgeTorrent {
 		t := AppPurgeTorrent{
 			DownloaderID: l.DownloaderID, Downloader: l.Downloader, Hash: l.Hash, Name: l.Name, Present: l.Present, Deletable: l.Deletable,
 			Why: sc.scrub(l.Why), Files: []string{}, Other: l.Other, OtherBytes: l.OtherBytes,
+			KeepData: sc.scrub(keep[organize.TorrentUseKey(l.DownloaderID, l.Hash)]),
 		}
 		for _, p := range l.Paths {
 			t.Files = append(t.Files, baseOf(p))

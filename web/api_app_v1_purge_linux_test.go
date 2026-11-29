@@ -103,7 +103,7 @@ func TestAppTorrentPurge(t *testing.T) {
 	t.Cleanup(org.Stop)
 	fake.listErr = errors.New("connection refused")
 	_, code = start(`{"downloader_id":1,"task_id":"abc"}`)
-	assert.Equal(t, http.StatusInternalServerError, code, "读不到下载器")
+	assert.Equal(t, http.StatusServiceUnavailable, code, "读不到下载器：这次做不了")
 	fake.listErr = nil
 	_, code = start(`{"downloader_id":1,"task_id":"nope"}`)
 	assert.Equal(t, http.StatusNotFound, code)

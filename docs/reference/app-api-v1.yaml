@@ -1777,6 +1777,9 @@ components:
           items: { type: string }
         other: { type: integer, description: 只用着一部分的种子（partial）另外还有几个文件 }
         other_bytes: { type: integer, format: int64, description: 那些文件多大 }
+        keep_data:
+          type: string
+          description: 不为空时删的时候只删种子、数据留着（写原因，例如数据还有不删的种子在用、种子里还有别的内容）
     AppPurgeFile:
       type: object
       required: [id, name, mode, size, season, episode, deletable]

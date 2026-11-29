@@ -39,6 +39,7 @@ func TestAppPurgeScanView(t *testing.T) {
 				{LinkedTorrent: organize.LinkedTorrent{DownloaderID: 1, Downloader: "qb", Hash: "x9", Name: "e01.mkv", Paths: []string{"/data/dl/copies/e01.mkv"}}, Present: true, Why: "做种不到 /data/dl 的规定"},
 				{LinkedTorrent: organize.LinkedTorrent{DownloaderID: 1, Downloader: "qb", Hash: "gone"}, Present: false},
 			},
+			KeepData: []subscribe.KeepDataNote{{DownloaderID: 1, Hash: "h1", Reason: "数据还有种子「Pack」在用"}},
 		},
 		Torrent: subscribe.LinkedView{
 			LinkedTorrent: organize.LinkedTorrent{DownloaderID: 1, Downloader: "qb", Hash: "h1", Name: "Show.S01E01", Paths: []string{"D:\\dl\\Show.S01E01\\e.mkv"}}, Present: true, Deletable: true,
@@ -52,7 +53,7 @@ func TestAppPurgeScanView(t *testing.T) {
 	got := (&Server{}).appPurgeScanView(context.Background(), v)
 	assert.Equal(t, AppPurgeScan{
 		ID: "s1", Status: organize.LinkDone, Scanned: 12, Error: "读不到 x 下的目录",
-		Torrent: AppPurgeTorrent{DownloaderID: 1, Downloader: "qb", Hash: "h1", Name: "Show.S01E01", Present: true, Deletable: true, Files: []string{"e.mkv"}},
+		Torrent: AppPurgeTorrent{DownloaderID: 1, Downloader: "qb", Hash: "h1", Name: "Show.S01E01", Present: true, Deletable: true, Files: []string{"e.mkv"}, KeepData: "数据还有种子「Pack」在用"},
 		Related: []AppPurgeTorrent{{DownloaderID: 1, Downloader: "qb", Hash: "x9", Name: "e01.mkv", Present: true, Why: "做种不到 dl 的规定", Files: []string{"e01.mkv"}}},
 		Partial: []AppPurgeTorrent{{DownloaderID: 1, Downloader: "qb", Hash: "p1", Name: "Pack", Present: true, Files: []string{"e01.mkv"}, Other: 9, OtherBytes: 9 << 30}},
 		Unknown: []AppPurgeTorrent{{DownloaderID: 2, Downloader: "tr", Hash: "u1", Name: "Other", Present: true, Why: "读不到文件列表", Files: []string{"e.mkv"}}},
@@ -153,5 +154,6 @@ func TestAppScrubber(t *testing.T) {
 	assert.Equal(t, "remove S01E01.mkv: Access is denied.", sc.scrub(`remove D:\Media\TV\Show\S01E01.mkv: Access is denied.`))
 	assert.Equal(t, "读不到 e.mkv", appBaseNames("读不到 /data/dl/x/e.mkv"))
 	assert.Equal(t, "读不到 x 下的目录；dl 也读不到", newAppScrubber("/data/dl").scrub("读不到 /data/dl/x 下的目录；/data/dl 也读不到"), "已知的根目录是更长路径的开头时不先换")
+	assert.Equal(t, "重复挂载（media、watch）", appBaseNames("重复挂载（/media、/data/watch）"), "用「、」连着的几个路径分开换")
 	assert.Empty(t, sc.scrub(""))
 }
