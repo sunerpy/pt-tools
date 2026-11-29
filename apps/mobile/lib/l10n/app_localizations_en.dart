@@ -1156,6 +1156,11 @@ class SEn extends S {
   }
 
   @override
+  String purgeKeepData(String reason) {
+    return 'Only the torrent is deleted, its data stays: $reason';
+  }
+
+  @override
   String get purgeUnsupported =>
       'This system can\'t look for other hard links: only the library files and torrents are deleted';
 

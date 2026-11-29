@@ -459,6 +459,12 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
         ].join(' · '),
         style: muted,
       ),
+      if (t.keepData != null && t.keepData!.isNotEmpty)
+        Text(
+          s.purgeKeepData(t.keepData!),
+          key: ValueKey('purge-keep-${_key(t)}'),
+          style: theme.textTheme.bodySmall?.copyWith(color: context.pt.warn),
+        ),
       if (!t.present)
         Text(s.purgeGone, style: muted)
       else if (!t.deletable)

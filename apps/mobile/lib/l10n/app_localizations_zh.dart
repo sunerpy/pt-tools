@@ -1136,6 +1136,11 @@ class SZh extends S {
   }
 
   @override
+  String purgeKeepData(String reason) {
+    return '删的时候只删种子、数据留着：$reason';
+  }
+
+  @override
   String get purgeUnsupported => '这个系统上找不了其他硬链接：只删库里的文件与种子';
 
   @override

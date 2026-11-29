@@ -340,6 +340,7 @@ S = [
     ("purgePartialDesc", "另外还有 {count} 个别的文件（{size}），不删，它用着的链接也不删", "Has {count} other files ({size}); it is not deleted, and the links it uses stay"),
     ("purgeBlocked", "这次彻底删除做不了：{reasons}。恢复以后重新查找", "Delete completely can't run this time: {reasons}. Search again once that's fixed"),
     ("purgeFileKept", "不删：{note}", "Not deleted: {note}"),
+    ("purgeKeepData", "删的时候只删种子、数据留着：{reason}", "Only the torrent is deleted, its data stays: {reason}"),
     ("purgeUnsupported", "这个系统上找不了其他硬链接：只删库里的文件与种子", "This system can't look for other hard links: only the library files and torrents are deleted"),
     ("purgeIncomplete", "没找完（文件太多或用时太长）：没找到的链接不会删", "The search didn't finish (too many files or it took too long): links it didn't find stay"),
     ("purgeUnknown", "可能在用这些文件的种子（{names}）不删，它们涉及的链接也不删", "Torrents that may use these files ({names}) are not deleted, and their links stay"),

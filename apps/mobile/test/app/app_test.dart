@@ -263,6 +263,7 @@ Map<String, Object?> _purgeScan(String status, {bool blocked = false}) {
       'present': true,
       'deletable': true,
       'files': <Object?>[],
+      if (done) 'keep_data': '数据还有种子「Some.Movie.Collection」在用',
     },
     'related': [
       if (done)
@@ -1262,6 +1263,10 @@ void main() {
     expect(find.text('辅种 · Some.Movie.Other'), findsOneWidget);
     expect(find.text('受保护：H&R 要求做种 3 天，还差 2 天'), findsOneWidget);
     expect(find.text('也用着这些文件 · Some.Movie.Collection'), findsOneWidget);
+    expect(
+      find.text('删的时候只删种子、数据留着：数据还有种子「Some.Movie.Collection」在用'),
+      findsOneWidget,
+    );
     expect(find.text('另外还有 3 个别的文件（3.0 GiB），不删，它用着的链接也不删'), findsOneWidget);
     expect(find.text('不删：移动整理的文件是唯一的一份，不在这里删'), findsOneWidget);
     await tester.scrollUntilVisible(

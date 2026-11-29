@@ -2089,6 +2089,12 @@ abstract class S {
   /// **'不删：{note}'**
   String purgeFileKept(String note);
 
+  /// No description provided for @purgeKeepData.
+  ///
+  /// In zh, this message translates to:
+  /// **'删的时候只删种子、数据留着：{reason}'**
+  String purgeKeepData(String reason);
+
   /// No description provided for @purgeUnsupported.
   ///
   /// In zh, this message translates to:

@@ -332,6 +332,7 @@
   "purgePartialDesc": "Has {count} other files ({size}); it is not deleted, and the links it uses stay",
   "purgeBlocked": "Delete completely can't run this time: {reasons}. Search again once that's fixed",
   "purgeFileKept": "Not deleted: {note}",
+  "purgeKeepData": "Only the torrent is deleted, its data stays: {reason}",
   "purgeUnsupported": "This system can't look for other hard links: only the library files and torrents are deleted",
   "purgeIncomplete": "The search didn't finish (too many files or it took too long): links it didn't find stay",
   "purgeUnknown": "Torrents that may use these files ({names}) are not deleted, and their links stay",

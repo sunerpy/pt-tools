@@ -23,6 +23,7 @@ class AppPurgeTorrent {
     this.files = const [],
     this.other,
     this.otherBytes,
+    this.keepData,
   });
 
   int downloaderId;
@@ -69,6 +70,15 @@ class AppPurgeTorrent {
   ///
   int? otherBytes;
 
+  /// 不为空时删的时候只删种子、数据留着（写原因，例如数据还有不删的种子在用、种子里还有别的内容）
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? keepData;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppPurgeTorrent &&
     other.downloaderId == downloaderId &&
@@ -80,7 +90,8 @@ class AppPurgeTorrent {
     other.why == why &&
     _deepEquality.equals(other.files, files) &&
     other.other == other &&
-    other.otherBytes == otherBytes;
+    other.otherBytes == otherBytes &&
+    other.keepData == keepData;
 
   @override
   int get hashCode =>
@@ -94,10 +105,11 @@ class AppPurgeTorrent {
     (why == null ? 0 : why!.hashCode) +
     (files.hashCode) +
     (other == null ? 0 : other!.hashCode) +
-    (otherBytes == null ? 0 : otherBytes!.hashCode);
+    (otherBytes == null ? 0 : otherBytes!.hashCode) +
+    (keepData == null ? 0 : keepData!.hashCode);
 
   @override
-  String toString() => 'AppPurgeTorrent[downloaderId=$downloaderId, downloader=$downloader, hash=$hash, name=$name, present=$present, deletable=$deletable, why=$why, files=$files, other=$other, otherBytes=$otherBytes]';
+  String toString() => 'AppPurgeTorrent[downloaderId=$downloaderId, downloader=$downloader, hash=$hash, name=$name, present=$present, deletable=$deletable, why=$why, files=$files, other=$other, otherBytes=$otherBytes, keepData=$keepData]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -122,6 +134,11 @@ class AppPurgeTorrent {
       json[r'other_bytes'] = this.otherBytes;
     } else {
       json[r'other_bytes'] = null;
+    }
+    if (this.keepData != null) {
+      json[r'keep_data'] = this.keepData;
+    } else {
+      json[r'keep_data'] = null;
     }
     return json;
   }
@@ -167,6 +184,7 @@ class AppPurgeTorrent {
             : const [],
         other: mapValueOfType<int>(json, r'other'),
         otherBytes: mapValueOfType<int>(json, r'other_bytes'),
+        keepData: mapValueOfType<String>(json, r'keep_data'),
       );
     }
     return null;
