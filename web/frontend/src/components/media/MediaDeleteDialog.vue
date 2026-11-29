@@ -35,6 +35,7 @@ import {
   fileGroups,
   fileMeta,
   filesView,
+  heldLinks,
   issueLine,
   linkedRows,
   linkedSub,
@@ -42,7 +43,9 @@ import {
   modeChoice,
   modeDesc,
   protectedText,
+  purgeableLinks,
   purgeResult,
+  resultFailed,
   resultText,
   scanNotes,
   scanProgress,
@@ -221,9 +224,15 @@ const ready = computed(() =>
     (!purging.value || (scanDone.value && !scanError.value && !scanBlocked(scan.value))),
   ),
 );
+/** 这次不删的链接（只用着一部分的、可能在用的、没勾的关联种子用着的）：查找结果与摘要只算会删的 */
+const held = computed(() => heldLinks(scan.value, req.value));
 const summary = computed(() =>
   req.value && preview.value
-    ? deleteSummary(req.value, preview.value, purging.value ? (scan.value?.extra_links ?? 0) : 0)
+    ? deleteSummary(
+        req.value,
+        preview.value,
+        purging.value ? purgeableLinks(scan.value, held.value) : 0,
+      )
     : "",
 );
 const notes = computed(() =>
@@ -231,6 +240,7 @@ const notes = computed(() =>
     ? scanNotes(
         scan.value,
         new Map((preview.value?.torrents ?? []).map((t) => [torrentKey(t), t.title])),
+        held.value,
       )
     : null,
 );
@@ -319,10 +329,10 @@ async function run() {
     <template v-else-if="result">
       <div
         class="pt-note md-note"
-        :class="result.failed ? 'pt-note--warn' : 'pt-note--ok'"
+        :class="resultFailed(result) ? 'pt-note--warn' : 'pt-note--ok'"
         data-testid="delete-result">
         <PtIcon
-          :name="result.failed ? 'triangle-alert' : 'circle-check'"
+          :name="resultFailed(result) ? 'triangle-alert' : 'circle-check'"
           :size="14"
           class="pt-note__icon" />
         <span>{{ resultText(result) }}</span>
@@ -345,9 +355,12 @@ async function run() {
           v-for="st in result.links?.steps ?? []"
           :key="`link-${st.path}`"
           class="md-step"
-          :class="{ 'is-fail': !st.ok }"
+          :class="{ 'is-fail': !st.ok && !st.skipped, 'is-skip': !st.ok && st.skipped }"
           data-testid="delete-link-step">
-          <PtIcon :name="st.ok ? 'circle-check' : 'circle-x'" :size="14" class="md-step__icon" />
+          <PtIcon
+            :name="st.ok ? 'circle-check' : st.skipped ? 'shield' : 'circle-x'"
+            :size="14"
+            class="md-step__icon" />
           <span class="md-step__kind">硬链接</span>
           <span class="md-step__body">
             <span class="md-step__target">{{ st.path }}</span>
@@ -965,6 +978,11 @@ async function run() {
 
 .md-step.is-fail .md-step__icon {
   color: var(--pt-dang);
+}
+
+/* 有意不删的链接（还有种子在用等）：不算没做成，用中性色 */
+.md-step.is-skip .md-step__icon {
+  color: var(--pt-t3);
 }
 
 .md-step__kind {

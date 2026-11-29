@@ -406,14 +406,21 @@ export function stepKindLabel(kind: DeleteStep["kind"]): string {
   return STEP_KIND[kind] ?? kind;
 }
 
-/** 删完以后的一句话：都成功了，或者几步没做成（彻底删除时其他位置的链接也一个算一步） */
+/** 没做成的步数：彻底删除时其他位置的链接也一个算一步，有意不删的（skipped）不算 */
+export function resultFailed(r: DeleteResult): number {
+  return r.failed + (r.links?.steps ?? []).filter((st) => !st.ok && !st.skipped).length;
+}
+
+/** 删完以后的一句话：都成功了（有意不删的链接另说一句），或者几步没做成 */
 export function resultText(r: DeleteResult): string {
   const links = r.links?.steps ?? [];
-  const n = r.steps.length + links.length;
-  const failed = r.failed + links.filter((st) => !st.ok).length;
-  if (!n) return "没有要做的";
-  if (!failed) return `删完了，${n} 步都做成了`;
-  return `${failed} 步没做成，原因写在下面；做成了的不受影响`;
+  const skipped = links.filter((st) => !st.ok && st.skipped).length;
+  const n = r.steps.length + links.length - skipped;
+  const failed = resultFailed(r);
+  if (failed) return `${failed} 步没做成，原因写在下面；做成了的不受影响`;
+  const rest = skipped ? `另外 ${skipped} 个链接没删，原因写在下面` : "";
+  if (!n) return rest || "没有要做的";
+  return `删完了，${n} 步都做成了${rest ? `；${rest}` : ""}`;
 }
 
 /** 删除方式（只在大图的「删除」里给）：下载器删除只删种子与数据，彻底删除连库里的文件与找到的其他硬链接一起删，自定义是逐项勾 */
@@ -493,16 +500,47 @@ export function extraPaths(s: LinkScan | null): string[] {
 }
 
 /**
- * 查找结果的说明：找到了几个其他位置的链接；做不了的原因（有下载器读不到、目录有重复挂载）、别的整理记录在用的文件（不删）、
- * 只删种子、数据留着的种子（names 是种子的名字，按 torrentKey）、只用着一部分的种子与可能在用的种子（不删，它们用着的链接也不删）、
- * 看不到的位置还有链接的文件（删完也腾不出空间）、这个系统查不了、没找完与判断方式的说明写进 warn。
+ * 删的时候不删的路径：只用着一部分的种子与可能在用的种子用着的；给了这次的请求时，还有不在请求里的关联种子（这次不删）用着的。
+ */
+export function heldLinks(s: LinkScan | null, req?: DeleteRequest | null): Set<string> {
+  const out = new Set<string>();
+  if (!s) return out;
+  for (const t of [...(s.partial ?? []), ...s.unknown]) for (const p of t.paths) out.add(p);
+  if (req) {
+    const del = new Set(req.torrents.map(torrentKey));
+    for (const l of s.linked_torrents) {
+      if (l.present && !del.has(torrentKey(l))) for (const p of l.paths) out.add(p);
+    }
+  }
+  return out;
+}
+
+/** 这次会删的其他位置的链接数：找到的减去不删的（见 heldLinks） */
+export function purgeableLinks(s: LinkScan | null, held: Set<string>): number {
+  return extraPaths(s).filter((p) => !held.has(p)).length;
+}
+
+/** 找到的链接里有不删的时候怎么写 */
+function foundHow(s: LinkScan, held: Set<string>): string {
+  const keep = extraPaths(s).filter((p) => held.has(p)).length;
+  if (!keep) return "一起删";
+  if (keep >= s.extra_links) return "都还有种子在用，不删";
+  return `删其中 ${s.extra_links - keep} 个，${keep} 个还有种子在用、不删`;
+}
+
+/**
+ * 查找结果的说明：找到了几个其他位置的链接、删其中几个（held 是不删的路径，见 heldLinks）；做不了的原因（有下载器读不到、
+ * 目录有重复挂载）、别的整理记录在用的文件（不删）、只删种子、数据留着的种子（names 是种子的名字，按 torrentKey）、
+ * 只用着一部分的种子与可能在用的种子（不删，它们用着的链接也不删）、看不到的位置还有链接的文件（删完也腾不出空间）、
+ * 这个系统查不了、没找完与判断方式的说明写进 warn。
  */
 export function scanNotes(
   s: LinkScan,
   names: Map<string, string> = new Map(),
+  held: Set<string> = heldLinks(s),
 ): { found: string; warn: string[] } {
   const found = s.extra_links
-    ? `找到其他位置的 ${s.extra_links} 个硬链接（${shortSize(s.extra_bytes)}），一起删`
+    ? `找到其他位置的 ${s.extra_links} 个硬链接（${shortSize(s.extra_bytes)}），${foundHow(s, held)}`
     : s.unsupported
       ? "这个系统上找不了其他位置的硬链接"
       : "没有找到其他位置的硬链接";

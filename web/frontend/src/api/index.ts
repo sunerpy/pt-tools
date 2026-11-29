@@ -5202,10 +5202,11 @@ export interface DeleteStep {
   message: string;
 }
 
-/** 删一个其他位置的链接的结果 */
+/** 删一个其他位置的链接的结果；skipped 是有意不删的（还有种子在用、是整理记录在库里的文件、在停用的下载器的目录里），不算没做成 */
 export interface LinkStep {
   path: string;
   ok: boolean;
+  skipped?: boolean;
   message: string;
   removed_dirs?: number;
 }

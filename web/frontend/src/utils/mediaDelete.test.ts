@@ -26,6 +26,7 @@ import {
   fileGroups,
   fileMeta,
   filesView,
+  heldLinks,
   issueLine,
   issueSelector,
   linkedRows,
@@ -34,7 +35,9 @@ import {
   modeChoice,
   pausable,
   protectedText,
+  purgeableLinks,
   purgeResult,
+  resultFailed,
   resultText,
   scanBlocked,
   scanNotes,
@@ -574,6 +577,116 @@ describe("删除方式与彻底删除", () => {
     expect(
       linkedRows(scan({ linked_torrents: [linkedView(), linkedView({ present: false })] })),
     ).toHaveLength(1);
+  });
+
+  it("不删的链接：只用着一部分的、可能在用的种子与这次不删的关联种子用着的；查找结果与摘要只算会删的", () => {
+    const target = {
+      key: "k",
+      file_id: "k:1:2",
+      size: GB,
+      nlink_known: true,
+      sources: [{ kind: "record" as const, record_id: 1, path: "/media/tv/S02E01.mkv" }],
+      known: ["/downloads/a.mkv", "/media/tv/S02E01.mkv"],
+      extra: [
+        { path: "/downloads/P/e01.mkv", root: "/downloads" },
+        { path: "/downloads/copies/e01.mkv", root: "/downloads" },
+        { path: "/other/a.mkv", root: "/other" },
+      ],
+      missing: 0,
+    };
+    const pack = {
+      downloader_id: 1,
+      downloader: "qb",
+      hash: "p1",
+      name: "整季包",
+      paths: ["/downloads/P/e01.mkv"],
+      other: 1,
+      other_bytes: GB,
+    };
+    const s = scan({
+      targets: [target],
+      extra_links: 3,
+      extra_bytes: GB,
+      partial: [pack],
+      linked_torrents: [
+        linkedView(),
+        linkedView({ hash: "gone", present: false, paths: ["/other/a.mkv"] }),
+      ],
+    });
+    expect([...heldLinks(s)]).toEqual(["/downloads/P/e01.mkv"]);
+    expect(scanNotes(s).found).toBe(
+      "找到其他位置的 3 个硬链接（1 GB），删其中 2 个，1 个还有种子在用、不删",
+    );
+    const req = deleteRequest(
+      sel,
+      preview({ torrents: [ok] }),
+      modeChoice(preview({ torrents: [ok] }), "purge", "tv"),
+      {
+        scanID: "s1",
+        linked: [],
+      },
+    );
+    const stays = heldLinks(s, req);
+    expect([...stays].sort(), "没勾的辅种用着的也不删；不在下载器里的不占着").toEqual([
+      "/downloads/P/e01.mkv",
+      "/downloads/copies/e01.mkv",
+    ]);
+    expect(purgeableLinks(s, stays)).toBe(1);
+    expect(scanNotes(s, new Map(), stays).found).toBe(
+      "找到其他位置的 3 个硬链接（1 GB），删其中 1 个，2 个还有种子在用、不删",
+    );
+    expect(deleteSummary(req, preview({ torrents: [ok] }), purgeableLinks(s, stays))).toBe(
+      "将删除 6 个库文件、1 个种子（连数据）、其他位置的 1 个硬链接，暂停追剧",
+    );
+    const withX9 = {
+      ...req,
+      torrents: [...req.torrents, { downloader_id: 1, hash: "x9", delete_data: true }],
+    };
+    expect(purgeableLinks(s, heldLinks(s, withX9)), "勾了的辅种用着的照删").toBe(2);
+    expect(scanNotes(s, new Map(), new Set(target.extra.map((e) => e.path))).found).toBe(
+      "找到其他位置的 3 个硬链接（1 GB），都还有种子在用，不删",
+    );
+    expect(heldLinks(null).size).toBe(0);
+    expect(purgeableLinks(null, new Set())).toBe(0);
+  });
+
+  it("删完以后：有意不删的链接（还有种子在用）不算没做成，另说一句", () => {
+    const links = (steps: { path: string; ok: boolean; skipped?: boolean; message: string }[]) => ({
+      steps,
+      left: [],
+      freed_bytes: 0,
+      incomplete: false,
+      unsupported: false,
+    });
+    const done = {
+      kind: "file" as const,
+      target: "S02E01.mkv",
+      ok: true,
+      message: "删了库里的文件与整理记录",
+    };
+    const held = {
+      path: "/downloads/P/e01.mkv",
+      ok: false,
+      skipped: true,
+      message: "种子「整季包」还在用它，没有删",
+    };
+    const r = {
+      steps: [done],
+      failed: 0,
+      links: links([{ path: "/a", ok: true, message: "删了" }, held]),
+    };
+    expect(resultFailed(r)).toBe(0);
+    expect(resultText(r)).toBe("删完了，2 步都做成了；另外 1 个链接没删，原因写在下面");
+    const bad = {
+      ...r,
+      links: links([held, { path: "/b", ok: false, message: "换成了别的文件或改过，没有删" }]),
+    };
+    expect(resultFailed(bad)).toBe(1);
+    expect(resultText(bad)).toBe("1 步没做成，原因写在下面；做成了的不受影响");
+    expect(resultText({ steps: [], failed: 0, links: links([held]) })).toBe(
+      "另外 1 个链接没删，原因写在下面",
+    );
+    expect(resultText({ steps: [], failed: 0 })).toBe("没有要做的");
   });
 
   it("查找的进度与结果、删完以后腾出多少", () => {

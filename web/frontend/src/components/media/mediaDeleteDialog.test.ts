@@ -557,6 +557,12 @@ describe("删除方式", () => {
           steps: [
             { path: "/downloads/copies/e01.mkv", ok: true, message: "已经不在了" },
             { path: "/media/backup/e01.mkv", ok: false, message: "换成了别的文件或改过，没有删" },
+            {
+              path: "/downloads/P/e01.mkv",
+              ok: false,
+              skipped: true,
+              message: "种子「整季包」还在用它，没有删",
+            },
           ],
           left: [{ key: "803:1", size: 6 * GB, remaining: ["/media/backup/e01.mkv"], missing: 1 }],
           freed_bytes: 0,
@@ -582,9 +588,14 @@ describe("删除方式", () => {
         link_scan_id: "s1",
       });
       expect(text("delete-result")).toBe("1 步没做成，原因写在下面；做成了的不受影响");
+      expect(q("delete-result")!.classList.contains("pt-note--warn"), "链接没删成也算没做成").toBe(
+        true,
+      );
       const steps = qa("delete-link-step");
-      expect(steps).toHaveLength(2);
+      expect(steps).toHaveLength(3);
       expect(steps[1]!.classList.contains("is-fail")).toBe(true);
+      expect(steps[2]!.classList.contains("is-fail"), "有意不删的不算没做成").toBe(false);
+      expect(steps[2]!.classList.contains("is-skip")).toBe(true);
       expect(text("delete-freed")).toBe("没有腾出空间");
       expect(qa("delete-left").map((el) => el.textContent!.trim())).toEqual([
         "S02E01.mkv：还在：/media/backup/e01.mkv；还有 1 个链接在看不到的地方，空间没腾出来",
@@ -679,6 +690,55 @@ describe("删除方式", () => {
       "这次彻底删除做不了：读不到下载器「tr」的种子。恢复以后重新查找",
     );
     expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("彻底删除：开始查找回的是做完的那次时直接用；只用着一部分的种子与没勾的辅种用着的链接不算进要删的", async () => {
+    api.startLinkScan.mockResolvedValue(
+      scanOf({
+        targets: [
+          {
+            ...scanOf().targets[0]!,
+            extra: [
+              ...scanOf().targets[0]!.extra,
+              { path: "/downloads/P/e01.mkv", root: "/downloads" },
+            ],
+          },
+        ],
+        extra_links: 3,
+        partial: [
+          {
+            downloader_id: 1,
+            downloader: "qb",
+            hash: "p1",
+            name: "整季包",
+            paths: ["/downloads/P/e01.mkv"],
+            other: 9,
+            other_bytes: 9 * GB,
+          },
+        ],
+      }),
+    );
+    await mountDialog(itemTarget());
+    segment("彻底删除").click();
+    await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+    expect(api.linkScan, "做完了，不用再看进度").not.toHaveBeenCalled();
+    expect(qa("delete-linked"), "辅种照样列出、默认勾上").toHaveLength(1);
+    expect(box(q("delete-linked-check")!).checked).toBe(true);
+    expect(text("delete-links-found")).toBe(
+      "找到其他位置的 3 个硬链接（6 GB），删其中 2 个，1 个还有种子在用、不删",
+    );
+    expect(text("delete-summary")).toBe(
+      "将删除 6 个库文件、2 个种子（连数据）、其他位置的 2 个硬链接，暂停追剧",
+    );
+    // 不勾辅种：它用着的链接也不删
+    box(q("delete-linked-check")!).click();
+    await flush();
+    expect(text("delete-links-found")).toBe(
+      "找到其他位置的 3 个硬链接（6 GB），删其中 1 个，2 个还有种子在用、不删",
+    );
+    expect(text("delete-summary")).toBe(
+      "将删除 6 个库文件、1 个种子（连数据）、其他位置的 1 个硬链接，暂停追剧",
+    );
   });
 
   it("「删除这个种子」与「处理」打开时没有删除方式", async () => {
