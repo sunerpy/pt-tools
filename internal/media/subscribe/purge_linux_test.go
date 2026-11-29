@@ -768,10 +768,21 @@ func TestPurgeTorrentSafety(t *testing.T) {
 	require.ErrorIs(t, err, organize.ErrStale)
 	assert.Contains(t, err.Error(), "种子「新辅种」查找以后也用上了这些文件")
 	assert.Empty(t, e.dl.removed)
+	_, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+	require.ErrorIs(t, err, ErrNotFound, "过时的查找丢掉了，重新查找是新的一次")
 
 	e.dl.mu.Lock()
 	e.dl.torrents = e.dl.torrents[:len(e.dl.torrents)-1]
 	e.dl.mu.Unlock()
+	again, err := e.svc.StartTorrentPurgeScan(e.ctx, TorrentPurgeTarget{DownloaderID: 1, TaskID: "id-h1"})
+	require.NoError(t, err)
+	assert.NotEqual(t, scan.ID, again.ID)
+	scan = again
+	require.Eventually(t, func() bool {
+		v, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+		return err != nil || v.Status == organize.LinkDone
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, err)
 
 	// 另一台下载器读不到：判断不了它的种子在不在用这些文件，删的时候整次不做
 	other.mu.Lock()
@@ -782,7 +793,15 @@ func TestPurgeTorrentSafety(t *testing.T) {
 	assert.Contains(t, err.Error(), "读不到下载器「qb2」的种子")
 	assert.Empty(t, e.dl.removed)
 
-	// 种子所在的下载器读不到：看结果时种子按在、受保护显示；删的时候范围对不上（读不到它的文件），要重新查找
+	// 看结果时另一台下载器读不到：写进 unreachable（删除按钮不能点）
+	v, err = e.svc.TorrentPurgeScan(e.ctx, scan.ID)
+	require.NoError(t, err)
+	assert.Contains(t, v.Unreachable, "读不到下载器「qb2」的种子")
+	other.mu.Lock()
+	other.listErr = nil
+	other.mu.Unlock()
+
+	// 种子所在的下载器读不到：看结果时种子按在、受保护显示；删的时候整次不做（不当成查找以后变了）
 	e.dl.mu.Lock()
 	e.dl.listErr = errors.New("connection refused")
 	e.dl.mu.Unlock()
@@ -791,8 +810,11 @@ func TestPurgeTorrentSafety(t *testing.T) {
 	assert.True(t, v.Torrent.Present)
 	assert.False(t, v.Torrent.Deletable)
 	assert.Contains(t, v.Torrent.Why, "读不到下载器")
+	assert.Contains(t, v.Unreachable, "读不到下载器「qb」的种子")
 	_, err = e.svc.PurgeTorrent(e.ctx, TorrentPurgeRequest{ScanID: scan.ID})
-	require.ErrorIs(t, err, organize.ErrStale)
+	require.ErrorIs(t, err, ErrBlocked)
+	_, err = e.svc.StartTorrentPurgeScan(e.ctx, TorrentPurgeTarget{DownloaderID: 1, TaskID: "id-h1"})
+	require.ErrorIs(t, err, ErrBlocked)
 	assert.Empty(t, e.dl.removed)
 	assert.FileExists(t, move)
 }

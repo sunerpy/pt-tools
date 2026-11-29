@@ -143,7 +143,7 @@ func (s *Service) StartTorrentPurgeScan(ctx context.Context, in TorrentPurgeTarg
 	}
 	live, err := s.freshTorrents(ctx, in.DownloaderID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w：%s", ErrBlocked, err.Error())
 	}
 	hash := ""
 	for h, t := range live.byHash {
@@ -184,12 +184,13 @@ func (s *Service) torrentPurgeView(ctx context.Context, v organize.LinkScanView)
 		return nil, fmt.Errorf("%w: 不是种子的查找", ErrNotFound)
 	}
 	out := &TorrentPurgeScan{
-		ItemLinkScan:  ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}},
+		ItemLinkScan:  ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}, KeepData: []KeepDataNote{}},
 		Records:       []TorrentPurgeRecord{},
 		Subscriptions: []TorrentPurgeSubscription{},
 	}
 	if v.Status == organize.LinkDone {
 		out.LinkedTorrents = s.linkedViews(ctx, v.Linked)
+		s.withRecheck(ctx, &out.ItemLinkScan)
 	}
 	main := s.linkedViews(ctx, []organize.LinkedTorrent{{DownloaderID: dl, Hash: hash}})[0]
 	if live, err := s.freshTorrents(ctx, dl); err == nil {
@@ -252,6 +253,10 @@ func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*D
 	if !ok {
 		return nil, fmt.Errorf("%w: 不是种子的查找", ErrInvalid)
 	}
+	// 种子所在的下载器读不到：判断不了（不当成查找以后变了）
+	if _, lerr := s.freshTorrents(ctx, dl); lerr != nil {
+		return nil, fmt.Errorf("%w：%s", ErrBlocked, lerr.Error())
+	}
 	scope, rows, err := s.torrentScope(ctx, dl, hash)
 	if err != nil {
 		return nil, err
@@ -269,6 +274,8 @@ func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*D
 	}
 	for _, l := range chk.Linked {
 		if !shown[organize.TorrentUseKey(l.DownloaderID, l.Hash)] {
+			// 这次查找已经过时：丢掉它，重新查找才是新的一次
+			s.cfg.Deleter.ForgetLinkScan(req.ScanID)
 			return nil, fmt.Errorf("%w（种子「%s」查找以后也用上了这些文件）", organize.ErrStale, l.Name)
 		}
 	}
