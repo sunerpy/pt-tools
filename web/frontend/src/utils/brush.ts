@@ -21,7 +21,7 @@ export const BRUSH_DISCOUNTS: readonly { value: string; label: string }[] = [
   { value: "NONE", label: "无优惠" },
 ];
 
-/** 免费的优惠类型；勾了别的类型（含「无优惠」）时推送不要求免费，下载量按实际计入账号 */
+/** 免费的优惠类型；勾了别的类型（含「无优惠」）时推送不要求免费，下载量按种子的优惠计入账号 */
 export const FREE_DISCOUNTS: readonly string[] = ["FREE", "2XFREE"];
 
 /** 勾的优惠类型里有没有非免费的 */
@@ -148,7 +148,7 @@ export function runMessage(
     if (top.some((x) => x.reason === HR_UNKNOWN_REASON))
       why += "（可以在站点设置里填写 H&R 做种要求）";
     if (top.some((x) => x.reason === NONE_REJECT_REASON))
-      why += "（要收没有优惠的普通种，在优惠类型里勾上「无优惠」）";
+      why += "（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）";
     parts.push(why);
   }
   if (r.removed) parts.push(`删除 ${r.removed} 个`);

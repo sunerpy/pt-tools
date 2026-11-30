@@ -294,7 +294,7 @@ func TestBrushRunResultSummary(t *testing.T) {
 // #941：一个都不符合、主要原因是普通种不在允许范围时，提示勾上「无优惠」。
 func TestBrushRunResultSummaryHintsNone(t *testing.T) {
 	s := BrushRunResult{Listed: 40, Rejected: []BrushReject{{Reason: "优惠类型 无优惠 不在允许范围", Count: 38}, {Reason: "有 H&R", Count: 2}}}.Summary()
-	assert.Equal(t, "列表 40 个、符合条件 0 个、加入 0 个，不符合的原因：优惠类型 无优惠 不在允许范围 38 个、有 H&R 2 个（要收没有优惠的普通种，在优惠类型里勾上「无优惠」）", s)
+	assert.Equal(t, "列表 40 个、符合条件 0 个、加入 0 个，不符合的原因：优惠类型 无优惠 不在允许范围 38 个、有 H&R 2 个（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）", s)
 }
 
 func TestWithProgress(t *testing.T) {

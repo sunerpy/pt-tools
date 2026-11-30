@@ -456,7 +456,7 @@ const showDialog = ref(false);
 const editingId = ref<number | null>(null);
 const form = ref<BrushTaskConfig>(defaultBrushConfig());
 const formDiscounts = ref<string[]>(taskDiscounts(form.value.discounts));
-/** 勾了非免费的优惠类型（含「无优惠」）：推送不要求免费，下载量按实际计入账号（#941） */
+/** 勾了非免费的优惠类型（含「无优惠」）：推送不要求免费，下载量按种子的优惠计入账号（#941） */
 const formAllowsPaid = computed(() => allowsPaidDiscounts(formDiscounts.value));
 // 分区下拉：老任务存的空值按综合区显示（下拉把空值当成没选）
 const formSection = computed({
@@ -1014,8 +1014,10 @@ function progressText(t: BrushTorrent): string {
             的单种免费、覆盖到这个种子的促销也算免费。「无优惠」是没有任何优惠的普通种
           </div>
           <div v-if="formAllowsPaid" class="field-tip field-tip--warn" data-testid="brush-paid-tip">
-            勾了非免费的类型：推送不再要求免费，下载量按实际计入账号，建议设好「每天加入」和「任务总体积」。整站
-            H&R 的站点要关掉「排除 H&R」，并且要有 H&R 做种要求
+            勾了非免费的类型：推送不再要求免费，下载量按种子的优惠计入账号（普通种全额计入），建议设好「每天加入」和「任务总体积」。整站
+            H&R 的站点要关掉「排除 H&R」，并且要有 H&R
+            做种要求。「优惠剩余不少于」和「免费在下一轮检查前到期、尚未下完的删掉」仍对带结束时间的优惠种起作用，想让它们到期后当普通种继续下，把前者设成
+            0、关掉后者
           </div>
         </el-form-item>
         <div class="field-row field-row--3">

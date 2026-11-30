@@ -49,6 +49,18 @@ func TestAdmitBrushItem(t *testing.T) {
 			name: "勾了无优惠时没写优惠的种子也收", task: func(t *models.BrushTask) { t.Discounts = "NONE" },
 			item: func(i *v2.TorrentItem) { i.DiscountLevel = ""; i.DiscountEndTime = time.Time{} }, ok: true,
 		},
+		// 有的驱动（如 Rousi）对映射成无优惠的促销也给结束时间：普通种没有优惠，不按它拒收
+		{
+			name: "普通种带着结束时间：不算优惠剩余不足", task: func(t *models.BrushTask) { t.Discounts = "FREE,2XFREE,NONE"; t.MinFreeRemainMin = 60 },
+			item: func(i *v2.TorrentItem) {
+				i.DiscountLevel = v2.DiscountNone
+				i.DiscountEndTime = brushNow.Add(30 * time.Minute)
+			}, ok: true,
+		},
+		{
+			name: "普通种带着过去的结束时间：不算优惠已到期", task: func(t *models.BrushTask) { t.Discounts = "NONE" },
+			item: func(i *v2.TorrentItem) { i.DiscountLevel = ""; i.DiscountEndTime = brushNow.Add(-time.Hour) }, ok: true,
+		},
 		{name: "空值仍只收免费：没写优惠的种子被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = "" }, reason: "优惠类型 无优惠 不在允许范围"},
 		{name: "M-Team 混入的 50% 被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountPercent50 }, reason: "不在允许范围"},
 		{

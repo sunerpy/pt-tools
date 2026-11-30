@@ -124,7 +124,7 @@ func brushRejectDiscount(d v2.DiscountLevel) string {
 }
 
 // rejectSummary 是一个都不符合时写进 Summary 的原因（最多两条）；要求未知时提示去站点设置里填，
-// 普通种被拦时提示勾上「无优惠」（#941）。
+// 普通种被拦时提示把「无优惠」加进优惠类型（#941）。
 func (r BrushRunResult) rejectSummary() string {
 	if r.Eligible > 0 || len(r.Rejected) == 0 {
 		return ""
@@ -145,7 +145,7 @@ func (r BrushRunResult) rejectSummary() string {
 		s += "（可以在站点设置里填写 H&R 做种要求）"
 	}
 	if noneHint {
-		s += "（要收没有优惠的普通种，在优惠类型里勾上「无优惠」）"
+		s += "（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）"
 	}
 	return s
 }
@@ -821,8 +821,8 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			hrHours = v2.ResolveHRSeedTimeH(def, size, picker.hrSettingH)
 		}
 		var freeEnd *time.Time
-		if !it.DiscountEndTime.IsZero() {
-			fe := it.DiscountEndTime.UTC()
+		if end := brushPromoEnd(it); !end.IsZero() {
+			fe := end.UTC()
 			freeEnd = &fe
 		}
 		pushRes, err := m.cfg.Push(ctx, ptinternal.PushTorrentRequest{

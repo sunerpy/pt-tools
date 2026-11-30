@@ -265,7 +265,7 @@ onMounted(() => void load());
         <p class="mobile-note" data-testid="mobile-brush-discounts-tip">
           {{
             t(
-              "可填 FREE、2XFREE、2X50、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、NONE（没有优惠的普通种）；空着等于 FREE,2XFREE",
+              "可填 FREE、2XFREE、2X50、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、NONE（无优惠，没有优惠的普通种）；空着等于 FREE,2XFREE",
               "FREE, 2XFREE, 2X50, PERCENT_50, PERCENT_30, PERCENT_70, 2XUP or NONE (no discount); empty means FREE,2XFREE",
             )
           }}

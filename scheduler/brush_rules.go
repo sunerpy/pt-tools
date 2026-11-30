@@ -244,6 +244,15 @@ type brushHR struct {
 	UploadRatio float64
 }
 
+// brushPromoEnd 是种子优惠的结束时间。普通种（无优惠、驱动没写优惠）没有优惠，带着的结束时间不算数：
+// 有的驱动（如 Rousi）对映射成无优惠的促销也给结束时间，按它判断会拒收普通种、在下到一半时按免费到期删掉（#941）。
+func brushPromoEnd(item v2.TorrentItem) time.Time {
+	if item.DiscountLevel == "" || item.DiscountLevel == v2.DiscountNone {
+		return time.Time{}
+	}
+	return item.DiscountEndTime
+}
+
 // admitBrushItem 判断一条搜索结果能不能进入刷流。siteHR 是站点定义的整站 H&R（与 RSS 路径同一规则：
 // hasHR = item.HasHR || def.HREnabled）。M-Team 的搜索忽略 FreeOnly、结果里会混入非免费种，所以优惠类型一律在这里判。
 //
@@ -260,11 +269,11 @@ func admitBrushItem(task models.BrushTask, item v2.TorrentItem, siteHR bool, hr 
 	if !allowed[level] {
 		return false, brushRejectDiscount(level)
 	}
-	if !item.DiscountEndTime.IsZero() {
-		if !item.DiscountEndTime.After(now) {
+	if end := brushPromoEnd(item); !end.IsZero() {
+		if !end.After(now) {
 			return false, "优惠已到期"
 		}
-		if task.MinFreeRemainMin > 0 && item.DiscountEndTime.Sub(now) < time.Duration(task.MinFreeRemainMin)*time.Minute {
+		if task.MinFreeRemainMin > 0 && end.Sub(now) < time.Duration(task.MinFreeRemainMin)*time.Minute {
 			return false, fmt.Sprintf("优惠剩余不足 %d 分钟", task.MinFreeRemainMin)
 		}
 	}

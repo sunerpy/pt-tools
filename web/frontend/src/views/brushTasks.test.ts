@@ -475,12 +475,36 @@ describe("刷流任务页", () => {
     expect(none).toBeTruthy();
     none!.querySelector<HTMLInputElement>("input")!.click();
     await flush();
-    expect(document.querySelector("[data-testid=brush-paid-tip]")?.textContent).toContain(
-      "下载量按实际计入账号",
-    );
+    const tip = document.querySelector("[data-testid=brush-paid-tip]")?.textContent ?? "";
+    expect(tip).toContain("下载量按种子的优惠计入账号（普通种全额计入）");
+    expect(tip).toContain("仍对带结束时间的优惠种起作用");
     document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
     await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
     expect(api.create.mock.calls[0][0].discounts).toBe("FREE,2XFREE,NONE");
+  });
+
+  it("8 种优惠全勾的任务：打开时 8 个都勾着，保存后仍是这 8 种（#941）", async () => {
+    const all = "FREE,2XFREE,2X50,PERCENT_50,PERCENT_30,PERCENT_70,2XUP,NONE";
+    await mountPage([task({ discounts: all })]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...task(), ...(body as object) }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='编辑 HDSky 刷流']")).not.toBeNull(),
+    );
+    document.querySelector<HTMLButtonElement>("[aria-label='编辑 HDSky 刷流']")!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-save]")).not.toBeNull(),
+    );
+    await flush();
+    const boxes = [
+      ...document.querySelectorAll<HTMLInputElement>("[data-testid=brush-discounts] input"),
+    ];
+    expect(boxes).toHaveLength(8);
+    expect(boxes.every((b) => b.checked)).toBe(true);
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].discounts).toBe(all);
   });
 
   it("新建：默认关闭，优惠类型合成逗号串，站点与下载器预选", async () => {
