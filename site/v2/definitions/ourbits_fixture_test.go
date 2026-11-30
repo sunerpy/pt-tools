@@ -362,3 +362,47 @@ func TestOurbits_Fixtures_NoSecrets(t *testing.T) {
 		t.Run(name, func(t *testing.T) { RequireNoSecrets(t, name, data) })
 	}
 }
+
+// OurBits 按种子标记 H&R（#936）：列表里大多数种子没有 H&R 图标，整站不是 H&R。
+// 详情页只认标题后面的 hitandrun 标记；页头菜单、脚本里写着「H&R」的文字不算这个种子有 H&R。
+// 下面的详情页是合成的，等报告人的真实详情页样本（带、不带 H&R 各一份）替换。
+func TestOurbits_HRPerTorrent(t *testing.T) {
+	def := getOurbitsDef(t)
+	assert.False(t, def.HREnabled, "整站不是 H&R，只看种子标记")
+	require.NoError(t, def.Validate())
+
+	items := parseOurbitsList(t, ourbitsListIconFixture)
+	require.Len(t, items, 3)
+	assert.True(t, items[0].HasHR, "列表里带 img.hitandrun 的种子")
+	assert.False(t, items[1].HasHR)
+
+	parser := v2.NewNexusPHPParserFromDefinition(def)
+	cases := []struct {
+		name string
+		html string
+		want bool
+	}{
+		{"没有标记", ourbitsDetailFixture, false},
+		{"标题后面带 H&R 图标", ourbitsDetailHRFixture(`<img class="hitandrun" src="pic/trans.gif" alt="H&amp;R" title="H&amp;R">`), true},
+		{"只有页头与脚本里写着 H&R", ourbitsDetailHRFixture(""), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := FixtureDoc(t, "ourbits_detail_hr", tc.html)
+			assert.Equal(t, tc.want, parser.ParseAll(doc.Selection).HasHR)
+		})
+	}
+}
+
+// ourbitsDetailHRFixture 是带页头的合成详情页：页头的菜单链接与脚本里都写着「H&R」，mark 放在标题后面。
+func ourbitsDetailHRFixture(mark string) string {
+	return `<html><head><script type="text/javascript">var hrTip = "H&R 考核：Hit & Run";</script></head><body>
+<table id="info_block"><tr><td><a href="userdetails.php?id=70001" class="User_Name">ob_demo_user</a> [<a href="myhr.php">H&amp;R</a>]</td></tr></table>
+<h1 align="center" id="top">Demo.TV.S01E01.2026.1080p&nbsp; <b>[<font class='halfdown'>50%</font>]</b>` + mark + `</h1>
+<table>
+  <tr><td class="rowhead">下载</td><td class="rowfollow"><a href="download.php?id=10002">demo.torrent</a></td></tr>
+  <tr><td class="rowhead">副标题</td><td class="rowfollow">演示剧集副标题</td></tr>
+  <tr><td class="rowhead">基本信息</td><td class="rowfollow">大小：2.34 GB 类型: TV</td></tr>
+</table>
+</body></html>`
+}
