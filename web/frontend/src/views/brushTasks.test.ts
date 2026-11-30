@@ -459,6 +459,30 @@ describe("刷流任务页", () => {
     expect(api.create.mock.calls[0][0].save_path).toBe("/mnt/brush-other");
   });
 
+  it("优惠类型能勾「无优惠」：勾了非免费类型时提示下载量计入账号（#941）", async () => {
+    await mountPage([]);
+    api.create.mockResolvedValue(task({ id: 9, enabled: false }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    button("新建任务").click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-save]")).not.toBeNull(),
+    );
+    expect(document.querySelector("[data-testid=brush-paid-tip]")).toBeNull();
+    const none = [
+      ...document.querySelectorAll<HTMLElement>("[data-testid=brush-discounts] .el-checkbox"),
+    ].find((el) => el.textContent?.trim() === "无优惠");
+    expect(none).toBeTruthy();
+    none!.querySelector<HTMLInputElement>("input")!.click();
+    await flush();
+    expect(document.querySelector("[data-testid=brush-paid-tip]")?.textContent).toContain(
+      "下载量按实际计入账号",
+    );
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    expect(api.create.mock.calls[0][0].discounts).toBe("FREE,2XFREE,NONE");
+  });
+
   it("新建：默认关闭，优惠类型合成逗号串，站点与下载器预选", async () => {
     await mountPage([]);
     api.create.mockResolvedValue(task({ id: 9, enabled: false }));

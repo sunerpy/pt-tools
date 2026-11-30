@@ -28,6 +28,7 @@ import PtToolbar from "@/components/ui/PtToolbar.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
 import {
+  allowsPaidDiscounts,
   BRUSH_DISCOUNTS,
   BRUSH_SECTIONS,
   brushDeletedText,
@@ -455,6 +456,8 @@ const showDialog = ref(false);
 const editingId = ref<number | null>(null);
 const form = ref<BrushTaskConfig>(defaultBrushConfig());
 const formDiscounts = ref<string[]>(taskDiscounts(form.value.discounts));
+/** 勾了非免费的优惠类型（含「无优惠」）：推送不要求免费，下载量按实际计入账号（#941） */
+const formAllowsPaid = computed(() => allowsPaidDiscounts(formDiscounts.value));
 // 分区下拉：老任务存的空值按综合区显示（下拉把空值当成没选）
 const formSection = computed({
   get: () => brushSectionFor(form.value.site_name, form.value.section),
@@ -1008,7 +1011,11 @@ function progressText(t: BrushTorrent): string {
           </el-checkbox-group>
           <div class="field-tip">
             按搜索结果里的优惠类型判断。M-Team 的列表会混入普通种，同样在这里拦下；M-Team
-            的单种免费、覆盖到这个种子的促销也算免费
+            的单种免费、覆盖到这个种子的促销也算免费。「无优惠」是没有任何优惠的普通种
+          </div>
+          <div v-if="formAllowsPaid" class="field-tip field-tip--warn" data-testid="brush-paid-tip">
+            勾了非免费的类型：推送不再要求免费，下载量按实际计入账号，建议设好「每天加入」和「任务总体积」。整站
+            H&R 的站点要关掉「排除 H&R」，并且要有 H&R 做种要求
           </div>
         </el-form-item>
         <div class="field-row field-row--3">

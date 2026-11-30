@@ -28,7 +28,7 @@ const form = ref<BrushTaskConfig>({
   tags: "",
   interval_min: 30,
   section: "normal",
-  discounts: "FREE",
+  discounts: "FREE,2XFREE",
   min_free_remain_min: 0,
   min_size_gb: 0,
   max_size_gb: 0,
@@ -260,8 +260,16 @@ onMounted(() => void load());
       <section class="mobile-section">
         <h2>{{ t("选种条件", "Selection rules") }}</h2>
         <el-form-item :label="t('优惠类型（逗号分隔）', 'Discounts (comma separated)')"
-          ><el-input v-model="form.discounts" placeholder="FREE"
+          ><el-input v-model="form.discounts" placeholder="FREE,2XFREE"
         /></el-form-item>
+        <p class="mobile-note" data-testid="mobile-brush-discounts-tip">
+          {{
+            t(
+              "可填 FREE、2XFREE、2X50、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、NONE（没有优惠的普通种）；空着等于 FREE,2XFREE",
+              "FREE, 2XFREE, 2X50, PERCENT_50, PERCENT_30, PERCENT_70, 2XUP or NONE (no discount); empty means FREE,2XFREE",
+            )
+          }}
+        </p>
         <el-form-item
           :label="t('M-Team 分区（其他站点忽略）', 'M-Team section (ignored for other sites)')"
           ><el-select v-model="form.section"

@@ -102,6 +102,18 @@ describe("mobile editors", () => {
     submit();
     expect(api.request).not.toHaveBeenCalled();
   });
+  it("new brush task defaults to FREE,2XFREE like the web form (#941)", async () => {
+    const Editor = (await import("./BrushEditor.vue")).default;
+    view = mountView(defineComponent({ setup: () => () => h(Editor, { id: 0, canWrite: true }) }));
+    await vi.waitFor(() => expect(document.querySelector("form")).not.toBeNull());
+    const input = [...document.querySelectorAll<HTMLInputElement>("input")].find(
+      (el) => el.placeholder === "FREE,2XFREE",
+    );
+    expect(input?.value).toBe("FREE,2XFREE");
+    expect(
+      document.querySelector("[data-testid=mobile-brush-discounts-tip]")?.textContent,
+    ).toContain("NONE");
+  });
   it("requires brush change preview before committing", async () => {
     api.request.mockImplementation(async (path, verb = "GET") => {
       if (verb === "GET") return { name: "Task", site_name: "mteam", downloader_id: 1 };
