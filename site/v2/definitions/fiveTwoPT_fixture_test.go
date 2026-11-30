@@ -467,6 +467,7 @@ func TestFiveTwoPT_AttendanceUnsupported(t *testing.T) {
 	assert.False(t, ok)
 	assert.Contains(t, reason, "做种会员签到处")
 	assert.Contains(t, reason, "人机验证")
+	assert.Contains(t, reason, "请在网页上签到")
 	assert.Empty(t, v2.AttendanceChallengeOf(def), "不再按 bakatest.php 答题")
 
 	srv := newFiveTwoPTServer(t, map[string]string{

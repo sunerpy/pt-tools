@@ -22,9 +22,9 @@ var FiveTwoPTDefinition = &v2.SiteDefinition{
 	Aka:         []string{"我爱PT"},
 	Description: "低调地在这个PT校园快乐成长 快乐分享",
 	Schema:      v2.SchemaNexusPHP,
+	// 原因会写进每日签到汇总，那里按 80 个字截断，后半句「请在网页上签到」要留得住
 	Attendance: &v2.AttendanceConfig{
-		Unsupported: "52PT 的签到改成了从首页「做种会员签到处」进入（地址会变），签到页要过 Cloudflare 人机验证（Turnstile），" +
-			"pt-tools 过不了，暂不支持自动签到，请在网页上签到",
+		Unsupported: "52PT 的签到入口改成首页「做种会员签到处」，签到页要过 Cloudflare 人机验证，pt-tools 不能自动签到，请在网页上签到",
 	},
 	URLs:           []string{"https://52pt.site/"},
 	FaviconURL:     "https://52pt.site/favicon.ico",

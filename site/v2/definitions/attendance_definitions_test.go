@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,6 +52,8 @@ func TestAttendanceDefinitions(t *testing.T) {
 			seen[def.ID] = true
 			assert.False(t, ok, def.ID)
 			assert.Contains(t, reason, want, def.ID)
+			// 每日签到汇总按 80 个字截断原因（scheduler/attendance_monitor.go 的 truncateRunes），后半句不能被截掉
+			assert.LessOrEqual(t, utf8.RuneCountInString(reason), 80, "%s 的不支持原因太长：%s", def.ID, reason)
 			continue
 		}
 		if want, listed := attendanceChallenges[def.ID]; listed {
