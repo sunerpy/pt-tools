@@ -28,10 +28,16 @@ const empty = { items: [], totalResults: 0, siteResults: {}, errors: [], duratio
 const SECTION = "[data-testid=search-mteam-section]";
 
 /** 上一次搜索存在 sessionStorage 里的条件：页面打开时恢复选中的站点 */
-function remember(selectedSites: string[]) {
+function remember(selectedSites: string[], mteamSection?: string) {
   sessionStorage.setItem(
     "pt-tools-search-cache",
-    JSON.stringify({ keyword: "上一次", results: [], selectedSites, timestamp: Date.now() }),
+    JSON.stringify({
+      keyword: "上一次",
+      results: [],
+      selectedSites,
+      ...(mteamSection ? { mteamSection } : {}),
+      timestamp: Date.now(),
+    }),
   );
 }
 
@@ -103,6 +109,57 @@ describe("种子搜索：M-Team 分区", () => {
 
     await chooseSection("M-Team 成人区");
     expect((await search(input, "天气之子", 2)).section).toBe("adult");
+  });
+
+  it("选过成人区、后来没选 M-Team：分区不显示，请求也不带 section", async () => {
+    api.getSites.mockResolvedValue(["hdsky", "mteam"]);
+    api.multiSite.mockResolvedValue(empty);
+    remember(["hdsky"], "adult");
+    const input = await mount();
+    expect(document.querySelector(SECTION)).toBeNull();
+    expect(await search(input, "天气之子")).not.toHaveProperty("section");
+  });
+
+  it("页面缓存记住成人区：恢复后下拉框写成人区，搜索带 section=adult", async () => {
+    api.getSites.mockResolvedValue(["mteam"]);
+    api.multiSite.mockResolvedValue(empty);
+    remember(["mteam"], "adult");
+    const input = await mount();
+    await vi.waitFor(() => expect(document.querySelector(SECTION)).not.toBeNull());
+    expect(document.querySelector(SECTION)!.textContent).toContain("M-Team 成人区");
+    expect((await search(input, "天气之子")).section).toBe("adult");
+  });
+
+  it("旧的保存项没有分区：点开按综合区，请求不带 section", async () => {
+    api.getSites.mockResolvedValue(["mteam"]);
+    api.multiSite.mockResolvedValue(empty);
+    localStorage.setItem(
+      "pt-tools-search-saved-v2",
+      JSON.stringify([
+        {
+          name: "旧的",
+          keyword: "旧的",
+          sites: ["mteam"],
+          sortBy: "seeders",
+          orderDesc: true,
+          category: "",
+          freeOnly: false,
+        },
+      ]),
+    );
+    await mount();
+    let row: HTMLElement | undefined;
+    await vi.waitFor(() => {
+      row = [...document.querySelectorAll<HTMLElement>(".hist__row")].find((r) =>
+        (r.textContent ?? "").includes("旧的"),
+      );
+      expect(row).toBeTruthy();
+    });
+    expect(row!.textContent).not.toContain("成人区");
+    row!.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.waitFor(() => expect(api.multiSite).toHaveBeenCalledTimes(1));
+    expect(api.multiSite.mock.calls[0]![0]).not.toHaveProperty("section");
+    expect(document.querySelector(SECTION)!.textContent).toContain("M-Team 综合区");
   });
 
   it("保存的搜索记住成人区", async () => {

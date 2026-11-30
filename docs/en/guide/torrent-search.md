@@ -7,7 +7,7 @@ Download → Torrent search (下载 → 种子搜索) searches your sites for to
 
 ## Keyword search
 
-Type a keyword and press Enter or click Search (搜索). With no sites selected every enabled site is searched; the row below the box narrows it to a few. Sites that support categories each get a button that filters by the site's own categories. With M-Team selected, an M-Team section (M-Team 分区) menu appears next to it: the general section (综合区) is searched by default, and the adult section only when you choose M-Team 成人区; other sites are not affected. A search waits at most 30 seconds; sites that did not answer are listed under Sites without results (没返回的站点) and do not hold up the others.
+Type a keyword and press Enter or click Search (搜索). With no sites selected every enabled site is searched; the row below the box narrows it to a few. Sites that support categories each get a button that filters by the site's own categories. With M-Team selected, a section menu appears next to the site selector: it searches the general section (M-Team 综合区) by default, and the adult section only when you choose M-Team 成人区; other sites are not affected. A search waits at most 30 seconds; sites that did not answer are listed under Sites without results (没返回的站点) and do not hold up the others.
 
 | Toolbar                                        | What it does                                                                                                                                                         |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

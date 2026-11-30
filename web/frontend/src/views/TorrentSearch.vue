@@ -281,7 +281,7 @@ function rememberSearch(keyword: string, hits: number, ms: number) {
 
 /**
  * 保存搜索 —— 画板 search-head 的 ha-1。
- * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费」这一组条件，不存结果本体；
+ * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费 + M-Team 分区」这一组条件，不存结果本体；
  * 点一下就把条件恢复并重搜。同样只落 localStorage，后端没有这份数据。
  */
 /**
@@ -2756,7 +2756,9 @@ onUnmounted(() => {
               </el-button>
             </li>
           </ul>
-          <p class="hist__foot">存的是搜索条件（关键词、站点、排序、分类、仅免费），不含结果。</p>
+          <p class="hist__foot">
+            存的是搜索条件（关键词、站点、排序、分类、仅免费、M-Team 分区），不含结果。
+          </p>
         </PtPanel>
       </div>
     </template>
@@ -3283,10 +3285,6 @@ onUnmounted(() => {
   /* 页头带在手机上照样在（它是页面自己的，不是被外壳藏掉的那条），只是要换行 */
   .tb__ctl--sites {
     width: 140px;
-  }
-
-  .tb__ctl--section {
-    width: 132px;
   }
 }
 /*
