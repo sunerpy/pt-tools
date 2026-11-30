@@ -118,7 +118,7 @@ type SettingsGlobal struct {
 	// 只经 ConfigStore.SaveAttendanceWindow 写；SaveGlobalSettings 不改这两列。
 	AttendanceWindowStart string `json:"attendance_window_start" gorm:"size:5;default:'08:00'"`
 	AttendanceWindowEnd   string `json:"attendance_window_end" gorm:"size:5;default:'10:00'"`
-	// AttendanceAIEnabled 让 AI 过签到的验证码与答题（HDSky、OpenCD 识别验证码，CHDBits、52PT 答题），默认关闭。
+	// AttendanceAIEnabled 让 AI 过签到的验证码与答题（HDSky、OpenCD 识别验证码，CHDBits 答题），默认关闭。
 	// AttendanceVisionModel 是识别验证码用的模型（要能看图，用 AI 助手的服务商与 Key），空时用 AI 助手的模型。
 	// 只经 ConfigStore.SaveAttendanceAI 写；SaveGlobalSettings 不改这两列。
 	AttendanceAIEnabled   bool   `json:"attendance_ai_enabled" gorm:"default:false"`

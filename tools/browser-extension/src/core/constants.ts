@@ -706,6 +706,17 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "cookie",
   },
   {
+    // 葡萄（上海交大）是很老的 NexusPHP：issue #931 采集到的 Cookie 是 c_secure_uid、c_secure_pass，另有 c_secure_ssl、
+    // c_secure_login 两个偏好，没有 c_secure_tracker_ssl，所以只要求登录用的这两个
+    id: "sjtu",
+    name: "葡萄",
+    domains: ["pt.sjtu.edu.cn"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass"],
+    syncField: "cookie",
+  },
+  {
     // Star-space 是站点自己写的程序 FireFly（不是 NexusPHP）：2026-11-30 登录后的浏览器里，ffid 是自己的用户编号，
     // ff1、ff2 是两段令牌，另有 PHPSESSID（整组一起同步）。只登记 star-space.net；PT-depiler 记的旧域名没在站点上核实，不写。
     id: "starspace",

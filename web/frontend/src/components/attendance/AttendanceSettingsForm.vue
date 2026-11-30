@@ -233,7 +233,7 @@ defineExpose({ reload: load });
         :disabled="loadFailed"
         data-testid="attendance-ai-enabled" />
       <div class="field-tip">
-        HDSky、OpenCD 签到要识别验证码，CHDBits、52PT 签到要答题：打开后交给 AI
+        HDSky、OpenCD 签到要识别验证码，CHDBits 签到要答题：打开后交给 AI
         助手的模型做。验证码图片和题目会发给「AI 助手设置」里的服务商
       </div>
     </el-form-item>

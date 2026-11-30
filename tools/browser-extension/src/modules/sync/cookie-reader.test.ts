@@ -491,6 +491,45 @@ describe("checkCookieHealth: IPTorrents 的 uid 与 pass", () => {
 });
 
 /*
+ * 葡萄（pt.sjtu.edu.cn）是很老的 NexusPHP：issue #931 采集到的 Cookie 是 bgPicName、c_expiresintv、c_secure_login、
+ * c_secure_pass、c_secure_ssl、c_secure_uid，没有 c_secure_tracker_ssl。
+ */
+describe("checkCookieHealth: 葡萄没有 c_secure_tracker_ssl", () => {
+  const SJTU = KNOWN_SITES.find((site) => site.id === "sjtu") as KnownSite;
+
+  it("采集到的那组 Cookie 认得出登录格式，同步时偏好 Cookie 一起带上", async () => {
+    jar["pt.sjtu.edu.cn"] = [
+      cookie("bgPicName", "Default", 365),
+      cookie("c_expiresintv", "0", 30),
+      cookie("c_secure_login", "bm9wZQ%3D%3D", 30),
+      cookie("c_secure_pass", "f".repeat(32), 30),
+      cookie("c_secure_ssl", "eWVhaA%3D%3D", 30),
+      cookie("c_secure_uid", "MjAwMDE%3D", 30),
+    ];
+
+    const health = await checkCookieHealth(SJTU);
+
+    expect(health.status).toBe("valid");
+    expect(health.format).toBe("declared");
+    expect(health.cookieString).toContain("c_secure_uid=MjAwMDE%3D");
+    expect(health.cookieString).toContain(`c_secure_pass=${"f".repeat(32)}`);
+    expect(health.cookieString).toContain("c_secure_ssl=eWVhaA%3D%3D");
+    expect(health.expireDays).toBeGreaterThanOrEqual(29);
+  });
+
+  it("只剩偏好 Cookie 时不算登录着", async () => {
+    jar["pt.sjtu.edu.cn"] = [
+      cookie("c_secure_ssl", "eWVhaA%3D%3D", 30),
+      cookie("c_secure_login", "bm9wZQ%3D%3D", 30),
+    ];
+
+    const health = await checkCookieHealth(SJTU);
+
+    expect(health.status).toBe("missing");
+  });
+});
+
+/*
  * Star-space 不是 NexusPHP（站点自己写的程序 FireFly）：登录以后有 ffid（自己的用户编号）、ff1、ff2 与 PHPSESSID，
  * 三个 ff 都在才算认得出的登录格式；同步时整组一起发，PHPSESSID 也在里面。
  */

@@ -421,7 +421,7 @@ func TestAttendOpenCDCaptcha(t *testing.T) {
 	})
 }
 
-// fakeBaka 模拟 bakatest.php 的每日签到答题（CHDBits、52PT）：选项值是 1/2/4/8，答案按位相加核对。
+// fakeBaka 模拟 bakatest.php 的每日签到答题（CHDBits）：选项值是 1/2/4/8，答案按位相加核对。
 type fakeBaka struct {
 	t        *testing.T
 	mu       sync.Mutex
