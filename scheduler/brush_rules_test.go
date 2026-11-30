@@ -39,7 +39,17 @@ func TestAdmitBrushItem(t *testing.T) {
 		{name: "默认只收免费：FREE 通过", ok: true},
 		{name: "2XFREE 也算免费", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.Discount2xFree }, ok: true},
 		// M-Team 的搜索忽略 FreeOnly，列表里会混入非免费种：在客户端按优惠类型拦下
-		{name: "M-Team 混入的普通种被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountNone }, reason: "优惠类型 NONE 不在允许范围"},
+		{name: "M-Team 混入的普通种被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountNone }, reason: "优惠类型 无优惠 不在允许范围"},
+		// #941：勾了「无优惠」才收普通种；没写优惠的种子也按普通种算
+		{
+			name: "勾了无优惠时收普通种", task: func(t *models.BrushTask) { t.Discounts = "FREE,2XFREE,NONE" },
+			item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountNone; i.DiscountEndTime = time.Time{} }, ok: true,
+		},
+		{
+			name: "勾了无优惠时没写优惠的种子也收", task: func(t *models.BrushTask) { t.Discounts = "NONE" },
+			item: func(i *v2.TorrentItem) { i.DiscountLevel = ""; i.DiscountEndTime = time.Time{} }, ok: true,
+		},
+		{name: "空值仍只收免费：没写优惠的种子被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = "" }, reason: "优惠类型 无优惠 不在允许范围"},
 		{name: "M-Team 混入的 50% 被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountPercent50 }, reason: "不在允许范围"},
 		{
 			name: "配置了 50% 时放行", task: func(t *models.BrushTask) { t.Discounts = "FREE, percent_50" },
@@ -268,4 +278,12 @@ func TestHasTag(t *testing.T) {
 	assert.True(t, hasTag(downloader.Torrent{Tags: "hdsky, PT-Brush-3"}, "pt-brush-3"))
 	assert.True(t, hasTag(downloader.Torrent{Label: "pt-brush-3"}, "pt-brush-3"))
 	assert.False(t, hasTag(downloader.Torrent{Tags: "pt-brush-30"}, "pt-brush-3"), "不能前缀匹配")
+}
+
+// #941：允许集合里有「无优惠」时推送不要求免费；空值和只勾免费类型时要求免费。
+func TestBrushRequiresFreeWithNone(t *testing.T) {
+	assert.True(t, brushRequiresFree(models.BrushTask{}), "空值只收免费")
+	assert.True(t, brushRequiresFree(models.BrushTask{Discounts: "FREE,2XFREE"}))
+	assert.False(t, brushRequiresFree(models.BrushTask{Discounts: "FREE,2XFREE,NONE"}))
+	assert.False(t, brushRequiresFree(models.BrushTask{Discounts: "NONE"}))
 }

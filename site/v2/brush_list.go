@@ -43,7 +43,8 @@ func BrushListOf(site Site) *BrushListConfig {
 	return nil
 }
 
-// brushListLevels 是 DiscountFilters 能写的优惠类型（刷流任务能勾的那些）。
+// brushListLevels 是 DiscountFilters 能写的优惠类型：站点能按它筛选种子列表的那些。
+// 不含 NONE（没有优惠的普通种，#941）：站点没有「只看普通种」的筛选，勾了它的任务读全部列表、在本地挑。
 var brushListLevels = map[DiscountLevel]bool{
 	DiscountFree: true, Discount2xFree: true, DiscountPercent30: true, DiscountPercent50: true,
 	DiscountPercent70: true, Discount2xUp: true, Discount2x50: true,

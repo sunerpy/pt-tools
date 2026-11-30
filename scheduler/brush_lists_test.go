@@ -46,6 +46,10 @@ func TestBrushListPlan(t *testing.T) {
 			"有一种没有筛选值：读全部列表、在本地挑", "FREE,PERCENT_50", v2.SiteNexusPHP, hdskyLists,
 			[]brushList{{name: "全部种子列表", local: true, pageable: true}},
 		},
+		{
+			"勾了无优惠：站点没有「只看普通种」的筛选，读全部列表、在本地挑", "FREE,2XFREE,NONE", v2.SiteNexusPHP, hdskyLists,
+			[]brushList{{name: "全部种子列表", local: true, pageable: true}},
+		},
 		{"只能翻页的站点：全部列表", "", v2.SiteNexusPHP, pagingOnly, []brushList{{name: "全部种子列表", local: true, pageable: true}}},
 		{
 			"只能翻页的站点只勾免费：免费列表", "FREE", v2.SiteNexusPHP, pagingOnly,

@@ -14,9 +14,10 @@ import (
 // 刷流的入场与删种判断都是纯函数：输入任务配置和一条搜索结果 / 一个下载器里的种子，输出判定和原因，便于表驱动测试。
 
 // BrushDiscountLevels 是刷流入场可选的优惠类型（与 site/v2 的 DiscountLevel 取值一致）。
+// NONE 是没有优惠的普通种（#941）：只有任务明确勾了它才收，空值仍是只收免费；8 种全勾就是不限。
 var BrushDiscountLevels = []v2.DiscountLevel{
 	v2.DiscountFree, v2.Discount2xFree, v2.DiscountPercent30, v2.DiscountPercent50,
-	v2.DiscountPercent70, v2.Discount2xUp, v2.Discount2x50,
+	v2.DiscountPercent70, v2.Discount2xUp, v2.Discount2x50, v2.DiscountNone,
 }
 
 // 刷流任务的分区（BrushTask.Section），只对 M-Team：综合区、成人区、两个都读；空值等于综合区。
@@ -252,8 +253,12 @@ func admitBrushItem(task models.BrushTask, item v2.TorrentItem, siteHR bool, hr 
 		return false, "没有种子 ID"
 	}
 	allowed := brushAllowedDiscounts(task)
-	if !allowed[item.DiscountLevel] {
-		return false, fmt.Sprintf("优惠类型 %s 不在允许范围", item.DiscountLevel)
+	level := item.DiscountLevel
+	if level == "" {
+		level = v2.DiscountNone // 驱动没写优惠的种子按普通种算
+	}
+	if !allowed[level] {
+		return false, brushRejectDiscount(level)
 	}
 	if !item.DiscountEndTime.IsZero() {
 		if !item.DiscountEndTime.After(now) {
