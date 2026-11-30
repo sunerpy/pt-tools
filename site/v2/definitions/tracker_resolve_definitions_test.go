@@ -39,7 +39,8 @@ func TestTrackerResolverCoversAllDefinitions(t *testing.T) {
 }
 
 // 每个内置站点的下载地址都按架构解析出种子 ID（IPTorrents 是 /download.php/{id}/{文件名}.torrent，
-// FireFly 是 /p_torrent/download.php?tid=）；M-Team 与 Rousi 的下载地址不含可复用的种子 ID，解析不了。
+// FireFly 是 /p_torrent/download.php?tid=，猪猪是实验室接口签发的 /v1/web/torrents/{id}/dl/{令牌}）；
+// M-Team 与 Rousi 的下载地址不含可复用的种子 ID，解析不了。
 func TestParseDownloadURLAllDefinitions(t *testing.T) {
 	for _, def := range v2.GetDefinitionRegistry().GetAll() {
 		base := strings.TrimRight(def.URLs[0], "/")
@@ -56,6 +57,8 @@ func TestParseDownloadURLAllDefinitions(t *testing.T) {
 			raw = base + "/download.php/123/Some.Release-GRP.torrent"
 		case v2.SchemaFireFly:
 			raw = base + "/p_torrent/download.php?tid=123&passkey=x"
+		case v2.SchemaPigGo:
+			raw = base + "/v1/web/torrents/123/dl/FAKEDLTOKEN"
 		default:
 			raw, want = base+"/download.php?id=123", ""
 		}

@@ -56,8 +56,9 @@ func TestClassifyUserInfo_NoLastAccessButLoggedIn(t *testing.T) {
 	assert.Equal(t, now, *res.LastAccessAt)
 	assert.Contains(t, res.Diagnostic, "最近动向")
 
-	// IPTorrents 的资料页有「Last seen」、FireFly（Star-space）的用户详情页有「最近访问」，读不到就是解析失败，不按探测时间兜底
-	for _, schema := range []v2.Schema{v2.SchemaHDDolby, v2.SchemaRousi, v2.SchemaIPTorrents, v2.SchemaFireFly} {
+	// IPTorrents 的资料页有「Last seen」、FireFly（Star-space）的用户详情页有「最近访问」，读不到就是解析失败，不按探测时间兜底；
+	// 猪猪读实验室接口，用令牌读接口算不算站点的访问没有依据，接口没给最近访问时间时同样是解析失败
+	for _, schema := range []v2.Schema{v2.SchemaHDDolby, v2.SchemaRousi, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaPigGo} {
 		res = ClassifyUserInfo(&v2.SiteDefinition{Schema: schema}, named, nil, clock)
 		assert.Equal(t, PARSE_ERROR, res.Status, schema)
 		assert.Nil(t, res.LastAccessAt, schema)

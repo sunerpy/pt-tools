@@ -114,7 +114,6 @@ const NEXUSPHP_DOMAINS: string[] = [
   "ourbits.club",
   "p.t-baozi.cc",
   "pandapt.net",
-  "piggo.me",
   "playletpt.xyz",
   "plus.ptdream.net",
   "pornbay.org",
@@ -353,6 +352,7 @@ const GAZELLE_DOMAINS: string[] = [
 
 /** 站点自己写程序、单独一个架构的站点 */
 const IPTORRENTS_DOMAINS: string[] = ["iptorrents.com"];
+const PIGGO_DOMAINS: string[] = ["piggo.me"];
 
 /** Star-space 自己写的程序 FireFly（页脚「Powered by FireFly.」，2026-11-30 核实；以前列在 NexusPHP 里） */
 const FIREFLY_DOMAINS: string[] = ["star-space.net"];
@@ -363,6 +363,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [GAZELLE_DOMAINS, "Gazelle"],
   [IPTORRENTS_DOMAINS, "IPTorrents"],
   [FIREFLY_DOMAINS, "FireFly"],
+  [PIGGO_DOMAINS, "PigGo"],
 ];
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
@@ -371,6 +372,7 @@ const ALL_PT_DOMAINS: Set<string> = new Set([
   ...GAZELLE_DOMAINS,
   ...IPTORRENTS_DOMAINS,
   ...FIREFLY_DOMAINS,
+  ...PIGGO_DOMAINS,
 ]);
 
 export function lookupPtDomain(hostname: string): SiteSchema | null {

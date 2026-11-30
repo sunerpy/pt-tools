@@ -17,6 +17,7 @@ import (
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 	_ "github.com/sunerpy/pt-tools/site/v2/definitions"
 )
 
@@ -218,6 +219,47 @@ func TestGetTorrentDetailForTest_FireFlySchema(t *testing.T) {
 	assert.Equal(t, "/p_torrent/video_detail.php", gotPath)
 	assert.Equal(t, "tid=42", gotQuery)
 	assert.Equal(t, "ffid=1; ff1=x; ff2=y", gotCookie)
+}
+
+// 猪猪用存取令牌读实验室接口的种子详情：过滤规则测试取得到标题、副标题，回包带着优惠字段时也取得到免费（经站点驱动的
+// TorrentDetailFetcher；2026-11-30 实测实验室接口不给优惠，这里用的是前台同名的优惠字段）；没填令牌时不去请求。
+func TestGetTorrentDetailForTest_PigGoSchema(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+
+	var gotMethod, gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"id":42,"name":"Pig.Show.S01.1080p-Demo","small_descr":"示例剧集",
+			"size":2684354560,"seeders":3,"leechers":0,"times_completed":1,"added_at":"2026-11-08 12:00:00",
+			"sp_state":2,"promotion_active":true,"promotion":{"down":0,"up":1},"promotion_until":"2030-01-20 15:30:00"},
+			"msg":"","time":0.01}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	require.NoError(t, core.NewConfigStore(db).UpsertSiteWithRSS(models.SiteGroup("piggo"), models.SiteConfig{
+		Enabled: boolPtrPS(true), AuthMethod: "api_key", APIKey: "FAKE_TEST_PIGGO_TOKEN", APIUrl: srv.URL,
+	}))
+
+	item := &gofeed.Item{Title: "fallback", GUID: "42", Link: "https://piggo.me/detail/42"}
+	res, err := GetTorrentDetailForTest(context.Background(), models.SiteGroup("piggo"), item)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.DetailMissing)
+	assert.Equal(t, "Pig.Show.S01.1080p-Demo", res.Title)
+	assert.Equal(t, "示例剧集", res.Tag, "副标题（small_descr）")
+	assert.True(t, res.IsFree)
+	assert.Equal(t, int64(5)<<29, res.SizeBytes)
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "/v1/api/torrents/42", gotPath)
+	assert.Equal(t, "Bearer FAKE_TEST_PIGGO_TOKEN", gotAuth)
+
+	t.Run("MissingToken", func(t *testing.T) {
+		_, err := fetchSiteDetail(context.Background(), models.SiteGroup("piggo-missing"), item, v2.SchemaPigGo)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "存取令牌（API Key）未配置")
+	})
 }
 
 func TestGetTorrentDetailForTest_NexusPHPMissingCookie(t *testing.T) {

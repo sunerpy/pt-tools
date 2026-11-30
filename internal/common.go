@@ -1429,7 +1429,9 @@ func downloadWorker[T models.ResType](
 // FireFly（Star-space）的 RSS 条目格式没有核实（站点要提交表单才建得出订阅）。guid 不是纯数字的种子编号时（网址、空着，
 // 或者像 NexusPHP 那样写 40 位 info hash），依次从 guid、<link>、附件里站点上的地址取 tid（下载链接与两个区的详情页都认），
 // 认不出时照旧。info hash 原样当编号时，记录里没有站点的种子编号（FireFly 的链接是 tid=，DetailID 也取不到），推送前重新
-// 验证资格、通知里的下载按钮都没法按编号回站点取。别的站点不动。
+// 验证资格、通知里的下载按钮都没法按编号回站点取。
+// 猪猪的订阅格式也没有核实（订阅页提到 24 小时有效的短链），guid 同样可能是详情页地址或者没有：这两种情况依次从 <link>、
+// 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
@@ -1453,6 +1455,15 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 			return item.GUID
 		}
 		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaPigGo:
+		if guid != "" && !strings.Contains(guid, "://") {
+			return item.GUID
+		}
+		for _, link := range append(rssItemLinks(item), guid) {
 			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
 				return id
 			}

@@ -1,8 +1,8 @@
 # Supported sites
 
-**76** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents and Star-space.
+**76** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space and PigGo.
 
-### NexusPHP sites (70)
+### NexusPHP sites (69)
 
 | Site                  | Sign-in | Features                                   | Status | Notes                                                                                                                     |
 | --------------------- | ------- | ------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------- |
@@ -67,7 +67,6 @@
 | **HHCLUB**            | Cookie  | RSS, search, user info, class requirements | ✅     | hhanclub.net (the list and details pages use a div layout; promotion tags are custom spans; issue #492)                   |
 | **U2分享園@動漫花園** | Cookie  | RSS, search, user info                     | ✅     | U2 / 動漫花園 (u2.dmhy.org; the details page has no hidden title field, so the title is parsed from the text; issue #497) |
 | **PTzone**            | Cookie  | RSS, search, user info                     | ✅     | ptzone.xyz (Traditional Chinese interface; submitted in the Telegram group)                                               |
-| **PigGo**             | Cookie  | RSS, search, user info                     | ✅     | 猪猪 (piggo.me; the subtitle is a bare text node; class and H&R still need more samples to verify; issue #532)            |
 | **TJUPT**             | Cookie  | RSS, search, user info, class requirements | ✅     | 北洋园PT (no download counting, H&R on every torrent; unregistered tools risk a ban; no automatic sign-in)                |
 | **库非**              | Cookie  | RSS, search, user info                     | ✅     | Kufei (kufei.org; no torrent page carries an H&R mark, so pt-tools does not treat its torrents as H&R; issue #870)        |
 | **杏坛**              | Cookie  | RSS, search, user info                     | ✅     | XingTan (xingtan.one; books and courses; the bonus points are called 杏仁值; issue #880)                                  |
@@ -101,7 +100,7 @@
 > - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
 > - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
 
-### Other platforms (6)
+### Other platforms (7)
 
 | Site           | Platform                             | Sign-in                            | Features                                            | Status | Notes                                                                                                                |
 | -------------- | ------------------------------------ | ---------------------------------- | --------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -111,6 +110,7 @@
 | **MooKo**      | Gazelle                              | Cookie                             | RSS, search, user info, class requirements          | ✅     | Supported; please open an issue if something is wrong                                                                |
 | **IPTorrents** | IPTorrents (the site's own software) | Cookie (`uid`, `pass`)             | RSS, search, user info, class requirements          | ✅     | English site at iptorrents.com; site-wide H&R; no daily sign-in; see the note below                                  |
 | **Star-space** | FireFly (the site's own software)    | Cookie (`ffid`, `ff1`, `ff2`)      | RSS, search, user info, class requirements          | ✅     | Film, TV and music site at star-space.net; no daily sign-in, no H&R; see the note below                              |
+| **PigGo**      | PigGo (the site's own software)      | API key (access token)             | Search, user info                                   | ✅     | 猪猪 (piggo.me); moved to new software in 2026-11; see the note below                                                |
 
 > [!NOTE]
 > IPTorrents (supported in 2026-11 from the site's pages; not yet run against the live site):
@@ -132,6 +132,19 @@
 > - **H&R**: neither the rules page nor the help page has H&R rules, and pt-tools does not treat the site's torrents as H&R.
 > - **RSS**: create the feed on the site's RSS page (five feeds at most per account). The site rejects requests to a feed made less than 300 seconds apart and disables accounts that make more than 60 RSS requests an hour, so set the RSS interval to 10 minutes or more. The format of the feed's items has not been checked: pt-tools uses an item's guid when it is a torrent ID; otherwise (a URL, an info hash or no guid) it takes the torrent ID (`tid=`) from a details page or download link in the guid, the link or the enclosure.
 > - **Limits**: seeding size shows only while you seed nothing from the music section (the site totals seeding size for the video section only and has no seeding list for music); classes depend on the contribution score alone, so class progress has no requirements to show; the tracker's domain has not been confirmed, so it is not registered separately.
+
+> [!NOTE]
+> PigGo (猪猪; supported in 2026-11 from the API documentation in the site's web app; on 2026-11-30 the torrent list, torrent details, user info and download links were checked with a real access token, no torrent file was downloaded, and RSS was not checked):
+>
+> - **New software**: in 2026-11 PigGo moved to software of its own and is no longer NexusPHP, so the cookie you entered before no longer works. pt-tools now uses the site's "lab API" (实验室接口, `https://api.piggo.me/v1/api`), which the site provides for programs. The site address changes to `https://api.piggo.me/` on its own, and torrent links open `https://piggo.me/detail/{id}`. Opening `api.piggo.me` in a browser shows a Cloudflare challenge; the requests pt-tools sends with the token are not affected.
+> - **Access token**: create a token under 个人中心 → 安全设定 → 存取令牌 on PigGo and enter it in the API Key field of the site in pt-tools; see [Getting a PigGo access token](guide/get-cookie-apikey.md#getting-a-piggo-access-token). The token never expires and is as powerful as your password; delete it on the site when you stop using it. The browser extension cannot read the token, so enter it by hand.
+> - **Required notices**: while a required notice is unread, the lab API refuses every request, and pt-tools reports that PigGo has an unread required notice (猪猪有必读公告未读). Read the notice on the website and the API works again.
+> - **Promotions**: the lab API returns no promotion, promotion end time, H&R or price for torrents (checked on 2026-11-30, including torrents the website shows as free with an end time); the promotions on the website come from the web app's own API, which is not for programs. pt-tools treats every PigGo torrent as a normal torrent: RSS rules that require free torrents, brush tasks and waiting for free never pick PigGo torrents.
+> - **Paid torrents**: the site charges its bonus points (饲料) when you download a paid torrent. pt-tools cannot recognise paid torrents, so RSS rules that do not require free torrents, subscriptions and cross-seeding may download a paid torrent and spend bonus points.
+> - **H&R**: on the site, H&R is set per section and per torrent: after an H&R torrent finishes downloading, you seed it for the required hours within the window, or reach the ratio that exempts it. pt-tools cannot recognise H&R on single torrents and does not treat the site as site-wide H&R, so automatic deletion does not protect PigGo torrents for H&R; check the torrents yourself before deleting them. You can still fill in H&R seeding requirement (hours) (H&R 做种要求（小时）) in the site's settings; it gives the seeding time once the lab API reports H&R on single torrents.
+> - **Sign-in and keeping the account**: sign-in exists only on the website's 签到/万年历 page; the lab API has no sign-in, so pt-tools does not sign in automatically. The user info from the lab API includes the last access time, and the login check uses it. Whether reading the API with a token counts as a visit to the site is unknown.
+> - **RSS**: after upgrading, the old feed address (`torrentrss.php`) no longer works, and every fetch of it fails. Create a new feed on the website's 订阅管理 page and replace the old address under RSS subscriptions (RSS 订阅) in the site's details in pt-tools. pt-tools takes the torrent ID from each item's link and reads the details through the API; the new feed format has not been checked.
+> - **Limits**: the API allows 20 download links and 30 searches a minute. The site definition limits pt-tools to 18 requests a minute, but one user info fetch sends several requests (the user info plus some pages of the seeding list), one download first gets a download link and then downloads the torrent file, and RSS details have a rate limit of their own, so PigGo may receive more than 18 requests a minute. The site is changing its tracker and the new tracker's domain has not been confirmed, so the downloader assistant and the site seeding capacity may not recognise torrents that use the new tracker. The seeding size adds up the sizes in the seeding list under 我的种子; with more than 1000 torrents seeding, only the count is recorded.
 
 > [!NOTE]
 > HDDolby (高清杜比) has moved to `www.uhddolby.com` and is now called UHDDolby. Its API key is the RSSKEY from the RSS page; see [Getting the UHDDolby RSS key](guide/get-cookie-apikey.md#getting-the-uhddolby-rss-key). Torrents already in your downloader still announce to `t.hddolby.com`: in the [downloader assistant](guide/downloader-assistant.md#replacing-trackers), replace `https://t.hddolby.com` with `https://www.uhddolby.com`, preview first and then apply. The site's staff warn against Transmission's own batch replace, which breaks the tracker addresses.

@@ -9,6 +9,7 @@ export type SiteSchema =
   | "Rousi"
   | "IPTorrents"
   | "FireFly"
+  | "PigGo"
   | "Unknown";
 
 export type AuthMethod = "cookie" | "api_key" | "cookie_and_api_key" | "passkey";

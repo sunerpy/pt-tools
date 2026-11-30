@@ -259,6 +259,7 @@ func init() {
 | `v2.SchemaRousi`      | `"Rousi"`      | RousiPro 自定义 API                              | `passkey`            |
 | `v2.SchemaIPTorrents` | `"IPTorrents"` | IPTorrents 自己写的程序（网页 + Cookie）         | `cookie`             |
 | `v2.SchemaFireFly`    | `"FireFly"`    | Star-space 自己写的程序 FireFly（网页 + Cookie） | `cookie`             |
+| `v2.SchemaPigGo`      | `"PigGo"`      | 猪猪自己写的程序（实验室接口 + 存取令牌）        | `api_key`            |
 
 **AuthMethod 枚举**（`v2.AuthMethod` 类型，定义在 `site/v2/types.go`）：
 

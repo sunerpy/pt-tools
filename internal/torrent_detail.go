@@ -74,9 +74,10 @@ func GetTorrentDetailForTest(ctx context.Context, siteName models.SiteGroup, ite
 			}
 			sLogger().Debugf("[TorrentDetail] %s: Name=%s, SubTitle=%s, IsFree=%v", siteName, result.Title, result.Tag, result.IsFree)
 			return result, nil
-		case v2.SchemaNexusPHP, v2.SchemaIPTorrents, v2.SchemaFireFly:
-			// IPTorrents、FireFly（Star-space）也是用 Cookie 读详情页，经站点驱动的 TorrentDetailFetcher 取（与 RSS 取详情同一条路）
-			detail, err := fetchNexusPHPDetail(ctx, siteName, item)
+		case v2.SchemaNexusPHP, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaPigGo:
+			// IPTorrents、FireFly（Star-space）也是用 Cookie 读详情页，猪猪用存取令牌读实验室接口：都经站点驱动的
+			// TorrentDetailFetcher 取（与 RSS 取详情同一条路）
+			detail, err := fetchSiteDetail(ctx, siteName, item, def.Schema)
 			if err != nil {
 				sLogger().Debugf("[TorrentDetail] 获取 %s 种子详情失败: %v", siteName, err)
 				result.DetailMissing = true
@@ -170,13 +171,22 @@ func waitMTorrentDetailRateLimit(ctx context.Context, siteName models.SiteGroup)
 
 // fetchNexusPHPDetail 获取 NexusPHP 架构站点（以及同样用 Cookie 读详情页的 IPTorrents、FireFly）的种子详情
 func fetchNexusPHPDetail(ctx context.Context, siteName models.SiteGroup, item *gofeed.Item) (*TorrentDetailForTest, error) {
+	return fetchSiteDetail(ctx, siteName, item, v2.SchemaNexusPHP)
+}
+
+// fetchSiteDetail 经站点驱动的 TorrentDetailFetcher 取种子详情。猪猪（PigGo）要的凭据是存取令牌（API Key），别的是 Cookie。
+func fetchSiteDetail(ctx context.Context, siteName models.SiteGroup, item *gofeed.Item, schema v2.Schema) (*TorrentDetailForTest, error) {
 	cfg, err := core.NewConfigStore(global.GlobalDB).Load()
 	if err != nil {
 		return nil, fmt.Errorf("加载配置失败: %v", err)
 	}
 
 	sc := cfg.Sites[siteName]
-	if sc.Cookie == "" {
+	if schema == v2.SchemaPigGo {
+		if sc.APIKey == "" {
+			return nil, fmt.Errorf("%s 存取令牌（API Key）未配置", siteName)
+		}
+	} else if sc.Cookie == "" {
 		return nil, fmt.Errorf("%s Cookie 未配置", siteName)
 	}
 
