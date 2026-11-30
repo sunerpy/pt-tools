@@ -154,10 +154,18 @@ type AddTorrentOptions struct {
 	// 0 表示不限制
 	DownloadSpeedLimitKBs int
 
-	// AdvanceOptions 高级选项（可选）
+	// AdvanceOptions 高级选项（可选）。qBittorrent 认 contentLayout（见 ContentLayout*）、rename 等
 	// 用于传递客户端特定的高级配置
 	AdvanceOptions map[string]any
 }
+
+// qBittorrent 加入种子时的内容布局（contentLayout）：原始是按种子里的路径放；创建子文件夹会给单文件种子套一层
+// 与文件同名（去掉扩展名）的文件夹；不创建子文件夹会去掉多文件种子的顶层文件夹。Transmission 一律按原样放。
+const (
+	ContentLayoutOriginal    = "Original"
+	ContentLayoutSubfolder   = "Subfolder"
+	ContentLayoutNoSubfolder = "NoSubfolder"
+)
 
 // EffectiveUploadLimitBytes returns the effective upload speed limit in bytes/second.
 // Priority: UploadSpeedLimitKBs (new) > UploadSpeedLimitMB (deprecated). Returns 0 for unlimited.

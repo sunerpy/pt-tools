@@ -61,8 +61,11 @@ type TorrentTransferJob struct {
 	TorrentID      string `gorm:"size:128;default:''" json:"torrent_id"`
 	SourceSavePath string `gorm:"size:1024;default:''" json:"source_save_path"`
 	TargetSavePath string `gorm:"size:1024;default:''" json:"target_save_path"`
-	Category       string `gorm:"size:128;default:''" json:"category"`
-	Tags           string `gorm:"size:512;default:''" json:"tags"`
+	// ContentLayout 是加入目标时让 qBittorrent 用的内容布局（downloader.ContentLayout*）：辅种按原种子在下载器里的放法认出来（#933）；
+	// 空的不传，按下载器的设置（转移，和以前一样）。这一列以前建的辅种任务是空的，按原始布局加入（那时只辅种文件与种子完全一样的）
+	ContentLayout string `gorm:"size:16;default:''" json:"content_layout"`
+	Category      string `gorm:"size:128;default:''" json:"category"`
+	Tags          string `gorm:"size:512;default:''" json:"tags"`
 	// OwnerTag 是加入目标时带上的这个任务独有的标签（JobTag），恢复、校验、回滚、收尾前用它确认目标里的种子是这个任务加的；
 	// 加入之前写进库，任务结束后从下载器里去掉。空串是早期版本建的任务，按这一种任务的通用标签认。
 	OwnerTag string `gorm:"size:64;not null;default:''" json:"-"`

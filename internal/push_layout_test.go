@@ -14,9 +14,9 @@ import (
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
-// #933 P0：辅种要求按种子原样放文件（qB 的 contentLayout=Original），和改名一起经 AdvanceOptions 传下去，互不覆盖；
+// #933 P0：辅种要求的内容布局（qB 的 contentLayout，另带老版本认的 root_folder）和改名一起经 AdvanceOptions 传下去，互不覆盖；
 // 照保存路径放（ForceSavePath）在数据已在盘上的加入里照样生效。
-func TestPushTorrent_OriginalLayout(t *testing.T) {
+func TestPushTorrent_ContentLayout(t *testing.T) {
 	_ = setupDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })
 	GetDiskBudget().Reset()
@@ -49,16 +49,21 @@ func TestPushTorrent_OriginalLayout(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, res.Success, res.Message)
 	}
-	push("1", PushTorrentRequest{ReuseExistingData: true, SavePath: "/data/movies", ForceSavePath: true, OriginalLayout: true})
-	push("2", PushTorrentRequest{ReuseExistingData: true, SavePath: "/data/movies", ForceSavePath: true, OriginalLayout: true, Rename: "新名字"})
-	push("3", PushTorrentRequest{ReuseExistingData: true, SavePath: "/data/movies", ForceSavePath: true})
-	require.Len(t, captured, 3)
+	reuse := func(layout, rename string) PushTorrentRequest {
+		return PushTorrentRequest{ReuseExistingData: true, SavePath: "/data/movies", ForceSavePath: true, ContentLayout: layout, Rename: rename}
+	}
+	push("1", reuse(downloader.ContentLayoutOriginal, ""))
+	push("2", reuse(downloader.ContentLayoutSubfolder, "新名字"))
+	push("3", reuse(downloader.ContentLayoutNoSubfolder, ""))
+	push("4", reuse("", ""))
+	require.Len(t, captured, 4)
 
-	assert.Equal(t, map[string]any{"contentLayout": "Original"}, captured[0].AdvanceOptions)
+	assert.Equal(t, map[string]any{"contentLayout": "Original", "root_folder": "true"}, captured[0].AdvanceOptions)
 	assert.True(t, captured[0].ForceSavePath)
 	assert.Equal(t, "/data/movies", captured[0].SavePath)
 	assert.True(t, captured[0].AddAtPaused, "数据已在盘上：暂停加入，校验完才开始")
-	assert.Equal(t, map[string]any{"contentLayout": "Original", "rename": "新名字"}, captured[1].AdvanceOptions, "改名不覆盖内容布局")
-	assert.Nil(t, captured[2].AdvanceOptions, "转移不强制原始布局")
-	assert.True(t, captured[2].ForceSavePath)
+	assert.Equal(t, map[string]any{"contentLayout": "Subfolder", "root_folder": "true", "rename": "新名字"}, captured[1].AdvanceOptions, "改名不覆盖内容布局")
+	assert.Equal(t, map[string]any{"contentLayout": "NoSubfolder", "root_folder": "false"}, captured[2].AdvanceOptions)
+	assert.Nil(t, captured[3].AdvanceOptions, "没给布局时不传，按 qB 的设置")
+	assert.True(t, captured[3].ForceSavePath)
 }

@@ -625,14 +625,16 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		retryLater("读取原种子的文件列表失败: " + err.Error())
 		return
 	}
-	if same, why := SameFiles(newFiles, DownloaderFiles(oldFiles)); !same {
+	// 原种子可能被 qBittorrent 按「Torrent 内容布局」套了子文件夹或去掉了顶层文件夹：认出来，辅种照同样的布局加入
+	layout, same, why := MatchLayout(newFiles, DownloaderFiles(oldFiles))
+	if !same {
 		fail("文件列表与原种子不一致：" + why)
 		return
 	}
 	job := models.TorrentTransferJob{
 		TargetDownloaderID: src.dlID, InfoHash: c.InfoHash, Name: src.torrent.Name, TotalSize: src.torrent.TotalSize,
 		SiteName: site, TorrentID: c.TorrentID, SourceSavePath: src.torrent.SavePath, TargetSavePath: src.torrent.SavePath,
-		Category: src.torrent.Category, Tags: site, TorrentData: data,
+		Category: src.torrent.Category, Tags: site, TorrentData: data, ContentLayout: layout,
 	}
 	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」
 	err = s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {

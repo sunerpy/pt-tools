@@ -438,6 +438,11 @@ func (s *Service) export(ctx context.Context, j *models.TorrentTransferJob) erro
 	if hash, hashErr := qbit.ComputeTorrentHash(data); hashErr != nil || !strings.EqualFold(hash, j.InfoHash) {
 		return s.fail(ctx, j, "拿到的种子文件与要转移的种子不符")
 	}
+	// 只有 qBittorrent 会按「Torrent 内容布局」改写路径；别的下载器（Transmission）一律按原样放：
+	// 从它们转出来时按原始布局加入，不跟目标 qBittorrent 的设置（#933）
+	if src.GetType() != downloader.DownloaderQBittorrent {
+		j.ContentLayout = downloader.ContentLayoutOriginal
+	}
 	// 路径以导出这一刻的为准（建任务之后可能改过保存路径）
 	maps, err := s.pathMaps(ctx, j.SourceDownloaderID, j.TargetDownloaderID)
 	if err != nil {
@@ -447,6 +452,14 @@ func (s *Service) export(ctx context.Context, j *models.TorrentTransferJob) erro
 	j.TargetSavePath, _ = models.MapTransferPath(maps, t.SavePath)
 	j.TorrentData = data
 	return s.moveTo(ctx, j, models.TransferExported, "")
+}
+
+// jobLayout 是加入目标时用的内容布局：任务记下的；这一列以前建的辅种任务是空的，按原始布局（那时只辅种文件与种子完全一样的）。
+func jobLayout(j *models.TorrentTransferJob) string {
+	if j.ContentLayout == "" && j.Kind == models.JobKindReseed {
+		return downloader.ContentLayoutOriginal
+	}
+	return j.ContentLayout
 }
 
 // fetchTorrent 返回种子文件；拿不到时第二个返回值写明原因。
@@ -495,9 +508,9 @@ func (s *Service) add(ctx context.Context, j *models.TorrentTransferJob) error {
 	if err := s.moveTo(ctx, j, models.TransferAdding, "正在加入目标下载器"); err != nil {
 		return err
 	}
-	// 数据已经在保存路径里：照它放，显式关掉 qB 的自动管理（实测 qB 4.6.7、5.3.1 给了保存路径时本来就不用）。
-	// 辅种另外按种子原样放文件：qB 的「内容布局」不是原始时会建子文件夹或去掉顶层文件夹，校验不到 100%（两个版本实测）。
-	// 转移不强制原始布局：源种子本身可能不是按原样放的（#933）
+	// 数据已经在保存路径里：照它放，显式关掉 qB 的自动管理。qB 4.6 起给了保存路径时默认不用自动管理；
+	// 4.5 及以前「默认 Torrent 管理模式」设成自动时会忽略保存路径、按分类的路径放，校验不到（#933）。
+	// 辅种另外按原种子在下载器里的放法设内容布局，转移不设（按目标的设置，和以前一样）
 	res, pushErr := s.cfg.Push(ctx, ptinternal.PushTorrentRequest{
 		SiteID:            j.SiteName,
 		TorrentID:         j.TorrentID,
@@ -507,7 +520,7 @@ func (s *Service) add(ctx context.Context, j *models.TorrentTransferJob) error {
 		Tags:              withOwnerTags(j.Tags, j),
 		SavePath:          j.TargetSavePath,
 		ForceSavePath:     true,
-		OriginalLayout:    j.Kind == models.JobKindReseed,
+		ContentLayout:     jobLayout(j),
 		DownloaderID:      j.TargetDownloaderID,
 		Source:            pushSource(j.Kind),
 		ReuseExistingData: true,

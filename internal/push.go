@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,9 +58,9 @@ type PushTorrentRequest struct {
 	AddPaused bool
 	// Rename 是加进下载器以后显示的名字（qB 的 rename；Transmission 没有这个选项，忽略）。
 	Rename string
-	// OriginalLayout 要下载器按种子里的原样放文件（qB 的 contentLayout=Original，不按它的「内容布局」设置建子文件夹、
-	// 去掉顶层文件夹；Transmission 本来就按原样）：辅种用，文件要和原种子一模一样才能校验到 100%（#933）。
-	OriginalLayout bool
+	// ContentLayout 是 qBittorrent 加入时用的内容布局（downloader.ContentLayout*）；空的不传，按 qB 设置里的「Torrent 内容布局」。
+	// 辅种用：照原种子在下载器里的放法放，文件路径才和原种子一样、能校验到 100%（#933）。Transmission 没有这个选项，一律按原样放
+	ContentLayout string
 	// UpLimitKBs、DlLimitKBs 是调用方要的限速（KB/s，0 表示不限），和站点设置的限速取更严的。
 	UpLimitKBs int
 	DlLimitKBs int
@@ -269,8 +270,10 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	if name := strings.TrimSpace(req.Rename); name != "" {
 		setAdvanceOption(&opts, "rename", name)
 	}
-	if req.OriginalLayout {
-		setAdvanceOption(&opts, "contentLayout", "Original")
+	if layout := req.ContentLayout; layout != "" {
+		setAdvanceOption(&opts, "contentLayout", layout)
+		// qBittorrent 4.3.2 以前只认 root_folder（建不建顶层文件夹）；之后的版本不读它
+		setAdvanceOption(&opts, "root_folder", strconv.FormatBool(layout != downloader.ContentLayoutNoSubfolder))
 	}
 
 	// 按站点应用速度限制（从 SiteSetting 读取），调用方另给了限速时取更严的
