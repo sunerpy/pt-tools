@@ -218,7 +218,7 @@ var FiveTwoPTDefinition = &v2.SiteDefinition{
 var fiveTwoPTLevelRequirements = []v2.SiteLevelRequirement{
 	{
 		ID: 0, Name: "(留校察看)Peasant", NameAka: []string{"留校察看", "Peasant"},
-		Privilege: "降级用户：分享率不到 0.2，或者下载超过 15GB 分享率不到 0.5（50GB 不到 0.6、100GB 不到 0.7、260GB 不到 0.8、520GB 不到 1.0）时降为本级，7 天内不回到默认级别会被封禁",
+		Privilege: "降级用户：分享率不高于 0.2，或者下载超过 15GB 而分享率不高于 0.5（50GB 不高于 0.6、100GB 不高于 0.7、260GB 不高于 0.8、520GB 不高于 1.0）时降为本级，7 天内不回到默认级别会被封禁",
 	},
 	{ID: 1, Name: "(幼儿班)User", NameAka: []string{"幼儿班", "幼儿园", "User"}, Privilege: "新用户的默认级别"},
 	{
