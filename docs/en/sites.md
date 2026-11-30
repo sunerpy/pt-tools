@@ -1,8 +1,8 @@
 # Supported sites
 
-**74** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents.
+**75** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents.
 
-### NexusPHP sites (69)
+### NexusPHP sites (70)
 
 | Site                  | Sign-in | Features                                   | Status | Notes                                                                                                                     |
 | --------------------- | ------- | ------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------- |
@@ -75,12 +75,24 @@
 | **OshenPT**           | Cookie  | RSS, search, user info                     | ✅     | www.oshen.win (issue #882)                                                                                                |
 | **Kelu**              | Cookie  | RSS, search, user info                     | ✅     | our.kelu.one (adult content; H&R works as on 库非; issue #861)                                                            |
 | **HDWinG**            | Cookie  | RSS, search, user info, class requirements | ✅     | HDChina relaunched (hdwing.org; no H&R; no automatic sign-in yet; issue #910)                                             |
+| **葡萄**              | Cookie  | RSS, search, user info, class requirements | ✅     | PuTao, the SJTU campus tracker (pt.sjtu.edu.cn; no H&R in its rules; free torrents show no end time; issue #931)          |
 
 > [!WARNING]
 > TJUPT warns or permanently bans accounts used by programs or scripts that access the site with your cookie unless the program is on its whitelist; the site's own RSS feed needs no registration. Before turning the site on, register pt-tools in the 机器人爬虫/程序脚本报备专帖 topic on the TJUPT forum (purpose, user ID, IP range, User-Agent, pages visited and how often), and turn it on in pt-tools after the staff approve it.
 
 > [!NOTE]
 > HDWinG (hdwing.org) is HDChina relaunched. Its torrent list and details pages leave the promotion out and fetch it from the site after the page opens; pt-tools makes the same extra request when it reads the list or a details page, so Free, 2X, 50% and their end times show as usual. The sign-in button has not been captured yet, so pt-tools does not sign in automatically; sign in on the website. The site has no H&R, and pt-tools does not treat its torrents as H&R.
+
+> [!NOTE]
+> 葡萄 (PuTao, pt.sjtu.edu.cn, the campus tracker of Shanghai Jiao Tong University; supported in 2026-11 from the pages collected in issue #931, not yet run against the live site):
+>
+> - **Cookie**: the site signs you in with `c_secure_uid` and `c_secure_pass` (it sets no `c_secure_tracker_ssl`). Sync it with the browser extension or copy the whole cookie.
+> - **Promotions**: by default the site marks promotions with the background colour of the torrent row. pt-tools reads the row colour, and also the text labels you get after switching the display to text in the control panel; with icons, pt-tools does not recognise the promotion. The collected pages contain Free and 30% download; 2x upload, Free & 2x upload, 50% download and 70% download are read by the class names in the legend under the torrent list and have not been checked against a sample.
+> - **Free end time**: neither the torrent list nor the details page says when a promotion ends (the rules say random promotions return to normal after 3 hours, and some torrents stay free permanently). pt-tools treats these torrents as free with an unknown end time, so RSS rules and brush tasks that require free torrents skip them.
+> - **Sign-in and keeping the account**: no daily sign-in was found on the pages, so pt-tools does not sign in automatically. The rules delete an account that has not logged in for 120 days in a row (240 days when parked, 30 days when it has never uploaded or downloaded anything); Elite User and above are not deleted while parked, and Veteran User and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
+> - **H&R**: the rules and the FAQ have no H&R section, and the torrent list and details pages carry no H&R mark, so pt-tools does not treat its torrents as H&R. The site's H&R page was not collected.
+> - **Clients**: the FAQ's list of allowed clients does not include qBittorrent (it names old versions of uTorrent, Azureus, Deluge, Transmission 1.92+, rTorrent and others). Check the site's announcements or forum before seeding with qBittorrent.
+> - **Limits**: the seeding size is not available (the site has no `getusertorrentlistajax.php`, and its seeding list was not collected); the seeding count comes from the 当前活动 box on the page. RSS needs a feed with download links; see [RSS subscriptions](guide/rss-subscription.md).
 
 ### Other platforms (5)
 
