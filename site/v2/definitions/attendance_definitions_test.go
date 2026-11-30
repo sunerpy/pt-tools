@@ -25,6 +25,7 @@ var attendanceUnsupported = map[string]string{
 	"iptorrents":   "没有每日签到",
 	"piggo":        "实验室接口没有签到",
 	"hdwing":       "签到入口",
+	"sjtu":         "没有找到签到入口",
 }
 
 // 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php。

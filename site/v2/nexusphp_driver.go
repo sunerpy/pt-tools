@@ -573,7 +573,7 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 
 		// Parse title and ID
 		titleElem := s.Find(d.Selectors.Title)
-		item.Title = strings.TrimSpace(titleElem.Text())
+		item.Title = listTitle(titleElem)
 		if href, exists := titleElem.Attr("href"); exists {
 			item.ID = extractTorrentID(href)
 			item.URL = d.BaseURL + "/" + href
@@ -616,6 +616,11 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 
 		// Parse discount level
 		discountElem := s.Find(d.Selectors.DiscountIcon)
+		if discountElem.Length() == 0 && d.Selectors.DiscountIcon != "" {
+			// 旧版 NexusPHP 默认用种子行的底色标促销：class 写在这一行的 <tr> 上（葡萄的 free_bg、d30down_bg），行里没有
+			// 图标也没有文字。站点的 DiscountIcon 写了 tr 的选择器时认这一行自己的 class；默认的选择器只选图标，不受影响
+			discountElem = s.Filter(d.Selectors.DiscountIcon)
+		}
 		if discountElem.Length() > 0 {
 			item.DiscountLevel = parseDiscountFromElement(discountElem, d.Selectors.DiscountMapping)
 		}
@@ -712,6 +717,21 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		}
 	}
 	return items, nil
+}
+
+// listTitle 是种子列表里一行的标题。上游 NexusPHP 的列表把太长的标题截短，只留前面的字再加「..」，完整的标题写在链接的
+// title 里（include/functions.php 的 torrenttable；葡萄的列表超过 70 个字的标题只显示前 68 个字）。看到的文字以「..」结尾、
+// title 又以去掉「..」的文字开头时用 title；别的情况照旧用看到的文字（title 是提示语、或者没有 title 的站点不受影响）。
+func listTitle(link *goquery.Selection) string {
+	text := strings.TrimSpace(link.Text())
+	short, truncated := strings.CutSuffix(text, "..")
+	if !truncated || strings.TrimSpace(short) == "" {
+		return text
+	}
+	if full := strings.TrimSpace(link.AttrOr("title", "")); len(full) > len(short) && strings.HasPrefix(full, short) {
+		return full
+	}
+	return text
 }
 
 // nexusRateLimitTexts 是站点限了访问频率时页面上的话（HDSky：「请求过于频繁，限制访问间隔 60 秒/次」），简繁两种写法。
