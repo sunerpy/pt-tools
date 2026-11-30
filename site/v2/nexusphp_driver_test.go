@@ -253,6 +253,99 @@ func TestNexusPHPDriver_ParseSearch_SubtitleExtraction(t *testing.T) {
 	}
 }
 
+// 旧版 NexusPHP（葡萄 pt.sjtu.edu.cn）默认用种子行的底色标促销：class 写在列表那一行的 <tr> 上（free_bg、d30down_bg），
+// 行里既没有图标也没有文字。DiscountIcon 写了 tr 的选择器时认这一行自己的 class；行里有图标、文字时照旧按行里的认。
+func TestNexusPHPDriver_ParseSearch_DiscountFromRowClass(t *testing.T) {
+	row := func(attrs, id, extra string) string {
+		return `<tr` + attrs + `><td class="rowfollow"><table class="torrentname"><tr><td class="embedded">` +
+			`<a href="details.php?id=` + id + `&amp;hit=1"><b>Demo ` + id + `</b></a>` + extra + `</td></tr></table></td></tr>`
+	}
+	html := `<table class="torrents"><tbody><tr><td class="colhead">标题</td></tr>` +
+		row(` class='free_bg'`, "1", "") +
+		row(` class='d30down_bg'`, "2", "") +
+		row("", "3", ` <b>[<font class='d30down'>30%</font>]</b>`) +
+		row(` class='other_bg'`, "4", "") +
+		row("", "5", "") +
+		`</tbody></table>`
+	selectors := SiteSelectors{
+		TableRows:       "table.torrents > tbody > tr:has(table.torrentname)",
+		Title:           "table.torrentname a[href*='details.php']",
+		TitleLink:       "table.torrentname a[href*='details.php']",
+		DiscountIcon:    "tr.free_bg, tr.d30down_bg, table.torrentname font.free, table.torrentname font.d30down",
+		DiscountMapping: map[string]DiscountLevel{"free": DiscountFree, "d30down": DiscountPercent30},
+	}
+	driver := NewNexusPHPDriver(NexusPHPDriverConfig{BaseURL: "https://example.com", Selectors: &selectors})
+	items, err := driver.ParseSearch(NexusPHPResponse{Document: mustDoc(t, html)})
+	require.NoError(t, err)
+	require.Len(t, items, 5, "表头不算种子")
+	assert.Equal(t, DiscountFree, items[0].DiscountLevel, "行的 class 是 free_bg")
+	assert.Equal(t, DiscountPercent30, items[1].DiscountLevel, "行的 class 是 d30down_bg")
+	assert.Equal(t, DiscountPercent30, items[2].DiscountLevel, "行里的文字 [30%]")
+	assert.Equal(t, DiscountNone, items[3].DiscountLevel, "选择器里没写的行 class 不算优惠")
+	assert.Equal(t, DiscountNone, items[4].DiscountLevel)
+
+	// 默认的选择器只认行里的图标：行的底色（CHDBits 用它标置顶级别）照旧不算优惠
+	plain := NewNexusPHPDriver(NexusPHPDriverConfig{BaseURL: "https://example.com", Selectors: &SiteSelectors{
+		TableRows:    selectors.TableRows,
+		Title:        selectors.Title,
+		TitleLink:    selectors.TitleLink,
+		DiscountIcon: DefaultNexusPHPSelectors().DiscountIcon,
+	}})
+	items, err = plain.ParseSearch(NexusPHPResponse{Document: mustDoc(t, html)})
+	require.NoError(t, err)
+	require.Len(t, items, 5)
+	for _, it := range items {
+		assert.Equal(t, DiscountNone, it.DiscountLevel, it.ID)
+	}
+}
+
+// 上游 NexusPHP 的种子列表把太长的标题截短，只留前面的字再加「..」，完整的标题在链接的 title 里（include/functions.php 的
+// torrenttable）。葡萄的列表就是这样，超过 70 个字的标题只显示前 68 个字。看到的文字以「..」结尾、title 以去掉「..」的文字开头时用 title。
+func TestNexusPHPDriver_ParseSearch_TruncatedTitle(t *testing.T) {
+	tests := []struct {
+		name string
+		link string
+		want string
+	}{
+		{
+			name: "截短的标题用 title",
+			link: `<a title="[示例] Demo Show S01 2026 1080p WEB-DL H264 AAC-DEMO" href="details.php?id=1&amp;hit=1"><b>[示例] Demo Show S01 2026 1080p..</b></a>`,
+			want: "[示例] Demo Show S01 2026 1080p WEB-DL H264 AAC-DEMO",
+		},
+		{
+			name: "没截短的照旧",
+			link: `<a title="Demo Movie 2026 1080p" href="details.php?id=1&amp;hit=1"><b>Demo Movie 2026</b></a>`,
+			want: "Demo Movie 2026",
+		},
+		{
+			name: "title 不是完整标题时照旧",
+			link: `<a title="点击查看详情" href="details.php?id=1&amp;hit=1"><b>Demo Show S01..</b></a>`,
+			want: "Demo Show S01..",
+		},
+		{
+			name: "没有 title 时照旧",
+			link: `<a href="details.php?id=1&amp;hit=1"><b>Demo Show S01..</b></a>`,
+			want: "Demo Show S01..",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			html := `<table class="torrents"><tbody><tr><td class="rowfollow"><table class="torrentname"><tr><td class="embedded">` +
+				tt.link + `</td></tr></table></td></tr></tbody></table>`
+			driver := NewNexusPHPDriver(NexusPHPDriverConfig{BaseURL: "https://example.com", Selectors: &SiteSelectors{
+				TableRows: "table.torrents > tbody > tr:has(table.torrentname)",
+				Title:     "table.torrentname a[href*='details.php']",
+				TitleLink: "table.torrentname a[href*='details.php']",
+			}})
+			items, err := driver.ParseSearch(NexusPHPResponse{Document: mustDoc(t, html)})
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, "1", items[0].ID)
+			assert.Equal(t, tt.want, items[0].Title)
+		})
+	}
+}
+
 func TestNexusPHPDriver_ParseSearch_DiscountEndTimeFromOnmouseover(t *testing.T) {
 	driver := NewNexusPHPDriver(NexusPHPDriverConfig{
 		BaseURL: "https://hdsky.me",

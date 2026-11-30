@@ -25,6 +25,7 @@ var attendanceUnsupported = map[string]string{
 	"audiences":    "已取消签到",
 	"iptorrents":   "没有每日签到",
 	"hdwing":       "签到入口",
+	"sjtu":         "没有找到签到入口",
 	"52pt":         "人机验证",
 }
 
