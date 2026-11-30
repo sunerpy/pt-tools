@@ -705,6 +705,17 @@ export const KNOWN_SITES: KnownSite[] = [
     cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
     syncField: "cookie",
   },
+  {
+    // 葡萄（上海交大）是很老的 NexusPHP：issue #931 采集到的 Cookie 是 c_secure_uid、c_secure_pass，另有 c_secure_ssl、
+    // c_secure_login 两个偏好，没有 c_secure_tracker_ssl，所以只要求登录用的这两个
+    id: "sjtu",
+    name: "葡萄",
+    domains: ["pt.sjtu.edu.cn"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass"],
+    syncField: "cookie",
+  },
 ];
 
 /**
