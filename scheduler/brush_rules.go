@@ -14,9 +14,10 @@ import (
 // 刷流的入场与删种判断都是纯函数：输入任务配置和一条搜索结果 / 一个下载器里的种子，输出判定和原因，便于表驱动测试。
 
 // BrushDiscountLevels 是刷流入场可选的优惠类型（与 site/v2 的 DiscountLevel 取值一致）。
+// NONE 是没有优惠的普通种（#941）：只有任务明确勾了它才收，空值仍是只收免费；8 种全勾就是不限。
 var BrushDiscountLevels = []v2.DiscountLevel{
 	v2.DiscountFree, v2.Discount2xFree, v2.DiscountPercent30, v2.DiscountPercent50,
-	v2.DiscountPercent70, v2.Discount2xUp, v2.Discount2x50,
+	v2.DiscountPercent70, v2.Discount2xUp, v2.Discount2x50, v2.DiscountNone,
 }
 
 // 刷流任务的分区（BrushTask.Section），只对 M-Team：综合区、成人区、两个都读；空值等于综合区。
@@ -243,6 +244,15 @@ type brushHR struct {
 	UploadRatio float64
 }
 
+// brushPromoEnd 是种子优惠的结束时间。普通种（无优惠、驱动没写优惠）没有优惠，带着的结束时间不算数：
+// 有的驱动（如 Rousi）对映射成无优惠的促销也给结束时间，按它判断会拒收普通种、在下到一半时按免费到期删掉（#941）。
+func brushPromoEnd(item v2.TorrentItem) time.Time {
+	if item.DiscountLevel == "" || item.DiscountLevel == v2.DiscountNone {
+		return time.Time{}
+	}
+	return item.DiscountEndTime
+}
+
 // admitBrushItem 判断一条搜索结果能不能进入刷流。siteHR 是站点定义的整站 H&R（与 RSS 路径同一规则：
 // hasHR = item.HasHR || def.HREnabled）。M-Team 的搜索忽略 FreeOnly、结果里会混入非免费种，所以优惠类型一律在这里判。
 //
@@ -252,14 +262,18 @@ func admitBrushItem(task models.BrushTask, item v2.TorrentItem, siteHR bool, hr 
 		return false, "没有种子 ID"
 	}
 	allowed := brushAllowedDiscounts(task)
-	if !allowed[item.DiscountLevel] {
-		return false, fmt.Sprintf("优惠类型 %s 不在允许范围", item.DiscountLevel)
+	level := item.DiscountLevel
+	if level == "" {
+		level = v2.DiscountNone // 驱动没写优惠的种子按普通种算
 	}
-	if !item.DiscountEndTime.IsZero() {
-		if !item.DiscountEndTime.After(now) {
+	if !allowed[level] {
+		return false, brushRejectDiscount(level)
+	}
+	if end := brushPromoEnd(item); !end.IsZero() {
+		if !end.After(now) {
 			return false, "优惠已到期"
 		}
-		if task.MinFreeRemainMin > 0 && item.DiscountEndTime.Sub(now) < time.Duration(task.MinFreeRemainMin)*time.Minute {
+		if task.MinFreeRemainMin > 0 && end.Sub(now) < time.Duration(task.MinFreeRemainMin)*time.Minute {
 			return false, fmt.Sprintf("优惠剩余不足 %d 分钟", task.MinFreeRemainMin)
 		}
 	}

@@ -118,23 +118,34 @@ const brushRejectHRUnknown = "H&R 要求的做种时长未知"
 // brushRejectHRNoSize 是有 H&R、做种要求未知、站点设置里填了上传量要求（#542），但看不出体积时的拒收原因。
 const brushRejectHRNoSize = "H&R 做种时长未知，体积也未知，没法按上传量判断"
 
-// rejectSummary 是一个都不符合时写进 Summary 的原因（最多两条）；要求未知时提示去站点设置里填。
+// brushRejectDiscount 是优惠类型不在任务允许范围时的拒收原因，优惠类型写中文名（与前端 BRUSH_DISCOUNTS 一致）。
+func brushRejectDiscount(d v2.DiscountLevel) string {
+	return fmt.Sprintf("优惠类型 %s 不在允许范围", brushDiscountLabel(d))
+}
+
+// rejectSummary 是一个都不符合时写进 Summary 的原因（最多两条）；要求未知时提示去站点设置里填，
+// 普通种被拦时提示把「无优惠」加进优惠类型（#941）。
 func (r BrushRunResult) rejectSummary() string {
 	if r.Eligible > 0 || len(r.Rejected) == 0 {
 		return ""
 	}
 	var reasons []string
-	hint := false
+	hrHint, noneHint := false, false
+	noneReason := brushRejectDiscount(v2.DiscountNone)
 	for i, rj := range r.Rejected {
 		if i == 2 {
 			break
 		}
 		reasons = append(reasons, fmt.Sprintf("%s %d 个", rj.Reason, rj.Count))
-		hint = hint || rj.Reason == brushRejectHRUnknown
+		hrHint = hrHint || rj.Reason == brushRejectHRUnknown
+		noneHint = noneHint || rj.Reason == noneReason
 	}
 	s := "不符合的原因：" + strings.Join(reasons, "、")
-	if hint {
+	if hrHint {
 		s += "（可以在站点设置里填写 H&R 做种要求）"
+	}
+	if noneHint {
+		s += "（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）"
 	}
 	return s
 }
@@ -810,8 +821,8 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			hrHours = v2.ResolveHRSeedTimeH(def, size, picker.hrSettingH)
 		}
 		var freeEnd *time.Time
-		if !it.DiscountEndTime.IsZero() {
-			fe := it.DiscountEndTime.UTC()
+		if end := brushPromoEnd(it); !end.IsZero() {
+			fe := end.UTC()
 			freeEnd = &fe
 		}
 		pushRes, err := m.cfg.Push(ctx, ptinternal.PushTorrentRequest{

@@ -18,7 +18,16 @@ export const BRUSH_DISCOUNTS: readonly { value: string; label: string }[] = [
   { value: "PERCENT_30", label: "30%" },
   { value: "PERCENT_70", label: "70%" },
   { value: "2XUP", label: "2x 上传" },
+  { value: "NONE", label: "无优惠" },
 ];
+
+/** 免费的优惠类型；勾了别的类型（含「无优惠」）时推送不要求免费，下载量按种子的优惠计入账号 */
+export const FREE_DISCOUNTS: readonly string[] = ["FREE", "2XFREE"];
+
+/** 勾的优惠类型里有没有非免费的 */
+export function allowsPaidDiscounts(discounts: readonly string[]): boolean {
+  return discounts.some((d) => !FREE_DISCOUNTS.includes(d.toUpperCase()));
+}
 
 const DISCOUNT_LABEL = new Map(BRUSH_DISCOUNTS.map((d) => [d.value, d.label]));
 
@@ -122,6 +131,9 @@ export function limitSummary(c: BrushTaskConfig): string {
 /** 有 H&R、做种要求未知时的拒收原因（与后端 brushRejectHRUnknown 一致） */
 export const HR_UNKNOWN_REASON = "H&R 要求的做种时长未知";
 
+/** 普通种不在允许范围时的拒收原因（与后端 brushRejectDiscount(NONE) 一致） */
+export const NONE_REJECT_REASON = "优惠类型 无优惠 不在允许范围";
+
 /** 「立即运行」之后弹的提示：结论在前，原因在后 */
 export function runMessage(
   r: BrushRunResult,
@@ -135,6 +147,8 @@ export function runMessage(
     let why = `不符合的原因：${top.map((x) => `${x.reason} ${x.count} 个`).join("、")}`;
     if (top.some((x) => x.reason === HR_UNKNOWN_REASON))
       why += "（可以在站点设置里填写 H&R 做种要求）";
+    if (top.some((x) => x.reason === NONE_REJECT_REASON))
+      why += "（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）";
     parts.push(why);
   }
   if (r.removed) parts.push(`删除 ${r.removed} 个`);

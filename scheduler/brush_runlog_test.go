@@ -74,9 +74,9 @@ func TestBrushRun_RecordsStepsAndCounts(t *testing.T) {
 		"不符合条件 2 个、符合条件 1 个",
 	}, stepTexts(run, brushStepInfo))
 	assert.Equal(t, []string{
-		"原因汇总：优惠类型 NONE 不在允许范围 1 个、有 H&R 1 个",
+		"原因汇总：优惠类型 无优惠 不在允许范围 1 个、有 H&R 1 个",
 		"Title 2：有 H&R",
-		"Title 3：优惠类型 NONE 不在允许范围",
+		"Title 3：优惠类型 无优惠 不在允许范围",
 	}, stepTexts(run, brushStepReject))
 	assert.Equal(t, []string{"Title 1（免费，4.00 GB，优惠到 10-06 16:00）"}, stepTexts(run, brushStepAdd))
 
@@ -157,8 +157,8 @@ func TestBrushRun_RejectsCapped(t *testing.T) {
 
 	rejects := stepTexts(onlyRun(t, r, task.ID), brushStepReject)
 	require.Len(t, rejects, 1+brushRunMaxRejects+1)
-	assert.Equal(t, "原因汇总：优惠类型 NONE 不在允许范围 35 个", rejects[0])
-	assert.Equal(t, "Title 100：优惠类型 NONE 不在允许范围", rejects[1])
+	assert.Equal(t, "原因汇总：优惠类型 无优惠 不在允许范围 35 个", rejects[0])
+	assert.Equal(t, "Title 100：优惠类型 无优惠 不在允许范围", rejects[1])
 	assert.Equal(t, "另有 5 个不符合条件的种子没有逐个列出", rejects[len(rejects)-1])
 }
 

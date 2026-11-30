@@ -46,6 +46,7 @@ describe("brush utils", () => {
     expect(taskDiscounts(" free, percent_50 ")).toEqual(["FREE", "PERCENT_50"]);
     expect(discountLabel("2xfree")).toBe("2x 免费");
     expect(discountLabel("WEIRD")).toBe("WEIRD");
+    expect(discountLabel("none")).toBe("无优惠");
   });
 
   it("删种与限额的说明", () => {
@@ -90,14 +91,19 @@ describe("brush utils", () => {
       added: 0,
       rejected: [
         { reason: "H&R 要求的做种时长未知", count: 36 },
-        { reason: "优惠类型 PERCENT_50 不在允许范围", count: 1 },
+        { reason: "优惠类型 50% 不在允许范围", count: 1 },
         { reason: "优惠已到期", count: 1 },
       ],
     };
     expect(runMessage(r).text).toBe(
-      "列表 38 个，符合条件 0 个，加入 0 个；不符合的原因：H&R 要求的做种时长未知 36 个、优惠类型 PERCENT_50 不在允许范围 1 个（可以在站点设置里填写 H&R 做种要求）",
+      "列表 38 个，符合条件 0 个，加入 0 个；不符合的原因：H&R 要求的做种时长未知 36 个、优惠类型 50% 不在允许范围 1 个（可以在站点设置里填写 H&R 做种要求）",
     );
     expect(runMessage({ ...r, eligible: 2 }).text).toBe("列表 38 个，符合条件 2 个，加入 0 个");
+    // #941：主要原因是普通种不在允许范围时，提示勾上「无优惠」
+    const none = { ...r, rejected: [{ reason: "优惠类型 无优惠 不在允许范围", count: 37 }] };
+    expect(runMessage(none).text).toBe(
+      "列表 38 个，符合条件 0 个，加入 0 个；不符合的原因：优惠类型 无优惠 不在允许范围 37 个（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）",
+    );
   });
 
   it("配置从任务里取回，下次运行时间按间隔算", () => {

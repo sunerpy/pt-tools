@@ -325,6 +325,12 @@ func TestBrushRunResultSummary(t *testing.T) {
 	assert.Equal(t, "列表 3 个、符合条件 2 个、加入 1 个，删除 2 个，1 个已不在下载器里，限额已满", s)
 }
 
+// #941：一个都不符合、主要原因是普通种不在允许范围时，提示勾上「无优惠」。
+func TestBrushRunResultSummaryHintsNone(t *testing.T) {
+	s := BrushRunResult{Listed: 40, Rejected: []BrushReject{{Reason: "优惠类型 无优惠 不在允许范围", Count: 38}, {Reason: "有 H&R", Count: 2}}}.Summary()
+	assert.Equal(t, "列表 40 个、符合条件 0 个、加入 0 个，不符合的原因：优惠类型 无优惠 不在允许范围 38 个、有 H&R 2 个（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）", s)
+}
+
 func TestWithProgress(t *testing.T) {
 	assert.InDelta(t, 1, withProgress(models.BrushTorrent{}, downloader.Torrent{Progress: 1, State: downloader.TorrentSeeding}).Progress, 1e-9)
 	assert.Less(t, withProgress(models.BrushTorrent{}, downloader.Torrent{Progress: 1, State: downloader.TorrentChecking}).Progress, 1.0)
