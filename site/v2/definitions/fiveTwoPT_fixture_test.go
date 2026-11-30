@@ -355,6 +355,16 @@ func testFiveTwoPTUserInfo(t *testing.T) {
 		}
 	})
 
+	// 页头的 H&R 计数：采集是简体界面；繁体界面要是把这段站点自定义的文字翻成「未達標」，也取「未…标」后面的数
+	for _, unmet := range []string{"未达标", "未達標", "未達标"} {
+		t.Run("HnRUnsatisfied/"+unmet, func(t *testing.T) {
+			page := `<html><body><table id="info_block"><tr><td><a href="myhr.php">【一键清除不达标H&R</font> 考查中4/<font color=red>` +
+				unmet + `2</a>】</td></tr></table></body></html>`
+			doc := FixtureDoc(t, "52pt_hnr", page)
+			assert.Equal(t, "2", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["hnrUnsatisfied"]))
+		})
+	}
+
 	t.Run("MybonusPage", func(t *testing.T) {
 		doc := FixtureDoc(t, "52pt_mybonus", fiveTwoPTMybonusFixture)
 		assert.Equal(t, "45.678", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["bonusPerHour"]),

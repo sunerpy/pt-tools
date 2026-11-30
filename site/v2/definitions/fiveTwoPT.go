@@ -119,7 +119,7 @@ var FiveTwoPTDefinition = &v2.SiteDefinition{
 				Selector: []string{"#info_block"},
 				Attr:     "html",
 				Filters: []v2.Filter{
-					{Name: "regex", Args: []any{`未[达達]标(?:<[^>]*>|\s)*(\d+)`}},
+					{Name: "regex", Args: []any{`未[达達][标標](?:<[^>]*>|\s)*(\d+)`}},
 					{Name: "parseNumber"},
 				},
 			},
