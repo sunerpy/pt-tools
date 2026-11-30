@@ -22,7 +22,7 @@
 | **BYRPT**             | Cookie  | RSS, search, user info, class requirements | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **Audiences**         | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **CarPT**             | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
-| **52PT**              | Cookie  | RSS, search, user info, class requirements | ✅     | Supported; please open an issue if something is wrong                                                                     |
+| **52PT**              | Cookie  | RSS, search, user info, class requirements | ✅     | 我爱PT (52pt.site; site-wide H&R; signing in needs a human check, so no automatic sign-in; issue #937)                    |
 | **HXPT**              | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **MyPTCC**            | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **PTLover**           | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
@@ -93,6 +93,13 @@
 > - **H&R**: the rules and the FAQ have no H&R section, and the torrent list and details pages carry no H&R mark, so pt-tools does not treat its torrents as H&R. The site's H&R page was not collected.
 > - **Clients**: the FAQ's list of allowed clients does not include qBittorrent (it names old versions of uTorrent, Azureus, Deluge, Transmission 1.92+, rTorrent and others). Check the site's announcements or forum before seeding with qBittorrent.
 > - **Limits**: the seeding size is not available (the site has no `getusertorrentlistajax.php`, and its seeding list was not collected); the seeding count comes from the 当前活动 box on the page. RSS needs a feed with download links; see [RSS subscriptions](guide/rss-subscription.md).
+
+> [!NOTE]
+> 52PT (52pt.site), checked against the capture in issue #937 (2026-11-26):
+>
+> - **Sign-in**: signing in now starts from 做种会员签到处 (sign-in for seeding members) in the drop-down menu at the top of the home page. Its address changes from time to time, the sign-in page asks for a Cloudflare human check (Turnstile), and after signing in the entry turns into nebuirobot.php. The issue reports that only members seeding enough torrents can sign in; the exact threshold has not been checked. pt-tools cannot pass the human check, so it does not sign in automatically and no longer opens bakatest.php, the old quiz sign-in page; sign in on the website. If you turned on automatic sign-in for 52PT before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
+> - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
+> - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
 
 ### Other platforms (5)
 
