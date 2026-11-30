@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,7 @@ var attendanceUnsupported = map[string]string{
 	"piggo":        "实验室接口没有签到",
 	"hdwing":       "签到入口",
 	"sjtu":         "没有找到签到入口",
+	"52pt":         "人机验证",
 }
 
 // 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php。
@@ -39,7 +41,6 @@ var attendanceChallenges = map[string]v2.AttendanceChallenge{
 	"hdsky":     v2.ChallengeHDSkyCaptcha,
 	"opencd":    v2.ChallengeOpenCDCaptcha,
 	"ptchdbits": v2.ChallengeBakaQuiz,
-	"52pt":      v2.ChallengeBakaQuiz,
 }
 
 // M1c：每个内置站点的签到配置都能解析——NexusPHP 默认 GET /attendance.php，例外站点写明原因，其他架构不支持。
@@ -53,6 +54,8 @@ func TestAttendanceDefinitions(t *testing.T) {
 			seen[def.ID] = true
 			assert.False(t, ok, def.ID)
 			assert.Contains(t, reason, want, def.ID)
+			// 每日签到汇总按 80 个字截断原因（scheduler/attendance_monitor.go 的 truncateRunes），后半句不能被截掉
+			assert.LessOrEqual(t, utf8.RuneCountInString(reason), 80, "%s 的不支持原因太长：%s", def.ID, reason)
 			continue
 		}
 		if want, listed := attendanceChallenges[def.ID]; listed {

@@ -1023,7 +1023,10 @@ const configForm = reactive<LoginConfigForm>({
   attendance_enabled: false,
 });
 
-/** 对话框里正在编辑的站点能否开启自动签到；不能时给出原因 */
+/**
+ * 对话框里正在编辑的站点能否开启自动签到；不能时给出原因。不支持签到的站点开关只能关：以前开着、后来站点改成
+ * 不支持的（52PT、Audiences）要能关掉。能不能点按已保存的状态算，在对话框里关了又打开，保存时不发请求
+ */
 const configAttendance = computed(() => attendance.value[configSiteName.value]);
 
 async function loadNotifyChannels() {
@@ -2091,7 +2094,7 @@ async function saveLoginConfig() {
         <el-form-item label="每日自动签到">
           <el-switch
             v-model="configForm.attendance_enabled"
-            :disabled="!configAttendance?.supported"
+            :disabled="!configAttendance?.supported && !configAttendance?.attendance_enabled"
             data-testid="login-config-attendance" />
           <div class="field-tip">
             {{
