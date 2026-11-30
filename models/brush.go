@@ -550,7 +550,7 @@ func (r *BrushRepository) MarkEnded(bt *BrushTorrent, state, reason string, at t
 }
 
 // SamplesSince 返回种子在 since 及之后的采样（按时间升序），外加 since 之前最近的一条（作为窗口起点）。
-// 时间按时刻比较（julianday），不按文本：v1.2.0 以前采样按本地时区存，文本比较会让东八区的窗口起点提前约 8 小时（#934）。
+// 时间按时刻比较（julianday），不按文本：1.2.0 及以前的版本把采样按本地时区存，文本比较会让东八区的窗口起点提前约 8 小时（#934）。
 func (r *BrushRepository) SamplesSince(brushTorrentID uint, since time.Time) ([]BrushTorrentSample, error) {
 	var before BrushTorrentSample
 	err := r.db.Where("brush_torrent_id = ? AND julianday(at) < julianday(?)", brushTorrentID, since.UTC()).

@@ -261,6 +261,11 @@ func TestBrushRepository_SamplesMixedOffsets(t *testing.T) {
 	samples, err := repo.SamplesSince(bt.ID, t0.Add(15*time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, []int64{1, 2, 3, 4}, uploads(samples), "起点是 09:10 的旧行，之后新旧行按时刻排")
+	// 窗口起点之前新旧行都有：取时刻上最近的 09:40 新行。按文本倒序取的话，东八区的旧行排在所有 UTC 新行前面，
+	// 会把 09:20 的旧行当成起点，窗口一直拉长到旧行被清理
+	samples, err = repo.SamplesSince(bt.ID, t0.Add(45*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{4}, uploads(samples), "起点是时刻上最近的 09:40 新行，不是文本最大的旧行")
 
 	n, err := repo.PruneSamples(t0.Add(25 * time.Minute))
 	require.NoError(t, err)
