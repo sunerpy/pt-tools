@@ -40,6 +40,8 @@ type MultiSiteSearchRequest struct {
 	SortBy       string                      `json:"sortBy,omitempty"`     // 排序字段
 	OrderDesc    bool                        `json:"orderDesc,omitempty"`  // 降序排列
 	SiteParams   map[string]SiteSearchParams `json:"siteParams,omitempty"` // 每个站点的特定搜索参数
+	// Section 只对 M-Team：normal 综合区、adult 成人区，空着等于 normal；别的站点忽略（#935）
+	Section string `json:"section,omitempty"`
 }
 
 // MultiSiteSearchResponse represents a multi-site search response
@@ -125,6 +127,12 @@ func (s *Server) apiMultiSiteSearch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Keyword is required", http.StatusBadRequest)
 		return
 	}
+	switch req.Section {
+	case "", v2.MTeamSectionNormal, v2.MTeamSectionAdult:
+	default:
+		http.Error(w, "section 只能是 normal（综合区）或 adult（成人区）", http.StatusBadRequest)
+		return
+	}
 
 	enabledSites := s.getEnabledSiteIDs()
 	requested := req.Sites
@@ -155,6 +163,7 @@ func (s *Server) apiMultiSiteSearch(w http.ResponseWriter, r *http.Request) {
 			PageSize:  req.PageSize,
 			SortBy:    req.SortBy,
 			OrderDesc: req.OrderDesc,
+			Section:   req.Section,
 		},
 		Sites:        req.Sites,
 		Timeout:      timeout,
