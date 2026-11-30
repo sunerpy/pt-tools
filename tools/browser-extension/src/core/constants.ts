@@ -718,6 +718,17 @@ export const KNOWN_SITES: KnownSite[] = [
     cookieNames: ["c_secure_uid", "c_secure_pass"],
     syncField: "cookie",
   },
+  {
+    // Star-space 是站点自己写的程序 FireFly（不是 NexusPHP）：2026-11-30 登录后的浏览器里，ffid 是自己的用户编号，
+    // ff1、ff2 是两段令牌，另有 PHPSESSID（整组一起同步）。只登记 star-space.net；PT-depiler 记的旧域名没在站点上核实，不写。
+    id: "starspace",
+    name: "Star-space",
+    domains: ["star-space.net"],
+    schema: "FireFly",
+    authMethod: "cookie",
+    cookieNames: ["ffid", "ff1", "ff2"],
+    syncField: "cookie",
+  },
 ];
 
 /**

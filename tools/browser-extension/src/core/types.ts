@@ -8,6 +8,7 @@ export type SiteSchema =
   | "HDDolby"
   | "Rousi"
   | "IPTorrents"
+  | "FireFly"
   | "PigGo"
   | "Unknown";
 

@@ -113,6 +113,7 @@ func TestClassifyUserInfo_RoutesBySchema(t *testing.T) {
 		{v2.SchemaHDDolby, OK, ProbeSourceHTTPCookie},
 		{v2.SchemaRousi, OK, ProbeSourceHTTPAPIKey},
 		{v2.SchemaIPTorrents, OK, ProbeSourceHTTPCookie},
+		{v2.SchemaFireFly, OK, ProbeSourceHTTPCookie},
 		{v2.SchemaPigGo, OK, ProbeSourceHTTPAPIKey},
 		{v2.SchemaMTorrent, OK, ProbeSourceHTTPAPIKey},
 		{v2.SchemaGazelle, OK, ProbeSourceHTTPCookie},

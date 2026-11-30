@@ -54,6 +54,7 @@ type Site interface {
 | `HDDolby`    | `SiteHDDolby`    | Cookie/API hybrid      | Dedicated driver                                                |
 | `Rousi`      | `SiteRousi`      | Passkey                | Dedicated behavior                                              |
 | `IPTorrents` | `SiteIPTorrents` | Cookie                 | Site's own software; driver in `definitions/iptorrents.go`      |
+| `FireFly`    | `SiteFireFly`    | Cookie                 | Star-space's own software; driver in `definitions/starspace.go` |
 | `PigGo`      | `SitePigGo`      | API key (access token) | Site's own software (lab API); driver in `definitions/piggo.go` |
 
 ## Adding or Updating a Site

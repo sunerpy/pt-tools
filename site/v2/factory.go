@@ -132,6 +132,11 @@ type IPTorrentsOptions struct {
 	Cookie string `json:"cookie"`
 }
 
+// FireFlyOptions 是 FireFly 站点（Star-space）实例的凭据：登录后浏览器里的整串 Cookie（ffid、ff1、ff2 与 PHPSESSID）。
+type FireFlyOptions struct {
+	Cookie string `json:"cookie"`
+}
+
 // PigGoOptions 是猪猪站点实例的凭据：「个人中心 → 安全设定 → 存取令牌」建立的个人令牌（32 位小写十六进制）。
 type PigGoOptions struct {
 	APIKey string `json:"apiKey"`
@@ -156,6 +161,7 @@ var typeToSchemaMap = map[string]Schema{
 	"hddolby":    SchemaHDDolby,
 	"rousi":      SchemaRousi,
 	"iptorrents": SchemaIPTorrents,
+	"firefly":    SchemaFireFly,
 	"piggo":      SchemaPigGo,
 }
 

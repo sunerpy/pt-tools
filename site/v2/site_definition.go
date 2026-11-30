@@ -83,7 +83,7 @@ func (d *SiteDefinition) Validate() error {
 	}
 
 	if !d.Schema.IsValid() {
-		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, PigGo", d.Schema))
+		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, FireFly, PigGo", d.Schema))
 	}
 
 	if len(d.URLs) == 0 {
@@ -207,6 +207,12 @@ func (d *SiteDefinition) validateSchemaSpecific(addErr func(field, rule, detail 
 		// 没有按架构注册的通用驱动：站点定义自己给驱动
 		if d.CreateDriver == nil {
 			addErr("CreateDriver", "SchemaRequired", "IPTorrents schema requires a custom CreateDriver function")
+		}
+
+	case SchemaFireFly:
+		// 同上：FireFly 只有 Star-space 一个站点在用，驱动在站点定义里
+		if d.CreateDriver == nil {
+			addErr("CreateDriver", "SchemaRequired", "FireFly schema requires a custom CreateDriver function")
 		}
 
 	case SchemaPigGo:
