@@ -1,11 +1,11 @@
 # RSS subscriptions
 
-This page explains how to find a site's RSS link, add a subscription in pt-tools, and what each option does.
+This page explains how to find a site's RSS link, add a subscription in pt-tools, and what each option does. RSS subscriptions are optional: if all you want is to brush, [brush tasks](brush.md) need no RSS link and are the recommended way.
 
 ## What an RSS subscription does
 
 > [!WARNING]
-> **Only freeleech torrents are downloaded by default.** When a subscription has no filter rules attached and its download mode is the default Smart (智能), it **downloads freeleech torrents only** and never downloads torrents that are not free. If all you want is to build ratio, add the subscription without any filter rules. Only when you want to follow a series or download particular releases even when they are not free do you need to create a rule under Filter rules (过滤规则) and turn off its Free only (仅免费) option. See [Filter rules and TV series](filter-rules-tv-series.md).
+> **Only freeleech torrents are downloaded by default.** When a subscription has no filter rules attached and its download mode is the default Smart (智能), it **downloads freeleech torrents only** and never downloads torrents that are not free. To build ratio through RSS, add the subscription without any filter rules (for brushing alone, [brush tasks](brush.md), which need no RSS, are the recommended way). Only when you want to follow a series or download particular releases even when they are not free do you need to create a rule under Filter rules (过滤规则) and turn off its Free only (仅免费) option. See [Filter rules and TV series](filter-rules-tv-series.md).
 
 RSS (Really Simple Syndication) is a feed format for publishing new content. Private trackers use it to publish their latest torrents.
 
@@ -15,7 +15,7 @@ With an RSS subscription, pt-tools can:
 2. Decide whether to download each one from the download mode and the filter rules (title keywords, size, freeleech status and so on)
 3. Push the torrents that qualify to a downloader (qBittorrent, Transmission)
 
-This is the core of fully automatic ratio building and of following series.
+RSS suits downloads that follow a feed and following particular releases with filter rules, and it can be used for brushing too. For brushing, [brush tasks](brush.md) are recommended: they read the site's torrent list directly, need no RSS link, remove torrents by seeding time, ratio and average upload speed, and track the earnings.
 
 ## Getting the RSS link
 

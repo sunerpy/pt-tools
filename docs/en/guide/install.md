@@ -221,4 +221,4 @@ Backing up and restoring are covered in [Upgrades and backups](upgrade.md).
 
 ## Next
 
-Once it is running, follow [Quick start](quick-start.md) to add a downloader, your sites and a first RSS feed.
+Once it is running, follow [Quick start](quick-start.md) to add a downloader and your sites, then create a first brush task (no RSS setup needed); the same page also shows how to add RSS feeds if you want them.
