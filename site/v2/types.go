@@ -68,6 +68,8 @@ const (
 	SiteRousi SiteKind = "rousi"
 	// SiteIPTorrents 是 IPTorrents 自己写的站点程序（网页 + Cookie）
 	SiteIPTorrents SiteKind = "iptorrents"
+	// SitePigGo 是猪猪（piggo.me）自己写的站点程序（实验室接口 + 存取令牌）
+	SitePigGo SiteKind = "piggo"
 )
 
 // AuthMethod represents the authentication method for a site
@@ -118,12 +120,15 @@ const (
 	// SchemaIPTorrents 是 IPTorrents（iptorrents.com）自己写的站点程序：不是 NexusPHP、Gazelle 或 Unit3D，
 	// 没有给第三方用的 API，用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/iptorrents.go）
 	SchemaIPTorrents Schema = "IPTorrents"
+	// SchemaPigGo 是猪猪（piggo.me）2026-11 换上的站点自己写的程序：不再是 NexusPHP，给程序用的是「实验室接口」
+	// （/v1/api，存取令牌放在 Authorization: Bearer 里）；驱动由站点定义的 CreateDriver 提供（definitions/piggo.go）
+	SchemaPigGo Schema = "PigGo"
 )
 
 // IsValid checks if the schema is a known valid value
 func (s Schema) IsValid() bool {
 	switch s {
-	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents:
+	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaPigGo:
 		return true
 	default:
 		return false
@@ -152,6 +157,8 @@ func (s Schema) ToSiteKind() SiteKind {
 		return SiteRousi
 	case SchemaIPTorrents:
 		return SiteIPTorrents
+	case SchemaPigGo:
+		return SitePigGo
 	default:
 		return SiteNexusPHP // Default fallback
 	}
@@ -160,7 +167,7 @@ func (s Schema) ToSiteKind() SiteKind {
 // DefaultAuthMethod returns the default auth method for this schema
 func (s Schema) DefaultAuthMethod() AuthMethod {
 	switch s {
-	case SchemaMTorrent, SchemaUnit3D:
+	case SchemaMTorrent, SchemaUnit3D, SchemaPigGo:
 		return AuthMethodAPIKey
 	case SchemaRousi:
 		return AuthMethodPasskey

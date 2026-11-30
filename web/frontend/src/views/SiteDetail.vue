@@ -157,7 +157,21 @@ const apiKeyPlaceholder = computed(() => {
   if (name === "hddolby") {
     return "从站点 RSS 订阅页面获取 RSSKEY";
   }
+  if (name === "piggo") {
+    return "粘贴猪猪「个人中心 → 安全设定」建立的存取令牌";
+  }
   return "从 M-Team 个人设置中获取";
+});
+
+/**
+ * 「API URL」一栏与右栏摘要显示的接口地址：数据库里存的（M-Team 由启动时按站点定义写入）。
+ * 猪猪的实验室接口就在站点地址下，数据库里不存，显示站点定义的地址，不留一栏空白。
+ * 只是显示：保存时照旧发 form.api_url。
+ */
+const apiUrlShown = computed(() => {
+  if (form.value.api_url) return form.value.api_url;
+  if (siteName.value.toLowerCase() === "piggo") return form.value.urls?.[0] ?? "";
+  return "";
 });
 
 const newRss = reactive<RSSConfig>({
@@ -1311,7 +1325,21 @@ function ruleNameOf(id: number): string {
                   v-model="form.api_key"
                   type="password"
                   show-password
-                  :placeholder="apiKeyPlaceholder" />
+                  :placeholder="apiKeyPlaceholder"
+                  data-testid="sd-api-key" />
+                <!-- 猪猪 2026-11 换了站点自己写的程序：pt-tools 用实验室接口的存取令牌，原来的 Cookie 用不了 -->
+                <div
+                  v-if="siteName.toLowerCase() === 'piggo'"
+                  class="field-tip"
+                  data-testid="sd-api-key-tip">
+                  填猪猪「<a
+                    href="https://piggo.me/usercp?tab=security"
+                    target="_blank"
+                    rel="noopener"
+                    >个人中心 → 安全设定</a
+                  >」建立的存取令牌（32 位）。猪猪换了新程序，原来的 Cookie
+                  用不了；令牌不会过期，等同账号密码。
+                </div>
                 <div v-if="siteName.toLowerCase() === 'hddolby'" class="field-tip">
                   前往站点「<a
                     href="https://www.uhddolby.com/getrss.php"
@@ -1323,7 +1351,7 @@ function ruleNameOf(id: number): string {
                 </div>
               </el-form-item>
               <el-form-item label="API URL">
-                <el-input :model-value="form.api_url" disabled />
+                <el-input :model-value="apiUrlShown" disabled data-testid="sd-api-url" />
                 <div class="field-tip">由站点定义提供，不可修改</div>
               </el-form-item>
             </template>
@@ -1419,9 +1447,9 @@ function ruleNameOf(id: number): string {
               <span class="sd-kv__k">Cookie</span>
               <span class="sd-kv__v">{{ form.has_cookie ? "已保存" : "未设置" }}</span>
             </li>
-            <li v-if="form.api_url" class="sd-kv__row">
+            <li v-if="apiUrlShown" class="sd-kv__row" data-testid="sd-api-url-summary">
               <span class="sd-kv__k">API 地址</span>
-              <span class="sd-kv__v sd-kv__v--wrap">{{ form.api_url }}</span>
+              <span class="sd-kv__v sd-kv__v--wrap">{{ apiUrlShown }}</span>
             </li>
           </ul>
           <p class="sd-foot">

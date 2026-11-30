@@ -23,6 +23,7 @@ var attendanceUnsupported = map[string]string{
 	"tjupt":        "禁止用脚本或程序签到",
 	"audiences":    "已取消签到",
 	"iptorrents":   "没有每日签到",
+	"piggo":        "实验室接口没有签到",
 	"hdwing":       "签到入口",
 }
 

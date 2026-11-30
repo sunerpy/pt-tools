@@ -114,7 +114,6 @@ const NEXUSPHP_DOMAINS: string[] = [
   "ourbits.club",
   "p.t-baozi.cc",
   "pandapt.net",
-  "piggo.me",
   "playletpt.xyz",
   "plus.ptdream.net",
   "pornbay.org",
@@ -354,12 +353,14 @@ const GAZELLE_DOMAINS: string[] = [
 
 /** 站点自己写程序、单独一个架构的站点 */
 const IPTORRENTS_DOMAINS: string[] = ["iptorrents.com"];
+const PIGGO_DOMAINS: string[] = ["piggo.me"];
 
 const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [NEXUSPHP_DOMAINS, "NexusPHP"],
   [UNIT3D_DOMAINS, "Unit3D"],
   [GAZELLE_DOMAINS, "Gazelle"],
   [IPTORRENTS_DOMAINS, "IPTorrents"],
+  [PIGGO_DOMAINS, "PigGo"],
 ];
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
@@ -367,6 +368,7 @@ const ALL_PT_DOMAINS: Set<string> = new Set([
   ...UNIT3D_DOMAINS,
   ...GAZELLE_DOMAINS,
   ...IPTORRENTS_DOMAINS,
+  ...PIGGO_DOMAINS,
 ]);
 
 export function lookupPtDomain(hostname: string): SiteSchema | null {

@@ -107,11 +107,18 @@ var (
 	unit3dDownloadRe = regexp.MustCompile(`^/torrents?/download/(\d+)(?:\.[^/]*)?/?$`)
 	// iptDownloadRe 是 IPTorrents 的下载地址 /download.php/{id}/{文件名}.torrent（文件名可能编码过，也可能没有）
 	iptDownloadRe = regexp.MustCompile(`^/download\.php/(\d+)(?:/[^/]*)?$`)
+	// piggoDownloadRe 是猪猪实验室接口签发的下载地址 /v1/web/torrents/{id}/dl/{令牌}（约 24 小时有效，汇报成功后作废）
+	piggoDownloadRe = regexp.MustCompile(`^/v1/web/torrents/(\d+)/dl/[^/]+$`)
+	// piggoPageRe 是猪猪的种子页面：网页详情页 /detail/{id}（接口回的 page_url）、/torrents/{id}，以及实验室接口的
+	// /v1/api/torrents/{id}
+	piggoPageRe = regexp.MustCompile(`^(?:/v1/api)?/(?:detail|torrents)/(\d+)/?$`)
 )
 
 // ParseDownloadURL 按站点架构从种子下载地址里取出种子 ID：
 // NexusPHP 与 HDDolby 是 download.php?id=，Unit3D 是 /torrents/download/{id}（RSS 链接带 .{key} 后缀），
-// Gazelle 是 torrents.php?action=download&id=，IPTorrents 是 /download.php/{id}/{文件名}.torrent。
+// Gazelle 是 torrents.php?action=download&id=，IPTorrents 是 /download.php/{id}/{文件名}.torrent，
+// 猪猪是 /v1/web/torrents/{id}/dl/{令牌}（临时地址，取出的种子 ID 用来重新签发），也认它换程序以前的 download.php?id=
+// （种子编号沿用旧站的，同样只取编号、重新签发）。
 // M-Team 的下载地址是临时签名链接、不含种子 ID，返回 false；
 // 地址的主机不属于这个站点时也返回 false。
 func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
@@ -144,6 +151,33 @@ func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
 		if m := iptDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
 			return m[1], true
 		}
+	case SchemaPigGo:
+		if m := piggoDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
+			return m[1], true
+		}
+		if strings.HasSuffix(path, "/download.php") && numericID.MatchString(q.Get("id")) {
+			return q.Get("id"), true
+		}
+	}
+	return "", false
+}
+
+// ParseTorrentLink 从 RSS 条目的链接、附件或 guid 里取种子编号：下载地址照 ParseDownloadURL；猪猪另认种子页面
+// （网页详情页 /detail/{id}、/torrents/{id} 与实验室接口的 /v1/api/torrents/{id}），它的订阅格式没有核实，guid 可能是
+// 详情页地址。地址的主机不属于这个站点时返回 false。
+func ParseTorrentLink(def *SiteDefinition, rawURL string) (string, bool) {
+	if id, ok := ParseDownloadURL(def, rawURL); ok {
+		return id, true
+	}
+	if def == nil || def.Schema != SchemaPigGo {
+		return "", false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" || !belongsToSite(def, strings.ToLower(u.Hostname())) {
+		return "", false
+	}
+	if m := piggoPageRe.FindStringSubmatch(u.EscapedPath()); m != nil {
+		return m[1], true
 	}
 	return "", false
 }

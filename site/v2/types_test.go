@@ -215,6 +215,7 @@ func TestSchema_DefaultAuthMethod(t *testing.T) {
 	assert.Equal(t, AuthMethodCookie, SchemaNexusPHP.DefaultAuthMethod())
 	assert.Equal(t, AuthMethodCookie, SchemaGazelle.DefaultAuthMethod())
 	assert.Equal(t, AuthMethodCookie, SchemaIPTorrents.DefaultAuthMethod())
+	assert.Equal(t, AuthMethodAPIKey, SchemaPigGo.DefaultAuthMethod())
 }
 
 // IPTorrents 是站点自己写的程序，单独一个架构：认得出、对应自己的站点类型，不回落成 NexusPHP。
@@ -224,6 +225,15 @@ func TestSchemaIPTorrents(t *testing.T) {
 	assert.True(t, SchemaIPTorrents.IsValid())
 	assert.Equal(t, SiteIPTorrents, SchemaIPTorrents.ToSiteKind())
 	assert.Equal(t, SchemaIPTorrents, typeToSchema("iptorrents"))
+}
+
+// 猪猪 2026-11 换了站点自己写的程序（实验室接口 + 存取令牌），单独一个架构：认得出、对应自己的站点类型，不回落成 NexusPHP。
+func TestSchemaPigGo(t *testing.T) {
+	assert.Equal(t, Schema("PigGo"), SchemaPigGo)
+	assert.Equal(t, SiteKind("piggo"), SitePigGo)
+	assert.True(t, SchemaPigGo.IsValid())
+	assert.Equal(t, SitePigGo, SchemaPigGo.ToSiteKind())
+	assert.Equal(t, SchemaPigGo, typeToSchema("piggo"))
 }
 
 // ---------------------------------------------------------------------------

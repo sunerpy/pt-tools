@@ -132,6 +132,11 @@ type IPTorrentsOptions struct {
 	Cookie string `json:"cookie"`
 }
 
+// PigGoOptions 是猪猪站点实例的凭据：「个人中心 → 安全设定 → 存取令牌」建立的个人令牌（32 位小写十六进制）。
+type PigGoOptions struct {
+	APIKey string `json:"apiKey"`
+}
+
 type SiteFactory struct {
 	logger *zap.Logger
 }
@@ -151,6 +156,7 @@ var typeToSchemaMap = map[string]Schema{
 	"hddolby":    SchemaHDDolby,
 	"rousi":      SchemaRousi,
 	"iptorrents": SchemaIPTorrents,
+	"piggo":      SchemaPigGo,
 }
 
 func typeToSchema(t string) Schema {

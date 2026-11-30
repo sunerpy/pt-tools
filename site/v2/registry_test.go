@@ -150,6 +150,26 @@ func TestSiteRegistry_CreateSite_IPTorrents(t *testing.T) {
 	assert.Equal(t, v2.SiteIPTorrents, site.Kind())
 }
 
+// 猪猪用实验室接口的存取令牌：凭据入口按 API Key 收（旧的 Cookie 不够），建出来的实例是 PigGo 自己的站点类型。
+func TestSiteRegistry_CreateSite_PigGo(t *testing.T) {
+	registry := v2.NewSiteRegistry(nil)
+
+	meta, ok := registry.Get("piggo")
+	require.True(t, ok)
+	assert.Equal(t, v2.SitePigGo, meta.Kind)
+	assert.Equal(t, v2.AuthMethodAPIKey, meta.AuthMethod)
+	assert.Equal(t, "https://api.piggo.me/", meta.DefaultBaseURL)
+
+	_, err := registry.CreateSite("piggo", v2.SiteCredentials{Cookie: "c_secure_uid=1"}, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires API key")
+
+	site, err := registry.CreateSite("piggo", v2.SiteCredentials{APIKey: "FAKE_TEST_PIGGO_TOKEN"}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "piggo", site.ID())
+	assert.Equal(t, v2.SitePigGo, site.Kind())
+}
+
 func TestSiteRegistry_CreateSite_CustomBaseURL(t *testing.T) {
 	registry := v2.NewSiteRegistry(nil)
 

@@ -45,15 +45,16 @@ type Site interface {
 
 ## Supported Schemas
 
-| Schema       | Site kind        | Default auth      | Notes                                                      |
-| ------------ | ---------------- | ----------------- | ---------------------------------------------------------- |
-| `NexusPHP`   | `SiteNexusPHP`   | Cookie            | Most Chinese trackers                                      |
-| `mTorrent`   | `SiteMTorrent`   | API key           | M-Team API                                                 |
-| `Unit3D`     | `SiteUnit3D`     | API key           | Unit3D family                                              |
-| `Gazelle`    | `SiteGazelle`    | Cookie            | Gazelle family                                             |
-| `HDDolby`    | `SiteHDDolby`    | Cookie/API hybrid | Dedicated driver                                           |
-| `Rousi`      | `SiteRousi`      | Passkey           | Dedicated behavior                                         |
-| `IPTorrents` | `SiteIPTorrents` | Cookie            | Site's own software; driver in `definitions/iptorrents.go` |
+| Schema       | Site kind        | Default auth           | Notes                                                           |
+| ------------ | ---------------- | ---------------------- | --------------------------------------------------------------- |
+| `NexusPHP`   | `SiteNexusPHP`   | Cookie                 | Most Chinese trackers                                           |
+| `mTorrent`   | `SiteMTorrent`   | API key                | M-Team API                                                      |
+| `Unit3D`     | `SiteUnit3D`     | API key                | Unit3D family                                                   |
+| `Gazelle`    | `SiteGazelle`    | Cookie                 | Gazelle family                                                  |
+| `HDDolby`    | `SiteHDDolby`    | Cookie/API hybrid      | Dedicated driver                                                |
+| `Rousi`      | `SiteRousi`      | Passkey                | Dedicated behavior                                              |
+| `IPTorrents` | `SiteIPTorrents` | Cookie                 | Site's own software; driver in `definitions/iptorrents.go`      |
+| `PigGo`      | `SitePigGo`      | API key (access token) | Site's own software (lab API); driver in `definitions/piggo.go` |
 
 ## Adding or Updating a Site
 

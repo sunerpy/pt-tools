@@ -1425,12 +1425,13 @@ func downloadWorker[T models.ResType](
 // rssItemGUID 是 RSS 条目在种子记录（TorrentID）与暂存文件名（<站点>-<编号>.torrent）里用的编号，一般就是条目的 guid。
 // IPTorrents 的 guid 是详情页地址（https://iptorrents.com/t/{id}，2026-11 的 t.rss），早先的订阅没有 guid：原样用时
 // 暂存文件名里的「: / .」被去掉、记录与暂存文件对不上，下好的种子被当成孤立文件删掉；没有 guid 的条目又都挤在同一条记录上。
-// 这两种情况换成下载链接（<link> 或附件）里的种子编号；认不出时照旧。别的站点不动。
+// 猪猪的订阅格式没有核实（订阅页提到 24 小时有效的短链），guid 同样可能是详情页地址或者没有。这两个站点的这两种情况换成
+// <link>、附件或 guid 里的种子编号（下载地址，猪猪另认种子页面，见 v2.ParseTorrentLink）；认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
 	}
-	if def == nil || def.Schema != v2.SchemaIPTorrents {
+	if def == nil || (def.Schema != v2.SchemaIPTorrents && def.Schema != v2.SchemaPigGo) {
 		return item.GUID
 	}
 	if guid := strings.TrimSpace(item.GUID); guid != "" && !strings.Contains(guid, "://") {
@@ -1442,8 +1443,9 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 			links = append(links, e.URL)
 		}
 	}
+	links = append(links, item.GUID)
 	for _, link := range links {
-		if id, ok := v2.ParseDownloadURL(def, link); ok {
+		if id, ok := v2.ParseTorrentLink(def, link); ok {
 			return id
 		}
 	}

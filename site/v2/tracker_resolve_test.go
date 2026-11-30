@@ -49,6 +49,7 @@ func TestParseDownloadURL(t *testing.T) {
 	gazelle := &SiteDefinition{ID: "gz", Schema: SchemaGazelle, URLs: []string{"https://gz.example.com/"}}
 	mteam := &SiteDefinition{ID: "mteam", Schema: SchemaMTorrent, URLs: []string{"https://kp.m-team.cc/"}}
 	ipt := &SiteDefinition{ID: "ipt", Schema: SchemaIPTorrents, URLs: []string{"https://ipt.example.com/"}}
+	pig := &SiteDefinition{ID: "pig", Schema: SchemaPigGo, URLs: []string{"https://api.pig.example.com/"}, WebURL: "https://pig.example.com/"}
 	cases := []struct {
 		def  *SiteDefinition
 		raw  string
@@ -73,6 +74,19 @@ func TestParseDownloadURL(t *testing.T) {
 		{ipt, "https://ipt.example.com/t/42", ""},
 		{ipt, "https://ipt.example.com/download.php/abc/x.torrent", ""},
 		{ipt, "https://evil.example.net/download.php/42/x.torrent", ""},
+		// 猪猪实验室接口签发的下载地址 /v1/web/torrents/{id}/dl/{令牌}；换程序以前的 download.php?id= 也认（只取编号，
+		// 由驱动重新签发）；网页详情页不是下载地址
+		{pig, "https://api.pig.example.com/v1/web/torrents/57403/dl/abcdef0123", "57403"},
+		{pig, "https://pig.example.com/v1/web/torrents/57403/dl/abcdef0123", "57403"},
+		{pig, "https://api.pig.example.com/v1/web/torrents/57403/dl/", ""},
+		{pig, "https://api.pig.example.com/v1/web/torrents/abc/dl/x", ""},
+		{pig, "https://pig.example.com/detail/57403", ""},
+		{pig, "https://pig.example.com/download.php?id=57403", "57403"},
+		{pig, "https://pig.example.com/download.php?id=57403&passkey=FAKE_TEST_PASSKEY", "57403"},
+		{pig, "https://pig.example.com/download.php?id=abc", ""},
+		{pig, "https://pig.example.com/details.php?id=57403", ""},
+		{pig, "https://evil.example.net/download.php?id=57403", ""},
+		{pig, "https://evil.example.net/v1/web/torrents/57403/dl/x", ""},
 		{nil, "https://hdsky.me/download.php?id=1", ""},
 		{nexus, "::bad", ""},
 	}
@@ -91,4 +105,39 @@ func TestParseDownloadURL(t *testing.T) {
 	assert.False(t, ok)
 	_, _, ok = r.ResolveDownloadURL("https://hdsky.me/details.php?id=5")
 	assert.False(t, ok)
+}
+
+// RSS 条目的链接与 guid：下载地址照 ParseDownloadURL；猪猪另认网页的详情页 /detail/{id} 与 /torrents/{id}
+// （它的订阅格式没有核实，guid 可能是详情页地址），别的站点只认下载地址。
+func TestParseTorrentLink(t *testing.T) {
+	pig := &SiteDefinition{ID: "pig", Schema: SchemaPigGo, URLs: []string{"https://api.pig.example.com/"}, WebURL: "https://pig.example.com/"}
+	nexus := &SiteDefinition{ID: "hdsky", Schema: SchemaNexusPHP, URLs: []string{"https://hdsky.me/"}}
+	cases := []struct {
+		def  *SiteDefinition
+		raw  string
+		want string
+	}{
+		{pig, "https://pig.example.com/v1/web/torrents/57403/dl/abcdef0123", "57403"},
+		{pig, "https://pig.example.com/download.php?id=57403", "57403"},
+		{pig, "https://pig.example.com/detail/57403", "57403"},
+		{pig, "https://pig.example.com/detail/57403/", "57403"},
+		{pig, "https://pig.example.com/detail/57403?tab=files#top", "57403"},
+		{pig, "https://pig.example.com/torrents/57403", "57403"},
+		{pig, "https://api.pig.example.com/v1/api/torrents/57403", "57403"},
+		{pig, "https://pig.example.com/detail/abc", ""},
+		{pig, "https://pig.example.com/detail/57403/comments", ""},
+		{pig, "https://pig.example.com/r/SHORTLINK", ""},
+		{pig, "https://evil.example.net/detail/57403", ""},
+		{pig, "57403", ""},
+		{pig, "", ""},
+		{nexus, "https://hdsky.me/download.php?id=5", "5"},
+		{nexus, "https://hdsky.me/details.php?id=5", ""},
+		{nexus, "https://hdsky.me/detail/5", ""},
+		{nil, "https://pig.example.com/detail/57403", ""},
+	}
+	for _, c := range cases {
+		got, ok := ParseTorrentLink(c.def, c.raw)
+		assert.Equal(t, c.want, got, c.raw)
+		assert.Equal(t, c.want != "", ok, c.raw)
+	}
 }

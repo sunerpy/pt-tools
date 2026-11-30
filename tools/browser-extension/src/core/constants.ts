@@ -493,13 +493,15 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "cookie",
   },
   {
+    // 猪猪 2026-11 换了站点自己写的程序（不再是 NexusPHP）：pt-tools 用「实验室接口」的存取令牌访问，
+    // 令牌在站点「个人中心 → 安全设定 → 存取令牌」建立，扩展读不到，要在 pt-tools 里手动填；网页的登录态不是给程序用的。
     id: "piggo",
     name: "PigGo",
     domains: ["piggo.me"],
-    schema: "NexusPHP",
-    authMethod: "cookie",
-    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
-    syncField: "cookie",
+    schema: "PigGo",
+    authMethod: "api_key",
+    cookieNames: [],
+    syncField: "api_key",
   },
   {
     id: "pthome",
