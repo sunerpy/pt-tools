@@ -304,7 +304,7 @@ Click Probe now (立即探测) on the row to check the login status at once; see
 | Lifetime      | Renewed automatically            | One to four weeks        | Long                        |
 | How it is set | Pushed by the extension          | Pasted by hand           | Pasted by hand              |
 | Security      | Average                          | Average                  | Better                      |
-| Sites         | NexusPHP                         | NexusPHP                 | M-Team, UHDDolby            |
+| Sites         | NexusPHP                         | NexusPHP                 | M-Team, UHDDolby, PigGo     |
 
 ## Troubleshooting
 
