@@ -68,6 +68,8 @@ const (
 	SiteRousi SiteKind = "rousi"
 	// SiteIPTorrents 是 IPTorrents 自己写的站点程序（网页 + Cookie）
 	SiteIPTorrents SiteKind = "iptorrents"
+	// SiteFireFly 是 Star-space 自己写的站点程序 FireFly（网页 + Cookie）
+	SiteFireFly SiteKind = "firefly"
 )
 
 // AuthMethod represents the authentication method for a site
@@ -118,12 +120,16 @@ const (
 	// SchemaIPTorrents 是 IPTorrents（iptorrents.com）自己写的站点程序：不是 NexusPHP、Gazelle 或 Unit3D，
 	// 没有给第三方用的 API，用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/iptorrents.go）
 	SchemaIPTorrents Schema = "IPTorrents"
+	// SchemaFireFly 是 Star-space（star-space.net）自己写的站点程序 FireFly（页脚「Powered by FireFly.」）：
+	// 站点从 NexusPHP 换过来，页面与地址都和 NexusPHP 不同（/p_torrent/video_list_t.php 这类），没有给第三方用的 API，
+	// 用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/starspace.go）
+	SchemaFireFly Schema = "FireFly"
 )
 
 // IsValid checks if the schema is a known valid value
 func (s Schema) IsValid() bool {
 	switch s {
-	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents:
+	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly:
 		return true
 	default:
 		return false
@@ -152,6 +158,8 @@ func (s Schema) ToSiteKind() SiteKind {
 		return SiteRousi
 	case SchemaIPTorrents:
 		return SiteIPTorrents
+	case SchemaFireFly:
+		return SiteFireFly
 	default:
 		return SiteNexusPHP // Default fallback
 	}

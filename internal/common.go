@@ -1425,29 +1425,54 @@ func downloadWorker[T models.ResType](
 // rssItemGUID 是 RSS 条目在种子记录（TorrentID）与暂存文件名（<站点>-<编号>.torrent）里用的编号，一般就是条目的 guid。
 // IPTorrents 的 guid 是详情页地址（https://iptorrents.com/t/{id}，2026-11 的 t.rss），早先的订阅没有 guid：原样用时
 // 暂存文件名里的「: / .」被去掉、记录与暂存文件对不上，下好的种子被当成孤立文件删掉；没有 guid 的条目又都挤在同一条记录上。
-// 这两种情况换成下载链接（<link> 或附件）里的种子编号；认不出时照旧。别的站点不动。
+// 这两种情况换成下载链接（<link> 或附件）里的种子编号；认不出时照旧。
+// FireFly（Star-space）的 RSS 条目格式没有核实（站点要提交表单才建得出订阅）。guid 不是纯数字的种子编号时（网址、空着，
+// 或者像 NexusPHP 那样写 40 位 info hash），依次从 guid、<link>、附件里站点上的地址取 tid（下载链接与两个区的详情页都认），
+// 认不出时照旧。info hash 原样当编号时，记录里没有站点的种子编号（FireFly 的链接是 tid=，DetailID 也取不到），推送前重新
+// 验证资格、通知里的下载按钮都没法按编号回站点取。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
 	}
-	if def == nil || def.Schema != v2.SchemaIPTorrents {
+	if def == nil {
 		return item.GUID
 	}
-	if guid := strings.TrimSpace(item.GUID); guid != "" && !strings.Contains(guid, "://") {
-		return item.GUID
+	guid := strings.TrimSpace(item.GUID)
+	switch def.Schema {
+	case v2.SchemaIPTorrents:
+		if guid != "" && !strings.Contains(guid, "://") {
+			return item.GUID
+		}
+		for _, link := range rssItemLinks(item) {
+			if id, ok := v2.ParseDownloadURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaFireFly:
+		if rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
 	}
+	return item.GUID
+}
+
+// rssNumericGUID 认纯数字的 guid（已经是站点的种子编号）。
+var rssNumericGUID = regexp.MustCompile(`^\d+$`)
+
+// rssItemLinks 是 RSS 条目里的地址：<link> 与各个附件。
+func rssItemLinks(item *gofeed.Item) []string {
 	links := []string{item.Link}
 	for _, e := range item.Enclosures {
 		if e != nil {
 			links = append(links, e.URL)
 		}
 	}
-	for _, link := range links {
-		if id, ok := v2.ParseDownloadURL(def, link); ok {
-			return id
-		}
-	}
-	return item.GUID
+	return links
 }
 
 func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {

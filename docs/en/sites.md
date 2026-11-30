@@ -1,6 +1,6 @@
 # Supported sites
 
-**75** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents.
+**76** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents and Star-space.
 
 ### NexusPHP sites (70)
 
@@ -101,7 +101,7 @@
 > - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
 > - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
 
-### Other platforms (5)
+### Other platforms (6)
 
 | Site           | Platform                             | Sign-in                            | Features                                            | Status | Notes                                                                                                                |
 | -------------- | ------------------------------------ | ---------------------------------- | --------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -110,6 +110,7 @@
 | **Rousi Pro**  | Rousi                                | Passkey                            | RSS, search, user info                              | ✅     | Supported; please open an issue if something is wrong                                                                |
 | **MooKo**      | Gazelle                              | Cookie                             | RSS, search, user info, class requirements          | ✅     | Supported; please open an issue if something is wrong                                                                |
 | **IPTorrents** | IPTorrents (the site's own software) | Cookie (`uid`, `pass`)             | RSS, search, user info, class requirements          | ✅     | English site at iptorrents.com; site-wide H&R; no daily sign-in; see the note below                                  |
+| **Star-space** | FireFly (the site's own software)    | Cookie (`ffid`, `ff1`, `ff2`)      | RSS, search, user info, class requirements          | ✅     | Film, TV and music site at star-space.net; no daily sign-in, no H&R; see the note below                              |
 
 > [!NOTE]
 > IPTorrents (supported in 2026-11 from the site's pages; not yet run against the live site):
@@ -120,6 +121,17 @@
 > - **Sign-in and keeping the account**: there is no daily sign-in; bonus points come from seeding only. Accounts are not deleted for staying away; only a User account that has never uploaded or downloaded anything is disabled 90 days after joining (signing in does not count). The last access in user info comes from "Last seen" on the profile page.
 > - **RSS**: generate the feed on the site's RSS page (getrss.php) and pick "Download link" as the feed type, so each link downloads the torrent. The site stops your feed while your ratio is below 0.30.
 > - **Limits**: the tracker's domain has not been confirmed, so it is not registered separately: when a torrent's tracker is not under iptorrents.com, the site seeding capacity and the downloader assistant cannot tell that the torrent belongs to IPTorrents.
+
+> [!NOTE]
+> Star-space (star-space.net, shown on its pages as 影; supported in 2026-11 from the site's pages; pt-tools has not yet run against the live site):
+>
+> - **Platform and cookie**: the site runs its own software, FireFly, not NexusPHP. Sign in at star-space.net and sync the cookie with the browser extension, or copy the whole cookie (it includes `ffid`, `ff1`, `ff2` and `PHPSESSID`). Signing in needs an image captcha, so once the cookie expires, sign in again on the website and sync it again. Keep the site's interface in Chinese: pt-tools reads the user details page by its Chinese field names.
+> - **Search**: pt-tools searches the video section only (`/p_torrent/video_list_t.php`), by title and subtitle; like the site's search box, it keeps the first 32 characters of a keyword. The music section is not searched, but music torrents can still be looked up and downloaded by torrent ID (from RSS, cross-seeding and similar entry points).
+> - **Freeleech**: free is the only promotion (torrents can also be pinned). The list and detail pages show the time left (such as 免费剩余1日23时, 1 day 23 hours left) in its two largest units; pt-tools works out the end time from the moment it read the page, so the end time it uses is never later than the site's. When the free marker is written another way (as an absolute date, for example) or shows more than 5 years left, pt-tools treats the end time as unknown and holds back pushes that require free; a marker without 免费 (free) counts as not free. A front-page notice says every torrent in the music section is free until 2027-01-01.
+> - **Sign-in and keeping the account**: there is no daily sign-in; bonus points come only from seeding or from other users' gifts. The rules page says that accounts with a contribution score below 10, 30 or 60 are disabled after 120, 240 or 360 days in a row without signing in to the site, and that from a score of 60 (Crazy User) up an account is never disabled for this; accounts with a ratio below 1 are disabled. The last access in user info comes from 最近访问 (last access) on the user details page, which the site refreshes every hour.
+> - **H&R**: neither the rules page nor the help page has H&R rules, and pt-tools does not treat the site's torrents as H&R.
+> - **RSS**: create the feed on the site's RSS page (five feeds at most per account). The site rejects requests to a feed made less than 300 seconds apart and disables accounts that make more than 60 RSS requests an hour, so set the RSS interval to 10 minutes or more. The format of the feed's items has not been checked: pt-tools uses an item's guid when it is a torrent ID; otherwise (a URL, an info hash or no guid) it takes the torrent ID (`tid=`) from a details page or download link in the guid, the link or the enclosure.
+> - **Limits**: seeding size shows only while you seed nothing from the music section (the site totals seeding size for the video section only and has no seeding list for music); classes depend on the contribution score alone, so class progress has no requirements to show; the tracker's domain has not been confirmed, so it is not registered separately.
 
 > [!NOTE]
 > HDDolby (高清杜比) has moved to `www.uhddolby.com` and is now called UHDDolby. Its API key is the RSSKEY from the RSS page; see [Getting the UHDDolby RSS key](guide/get-cookie-apikey.md#getting-the-uhddolby-rss-key). Torrents already in your downloader still announce to `t.hddolby.com`: in the [downloader assistant](guide/downloader-assistant.md#replacing-trackers), replace `https://t.hddolby.com` with `https://www.uhddolby.com`, preview first and then apply. The site's staff warn against Transmission's own batch replace, which breaks the tracker addresses.

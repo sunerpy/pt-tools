@@ -184,6 +184,42 @@ func TestGetTorrentDetailForTest_IPTorrentsSchema(t *testing.T) {
 	assert.Equal(t, "uid=1; pass=x", gotCookie)
 }
 
+// FireFly（Star-space）也用 Cookie 读详情页：过滤规则测试取得到标题、体积与免费（经站点驱动的 TorrentDetailFetcher）。
+func TestGetTorrentDetailForTest_FireFlySchema(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+
+	var gotPath, gotQuery, gotCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery, gotCookie = r.URL.Path, r.URL.RawQuery, r.Header.Get("Cookie")
+		_, _ = w.Write([]byte(`<html><head><title>视频 : 种子详情</title></head><body>
+			<a href='../p_login/logout.php'>退出</a>
+			<table class='table_detail'><tr id='tr_top'><th class='corner_top' colspan='2'>种子详情</th></tr>
+			<tr><td class='nowrap'>标题</td><td>FF.Show.S01.1080p-GRP</td></tr>
+			<tr><td class='nowrap'>种子</td><td><a href='../p_torrent/download.php?tid=42&passkey=FAKE'>FF.Show.S01.1080p-GRP</a></td></tr>
+			<tr><td class='nowrap'>属性</td><td>媒介 <span class='tag'>Web-DL</span> 体积 <span class='tag'>2.50 G</span></td></tr>
+			<tr><td class='nowrap'>行为</td><td><span id='free'>(免费剩余1日2时)</span></td></tr>
+			</table></body></html>`))
+	}))
+	t.Cleanup(srv.Close)
+
+	require.NoError(t, core.NewConfigStore(db).UpsertSiteWithRSS(models.SiteGroup("starspace"), models.SiteConfig{
+		Enabled: boolPtrPS(true), AuthMethod: "cookie", Cookie: "ffid=1; ff1=x; ff2=y", APIUrl: srv.URL,
+	}))
+
+	item := &gofeed.Item{Title: "fallback", GUID: "42", Link: srv.URL + "/p_torrent/download.php?tid=42&passkey=FAKE"}
+	res, err := GetTorrentDetailForTest(context.Background(), models.SiteGroup("starspace"), item)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.DetailMissing)
+	assert.Equal(t, "FF.Show.S01.1080p-GRP", res.Title)
+	assert.True(t, res.IsFree)
+	assert.Equal(t, int64(5)<<29, res.SizeBytes)
+	assert.Equal(t, "/p_torrent/video_detail.php", gotPath)
+	assert.Equal(t, "tid=42", gotQuery)
+	assert.Equal(t, "ffid=1; ff1=x; ff2=y", gotCookie)
+}
+
 func TestGetTorrentDetailForTest_NexusPHPMissingCookie(t *testing.T) {
 	db := setupDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })
