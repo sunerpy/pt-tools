@@ -6,7 +6,7 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/PuerkitoBio/goquery v1.14.0
 	github.com/RomiChan/websocket v1.4.3-0.20251002072000-d3eb41798438
-	github.com/chromedp/cdproto v0.160.11
+	github.com/chromedp/cdproto v0.160.12
 	github.com/chromedp/chromedp v0.24.0
 	github.com/coder/websocket v1.8.15
 	github.com/fatih/color v1.19.0
@@ -20,7 +20,7 @@ require (
 	github.com/larksuite/oapi-sdk-go/v3 v3.14.0
 	github.com/leanovate/gopter v0.2.11
 	github.com/mmcdole/gofeed v1.5.0
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/mymmrac/telego v1.14.0
 	github.com/openai/openai-go/v3 v3.108.0
 	github.com/spf13/cobra v1.10.2
