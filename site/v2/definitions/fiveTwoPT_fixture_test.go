@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -451,6 +452,41 @@ func testFiveTwoPTUserInfo(t *testing.T) {
 		require.Equal(t, sitelogin.OK, probe.Status, probe.Diagnostic)
 		require.NotNil(t, probe.LastAccessAt)
 		assert.Equal(t, time.Date(2026, 11, 20, 21, 5, 6, 0, fiveTwoPTCST).Unix(), probe.LastAccessAt.Unix())
+	})
+
+	// 只上传、没下载：页头分享率按上游写「无限」、下载量 0.00 KB；个人页「传输」一格上游不写分享率那一行，只有上传量与
+	// 下载量。整个流程取到的下载量是 0、分享率是 InfiniteRatio，不是「BT时间」一格的「做种/下载时间比率」512.250
+	t.Run("GetUserInfoInfiniteRatio", func(t *testing.T) {
+		header := strings.NewReplacer(
+			`<font class="color_ratio">分享率：</font> 4.260`, `<font class="color_ratio">分享率：</font> 无限`,
+			`<font class='color_downloaded'> 下载量：</font> 300.50 GB`, `<font class='color_downloaded'> 下载量：</font> 0.00 KB`,
+		)
+		transfer := strings.NewReplacer(
+			`<tr><td class="embedded"><strong>分享率</strong>:  <font color="">4.259</font></td><td class="embedded">&nbsp;&nbsp;<img src="pic/smilies/5.gif" alt="" /></td></tr>`, ``,
+			`<strong>下载量</strong>:  300.50 GB`, `<strong>下载量</strong>:  0.00 KB`,
+		)
+		index := header.Replace(fiveTwoPTIndexFixture)
+		userdetails := transfer.Replace(header.Replace(fiveTwoPTUserdetailsFixture))
+		// 替换落空时测的就不是这种页面了
+		for _, page := range []string{index, userdetails} {
+			require.Contains(t, page, `分享率：</font> 无限`)
+			require.Contains(t, page, `下载量：</font> 0.00 KB`)
+		}
+		require.NotContains(t, userdetails, "<strong>分享率</strong>")
+		require.Contains(t, userdetails, "<strong>下载量</strong>:  0.00 KB")
+		require.Contains(t, userdetails, "做种/下载时间比率")
+
+		srv := newFiveTwoPTServer(t, map[string]string{
+			"/index.php":                  index,
+			"/mybonus.php":                header.Replace(fiveTwoPTMybonusFixture),
+			"/userdetails.php":            userdetails,
+			"/getusertorrentlistajax.php": fiveTwoPTSeedingFixture,
+		})
+		info, err := srv.site(t).GetUserInfo(context.Background())
+		require.NoError(t, err)
+		assert.InDelta(t, 1.25*(1<<40), float64(info.Uploaded), 1)
+		assert.Zero(t, info.Downloaded)
+		assert.Equal(t, float64(v2.InfiniteRatio), info.Ratio)
 	})
 }
 
