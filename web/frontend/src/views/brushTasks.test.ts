@@ -480,6 +480,39 @@ describe("刷流任务页", () => {
     expect(body).not.toHaveProperty("id");
   });
 
+  it("新建成功的提示按「保存后开启」区分：勾了写已开启，没勾写怎么打开", async () => {
+    await mountPage([]);
+    api.create.mockResolvedValue(task({ id: 9, enabled: false }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    button("新建任务").click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-save]")).not.toBeNull(),
+    );
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(ui.success).toHaveBeenCalledWith("已创建，任务没有开启，在列表里打开开关后开始运行"),
+    );
+
+    ui.success.mockClear();
+    api.create.mockResolvedValue(task({ id: 10, enabled: true }));
+    button("新建任务").click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-save]")).not.toBeNull(),
+    );
+    const enable = [...document.querySelectorAll<HTMLElement>(".el-checkbox")].find((el) =>
+      el.textContent?.includes("保存后开启"),
+    );
+    expect(enable).toBeTruthy();
+    enable!.querySelector<HTMLInputElement>("input")!.click();
+    await flush();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
+    expect(api.create.mock.calls[1][0].enabled).toBe(true);
+    await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已创建并开启"));
+  });
+
   it("分区只对 M-Team：别的站点不显示、保存为空；M-Team 老任务的空值按综合区显示与保存", async () => {
     await mountPage([
       task(),

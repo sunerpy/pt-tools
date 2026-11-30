@@ -508,7 +508,10 @@ async function saveTask() {
   try {
     if (editingId.value === null) await brushApi.create(body);
     else await brushApi.update(editingId.value, body);
-    ElMessage.success(editingId.value === null ? "已创建（任务默认关闭，在列表里开启）" : "已保存");
+    // 新建时按「保存后开启」写提示：勾了的任务已经在跑，没勾的要到列表里打开开关
+    if (editingId.value !== null) ElMessage.success("已保存");
+    else if (body.enabled) ElMessage.success("已创建并开启");
+    else ElMessage.success("已创建，任务没有开启，在列表里打开开关后开始运行");
     showDialog.value = false;
     await loadAll();
   } catch (e: unknown) {

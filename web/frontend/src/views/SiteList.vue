@@ -139,7 +139,7 @@ const stateSub = computed(() => {
     case "partial":
       return "站点清单是空的，登录状态也没取到，先重试一次";
     case "empty":
-      return "从「新增站点」里挑一个开始，启用后才会参与 RSS 与统计";
+      return "从「新增站点」里挑一个开始，启用后才会参与刷流、RSS 与统计";
     default:
       return isFiltered.value
         ? "放宽筛选条件（站点名、状态、认证、探测），或切到「全部」看未启用的站点"
