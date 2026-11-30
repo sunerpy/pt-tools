@@ -42,6 +42,8 @@ class AppBrushInput {
     this.removeInactiveH,
     this.removeFreeExpiredIncomplete,
     this.removeWithData,
+    this.runWindows,
+    this.runWindowMode,
   });
 
   ///
@@ -276,6 +278,12 @@ class AppBrushInput {
   ///
   bool? removeWithData;
 
+  /// 运行时段（按主机时区）；空数组是全天都能加种，不给或 null 不变（生成的客户端没设时发 null）
+  List<AppBrushWindow>? runWindows;
+
+  /// inside 时段内加种、outside 时段内不加种；不给或 null 不变
+  String? runWindowMode;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushInput &&
     other.name == name &&
@@ -306,7 +314,9 @@ class AppBrushInput {
     other.removeLowSpeedWindowMin == removeLowSpeedWindowMin &&
     other.removeInactiveH == removeInactiveH &&
     other.removeFreeExpiredIncomplete == removeFreeExpiredIncomplete &&
-    other.removeWithData == removeWithData;
+    other.removeWithData == removeWithData &&
+    _deepEquality.equals(other.runWindows, runWindows) &&
+    other.runWindowMode == runWindowMode;
 
   @override
   int get hashCode =>
@@ -339,10 +349,12 @@ class AppBrushInput {
     (removeLowSpeedWindowMin == null ? 0 : removeLowSpeedWindowMin!.hashCode) +
     (removeInactiveH == null ? 0 : removeInactiveH!.hashCode) +
     (removeFreeExpiredIncomplete == null ? 0 : removeFreeExpiredIncomplete!.hashCode) +
-    (removeWithData == null ? 0 : removeWithData!.hashCode);
+    (removeWithData == null ? 0 : removeWithData!.hashCode) +
+    (runWindows == null ? 0 : runWindows!.hashCode) +
+    (runWindowMode == null ? 0 : runWindowMode!.hashCode);
 
   @override
-  String toString() => 'AppBrushInput[name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData]';
+  String toString() => 'AppBrushInput[name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -491,6 +503,16 @@ class AppBrushInput {
     } else {
       json[r'remove_with_data'] = null;
     }
+    if (this.runWindows != null) {
+      json[r'run_windows'] = this.runWindows;
+    } else {
+      json[r'run_windows'] = null;
+    }
+    if (this.runWindowMode != null) {
+      json[r'run_window_mode'] = this.runWindowMode;
+    } else {
+      json[r'run_window_mode'] = null;
+    }
     return json;
   }
 
@@ -554,6 +576,8 @@ class AppBrushInput {
             : num.parse('${json[r'remove_inactive_h']}'),
         removeFreeExpiredIncomplete: mapValueOfType<bool>(json, r'remove_free_expired_incomplete'),
         removeWithData: mapValueOfType<bool>(json, r'remove_with_data'),
+        runWindows: AppBrushWindow.listFromJson(json[r'run_windows']),
+        runWindowMode: mapValueOfType<String>(json, r'run_window_mode'),
       );
     }
     return null;

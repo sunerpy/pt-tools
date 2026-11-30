@@ -279,11 +279,15 @@ func (s *Server) configResources() []*configResource {
 				"discounts": "逗号分隔的优惠类型：FREE、2XFREE、2X50、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、NONE（没有优惠的普通种）；空着等于 FREE,2XFREE", "remove_with_data": "删种时连数据一起删",
 				"interval_min": "多久挑一轮（分钟）",
 				"section":      "只对 M-Team：normal 综合区、adult 成人区、all 两个都读；空着等于 normal",
+				"run_windows": "运行时段（按服务器时区）：数组，每段 {\"days\": [星期几，0 是星期日，空数组是每天], \"start\": \"17:30\", \"end\": \"02:00\"}；" +
+					"结束不晚于开始表示到次日，开始等于结束是 24 小时；最多 14 段；空数组是全天都能加种",
+				"run_window_mode": "inside 时段内加种（默认）、outside 时段内不加种",
 			},
 			Impact: []string{
 				"开着的任务会按间隔往下载器里加种子、按条件删种", "任务正在运行一轮时不能保存，稍后再试",
 				"优惠类型里有非免费的（含 NONE）时，推送不要求免费，下载量按种子的优惠计入账号（普通种全额计入）",
 				"删除任务时，留下的种子交给自动删种",
+				"设了运行时段时，不加种的时段里只停加种：没下完的种子继续下载，采样与删种照常，任务开关不变",
 			},
 		},
 		{

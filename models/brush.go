@@ -1,6 +1,7 @@
 package models
 
 import (
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"github.com/sunerpy/pt-tools/internal/schedule"
 )
 
 // 刷流种子的状态。active 之外都是终态。
@@ -46,6 +49,10 @@ type BrushTask struct {
 	// Section 是读哪个分区的种子列表，只对 M-Team：normal 综合区、adult 成人区、all 两个都读；空值等于 normal。
 	// 别的站点保存为空。
 	Section string `gorm:"size:16;default:''" json:"section"`
+	// RunWindows 是运行时段（#932）：按服务器时区，空表示全天都能加种。只管加种：采样、删种不看它，
+	// 调度器也从不改 Enabled。RunWindowMode 是 inside（时段内加种，空值同）或 outside（时段内不加种）。
+	RunWindows    BrushRunWindows `gorm:"type:text;default:''" json:"run_windows"`
+	RunWindowMode string          `gorm:"size:16;default:''" json:"run_window_mode"`
 
 	// 入场条件
 	// Discounts 是允许的优惠类型（逗号分隔的 DiscountLevel，如 FREE,2XFREE）；为空时只收免费（FREE、2XFREE）。
@@ -81,6 +88,59 @@ type BrushTask struct {
 	LastResult string     `gorm:"size:512;default:''" json:"last_result"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// 运行时段的模式。
+const (
+	BrushWindowInside  = "inside"
+	BrushWindowOutside = "outside"
+)
+
+// BrushRunWindows 是刷流任务的运行时段，库里存成 JSON 文本（没有时段时是空串），接口里是数组（没有时是 []）。
+type BrushRunWindows []schedule.Window
+
+// Value 写库：没有时段时写空串。
+func (w BrushRunWindows) Value() (driver.Value, error) {
+	if len(w) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal([]schedule.Window(w))
+	if err != nil {
+		return nil, fmt.Errorf("运行时段写不进库: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan 读库：空串、NULL 是没有时段。
+func (w *BrushRunWindows) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case nil:
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return fmt.Errorf("运行时段的列类型不对: %T", src)
+	}
+	if strings.TrimSpace(text) == "" {
+		*w = nil
+		return nil
+	}
+	var out []schedule.Window
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return fmt.Errorf("运行时段读不出来: %w", err)
+	}
+	*w = out
+	return nil
+}
+
+// MarshalJSON 没有时段时写 []，不写 null：配置网关按列表接口的值整份提交，形状要和请求一样。
+func (w BrushRunWindows) MarshalJSON() ([]byte, error) {
+	if w == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]schedule.Window(w))
 }
 
 // TagList 返回推送时给种子打的全部标签：站点名、pt-tools-brush、任务标签，再加用户标签（去重、保持顺序）。

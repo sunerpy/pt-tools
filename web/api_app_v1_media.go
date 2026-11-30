@@ -40,6 +40,8 @@ type AppBrushTask struct {
 	ActiveSize  int64        `json:"active_size"`
 	Today       AppBrushStat `json:"today"`
 	Total       AppBrushStat `json:"total"`
+	// AddPaused 是运行时段让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、没有时段或任务关着时为空
+	AddPaused string `json:"add_paused,omitempty"`
 }
 
 func (s *Server) appBrushTasks(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +65,18 @@ func (s *Server) appBrushTasks(w http.ResponseWriter, r *http.Request) {
 			ID: v.ID, Name: v.Name, Enabled: v.Enabled, Site: v.SiteName, SiteEnabled: v.SiteEnabled, Downloader: v.DownloaderName,
 			Active: v.ActiveCount, Downloading: v.DownloadingCount, ActiveSize: v.ActiveSizeBytes,
 			Today: AppBrushStat(v.Today), Total: AppBrushStat(v.Total),
+			AddPaused: appBrushAddPaused(v),
 		})
 	}
 	appJSON(w, out)
+}
+
+// appBrushAddPaused 是运行时段让开着的任务暂停加种时的说明（#932）；能加种、没有时段或任务关着时为空。
+func appBrushAddPaused(v BrushTaskView) string {
+	if !v.Enabled || v.RunWindowState == nil || v.RunWindowState.CanAdd {
+		return ""
+	}
+	return v.RunWindowState.Reason
 }
 
 // AppBrushPeriod 是一段时间（一天、一周、一个月、一个季度或一年）的刷流收益。

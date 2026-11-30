@@ -43,6 +43,8 @@ class AppBrushConfig {
     this.removeInactiveH,
     this.removeFreeExpiredIncomplete,
     this.removeWithData,
+    this.runWindows = const [],
+    this.runWindowMode,
   });
 
   ///
@@ -285,6 +287,18 @@ class AppBrushConfig {
   ///
   bool? removeWithData;
 
+  /// 运行时段（按主机时区）；空数组是全天都能加种
+  List<AppBrushWindow> runWindows;
+
+  /// inside 时段内加种（空值同）、outside 时段内不加种
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? runWindowMode;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushConfig &&
     other.id == id &&
@@ -316,7 +330,9 @@ class AppBrushConfig {
     other.removeLowSpeedWindowMin == removeLowSpeedWindowMin &&
     other.removeInactiveH == removeInactiveH &&
     other.removeFreeExpiredIncomplete == removeFreeExpiredIncomplete &&
-    other.removeWithData == removeWithData;
+    other.removeWithData == removeWithData &&
+    _deepEquality.equals(other.runWindows, runWindows) &&
+    other.runWindowMode == runWindowMode;
 
   @override
   int get hashCode =>
@@ -350,10 +366,12 @@ class AppBrushConfig {
     (removeLowSpeedWindowMin == null ? 0 : removeLowSpeedWindowMin!.hashCode) +
     (removeInactiveH == null ? 0 : removeInactiveH!.hashCode) +
     (removeFreeExpiredIncomplete == null ? 0 : removeFreeExpiredIncomplete!.hashCode) +
-    (removeWithData == null ? 0 : removeWithData!.hashCode);
+    (removeWithData == null ? 0 : removeWithData!.hashCode) +
+    (runWindows.hashCode) +
+    (runWindowMode == null ? 0 : runWindowMode!.hashCode);
 
   @override
-  String toString() => 'AppBrushConfig[id=$id, name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData]';
+  String toString() => 'AppBrushConfig[id=$id, name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -507,6 +525,12 @@ class AppBrushConfig {
     } else {
       json[r'remove_with_data'] = null;
     }
+      json[r'run_windows'] = this.runWindows;
+    if (this.runWindowMode != null) {
+      json[r'run_window_mode'] = this.runWindowMode;
+    } else {
+      json[r'run_window_mode'] = null;
+    }
     return json;
   }
 
@@ -571,6 +595,8 @@ class AppBrushConfig {
             : num.parse('${json[r'remove_inactive_h']}'),
         removeFreeExpiredIncomplete: mapValueOfType<bool>(json, r'remove_free_expired_incomplete'),
         removeWithData: mapValueOfType<bool>(json, r'remove_with_data'),
+        runWindows: AppBrushWindow.listFromJson(json[r'run_windows']),
+        runWindowMode: mapValueOfType<String>(json, r'run_window_mode'),
       );
     }
     return null;

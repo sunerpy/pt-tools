@@ -237,6 +237,8 @@ class ApiClient {
           return AppBrushTask.fromJson(value);
         case 'AppBrushTaskPeriods':
           return AppBrushTaskPeriods.fromJson(value);
+        case 'AppBrushWindow':
+          return AppBrushWindow.fromJson(value);
         case 'AppConfigCatalog':
           return AppConfigCatalog.fromJson(value);
         case 'AppConfigChange':

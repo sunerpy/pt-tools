@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal/schedule"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -63,6 +64,17 @@ type BrushTaskRequest struct {
 	RemoveInactiveH             float64 `json:"remove_inactive_h"`
 	RemoveFreeExpiredIncomplete bool    `json:"remove_free_expired_incomplete"`
 	RemoveWithData              bool    `json:"remove_with_data"`
+	// RunWindows、RunWindowMode 是运行时段（#932，按服务器时区）；没带（nil）时保留原来的：
+	// 旧页面、旧 App 整份保存时不会把时段清掉，带了空数组才清空。模式 inside 时段内加种（空值同）、outside 时段内不加种
+	RunWindows    *[]schedule.Window `json:"run_windows,omitempty"`
+	RunWindowMode *string            `json:"run_window_mode,omitempty"`
+}
+
+// BrushWindowState 是运行时段的当前状态（只读）：现在能不能加种、不能时的原因、下次能否加种的状态变化的时刻。
+type BrushWindowState struct {
+	CanAdd     bool       `json:"can_add"`
+	Reason     string     `json:"reason,omitempty"`
+	NextChange *time.Time `json:"next_change,omitempty"`
 }
 
 // BrushStatView 是一段时间的收益。
@@ -83,6 +95,8 @@ type BrushTaskView struct {
 	ActiveSizeBytes  int64         `json:"active_size_bytes"`
 	Today            BrushStatView `json:"today"`
 	Total            BrushStatView `json:"total"`
+	// RunWindowState 是运行时段的当前状态，没有时段时不给
+	RunWindowState *BrushWindowState `json:"run_window_state,omitempty"`
 }
 
 // BrushRunResponse 是「立即运行」的结果；Error 不为空表示这一轮没跑完（站点或下载器出错）。
@@ -539,7 +553,8 @@ func brushTaskViews(tasks []models.BrushTask) ([]BrushTaskView, error) {
 	if err != nil {
 		return nil, err
 	}
-	today := time.Now().Format("2006-01-02")
+	now := time.Now()
+	today := now.Format("2006-01-02")
 	todayStats, err := repo.DailyStats(0, today, today)
 	if err != nil {
 		return nil, err
@@ -567,6 +582,7 @@ func brushTaskViews(tasks []models.BrushTask) ([]BrushTaskView, error) {
 	out := make([]BrushTaskView, 0, len(tasks))
 	for _, t := range tasks {
 		v := BrushTaskView{BrushTask: t, DownloaderName: dlNames[t.DownloaderID], SiteEnabled: siteOn[t.SiteName]}
+		v.RunWindowState = brushWindowState(t, now)
 		active, err := repo.ActiveTorrents(t.ID)
 		if err != nil {
 			return nil, err
@@ -609,7 +625,27 @@ func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask
 	t.RemoveSeedTimeH, t.RemoveRatio = req.RemoveSeedTimeH, req.RemoveRatio
 	t.RemoveLowSpeedKBs, t.RemoveLowSpeedWindowMin, t.RemoveInactiveH = req.RemoveLowSpeedKBs, req.RemoveLowSpeedWindowMin, req.RemoveInactiveH
 	t.RemoveFreeExpiredIncomplete, t.RemoveWithData = req.RemoveFreeExpiredIncomplete, req.RemoveWithData
+	if req.RunWindows != nil {
+		t.RunWindows = models.BrushRunWindows(schedule.NormalizeWindows(*req.RunWindows))
+	}
+	if req.RunWindowMode != nil {
+		t.RunWindowMode = *req.RunWindowMode
+	}
 	return t, 0, nil
+}
+
+// brushWindowState 是任务运行时段的当前状态（与刷流监控同一个判断、同一个时区）；没有时段时为 nil。
+func brushWindowState(t models.BrushTask, now time.Time) *BrushWindowState {
+	if len(t.RunWindows) == 0 {
+		return nil
+	}
+	ok, reason, next := scheduler.BrushAddGate(t, now, time.Local)
+	st := &BrushWindowState{CanAdd: ok, Reason: reason}
+	if !next.IsZero() {
+		n := next.UTC()
+		st.NextChange = &n
+	}
+	return st
 }
 
 // validateBrushTask 校验并规整请求（去空白、把优惠类型写成大写、窗口缺省 30 分钟）。
@@ -715,6 +751,20 @@ func validateBrushTask(req *BrushTaskRequest) (int, error) {
 	}
 	if utf8.RuneCountInString(req.Tags) > 200 || utf8.RuneCountInString(req.Category) > 120 || utf8.RuneCountInString(req.SavePath) > 500 {
 		return bad("标签、分类或保存路径太长")
+	}
+	if req.RunWindows != nil {
+		if err := schedule.ValidateWindows(*req.RunWindows); err != nil {
+			return bad("%v", err)
+		}
+	}
+	if req.RunWindowMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.RunWindowMode))
+		switch mode {
+		case "", models.BrushWindowInside, models.BrushWindowOutside:
+		default:
+			return bad("不认识的运行时段模式 %s（inside 时段内加种、outside 时段内不加种）", mode)
+		}
+		req.RunWindowMode = &mode
 	}
 	return 0, nil
 }

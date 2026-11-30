@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -471,4 +472,36 @@ func TestBrushRepository_PruneRuns(t *testing.T) {
 	_, total, err = repo.ListRuns(b.ID, 10, 0)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, total)
+}
+
+// 运行时段（#932）：存成 JSON 文本、读回原样；没有时段时库里是空串、接口里是 []；整行更新时照样写。
+func TestBrushTask_RunWindowsRoundTrip(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "w", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	var raw string
+	require.NoError(t, db.Raw("SELECT run_windows FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "没有时段时存空串")
+	got, err := repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.RunWindows)
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"run_windows":[]`, "接口里没有时段是 []，不是 null")
+
+	task.RunWindows = BrushRunWindows{{Days: []int{1, 2, 3, 4, 5}, Start: "17:30", End: "02:00"}, {Start: "09:00", End: "09:00"}}
+	task.RunWindowMode = BrushWindowOutside
+	require.NoError(t, repo.SaveTask(task))
+	got, err = repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, task.RunWindows, got.RunWindows)
+	assert.Equal(t, BrushWindowOutside, got.RunWindowMode)
+	require.NoError(t, db.Raw("SELECT run_windows FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.JSONEq(t, `[{"days":[1,2,3,4,5],"start":"17:30","end":"02:00"},{"days":null,"start":"09:00","end":"09:00"}]`, raw)
+
+	task.RunWindows = nil
+	require.NoError(t, repo.SaveTask(task))
+	require.NoError(t, db.Raw("SELECT run_windows FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "清空时段写回空串")
 }
