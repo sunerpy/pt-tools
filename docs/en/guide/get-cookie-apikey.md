@@ -355,4 +355,4 @@ Click Probe now (立即探测) on the row to check the login status at once; see
 
 ---
 
-Once the credentials are in place, the next step is [RSS subscriptions](rss-subscription.md), to set up automatic downloads.
+Once the credentials are in place, the next step is a [brush task](brush.md), which needs no RSS link; to download from feeds, see [RSS subscriptions](rss-subscription.md).

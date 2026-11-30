@@ -1,6 +1,6 @@
 # Auto-delete and disk protection
 
-pt-tools can delete torrents automatically. This manages disk space over long periods of ratio building and keeps the disk from filling up.
+pt-tools can delete torrents automatically. This manages disk space over long periods of ratio building and following series, and keeps the disk from filling up.
 
 ## Overview
 
@@ -204,7 +204,9 @@ With several downloaders configured:
 
 ## Example configurations
 
-### Scenario 1: everyday ratio building (recommended)
+Torrents of [brush tasks](brush.md) are removed by the task's own removal rules, and auto-delete's conditions leave them alone; the setups below cover torrents from RSS, following and manual pushes.
+
+### Scenario 1: ratio building through RSS (recommended)
 
 A conservative setup that suits most people:
 

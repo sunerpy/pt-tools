@@ -9,7 +9,7 @@
 - [pt-tools 是什么](guide/what-is-pt-tools.md)：工作方式、界面各页的用途与适用场景。
 - [1.0 新功能](guide/whats-new-1.0.md)：1.0 相对 0.48.0 加入的功能与重要修复。
 - [安装](guide/install.md)：Docker、Linux 与 Windows 的安装方式、环境变量和首次登录。
-- [快速开始](guide/quick-start.md)：添加下载器、站点和 RSS 订阅，确认第一次自动下载。
+- [快速开始](guide/quick-start.md)：添加下载器和站点，新建第一个刷流任务（不用配置 RSS），需要时再添加 RSS 订阅。
 - [首页与系统体检](guide/home-and-health.md)：打开网页先到的首页：NAS 概览、今天播出、待处理、继续观看、最近入库、这周还要播，以及下载器、存储与状态；系统体检一次检查 TMDB、站点、下载器、媒体库、磁盘、NAS、时间、备份与密钥，写明怎么修。
 - [NAS 监控](guide/nas-monitor.md)：首页 NAS 概览的数据从哪来：本机来源读 pt-tools 所在主机的 CPU、内存与负载，TrueNAS 用只读 API Key 读主机、存储池、硬盘、告警与应用，群晖、飞牛等 NAS 上用 Docker 跑的 Glances 读主机、网络、存储、硬盘温度与容器，实验性的群晖、飞牛来源用 DSM 或飞牛的账号读主机、存储空间与硬盘（支持两步验证），选首页显示哪个来源，各来源的状态与重试。
 - [配置说明](configuration.md)：环境变量、代理、全局设置、下载器、持久化、日志和备份。
@@ -27,13 +27,13 @@
 - [CookieCloud 导入](guide/cookiecloud.md)：从自建的 CookieCloud 服务取回 Cookie，在本机解密后写进站点，可选定时同步。
 - [请求新增站点](guide/request-new-site.md)：采集、脱敏并提交新站点适配资料。
 
-### RSS 与下载
+### 刷流与下载
 
+- [刷流任务](guide/brush.md)：不需要 RSS 链接，从站点的种子列表里按条件挑免费的新种做种、按规则删种，限额与收益统计，以及从 Vertex 迁移。
 - [种子搜索](guide/torrent-search.md)：关键字搜索与按条目搜索：选一部电影或剧集搜各站点，按质量档案打分、合并同一资源、写明能补上哪几集，按解析信息筛选。
-- [RSS 订阅配置](guide/rss-subscription.md)：订阅地址、选项、下载模式与故障排查。
+- [RSS 订阅配置](guide/rss-subscription.md)：可选。订阅地址、选项、下载模式与故障排查，也可以用 RSS 刷流。
 - [过滤规则与追剧](guide/filter-rules-tv-series.md)：关键词、通配符、正则和组合规则。
 - [自动删种与磁盘保护](guide/auto-cleanup.md)：清理范围、H&R 保护、磁盘门禁和工作目录清理。
-- [刷流任务](guide/brush.md)：从站点的种子列表里按条件挑免费的新种做种、按规则删种，限额与收益统计，以及从 Vertex 迁移。
 - [数据统计与每日战报](guide/user-stats.md)：每日快照、增量口径、走势图与每日战报。
 - [下载器助手](guide/downloader-assistant.md)：失效种子、补站点标签、替换 tracker 与失效种子定时扫描。
 - [转移做种](guide/torrent-transfer.md)：把种子搬到另一台下载器继续做种，路径映射与定时规则。

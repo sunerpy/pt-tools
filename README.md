@@ -7,7 +7,7 @@
 
 # pt-tools
 
-### PT 站点自动化：RSS 下载、刷流辅种、追剧入库、签到保号与数据统计
+### PT 站点自动化：刷流辅种、追剧入库、RSS 下载、签到保号与数据统计
 
 [![CI](https://github.com/sunerpy/pt-tools/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sunerpy/pt-tools/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sunerpy/pt-tools)](https://github.com/sunerpy/pt-tools/releases)
@@ -23,10 +23,10 @@
 
 ---
 
-pt-tools 是自托管的 PT 站点管理工具：按 RSS 自动下载，刷流与 IYUU 辅种，订阅电影、追剧并整理进媒体库，每天签到、在封号前提醒，汇总各站点的数据，统一管理 qBittorrent 和 Transmission；手机 App、QQ、Telegram、飞书与内置的 AI 助手都能查看和操作。内置 76 个站点，支持 Docker、Linux 和 Windows。完整文档在 **[firlab.app/pt-tools](https://firlab.app/pt-tools/)**。
+pt-tools 是自托管的 PT 站点管理工具：刷流任务直接读站点的种子列表、挑新的免费种做种，不用配置 RSS；还能按 RSS 自动下载、IYUU 辅种，订阅电影、追剧并整理进媒体库，每天签到、在封号前提醒，汇总各站点的数据，统一管理 qBittorrent 和 Transmission；手机 App、QQ、Telegram、飞书与内置的 AI 助手都能查看和操作。内置 76 个站点，支持 Docker、Linux 和 Windows。完整文档在 **[firlab.app/pt-tools](https://firlab.app/pt-tools/)**。
 
 > [!TIP]
-> **不会配置，或者懒得一项项填？交给 AI。** 在「AI 助手」里填一个大模型的 API Key，直接告诉它要加哪个下载器、站点、RSS 订阅或通知通道，它列出改以前、改以后，你点确认才保存。也可以打开 [MCP](https://firlab.app/pt-tools/guide/mcp)，给令牌勾上「配置」，让你自己的 Agent（WorkBuddy、Qwen Code、Codex、Claude Code、Cursor 等）帮你读改 pt-tools 的配置。见[让助手改配置](https://firlab.app/pt-tools/guide/assistant#改配置)。
+> **不会配置，或者懒得一项项填？交给 AI。** 在「AI 助手」里填一个大模型的 API Key，直接告诉它要加哪个下载器、站点、刷流任务、RSS 订阅或通知通道，它列出改以前、改以后，你点确认才保存。也可以打开 [MCP](https://firlab.app/pt-tools/guide/mcp)，给令牌勾上「配置」，让你自己的 Agent（WorkBuddy、Qwen Code、Codex、Claude Code、Cursor 等）帮你读改 pt-tools 的配置。见[让助手改配置](https://firlab.app/pt-tools/guide/assistant#改配置)。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/public/screens/home-dark.webp" />
@@ -75,7 +75,7 @@ pt-tools 是自托管的 PT 站点管理工具：按 RSS 自动下载，刷流�
 - **[AI 助手](https://firlab.app/pt-tools/guide/assistant)与 [MCP](https://firlab.app/pt-tools/guide/mcp)**：接上 OpenAI 兼容的大模型（DeepSeek、通义千问、Kimi、硅基流动、OpenRouter、Ollama 等），在网页、App、Telegram、QQ 或飞书里用自然语言查数据、搜索与推送种子、追剧和管理订阅、整理媒体库，还能[帮你改配置](https://firlab.app/pt-tools/guide/assistant#改配置)（下载器、站点、RSS、通知通道等，密钥只写不读）；改动类操作每次都先列出改以前、改以后，你确认了才执行。打开 MCP 以后，WorkBuddy、Qwen Code、Codex、Claude Code、Cursor 这类支持 MCP 的 Agent 也能调用同一套工具。
 - **[扫码一键创建飞书应用机器人](https://firlab.app/pt-tools/guide/chatops-feishu#扫码一键创建-推荐)**：在网页上生成二维码，用飞书扫码并确认，pt-tools 就在扫码人所在的企业里建好应用，预填收发消息要的权限与事件，随后建好并启用通道、连上飞书，扫码的人成为管理员并直接绑定。不用去飞书开发者后台开启机器人能力、开通权限、改订阅方式、发布版本；pt-tools 主动连出到飞书，不需要公网地址。
 - **[追剧与媒体库](https://firlab.app/pt-tools/guide/media-subscribe)**：订阅电影、追剧集的一季，pt-tools 到各站点搜索并按质量档案挑资源，下载完按命名模板[整理进媒体库](https://firlab.app/pt-tools/guide/media-library)、刮削 NFO 与海报、通知 Emby、Jellyfin 或 Plex，每部片的[详情页与订阅日历](https://firlab.app/pt-tools/guide/media-detail)写明每一集入库了没有。
-- **[刷流](https://firlab.app/pt-tools/guide/brush)与 [IYUU 辅种](https://firlab.app/pt-tools/guide/reseed)**：从站点的种子列表里按条件挑免费的新种做种、按规则删种，收益按天统计；IYUU 找出其他站点上数据相同的种子，校验到 100% 才开始做种，数据只存一份。
+- **[刷流](https://firlab.app/pt-tools/guide/brush)与 [IYUU 辅种](https://firlab.app/pt-tools/guide/reseed)**：从站点的种子列表里按条件挑免费的新种做种、按规则删种，不需要 RSS 链接，收益按天统计；IYUU 找出其他站点上数据相同的种子，校验到 100% 才开始做种，数据只存一份。
 - **[手机 App](https://firlab.app/pt-tools/guide/mobile-app)与[远程访问](https://firlab.app/pt-tools/guide/remote-access)**：Android App 扫网页上的二维码配对，先试直连、连不上再经 relay 连回 pt-tools，连接端到端加密，在外面也能看概览、管理种子与订阅。
 - **[首页、NAS 监控与系统体检](https://firlab.app/pt-tools/guide/home-and-health)**：打开网页先到首页，上面是 NAS 的 CPU、内存、网络与存储（数据来自本机、TrueNAS、Glances 等[来源](https://firlab.app/pt-tools/guide/nas-monitor)）、今天播出的集与待处理的事；系统体检一次检查 TMDB、站点、下载器、媒体库、磁盘与备份，写明怎么修。
 - **[通知通道与消息模板](https://firlab.app/pt-tools/guide/notify-channels)**：除了 QQ、Telegram 和[飞书应用机器人](https://firlab.app/pt-tools/guide/chatops-feishu)，通知还能发到企业微信、钉钉、飞书群机器人、Bark、Server 酱、ntfy 与自定义 Webhook，每类事件的标题与正文都可以用模板改写。
@@ -88,7 +88,8 @@ pt-tools 是自托管的 PT 站点管理工具：按 RSS 自动下载，刷流�
 ## 基础功能
 
 - **站点与搜索**：76 个内置站点，覆盖 NexusPHP、mTorrent、Gazelle、HDDolby 和 Rousi 等架构，支持 Cookie、API Key 和 Passkey；在一个页面查看所有站点的上传量、分享率、做种、积分和等级进度；跨站点搜索的结果可以直接推送到下载器，也可以选一部电影或剧集按条目搜索。
-- **RSS 自动下载**：定时拉取订阅，用关键词、通配符或正则过滤标题；免费期结束时没下完的种子按每条订阅的设置暂停或删除。
+- **[刷流任务](https://firlab.app/pt-tools/guide/brush)**：选一个站点和一台下载器就能开始，用站点凭证读种子列表，按优惠、剩余时间、体积和人数挑新种，按做种时长、分享率和平均上传速度删种，不需要 RSS 链接；同时下载数、任务总体积、每天加入的体积都可以限额。
+- **RSS 自动下载（可选）**：定时拉取订阅，用关键词、通配符或正则过滤标题，也可以用来刷流；免费期结束时没下完的种子按每条订阅的设置暂停或删除。
 - **下载器**：可以添加多个 qBittorrent 和 Transmission，按 RSS 订阅、站点、默认下载器的顺序决定推送到哪一个；推送前检查剩余空间和站点做种容量，按做种时长、分享率等条件清理旧种子，并保护 H&R 种子；种子可以[转移](https://firlab.app/pt-tools/guide/torrent-transfer)到另一台下载器继续做种。
 - **ChatOps**：在 QQ（OneBot）、Telegram 和[飞书应用机器人](https://firlab.app/pt-tools/guide/chatops-feishu)（扫码就能建好机器人）里查看状态、暂停或删除种子、增删 RSS 订阅、追剧，每条命令都记入操作审计；RSS 上新通知支持静默时段、合并摘要、失败重试和每小时配额。
 - **浏览器扩展**：[PT Tools Helper](tools/browser-extension/README.md) 一键或定时同步站点 Cookie，并采集脱敏后的页面数据，用于申请新增站点。
@@ -168,16 +169,16 @@ Android App 的安装包（大多数手机用 `pt-tools-app-arm64-v8a.apk`）在
 
 1. 打开 <http://localhost:8080>，用初始账号 `admin` / `adminadmin` 登录，并立即在「系统 → 修改密码」中修改密码。
 2. 在「下载 → 下载器设置」中添加 qBittorrent 或 Transmission，并检查连通性。
-3. 在「站点 → 站点列表」中添加站点认证：Cookie 站点用 [PT Tools Helper](tools/browser-extension/README.md) 同步，API Key 和 Passkey 站点按[获取 Cookie 与 API Key](https://firlab.app/pt-tools/guide/get-cookie-apikey) 填写。
-4. 在站点的「RSS 订阅」分页中添加订阅，选好下载器、下载路径和免费结束时没下完的处理方式。没有关联过滤规则时只下载免费种子。
-5. 点底部状态栏的「RSS 任务」启动，并在同一个面板里打开「程序启动时自动运行」。
+3. 在「站点 → 站点列表」中添加站点认证：Cookie 站点用 [PT Tools Helper](tools/browser-extension/README.md) 同步（会自动启用站点），API Key 和 Passkey 站点按[获取 Cookie 与 API Key](https://firlab.app/pt-tools/guide/get-cookie-apikey) 填写，并在站点详情打开「启用站点」、点「保存配置」。
+4. 在「下载 → 刷流任务」点「新建任务」，填任务名称，选站点和下载器，至少设一条删种规则（新任务默认只删免费到期时尚未下完的种子），勾上「保存后开启」，点「创建」。刷流任务不需要 RSS 链接，也不用启动「RSS 任务」。开启前请确认站点规则允许刷流。
+5. 想按 RSS 下载时（追特定资源，或者用 RSS 刷流），再在站点的「RSS 订阅」分页中添加订阅，点底部状态栏的「RSS 任务」启动，并在同一个面板里打开「程序启动时自动运行」。没有关联过滤规则时只下载免费种子。
 6. 备份 `secret.key`，并确认数据目录已有外部备份。
 
 逐步说明见文档站的[快速开始](https://firlab.app/pt-tools/guide/quick-start)，那里还写了追剧、手机 App 与 AI 助手的第一步。
 
 ## 用法
 
-- **Web 界面**：站点、RSS、过滤规则、下载器、媒体库、自动清理和通知都在 Web 界面里配置；手机浏览器里同样的页面以卡片显示。
+- **Web 界面**：站点、刷流任务、RSS、过滤规则、下载器、媒体库、自动清理和通知都在 Web 界面里配置；手机浏览器里同样的页面以卡片显示。
 - **ChatOps**：QQ、Telegram 和飞书应用机器人支持 `/help`、`/status`、`/version`、`/tasks`、`/sites`、`/torrents`、`/pause`、`/resume`、`/delete`、`/signin`、`/addrss`、`/delrss`，订阅与追剧的 `/sub`、`/follow`、`/subs`、`/runs`、`/today`、`/unlock`，AI 助手的 `/newchat`，以及 `/bind` 和 `/unbind`。通道的两栏名单决定谁能与机器人对话；名单里的账号可以用绑定码绑定，也可以在「ChatOps 绑定」页直接绑定，扫码一键创建飞书应用机器人时扫码的人会被直接绑定。完成绑定的账号都能执行管理命令，所以绑定码只发给信任的人。见 [ChatOps 快速开始](https://firlab.app/pt-tools/guide/chatops-quickstart)。
 - **命令行**：`pt-tools web` 启动服务，`pt-tools db backup`、`pt-tools db restore` 备份与恢复数据，`pt-tools secret` 导出、导入加密密钥，`pt-tools clean` 预览并清理已轮转的日志、暂存种子和旧备份，`pt-tools mcp` 把 MCP 工具接给只支持 stdio 的客户端，`pt-tools relay serve` 自己运行远程访问的 relay，见[命令行](https://firlab.app/pt-tools/reference/cli)。
 
@@ -191,6 +192,7 @@ Android App 的安装包（大多数手机用 `pt-tools-app-arm64-v8a.apk`）在
 | [1.0 新功能](https://firlab.app/pt-tools/guide/whats-new-1.0)                 | 1.0 加入的功能与重要修复                |
 | [安装](https://firlab.app/pt-tools/guide/install)                             | Docker、NAS、二进制、systemd 与首次登录 |
 | [配置说明](https://firlab.app/pt-tools/configuration)                         | 环境变量、代理、下载器、持久化与日志    |
+| [刷流任务](https://firlab.app/pt-tools/guide/brush)                           | 不需要 RSS 的刷流：入场条件、限额与删种 |
 | [RSS 订阅](https://firlab.app/pt-tools/guide/rss-subscription)                | 订阅、下载器选择、免费结束策略          |
 | [过滤规则与追剧](https://firlab.app/pt-tools/guide/filter-rules-tv-series)    | 关键词、通配符与正则规则                |
 | [自动删种与磁盘保护](https://firlab.app/pt-tools/guide/auto-cleanup)          | 清理条件、H&R 保护与剩余空间检查        |
