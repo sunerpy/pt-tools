@@ -1835,9 +1835,7 @@ onMounted(refresh);
           <ul v-if="checkItems.length" class="ml-checks" data-testid="ml-lib-checks">
             <li v-for="c in checkItems" :key="c.name" :class="c.ok ? 'is-ok' : 'is-bad'">
               <PtIcon :name="c.ok ? 'circle-check' : 'circle-x'" :size="13" />
-              <span
-                >{{ c.name }}<template v-if="c.message">：{{ c.message }}</template></span
-              >
+              <span>{{ c.name }}<template v-if="c.message">：{{ c.message }}</template></span>
             </li>
           </ul>
         </el-form-item>

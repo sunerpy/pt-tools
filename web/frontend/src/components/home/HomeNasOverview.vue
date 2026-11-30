@@ -731,8 +731,7 @@ const localMore = computed(() =>
                   <span class="hn-disk__name">{{ d.name }}</span>
                   <div v-if="d.temp !== null" class="hn-disk__temp" :class="`is-${d.tone}`">
                     <PtIcon name="thermometer" :size="14" class="hn-disk__ti" />
-                    <span>{{ d.temp }}</span
-                    ><small>°C</small>
+                    <span>{{ d.temp }}</span><small>°C</small>
                   </div>
                   <div v-else class="hn-disk__temp is-none">
                     <PtIcon name="thermometer" :size="13" class="hn-disk__ti" />没有温度
@@ -773,8 +772,7 @@ const localMore = computed(() =>
                     class="hn-acount"
                     :class="c.n ? `is-${c.tone}` : 'is-zero'"
                     :data-testid="`hn-acount-${c.key}`">
-                    <b>{{ c.n }}</b
-                    ><span>{{ c.label }}</span>
+                    <b>{{ c.n }}</b><span>{{ c.label }}</span>
                   </div>
                 </div>
                 <div v-if="latest.length" class="hn-alist">
@@ -811,8 +809,7 @@ const localMore = computed(() =>
               <span v-else-if="!disks.length">硬盘：没有</span>
               <span v-else>
                 硬盘 <b>{{ disks.length }}</b> 块<template v-if="hottest">
-                  · 最高 <b>{{ hottestText }}</b
-                  >（{{ hottest.name }}）</template
+                  · 最高 <b>{{ hottestText }}</b>（{{ hottest.name }}）</template
                 ><template v-else> · 读不到温度</template>
               </span>
             </div>

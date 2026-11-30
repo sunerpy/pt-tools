@@ -448,8 +448,7 @@ onBeforeUnmount(() => clearTimeout(previewTimer));
           <summary>函数与写法</summary>
           <ul>
             <li v-for="f in FUNCS" :key="f.code">
-              <code>{{ f.code }}</code
-              ><span>{{ f.desc }}</span>
+              <code>{{ f.code }}</code><span>{{ f.desc }}</span>
             </li>
           </ul>
         </details>

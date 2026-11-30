@@ -105,13 +105,9 @@ function handleAutoCollect(): void {
     </header>
 
     <p class="line-item">
-      <span>{{ t("unknown.detectedSchema") }}</span
-      ><strong>{{ status.detectedSchema }}</strong>
+      <span>{{ t("unknown.detectedSchema") }}</span><strong>{{ status.detectedSchema }}</strong>
     </p>
-    <p class="line-item">
-      <span>{{ t("unknown.progress") }}</span
-      ><strong>{{ progress }}</strong>
-    </p>
+    <p class="line-item"><span>{{ t("unknown.progress") }}</span><strong>{{ progress }}</strong></p>
 
     <button
       v-if="supportsAutoCollect"

@@ -363,8 +363,7 @@ function pendingDetail(p: PendingRestore): string {
         data-testid="backup-list-error">
         <PtIcon name="circle-alert" :size="14" class="pt-note__icon" />
         <span class="bk-note__text"
-          >读不出备份目录 <code>{{ view.dir }}</code
-          >：{{ view.list_error }}</span
+          >读不出备份目录 <code>{{ view.dir }}</code>：{{ view.list_error }}</span
         >
       </div>
 
@@ -517,8 +516,7 @@ function pendingDetail(p: PendingRestore): string {
 
     <template #footer>
       <span class="pt-foot-note"
-        ><template v-if="view"
-          >备份目录 <code>{{ view.dir }}</code></template
+        ><template v-if="view">备份目录 <code>{{ view.dir }}</code></template
         ><template v-if="nextText"> · {{ nextText }}</template></span
       >
     </template>

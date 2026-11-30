@@ -625,8 +625,7 @@ function scrollToTop() {
             }}
           </p>
           <p v-if="logFiles" class="lf__foot">
-            目录 <code>{{ logFiles.dir }}</code
-            >。正文只 tail 当前文件，最多 5000 行。
+            目录 <code>{{ logFiles.dir }}</code>。正文只 tail 当前文件，最多 5000 行。
           </p>
         </PtPanel>
 

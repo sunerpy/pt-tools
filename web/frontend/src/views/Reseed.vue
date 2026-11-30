@@ -888,9 +888,7 @@ onBeforeUnmount(() => {
         <PtRowCard v-for="s in sites" :key="s.sid">
           <template #title>{{ s.nickname || s.iyuu_site }}</template>
           <template #meta>
-            <span
-              >{{ s.host }}<template v-if="s.site_name"> · {{ s.site_name }}</template></span
-            >
+            <span>{{ s.host }}<template v-if="s.site_name"> · {{ s.site_name }}</template></span>
           </template>
           <template #status>
             <el-switch

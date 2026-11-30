@@ -102,8 +102,7 @@ const mini = computed(() => {
           {{ model.bonus.value }}<small>{{ model.bonus.unit }}</small>
         </div>
         <div class="pb-hint">
-          {{ t("\n          时魔 ") }}<b style="color: var(--c-bph)">{{ model.bph.text }}</b
-          >/h
+          {{ t("\n          时魔 ") }}<b style="color: var(--c-bph)">{{ model.bph.text }}</b>/h
         </div>
       </div>
 
@@ -128,16 +127,13 @@ const mini = computed(() => {
         </div>
         <div class="pb-inc">
           <div>
-            <span>{{ t("上传") }}</span
-            ><b style="color: var(--c-up)">{{ model.inc.up }}</b>
+            <span>{{ t("上传") }}</span><b style="color: var(--c-up)">{{ model.inc.up }}</b>
           </div>
           <div>
-            <span>{{ t("下载") }}</span
-            ><b style="color: var(--c-down)">{{ model.inc.down }}</b>
+            <span>{{ t("下载") }}</span><b style="color: var(--c-down)">{{ model.inc.down }}</b>
           </div>
           <div>
-            <span>{{ t("魔力") }}</span
-            ><b style="color: var(--c-bonus)">{{ model.inc.bonus }}</b>
+            <span>{{ t("魔力") }}</span><b style="color: var(--c-bonus)">{{ model.inc.bonus }}</b>
           </div>
         </div>
       </div>
@@ -197,9 +193,7 @@ const mini = computed(() => {
       </div>
     </div>
 
-    <div class="pb-foot">
-      <b>PT-TOOLS</b><span>{{ t("生成于 ") }}{{ model.generated }}</span>
-    </div>
+    <div class="pb-foot"><b>PT-TOOLS</b><span>{{ t("生成于 ") }}{{ model.generated }}</span></div>
   </div>
 </template>
 

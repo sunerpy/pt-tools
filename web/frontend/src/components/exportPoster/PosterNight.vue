@@ -103,10 +103,7 @@ const tiles = computed<Tile[]>(() => {
             :stroke-dasharray="`${arc.len.toFixed(1)} ${C.toFixed(1)}`"
             :stroke-linecap="arc.down ? 'round' : 'butt'" />
         </svg>
-        <div class="pn-ring__c">
-          <b>{{ model.ratio }}</b
-          ><span>{{ t("平均分享率") }}</span>
-        </div>
+        <div class="pn-ring__c"><b>{{ model.ratio }}</b><span>{{ t("平均分享率") }}</span></div>
       </div>
       <div class="pn-big">
         <div class="pn-big__lab">{{ t("总上传") }}</div>

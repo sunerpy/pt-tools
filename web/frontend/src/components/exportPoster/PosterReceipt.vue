@@ -30,58 +30,48 @@ const incEn = computed(() => PERIOD_EN[props.model.inc?.label ?? ""] ?? "");
           <div class="pr-ttl">{{ model.title }}</div>
           <div class="pr-meta">No.{{ model.serial }} · {{ model.generated }}</div>
         </div>
-        <div class="pr-stamp">
-          <b>{{ model.ratio }}</b
-          ><span>AVG RATIO</span>
-        </div>
+        <div class="pr-stamp"><b>{{ model.ratio }}</b><span>AVG RATIO</span></div>
 
         <div class="pr-cut" />
         <div class="pr-li">
-          <span class="pr-k">{{ t("站点") }}</span
-          ><span class="pr-dots" /><span class="pr-v">{{ model.siteCount }}{{ t(" 个") }}</span>
+          <span class="pr-k">{{ t("站点") }}</span><span class="pr-dots" /><span class="pr-v"
+            >{{ model.siteCount }}{{ t(" 个") }}</span
+          >
         </div>
         <div v-if="model.join" class="pr-li">
-          <span class="pr-k">{{ t("入站") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("入站") }}</span><span class="pr-dots" />
           <span class="pr-v">{{ model.joinDur }}（{{ model.join }}{{ t(" 起）") }}</span>
         </div>
 
         <div class="pr-cut" />
         <div class="pr-li is-big">
-          <span class="pr-k">{{ t("总上传") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("总上传") }}</span><span class="pr-dots" />
           <span class="pr-v" style="color: var(--c-up)">{{ model.up.text }}</span>
         </div>
         <div class="pr-li is-big">
-          <span class="pr-k">{{ t("下载（计费）") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("下载（计费）") }}</span><span class="pr-dots" />
           <span class="pr-v" style="color: var(--c-down)">{{ model.down.text }}</span>
         </div>
         <div class="pr-li is-big">
-          <span class="pr-k">{{ t("平均分享率") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("平均分享率") }}</span><span class="pr-dots" />
           <span class="pr-v" style="color: var(--c-ratio)">{{ model.ratio }}</span>
         </div>
 
         <div class="pr-cut" />
         <div class="pr-li">
-          <span class="pr-k">{{ t("总魔力") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("总魔力") }}</span><span class="pr-dots" />
           <span class="pr-v" style="color: var(--c-bonus)">{{ model.bonus.text }}</span>
         </div>
         <div class="pr-li">
-          <span class="pr-k">{{ t("时魔") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("时魔") }}</span><span class="pr-dots" />
           <span class="pr-v" style="color: var(--c-bonus)">{{ model.bph.text }}/h</span>
         </div>
         <div v-if="model.seedBonus" class="pr-li">
-          <span class="pr-k">{{ t("做种积分") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("做种积分") }}</span><span class="pr-dots" />
           <span class="pr-v">{{ model.seedBonus.text }}</span>
         </div>
         <div class="pr-li">
-          <span class="pr-k">{{ t("做种") }}</span
-          ><span class="pr-dots" />
+          <span class="pr-k">{{ t("做种") }}</span><span class="pr-dots" />
           <span class="pr-v">{{ model.seeding }}{{ t(" 个 / ") }}{{ model.seedSize.text }}</span>
         </div>
 
@@ -91,18 +81,15 @@ const incEn = computed(() => PERIOD_EN[props.model.inc?.label ?? ""] ?? "");
             {{ model.inc.label }}<template v-if="incEn"> · {{ incEn }}</template>
           </div>
           <div class="pr-li">
-            <span class="pr-k">{{ t("上传") }}</span
-            ><span class="pr-dots" />
+            <span class="pr-k">{{ t("上传") }}</span><span class="pr-dots" />
             <span class="pr-v" style="color: var(--c-up)">{{ model.inc.up }}</span>
           </div>
           <div class="pr-li">
-            <span class="pr-k">{{ t("下载") }}</span
-            ><span class="pr-dots" />
+            <span class="pr-k">{{ t("下载") }}</span><span class="pr-dots" />
             <span class="pr-v" style="color: var(--c-down)">{{ model.inc.down }}</span>
           </div>
           <div class="pr-li">
-            <span class="pr-k">{{ t("魔力") }}</span
-            ><span class="pr-dots" />
+            <span class="pr-k">{{ t("魔力") }}</span><span class="pr-dots" />
             <span class="pr-v" style="color: var(--c-bonus)">{{ model.inc.bonus }}</span>
           </div>
         </template>
@@ -127,18 +114,10 @@ const incEn = computed(() => PERIOD_EN[props.model.inc?.label ?? ""] ?? "");
               </span>
             </div>
             <div class="pr-site__l2">
-              <span
-                >↑ <b style="color: var(--c-up)">{{ s.up.text }}</b></span
-              >
-              <span
-                >↓ <b style="color: var(--c-down)">{{ s.down.text }}</b></span
-              >
-              <span
-                >R <b style="color: var(--c-ratio)">{{ s.ratio }}</b></span
-              >
-              <span
-                >{{ s.bonusName }} <b style="color: var(--c-bonus)">{{ s.bonus.text }}</b></span
-              >
+              <span>↑ <b style="color: var(--c-up)">{{ s.up.text }}</b></span>
+              <span>↓ <b style="color: var(--c-down)">{{ s.down.text }}</b></span>
+              <span>R <b style="color: var(--c-ratio)">{{ s.ratio }}</b></span>
+              <span>{{ s.bonusName }} <b style="color: var(--c-bonus)">{{ s.bonus.text }}</b></span>
             </div>
           </div>
         </template>
@@ -226,12 +205,7 @@ const incEn = computed(() => PERIOD_EN[props.model.inc?.label ?? ""] ?? "");
 .pr-ttl {
   margin: 8px 110px 0;
   font-family:
-    "Noto Sans SC",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Microsoft YaHei",
+    "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;
   font-size: 15px;
   font-weight: 700;
@@ -264,12 +238,7 @@ const incEn = computed(() => PERIOD_EN[props.model.inc?.label ?? ""] ?? "");
 .pr-k {
   flex: 0 0 auto;
   font-family:
-    "Noto Sans SC",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Microsoft YaHei",
+    "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     var(--mono);
   font-size: 12.5px;
 }
