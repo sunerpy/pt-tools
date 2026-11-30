@@ -105,6 +105,12 @@ type brushRig struct {
 
 func newBrushRig(t *testing.T) *brushRig {
 	t.Helper()
+	return newBrushRigAt(t, time.Date(2026, 10, 6, 4, 0, 0, 0, time.UTC))
+}
+
+// newBrushRigAt 同 newBrushRig，时钟从 start 开始（start 的时区就是监控看到的「本地时间」）。
+func newBrushRigAt(t *testing.T, start time.Time) *brushRig {
+	t.Helper()
 	db := setupTestDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })
 	require.NoError(t, db.DB.AutoMigrate(&models.BrushTask{}, &models.BrushTorrent{}, &models.BrushTorrentSample{}, &models.BrushDailyStat{}, &models.BrushRun{}))
@@ -113,7 +119,7 @@ func newBrushRig(t *testing.T) *brushRig {
 		siteName: "hdsky",
 		site:     &fakeBrushSite{files: map[string][]byte{}},
 		dl:       newSchedFakeDownloader("qb"),
-		clock:    sitelogin.NewFakeClock(time.Date(2026, 10, 6, 4, 0, 0, 0, time.UTC)),
+		clock:    sitelogin.NewFakeClock(start),
 	}
 	r.mon = NewBrushMonitor(BrushMonitorConfig{
 		DB: db.DB,

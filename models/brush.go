@@ -455,6 +455,8 @@ func (r *BrushRepository) RecordSample(bt *BrushTorrent, sample BrushTorrentSamp
 		}
 		sample.BrushTorrentID = bt.ID
 		sample.ID = 0
+		// 按 UTC 存，和这张表的其他时间列一致；查询按 julianday 比较，升级前按本地时区存下的旧行也按实际时刻算
+		sample.At = sample.At.UTC()
 		if err := tx.Create(&sample).Error; err != nil {
 			return fmt.Errorf("写刷流采样失败: %w", err)
 		}
@@ -548,14 +550,17 @@ func (r *BrushRepository) MarkEnded(bt *BrushTorrent, state, reason string, at t
 }
 
 // SamplesSince 返回种子在 since 及之后的采样（按时间升序），外加 since 之前最近的一条（作为窗口起点）。
+// 时间按时刻比较（julianday），不按文本：1.2.0 及以前的版本把采样按本地时区存，文本比较会让东八区的窗口起点提前约 8 小时（#934）。
 func (r *BrushRepository) SamplesSince(brushTorrentID uint, since time.Time) ([]BrushTorrentSample, error) {
 	var before BrushTorrentSample
-	err := r.db.Where("brush_torrent_id = ? AND at < ?", brushTorrentID, since.UTC()).Order("at DESC").First(&before).Error
+	err := r.db.Where("brush_torrent_id = ? AND julianday(at) < julianday(?)", brushTorrentID, since.UTC()).
+		Order("julianday(at) DESC").First(&before).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 	var rows []BrushTorrentSample
-	if err := r.db.Where("brush_torrent_id = ? AND at >= ?", brushTorrentID, since.UTC()).Order("at ASC").Find(&rows).Error; err != nil {
+	if err := r.db.Where("brush_torrent_id = ? AND julianday(at) >= julianday(?)", brushTorrentID, since.UTC()).
+		Order("julianday(at) ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	if before.ID != 0 {
@@ -564,9 +569,9 @@ func (r *BrushRepository) SamplesSince(brushTorrentID uint, since time.Time) ([]
 	return rows, nil
 }
 
-// PruneSamples 删掉 before 之前的采样；返回删掉的行数。
+// PruneSamples 删掉 before 之前的采样；返回删掉的行数。时间按时刻比较（julianday），见 SamplesSince。
 func (r *BrushRepository) PruneSamples(before time.Time) (int64, error) {
-	res := r.db.Where("at < ?", before.UTC()).Delete(&BrushTorrentSample{})
+	res := r.db.Where("julianday(at) < julianday(?)", before.UTC()).Delete(&BrushTorrentSample{})
 	return res.RowsAffected, res.Error
 }
 

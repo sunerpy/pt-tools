@@ -255,6 +255,40 @@ func TestBrushMonitor_RemovesLowSpeed(t *testing.T) {
 	assert.Contains(t, ended[0].RemoveReason, "最近 30 分钟平均上传")
 }
 
+// 时钟是东八区的本地时间（生产就是这样）：前 8 小时上传很快、最近 40 分钟几乎不动，30 分钟窗口按实际时刻取起点，
+// 平均速度低于阈值就删（#934 §4.1：以前按文本比较，窗口起点会提前约 8 小时，平均值被早先的高速上传抬高）。
+func TestBrushMonitor_RemovesLowSpeedWithLocalClock(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	r := newBrushRigAt(t, time.Date(2026, 10, 6, 20, 0, 0, 0, cst))
+	task := r.task(t, func(bt *models.BrushTask) { bt.RemoveLowSpeedKBs = 100; bt.RemoveLowSpeedWindowMin = 30 })
+	repo := models.NewBrushRepository(r.db.DB)
+	now := r.clock.Now()
+	bt := &models.BrushTorrent{
+		TaskID: task.ID, InfoHash: "h1", SiteName: "hdsky", TorrentID: "old", Title: "old",
+		AddedAt: now.Add(-9 * time.Hour), State: models.BrushTorrentActive, DownloaderID: 1,
+	}
+	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
+	const mib = int64(1 << 20)
+	// 前 8 小时每 10 分钟多传 600 MiB（约 1 MiB/s），之后 40 分钟几乎不动
+	var up int64
+	for at := now.Add(-8*time.Hour - 40*time.Minute); !at.After(now.Add(-40 * time.Minute)); at = at.Add(10 * time.Minute) {
+		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: at, Uploaded: up}, 1, 1, 3600, cst))
+		up += 600 * mib
+	}
+	r.dl.torrents = []downloader.Torrent{{
+		ID: "id1", InfoHash: "h1", Tags: models.BrushTaskTag(task.ID), Progress: 1, State: downloader.TorrentSeeding,
+		TotalUploaded: up - 600*mib + 100*1024, SeedingTime: 8 * 3600,
+	}}
+
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Removed, res.Errors)
+	ended, _, err := repo.ListTorrents(task.ID, models.BrushTorrentRemoved, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, ended, 1)
+	assert.Contains(t, ended[0].RemoveReason, "最近 30 分钟平均上传")
+}
+
 // 定时一轮里单个任务失败只记日志，不影响其他任务；读不出采样表时清理失败也只记日志。
 func TestBrushMonitor_RunOnceLogsFailures(t *testing.T) {
 	r := newBrushRig(t)

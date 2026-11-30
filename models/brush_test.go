@@ -205,6 +205,76 @@ func TestBrushRepository_RecordSampleSplitsAcrossMidnight(t *testing.T) {
 	assert.EqualValues(t, 300, stats[1].Uploaded)
 }
 
+// 采样时间按本地时区（东八区）给出：窗口与清理按实际时刻算，不按文本比较（#934 §4.1）。
+// 以前东八区的 30 分钟窗口会从 8 个半小时前取起，早先的高速上传把平均值抬高。
+func TestBrushRepository_SamplesWindowWithLocalTimes(t *testing.T) {
+	repo := NewBrushRepository(newBrushTestDB(t))
+	cst := time.FixedZone("CST", 8*3600)
+	t0 := time.Date(2026, 10, 6, 9, 0, 0, 0, cst)
+	bt := &BrushTorrent{TaskID: 1, InfoHash: "abc", SiteName: "hdsky", TorrentID: "11", AddedAt: t0, State: BrushTorrentActive}
+	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
+	// 10 小时里每 10 分钟采样一次，共 61 条
+	for i := 0; i <= 60; i++ {
+		at := t0.Add(time.Duration(i) * 10 * time.Minute)
+		require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: at, Uploaded: int64(i) << 20}, 1, 1, int64(i*600), cst))
+	}
+	now := t0.Add(10 * time.Hour)
+
+	samples, err := repo.SamplesSince(bt.ID, now.Add(-30*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, samples, 5, "窗口起点之前最近的一条，加窗口里的 4 条")
+	assert.True(t, samples[0].At.Equal(now.Add(-40*time.Minute)), "窗口起点是 %s", samples[0].At)
+	assert.True(t, samples[4].At.Equal(now))
+
+	var raw string
+	require.NoError(t, repo.db.Raw("SELECT at FROM brush_torrent_samples ORDER BY id DESC LIMIT 1").Scan(&raw).Error)
+	assert.NotContains(t, raw, "+08:00", "新写的采样按 UTC 存")
+
+	n, err := repo.PruneSamples(now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.EqualValues(t, 54, n, "一小时以前的 54 条")
+}
+
+// 升级前按 +08:00 写下的旧行与之后按 UTC 写的新行混在一起：窗口、排序与清理都按实际时刻（#934 §4.1）。
+func TestBrushRepository_SamplesMixedOffsets(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	cst := time.FixedZone("CST", 8*3600)
+	t0 := time.Date(2026, 10, 6, 9, 0, 0, 0, cst)
+	bt := &BrushTorrent{TaskID: 1, InfoHash: "abc", SiteName: "hdsky", TorrentID: "11", AddedAt: t0, State: BrushTorrentActive}
+	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
+	// 旧版本把东八区时间原样写进表里
+	for i := 0; i < 3; i++ {
+		require.NoError(t, db.Create(&BrushTorrentSample{BrushTorrentID: bt.ID, At: t0.Add(time.Duration(i) * 10 * time.Minute), Uploaded: int64(i)}).Error)
+	}
+	for i := 3; i < 5; i++ {
+		require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: t0.Add(time.Duration(i) * 10 * time.Minute), Uploaded: int64(i)}, 1, 1, 0, cst))
+	}
+	uploads := func(rows []BrushTorrentSample) []int64 {
+		out := make([]int64, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, r.Uploaded)
+		}
+		return out
+	}
+
+	samples, err := repo.SamplesSince(bt.ID, t0.Add(15*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1, 2, 3, 4}, uploads(samples), "起点是 09:10 的旧行，之后新旧行按时刻排")
+	// 窗口起点之前新旧行都有：取时刻上最近的 09:40 新行。按文本倒序取的话，东八区的旧行排在所有 UTC 新行前面，
+	// 会把 09:20 的旧行当成起点，窗口一直拉长到旧行被清理
+	samples, err = repo.SamplesSince(bt.ID, t0.Add(45*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{4}, uploads(samples), "起点是时刻上最近的 09:40 新行，不是文本最大的旧行")
+
+	n, err := repo.PruneSamples(t0.Add(25 * time.Minute))
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, n)
+	samples, err = repo.SamplesSince(bt.ID, t0)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{3, 4}, uploads(samples))
+}
+
 func TestSplitByDay(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	from := time.Date(2026, 10, 6, 23, 0, 0, 0, loc)
