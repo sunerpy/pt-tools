@@ -489,3 +489,40 @@ describe("checkCookieHealth: IPTorrents 的 uid 与 pass", () => {
     expect(health.status).toBe("valid");
   });
 });
+
+/*
+ * Star-space 不是 NexusPHP（站点自己写的程序 FireFly）：登录以后有 ffid（自己的用户编号）、ff1、ff2 与 PHPSESSID，
+ * 三个 ff 都在才算认得出的登录格式；同步时整组一起发，PHPSESSID 也在里面。
+ */
+describe("checkCookieHealth: Star-space 的 ffid、ff1、ff2", () => {
+  const SS = KNOWN_SITES.find((site) => site.id === "starspace") as KnownSite;
+
+  it("三个都在就算登录着，可以直接同步，整组 Cookie 一起发", async () => {
+    jar["star-space.net"] = [
+      cookie("PHPSESSID", "fakesession", 30),
+      cookie("ffid", "12345", 60),
+      cookie("ff1", "fake0001", 60),
+      cookie("ff2", "fake0002", 60),
+    ];
+
+    const health = await checkCookieHealth(SS);
+
+    expect(SS.schema).toBe("FireFly");
+    expect(health.status).toBe("valid");
+    expect(health.format).toBe("declared");
+    expect(health.cookieString).toContain("ffid=12345");
+    expect(health.cookieString).toContain("ff1=fake0001");
+    expect(health.cookieString).toContain("ff2=fake0002");
+    expect(health.cookieString).toContain("PHPSESSID=fakesession");
+    expect(health.expireDays).toBeGreaterThanOrEqual(59);
+  });
+
+  it("只剩 PHPSESSID 时认不出格式，交给 pt-tools 先验证再保存", async () => {
+    jar["star-space.net"] = [cookie("PHPSESSID", "fakesession", 30)];
+
+    const health = await checkCookieHealth(SS);
+
+    expect(health.status).toBe("unverified");
+    expect(health.format).toBeNull();
+  });
+});

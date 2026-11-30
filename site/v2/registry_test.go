@@ -150,6 +150,25 @@ func TestSiteRegistry_CreateSite_IPTorrents(t *testing.T) {
 	assert.Equal(t, v2.SiteIPTorrents, site.Kind())
 }
 
+// Star-space（FireFly）用 Cookie：凭据入口按 Cookie 收，建出来的实例是 FireFly 自己的站点类型。
+func TestSiteRegistry_CreateSite_FireFly(t *testing.T) {
+	registry := v2.NewSiteRegistry(nil)
+
+	meta, ok := registry.Get("starspace")
+	require.True(t, ok)
+	assert.Equal(t, v2.SiteFireFly, meta.Kind)
+	assert.Equal(t, v2.AuthMethodCookie, meta.AuthMethod)
+
+	_, err := registry.CreateSite("starspace", v2.SiteCredentials{}, "")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "requires cookie")
+
+	site, err := registry.CreateSite("starspace", v2.SiteCredentials{Cookie: "ffid=1; ff1=fake; ff2=fake"}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "starspace", site.ID())
+	assert.Equal(t, v2.SiteFireFly, site.Kind())
+}
+
 func TestSiteRegistry_CreateSite_CustomBaseURL(t *testing.T) {
 	registry := v2.NewSiteRegistry(nil)
 

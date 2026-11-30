@@ -28,6 +28,12 @@ func NoteDiscountTimeUnparsable(item *TorrentItem, field string) {
 	markDiscountUnreliable(item, DiscountTimeParseNote(field))
 }
 
+// NoteDiscountFormatUnparsable 记下优惠标记 field 在、写法却认不出（看不出是什么优惠）：说明追加到 DiscountErr，免费级别的
+// 有效性改为 unknown。没有优惠时也记：驱动把这个标记当普通种子处理了，说明留给日志与种子记录。
+func NoteDiscountFormatUnparsable(item *TorrentItem, field string) {
+	markDiscountUnreliable(item, discountFormatParseNote(field))
+}
+
 // markDiscountUnreliable 记下读取优惠时遇到的问题 note：说明追加到 DiscountErr，免费级别的有效性改为 unknown
 func markDiscountUnreliable(item *TorrentItem, note string) {
 	if item == nil || strings.TrimSpace(note) == "" {

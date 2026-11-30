@@ -111,7 +111,8 @@ var (
 
 // ParseDownloadURL 按站点架构从种子下载地址里取出种子 ID：
 // NexusPHP 与 HDDolby 是 download.php?id=，Unit3D 是 /torrents/download/{id}（RSS 链接带 .{key} 后缀），
-// Gazelle 是 torrents.php?action=download&id=，IPTorrents 是 /download.php/{id}/{文件名}.torrent。
+// Gazelle 是 torrents.php?action=download&id=，IPTorrents 是 /download.php/{id}/{文件名}.torrent，
+// FireFly（Star-space）是 /p_torrent/download.php?tid=（视频区与音乐区共用，带 passkey）。
 // M-Team 的下载地址是临时签名链接、不含种子 ID，返回 false；
 // 地址的主机不属于这个站点时也返回 false。
 func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
@@ -144,6 +145,34 @@ func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
 		if m := iptDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
 			return m[1], true
 		}
+	case SchemaFireFly:
+		if strings.HasSuffix(path, "/p_torrent/download.php") && numericID.MatchString(q.Get("tid")) {
+			return q.Get("tid"), true
+		}
+	}
+	return "", false
+}
+
+// ParseTorrentPageURL 从站点上种子的地址里取出种子 ID（RSS 条目的 guid、link 与附件用）：下载地址照 ParseDownloadURL；
+// FireFly（Star-space）视频区与音乐区的详情页（/p_torrent/video_detail.php?tid=、/p_music/music_detail.php?tid=）
+// 与下载地址共用编号，也认。别的架构的详情页不认；地址的主机不属于这个站点时返回 false。
+func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
+	if id, ok := ParseDownloadURL(def, rawURL); ok {
+		return id, true
+	}
+	if def == nil || def.Schema != SchemaFireFly {
+		return "", false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Hostname() == "" || !belongsToSite(def, strings.ToLower(u.Hostname())) {
+		return "", false
+	}
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if !strings.HasSuffix(path, "/p_torrent/video_detail.php") && !strings.HasSuffix(path, "/p_music/music_detail.php") {
+		return "", false
+	}
+	if tid := u.Query().Get("tid"); numericID.MatchString(tid) {
+		return tid, true
 	}
 	return "", false
 }
