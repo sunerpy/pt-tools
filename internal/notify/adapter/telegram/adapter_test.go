@@ -36,8 +36,8 @@ type fakeBot struct {
 	editErr     error
 }
 
-func (f *fakeBot) GetMe(_ context.Context) (*telego.User, error) {
-	return &telego.User{ID: 1, IsBot: true, FirstName: "fake"}, nil
+func (f *fakeBot) GetMe(_ context.Context) (*telego.BotFullInfo, error) {
+	return &telego.BotFullInfo{ID: 1, IsBot: true, FirstName: "fake"}, nil
 }
 
 func (f *fakeBot) SendMessage(_ context.Context, p *telego.SendMessageParams) (*telego.Message, error) {
