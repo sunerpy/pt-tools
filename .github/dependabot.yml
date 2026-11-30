@@ -64,6 +64,11 @@ updates:
       - dependency-name: "typescript"
         update-types:
           - "version-update:semver-major"
+      # vue-tsc 3.3.14 的模板类型收窄回归：属性值里有 `//` 时后面的 `.value` 报 TS2339
+      # （vuejs/language-tools#6322，#909 的 vue-tsc -b 报 110 个假错误）。只跳过这一版，3.3.15 起照常提。
+      - dependency-name: "vue-tsc"
+        versions:
+          - "3.3.14"
     commit-message:
       prefix: "deps(pnpm)"
     labels:

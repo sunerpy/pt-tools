@@ -32,25 +32,19 @@ const rest = computed(() =>
 
 <template>
   <div class="poster poster-wrapped" :class="`is-${colorway}`">
-    <div class="pw-top">
-      <span>PT-TOOLS</span><span>{{ model.date }}</span>
-    </div>
+    <div class="pw-top"><span>PT-TOOLS</span><span>{{ model.date }}</span></div>
     <div class="pw-lead">
       {{ model.title }} ·
       <template v-if="model.joinDur">{{ t("入站 ") }}{{ model.joinDur }}，</template
       >{{ t("在\n      ") }}{{ model.siteCount }}{{ t(" 个站点一共上传了\n    ") }}
     </div>
-    <div class="pw-mega">
-      {{ model.up.value }}<small>{{ model.up.unit }}</small>
-    </div>
+    <div class="pw-mega">{{ model.up.value }}<small>{{ model.up.unit }}</small></div>
     <div class="pw-say">
       {{ t("\n      平均分享率 ") }}<b style="color: var(--c-ratio)">{{ model.ratio }}</b
-      >{{ t("，计费下载 ") }}<b style="color: var(--c-down)">{{ model.down.text }}</b
-      >。
+      >{{ t("，计费下载 ") }}<b style="color: var(--c-down)">{{ model.down.text }}</b>。
       <template v-if="model.join">
-        <br />{{ t("最早的账号从 ") }}<b>{{ model.join }}</b
-        >{{ t(" 开始，到今天 ") }}<b>{{ model.joinDur }}</b
-        >。
+        <br />{{ t("最早的账号从 ") }}<b>{{ model.join }}</b>{{ t(" 开始，到今天 ")
+        }}<b>{{ model.joinDur }}</b>。
       </template>
     </div>
 
@@ -64,9 +58,7 @@ const rest = computed(() =>
       </div>
       <div>
         <div class="pw-trio__k">{{ t("正在做种") }}</div>
-        <div class="pw-trio__n">
-          {{ model.seeding }}<small>{{ t("个") }}</small>
-        </div>
+        <div class="pw-trio__n">{{ model.seeding }}<small>{{ t("个") }}</small></div>
         <div class="pw-trio__h">{{ t("共 ") }}{{ model.seedSize.text }}</div>
       </div>
       <div v-if="model.seedBonus">
@@ -78,17 +70,15 @@ const rest = computed(() =>
       </div>
       <div v-else>
         <div class="pw-trio__k">{{ t("平均每站上传") }}</div>
-        <div class="pw-trio__n">
-          {{ model.avgUp.value }}<small>{{ model.avgUp.unit }}</small>
-        </div>
+        <div class="pw-trio__n">{{ model.avgUp.value }}<small>{{ model.avgUp.unit }}</small></div>
         <div class="pw-trio__h">{{ t("按 ") }}{{ model.siteCount }}{{ t(" 个站点平均") }}</div>
       </div>
     </div>
 
     <div v-if="model.inc" class="pw-week">
       <span>
-        <span class="pw-week__k">{{ model.inc.label }}</span
-        >{{ t("又上传了 ") }}<b>{{ model.inc.up }}</b>
+        <span class="pw-week__k">{{ model.inc.label }}</span>{{ t("又上传了 ")
+        }}<b>{{ model.inc.up }}</b>
       </span>
       <span class="pw-week__r"
         >{{ t("下载 ") }}{{ model.inc.down }}{{ t(" · 魔力 ") }}{{ model.inc.bonus }}</span

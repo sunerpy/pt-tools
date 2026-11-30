@@ -929,9 +929,7 @@ onBeforeUnmount(() => clearInterval(autoTimer));
           <div v-else class="ms-cards">
             <PtRowCard v-for="p in profiles" :key="p.id">
               <template #title>{{ p.name }}</template>
-              <template #meta
-                ><span class="ms-full">{{ profileSummary(p) }}</span></template
-              >
+              <template #meta><span class="ms-full">{{ profileSummary(p) }}</span></template>
               <template #actions>
                 <el-button size="small" @click="openProfile(p)">修改</el-button>
                 <el-button size="small" type="danger" plain @click="removeProfile(p)"

@@ -474,9 +474,7 @@ onBeforeUnmount(stopTimer);
           <li v-if="ov.host_id">
             <span class="ra-k">hostId</span><code data-testid="ra-hostid">{{ ov.host_id }}</code>
           </li>
-          <li>
-            <span class="ra-k">在线的连接</span><span>{{ ov.sessions }} 个</span>
-          </li>
+          <li><span class="ra-k">在线的连接</span><span>{{ ov.sessions }} 个</span></li>
           <li v-if="ov.relay_disabled">
             <span class="ra-k">relay</span><span>不使用（只直连）</span>
           </li>

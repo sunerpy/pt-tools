@@ -73,9 +73,7 @@ function hue(i: number) {
           </PtStatusPill>
         </div>
         <div class="pt-kpi__bottom">
-          <span class="pt-kpi__value">
-            {{ it.value }}<em v-if="it.unit">{{ it.unit }}</em>
-          </span>
+          <span class="pt-kpi__value"> {{ it.value }}<em v-if="it.unit">{{ it.unit }}</em> </span>
           <!--
             柱图的含义每格不同（有的是按站点的构成，有的是最近 7 天按天），
             所以必须带上说明：只给一排柱子、不说它画的是什么，读者只能猜。

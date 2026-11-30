@@ -45,9 +45,7 @@ const cols = computed(() => (cells.value.length % 4 === 0 ? 4 : 3));
 
 <template>
   <div class="poster poster-paper" :class="`is-${colorway}`">
-    <div class="pp-eyebrow">
-      <span>PT · PERSONAL REPORT</span><span>{{ model.date }}</span>
-    </div>
+    <div class="pp-eyebrow"><span>PT · PERSONAL REPORT</span><span>{{ model.date }}</span></div>
     <h1 class="pp-title">{{ model.title }}</h1>
     <div class="pp-sub">
       {{ model.siteCount }}{{ t(" 个站点")
@@ -86,23 +84,15 @@ const cols = computed(() => (cells.value.length % 4 === 0 ? 4 : 3));
         <div class="pp-lab pp-lab--sm">
           <span class="pp-dot" :style="{ background: `var(--c-${cell.c})` }" />{{ cell.k }}
         </div>
-        <div class="pp-cell__v pp-num">
-          {{ cell.v }}<small v-if="cell.u">{{ cell.u }}</small>
-        </div>
+        <div class="pp-cell__v pp-num">{{ cell.v }}<small v-if="cell.u">{{ cell.u }}</small></div>
       </div>
     </div>
 
     <div v-if="model.inc" class="pp-inc">
       <span class="pp-inc__tag">{{ model.inc.label }}</span>
-      <span
-        >{{ t("上传") }}<b style="color: var(--c-up)">{{ model.inc.up }}</b></span
-      >
-      <span
-        >{{ t("下载") }}<b style="color: var(--c-down)">{{ model.inc.down }}</b></span
-      >
-      <span
-        >{{ t("魔力") }}<b style="color: var(--c-bonus)">{{ model.inc.bonus }}</b></span
-      >
+      <span>{{ t("上传") }}<b style="color: var(--c-up)">{{ model.inc.up }}</b></span>
+      <span>{{ t("下载") }}<b style="color: var(--c-down)">{{ model.inc.down }}</b></span>
+      <span>{{ t("魔力") }}<b style="color: var(--c-bonus)">{{ model.inc.bonus }}</b></span>
     </div>
 
     <template v-if="model.sites.length">
@@ -283,12 +273,7 @@ const cols = computed(() => (cells.value.length % 4 === 0 ? 4 : 3));
 .pp-u {
   margin-left: 6px;
   font-family:
-    "Noto Sans SC",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Microsoft YaHei",
+    "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;
   font-size: 20px;
   color: var(--ink2);
@@ -328,12 +313,7 @@ const cols = computed(() => (cells.value.length % 4 === 0 ? 4 : 3));
 .pp-cell__v small {
   margin-left: 3px;
   font-family:
-    "Noto Sans SC",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Microsoft YaHei",
+    "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;
   font-size: 11px;
   color: var(--ink2);
@@ -457,12 +437,7 @@ const cols = computed(() => (cells.value.length % 4 === 0 ? 4 : 3));
 .pp-bonus small {
   margin-left: 2px;
   font-family:
-    "Noto Sans SC",
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    "PingFang SC",
-    "Microsoft YaHei",
+    "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
     sans-serif;
   font-size: 10px;
   color: var(--ink3);

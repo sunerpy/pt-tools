@@ -789,9 +789,7 @@ function formatProgress(progress: number): string {
       title="删除确认"
       width="440px"
       align-center>
-      <p class="confirm-text">
-        确定删除任务 <strong>{{ deleteTarget?.title }}</strong> 吗？
-      </p>
+      <p class="confirm-text">确定删除任务 <strong>{{ deleteTarget?.title }}</strong> 吗？</p>
       <div class="pt-note">
         <PtIcon name="info" :size="14" class="pt-note__icon" />
         <span>「仅删除任务」只从下载器移除，已下载的数据文件保留在磁盘上。</span>

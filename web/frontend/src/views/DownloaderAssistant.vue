@@ -513,8 +513,7 @@ onMounted(() => {
         <el-table-column label="站点 / 加上的标签" width="170">
           <template #default="{ row }">
             <div class="da-site">
-              <PtTag>{{ row.site }}</PtTag
-              ><span class="da-sub">{{ row.site_name }}</span>
+              <PtTag>{{ row.site }}</PtTag><span class="da-sub">{{ row.site_name }}</span>
             </div>
           </template>
         </el-table-column>

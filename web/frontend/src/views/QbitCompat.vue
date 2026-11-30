@@ -282,9 +282,7 @@ onMounted(load);
           <li>
             <span class="qc-k">经它加的种子</span><span>{{ status.compat_torrents }} 个</span>
           </li>
-          <li>
-            <span class="qc-k">登录着的客户端</span><span>{{ status.sessions }} 个</span>
-          </li>
+          <li><span class="qc-k">登录着的客户端</span><span>{{ status.sessions }} 个</span></li>
           <li data-testid="qc-last-login">
             <span class="qc-k">最近登录</span>
             <span v-if="status.last_login">{{ loginText(status.last_login) }}</span>

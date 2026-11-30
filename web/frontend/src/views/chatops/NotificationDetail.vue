@@ -1023,8 +1023,8 @@ const previewText = computed(() => {
                       placeholder="https://example.com/notify"
                       data-testid="wh-url" />
                     <div class="field-tip">
-                      路径和查询里可以写模板，例如 <code>{{ URL_TEMPLATE_EXAMPLE }}</code
-                      >；主机名不能写模板
+                      路径和查询里可以写模板，例如
+                      <code>{{ URL_TEMPLATE_EXAMPLE }}</code>；主机名不能写模板
                     </div>
                     <div v-if="presetHint" class="field-tip" data-testid="wh-preset-hint">
                       {{ presetHint }}
@@ -1098,8 +1098,7 @@ const previewText = computed(() => {
                     data-testid="wh-body" />
                   <div class="field-tip">
                     Go 模板，变量与函数和「消息模板」页一样；文字放进 JSON 时用
-                    <code>{{ JSON_EXAMPLE }}</code
-                    >。GET 请求不带请求体
+                    <code>{{ JSON_EXAMPLE }}</code>。GET 请求不带请求体
                   </div>
                 </el-form-item>
                 <div class="wh-preview">
