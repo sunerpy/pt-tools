@@ -83,3 +83,76 @@ func TestProcessBatchTorrentPush_RecordsHRMark(t *testing.T) {
 	assert.Equal(t, 72, pushedRecord(t, db, "11").HRSeedTimeH)
 	assert.False(t, pushedRecord(t, db, "12").HasHR)
 }
+
+// qbitStateServer 是能指定「种子已在下载器里」「加入失败」的 qB 假服务。
+func qbitStateServer(t *testing.T, exists, addFails bool) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v4.6.0"))
+		case "/api/v2/torrents/properties":
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(`{"save_path":"/downloads"}`))
+		case "/api/v2/sync/maindata":
+			_, _ = w.Write([]byte(`{"server_state":{"free_space_on_disk":1099511627776}}`))
+		case "/api/v2/torrents/add":
+			if addFails {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+}
+
+// 种子已经在下载器里（跳过）时也给已有的记录补上 H&R：升级前从网页推送、没记下标记的种子，再推一次带 H&R 的搜索结果就受保护；
+// 加入失败时不记。
+func TestProcessTorrentPush_HRMarkOnSkippedNotOnFailure(t *testing.T) {
+	server, db := newHRPushServer(t)
+	old := "old-hash"
+	require.NoError(t, db.Create(&models.TorrentInfo{SiteName: "hdsky", TorrentID: "21", TorrentHash: &old}).Error)
+	use := func(exists, addFails bool) {
+		mock := qbitStateServer(t, exists, addFails)
+		t.Cleanup(mock.Close)
+		require.NoError(t, db.Model(&models.DownloaderSetting{}).Where("id = ?", 1).Update("url", mock.URL).Error)
+	}
+	push := func(id string) TorrentPushResponse {
+		req := httptest.NewRequest(http.MethodPost, "/api/v2/torrents/push", nil)
+		return server.processTorrentPush(req, TorrentPushRequest{
+			DownloadURL: "/api/site/hdsky/torrent/" + id + "/download", DownloaderIDs: []uint{1}, TorrentTitle: "T" + id, HasHR: true,
+		})
+	}
+
+	use(true, false)
+	resp := push("21")
+	require.True(t, resp.Success, resp.Message)
+	require.True(t, resp.Results[0].Skipped)
+	marked := pushedRecord(t, db, "21")
+	assert.True(t, marked.HasHR, "跳过时也补上已有记录的标记")
+	assert.Equal(t, 72, marked.HRSeedTimeH)
+
+	use(true, false)
+	resp = push("22")
+	require.True(t, resp.Results[0].Skipped)
+	var n int64
+	require.NoError(t, db.Model(&models.TorrentInfo{}).Where("site_name = ? AND torrent_id = ?", "hdsky", "22").Count(&n).Error)
+	assert.Zero(t, n, "没有记录时不新建")
+
+	use(false, true)
+	resp = push("23")
+	require.False(t, resp.Success)
+	var failed models.TorrentInfo
+	if err := db.Where("site_name = ? AND torrent_id = ?", "hdsky", "23").First(&failed).Error; err == nil {
+		assert.False(t, failed.HasHR, "加入失败时不记")
+	}
+}

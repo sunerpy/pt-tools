@@ -230,7 +230,7 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 	}
 
 	// 推送到每个下载器
-	successCount, added := 0, false
+	successCount := 0
 	for _, dlID := range req.DownloaderIDs {
 		result := TorrentPushResultItem{
 			DownloaderID: dlID,
@@ -286,7 +286,6 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 				result.Message = pushResult.Message // "种子已存在于下载器中"
 			} else {
 				result.Message = "推送成功"
-				added = true
 			}
 			successCount++
 		}
@@ -297,7 +296,8 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 
 		response.Results = append(response.Results, result)
 	}
-	if added && req.HasHR {
+	// 种子已经在下载器里（跳过）也记：再推一次带 H&R 的搜索结果，能给以前没记下标记的记录补上保护
+	if successCount > 0 && req.HasHR {
 		markPushedHR(siteID, torrentID, req.SizeBytes, torrentData)
 	}
 
@@ -403,8 +403,9 @@ func (s *Server) processBatchTorrentPush(r *http.Request, req BatchTorrentPushRe
 	return response
 }
 
-// markPushedHR 给网页推送加进下载器、搜索结果里带 H&R 标记的种子写种子记录的 has_hr 与做种要求（按站点定义、站点设置算），
-// 自动删种按它保护（#936）。只写这两列：推送请求不带优惠信息，借用 PushTorrentMeta 会按它生成资格快照。
+// markPushedHR 给网页推送成功（加进下载器，或者下载器里本来就有）、搜索结果里带 H&R 标记的种子写种子记录的 has_hr 与做种要求
+// （按站点定义、站点设置算），自动删种按它保护（#936）。只更新已有的记录，不为 pt-tools 没推过的种子新建记录；
+// 只写这两列：推送请求不带优惠信息，借用 PushTorrentMeta 会按它生成资格快照。
 // 没带标记的推送不调用它，记录里已有的标记（RSS 读详情页时记下的）不会被清掉。
 func markPushedHR(siteID, torrentID string, size int64, data []byte) {
 	if global.GlobalDB == nil {
