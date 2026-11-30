@@ -22,7 +22,7 @@
 | **BYRPT**             | Cookie  | RSS, search, user info, class requirements | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **Audiences**         | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **CarPT**             | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
-| **52PT**              | Cookie  | RSS, search, user info, class requirements | ✅     | Supported; please open an issue if something is wrong                                                                     |
+| **52PT**              | Cookie  | RSS, search, user info, class requirements | ✅     | 我爱PT (52pt.site; site-wide H&R; signing in needs a human check, so no automatic sign-in; issue #937)                    |
 | **HXPT**              | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **MyPTCC**            | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
 | **PTLover**           | Cookie  | RSS, search, user info                     | ✅     | Supported; please open an issue if something is wrong                                                                     |
@@ -81,6 +81,13 @@
 
 > [!NOTE]
 > HDWinG (hdwing.org) is HDChina relaunched. Its torrent list and details pages leave the promotion out and fetch it from the site after the page opens; pt-tools makes the same extra request when it reads the list or a details page, so Free, 2X, 50% and their end times show as usual. The sign-in button has not been captured yet, so pt-tools does not sign in automatically; sign in on the website. The site has no H&R, and pt-tools does not treat its torrents as H&R.
+
+> [!NOTE]
+> 52PT (52pt.site), checked against the capture in issue #937 (2026-11-26):
+>
+> - **Sign-in**: signing in now starts from 做种会员签到处 (sign-in for seeding members) in the drop-down menu at the top of the home page. Its address changes from time to time, the sign-in page asks for a Cloudflare human check (Turnstile), and after signing in the entry turns into nebuirobot.php. The issue reports that only members seeding enough torrents can sign in; the exact threshold has not been checked. pt-tools cannot pass the human check, so it does not sign in automatically and no longer opens bakatest.php, the old quiz sign-in page; sign in on the website.
+> - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
+> - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
 
 ### Other platforms (5)
 
