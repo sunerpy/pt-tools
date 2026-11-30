@@ -252,7 +252,7 @@ RSS subscriptions are the core of pt-tools. A feed is added on the RSS subscript
 | **Following a series**      | 10-15 minutes      | Depends                        |
 | **Grabbing new releases**   | 5-10 minutes       | Do nothing                     |
 
-The full RSS guide is in [RSS subscriptions](guide/rss-subscription.md).
+Everyday ratio building in this table means brushing through RSS; for brushing alone, [brush tasks](guide/brush.md), which need no RSS, are recommended. The full RSS guide is in [RSS subscriptions](guide/rss-subscription.md).
 
 ## Where data is kept
 
@@ -396,17 +396,15 @@ services:
 
 **Setup 1: ratio building only**
 
-- RSS interval: 15-30 minutes
-- Download freeleech torrents only
-- Set Unfinished when freeleech ends (免费结束时没下完) to Pause (or Delete)
-- Set Maximum torrent size (最大种子大小（GB）)
+- Use [brush tasks](guide/brush.md): choose a site and a downloader; the entry conditions take Free and 2x free torrents by default, and torrents are removed by seeding time, ratio and average upload speed. No RSS subscription is needed, and RSS tasks do not have to be started
+- Set Concurrent downloads (同时下载数), Total size (任务总体积) and Added per day (每天加入)
+- You can also brush through RSS: an RSS interval of 15-30 minutes, freeleech torrents only, Unfinished when freeleech ends (免费结束时没下完) set to Pause (or Delete), and Maximum torrent size (最大种子大小（GB）) set
 
 **Setup 2: following series as well as building ratio**
 
-- RSS interval: 10 minutes
-- Create a filter rule for the series that allows torrents that are not free
-- Create a general rule that downloads freeleech only
-- Set Unfinished when freeleech ends to Pause (or Delete)
+- Brush with a brush task, as in setup 1
+- Follow series with [Follow and subscribe](guide/media-subscribe.md); to follow them through RSS instead, use an RSS interval of 10 minutes and create a filter rule for the series that allows torrents that are not free
+- Set Unfinished when freeleech ends on the RSS subscriptions to Pause (or Delete)
 
 **Setup 3: several sites**
 

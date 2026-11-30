@@ -3,12 +3,12 @@ layout: home
 markdownStyles: false
 title: pt-tools：面向 PT 站点的自动化管理工具
 titleTemplate: false
-description: RSS 自动下载、刷流、IYUU 辅种、追剧与媒体库整理、多站点统计与下载器管理，在网页和手机 App 里统一操作，也可以在 QQ、Telegram、飞书里查看和控制，或者交给 AI 助手。支持 Docker、Linux 和 Windows。
+description: 刷流（不用配置 RSS）、IYUU 辅种、追剧与媒体库整理、RSS 自动下载、多站点统计与下载器管理，在网页和手机 App 里统一操作，也可以在 QQ、Telegram、飞书里查看和控制，或者交给 AI 助手。支持 Docker、Linux 和 Windows。
 
 hero:
   name: pt-tools
   text: PT 站点的<wbr>自动化<wbr>管理工具
-  tagline: 自动下载、刷流与 IYUU 辅种，追剧并整理进媒体库；汇总各站点的数据与登录状态，管理 qBittorrent 与 Transmission，在网页、手机 App、QQ、Telegram 和飞书里查看和控制。
+  tagline: 刷流任务直接读站点的种子列表，不用配置 RSS；IYUU 辅种、RSS 下载，追剧并整理进媒体库；汇总各站点的数据与登录状态，管理 qBittorrent 与 Transmission，在网页、手机 App、QQ、Telegram 和飞书里查看和控制。
   actions:
     - theme: brand
       text: 安装
@@ -65,22 +65,22 @@ home:
           kind: chips
           items: [Cookie, API Key, Passkey]
         link: /sites
-      - icon: rss
-        title: RSS 自动下载
+      - icon: trending-up
+        title: 刷流与辅种
         status: available
-        body: 定时拉取订阅，没关联过滤规则时只下载免费种子；规则可以限定体积，免费期结束时尚未下完的按订阅的选择暂停或删除。
+        body: 刷流任务用站点凭证直接读种子列表，按条件挑免费新种，不需要 RSS 链接，按做种时长、分享率与上传速度删除；IYUU 辅种把别的站点上数据相同的种子加进同一台下载器，校验到 100% 才做种。
+        evidence:
+          kind: code
+          text: 列表 50 个、符合条件 4 个、加入 2 个
+        link: /guide/brush
+      - icon: rss
+        title: RSS 自动下载（可选）
+        status: available
+        body: 定时拉取订阅，可以按过滤规则追特定资源，也可以用来刷流；没关联过滤规则时只下载免费种子；规则可以限定体积，免费期结束时尚未下完的按订阅的选择暂停或删除。
         evidence:
           kind: chips
           items: [关键词, 通配符, 正则]
         link: /guide/rss-subscription
-      - icon: trending-up
-        title: 刷流与辅种
-        status: available
-        body: 刷流任务从站点的种子列表里按条件挑免费新种，按做种时长、分享率与上传速度删除；IYUU 辅种把别的站点上数据相同的种子加进同一台下载器，校验到 100% 才做种。
-        evidence:
-          kind: code
-          text: 列表 50 个，符合条件 4 个，加入 2 个
-        link: /guide/brush
       - icon: server
         title: 下载器
         status: available
