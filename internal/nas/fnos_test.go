@@ -97,19 +97,22 @@ func TestFnosCrypt(t *testing.T) {
 	assert.ErrorContains(t, err, "长度不对")
 	_, err = fnosDecrypt(key, iv, make([]byte, 15))
 	assert.ErrorContains(t, err, "长度不对")
-	// 解出来的最后一个字节不是合法的填充
-	bad, err := fnosEncrypt(key, iv, []byte("0123456789abcde"))
-	require.NoError(t, err)
-	bad[len(bad)-1] ^= 0xff
-	_, err = fnosDecrypt(key, iv, bad)
-	assert.ErrorContains(t, err, "填充不对")
-	// 最后一个字节像填充（2），前一个却不是
+	// 直接加密一个分组，解出来的最后几个字节就是写定的值。以前把密文最后一个字节取反来造坏填充，
+	// 解出来的是随机字节，碰上 0x01 就是合法填充，每 256 次约失败一次
 	block, err := aes.NewCipher(key)
 	require.NoError(t, err)
-	raw := []byte("0123456789abcdX\x02")
-	enc := make([]byte, len(raw))
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(enc, raw)
-	_, err = fnosDecrypt(key, iv, enc)
+	encBlock := func(raw []byte) []byte {
+		enc := make([]byte, len(raw))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(enc, raw)
+		return enc
+	}
+	// 解出来的最后一个字节不是合法的填充：0，或者比一个分组还长
+	for _, raw := range [][]byte{[]byte("0123456789abcde\x00"), []byte("0123456789abcde\x11")} {
+		_, err = fnosDecrypt(key, iv, encBlock(raw))
+		assert.ErrorContains(t, err, "填充不对")
+	}
+	// 最后一个字节像填充（2），前一个却不是
+	_, err = fnosDecrypt(key, iv, encBlock([]byte("0123456789abcdX\x02")))
 	assert.ErrorContains(t, err, "填充不对")
 	_, err = fnosEncrypt([]byte("short"), iv, []byte("x"))
 	assert.Error(t, err)
