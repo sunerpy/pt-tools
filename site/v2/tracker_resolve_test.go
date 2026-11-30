@@ -157,8 +157,6 @@ func TestParseTorrentPageURL(t *testing.T) {
 		// 别的架构只认下载地址
 		{nexus, "https://hdsky.me/download.php?id=7", "7"},
 		{nexus, "https://hdsky.me/details.php?id=7", ""},
-		{nexus, "https://hdsky.me/download.php?id=5", "5"},
-		{nexus, "https://hdsky.me/details.php?id=5", ""},
 		{nexus, "https://hdsky.me/detail/5", ""},
 		{nil, "https://ff.example.com/p_torrent/video_detail.php?tid=42", ""},
 		{nil, "https://pig.example.com/detail/57403", ""},
