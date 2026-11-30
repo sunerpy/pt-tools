@@ -169,8 +169,8 @@ Android App 的安装包（大多数手机用 `pt-tools-app-arm64-v8a.apk`）在
 
 1. 打开 <http://localhost:8080>，用初始账号 `admin` / `adminadmin` 登录，并立即在「系统 → 修改密码」中修改密码。
 2. 在「下载 → 下载器设置」中添加 qBittorrent 或 Transmission，并检查连通性。
-3. 在「站点 → 站点列表」中添加站点认证：Cookie 站点用 [PT Tools Helper](tools/browser-extension/README.md) 同步，API Key 和 Passkey 站点按[获取 Cookie 与 API Key](https://firlab.app/pt-tools/guide/get-cookie-apikey) 填写。
-4. 在「下载 → 刷流任务」点「新建任务」，选站点和下载器，填好同时下载数，勾上「保存后开启」并保存。刷流任务不需要 RSS 链接，也不用启动「RSS 任务」。开启前请确认站点规则允许刷流。
+3. 在「站点 → 站点列表」中添加站点认证：Cookie 站点用 [PT Tools Helper](tools/browser-extension/README.md) 同步（会自动启用站点），API Key 和 Passkey 站点按[获取 Cookie 与 API Key](https://firlab.app/pt-tools/guide/get-cookie-apikey) 填写，并在站点详情打开「启用站点」、点「保存配置」。
+4. 在「下载 → 刷流任务」点「新建任务」，填任务名称，选站点和下载器，至少设一条删种规则（新任务默认只删免费到期时尚未下完的种子），勾上「保存后开启」，点「创建」。刷流任务不需要 RSS 链接，也不用启动「RSS 任务」。开启前请确认站点规则允许刷流。
 5. 想按 RSS 下载时（追特定资源，或者用 RSS 刷流），再在站点的「RSS 订阅」分页中添加订阅，点底部状态栏的「RSS 任务」启动，并在同一个面板里打开「程序启动时自动运行」。没有关联过滤规则时只下载免费种子。
 6. 备份 `secret.key`，并确认数据目录已有外部备份。
 

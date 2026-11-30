@@ -353,4 +353,4 @@ UHDDolby（高清杜比，现在的域名是 `www.uhddolby.com`）的搜索、�
 
 ---
 
-配置好认证信息后，下一步可以参考 [RSS 订阅配置指南](./rss-subscription.md) 设置自动下载。
+配置好认证信息后，下一步可以新建[刷流任务](./brush.md)（不需要 RSS 链接）；要按 RSS 订阅下载时，见 [RSS 订阅配置指南](./rss-subscription.md)。

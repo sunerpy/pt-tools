@@ -23,17 +23,18 @@ Open Sites → Site list (站点 → 站点列表), choose a site and fill in it
 - **API key**: M-Team, for example.
 - **Passkey**: Rousi Pro, for example (enter the site's personal API key; see [Cookies and API keys](get-cookie-apikey.md#getting-a-rousi-pro-personal-api-key)).
 
-Where to find them is explained in [Cookies and API keys](get-cookie-apikey.md). After saving, the Status (状态) column of the site list shows whether the site can be reached.
+Where to find them is explained in [Cookies and API keys](get-cookie-apikey.md). When you fill in the credentials by hand, also turn on Enable site (启用站点) on the Overview (概览) tab of the site's page and click Save configuration (保存配置) at the top; syncing the cookie with the browser extension enables the site for you. After saving, the Status (状态) column of the site list shows whether the site can be reached.
 
 ## 4. Create a brush task
 
 A brush task picks fresh free torrents from a site's torrent list, pushes them to the downloader and removes them by rule once they have seeded enough. It needs no RSS link, so it also works while your account class cannot generate one yet. Before you turn it on, make sure the site's rules allow brushing, and check the site's requirements for H&R and seeding time.
 
-1. Open Downloads → Brush tasks (下载 → 刷流任务) and click New task (新建任务).
-2. Choose a site and a downloader. The site list shows enabled built-in sites only, so set up the credentials first as described in the previous section.
+1. Open Downloads → Brush tasks (下载 → 刷流任务), click New task (新建任务) and enter a Task name (任务名称).
+2. Choose a site and a downloader. The Site (站点) drop-down lists enabled built-in sites only, so the site needs its credentials and Enable site (启用站点) turned on, as in the previous section.
 3. The entry conditions take Free and 2x free torrents with at least 60 minutes of discount left and exclude H&R by default; they usually need no change.
-4. Fill in Concurrent downloads (同时下载数). Setting Total size (任务总体积) and Added per day (每天加入) as well keeps disk use and traffic under control.
-5. Adjust the removal rules (seeding time, ratio, average upload speed and so on) if you need to, tick Enable after saving (保存后开启) and save.
+4. Concurrent downloads (同时下载数) is 3 by default; adjust it to your downloader and bandwidth. Setting Total size (任务总体积) and Added per day (每天加入) as well (0, no limit, by default) keeps disk use and traffic under control.
+5. Set the removal rules. A new task only removes torrents whose free period ends before the next check while they are still downloading; Seeded for N hours (做种满（小时）), Ratio reaches N (分享率达到), Average upload below N KB/s (平均上传低于（KB/s）) and No activity for N hours (没有活动（小时）) are 0, which means off. Fill in at least one, or finished torrents stay in the downloader.
+6. Tick Enable after saving (保存后开启) and click Create (创建).
 
 A brush task runs at its own check interval (10 minutes by default); it does not need RSS tasks (RSS 任务) in the status bar to be started. Every option is explained in [Seed boosting (brush tasks)](brush.md).
 

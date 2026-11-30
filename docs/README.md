@@ -27,7 +27,7 @@
 - [CookieCloud 导入](guide/cookiecloud.md)：从自建的 CookieCloud 服务取回 Cookie，在本机解密后写进站点，可选定时同步。
 - [请求新增站点](guide/request-new-site.md)：采集、脱敏并提交新站点适配资料。
 
-### 刷流、RSS 与下载
+### 刷流与下载
 
 - [刷流任务](guide/brush.md)：不需要 RSS 链接，从站点的种子列表里按条件挑免费的新种做种、按规则删种，限额与收益统计，以及从 Vertex 迁移。
 - [种子搜索](guide/torrent-search.md)：关键字搜索与按条目搜索：选一部电影或剧集搜各站点，按质量档案打分、合并同一资源、写明能补上哪几集，按解析信息筛选。

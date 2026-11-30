@@ -230,7 +230,7 @@ Path: /data/downloads/music     Alias: Music     Default: No
 
 ## RSS subscriptions
 
-RSS subscriptions are the core of pt-tools. A feed is added on the RSS subscriptions (RSS 订阅) tab of a site's page, with these fields:
+RSS subscriptions are optional: they download from a feed by your rules and can also be used for brushing. A feed is added on the RSS subscriptions (RSS 订阅) tab of a site's page, with these fields:
 
 | Field                                                 | Meaning                             | Required | Example                     |
 | ----------------------------------------------------- | ----------------------------------- | -------- | --------------------------- |
@@ -396,7 +396,7 @@ services:
 
 **Setup 1: ratio building only**
 
-- Use [brush tasks](guide/brush.md): choose a site and a downloader; the entry conditions take Free and 2x free torrents by default, and torrents are removed by seeding time, ratio and average upload speed. No RSS subscription is needed, and RSS tasks do not have to be started
+- Use [brush tasks](guide/brush.md): choose a site and a downloader; the entry conditions take Free and 2x free torrents by default. By default the removal rules only remove torrents still downloading when their free period ends; to remove by seeding time, ratio or average upload speed, fill those rules in. No RSS subscription is needed, and RSS tasks do not have to be started
 - Set Concurrent downloads (同时下载数), Total size (任务总体积) and Added per day (每天加入)
 - You can also brush through RSS: an RSS interval of 15-30 minutes, freeleech torrents only, Unfinished when freeleech ends (免费结束时没下完) set to Pause (or Delete), and Maximum torrent size (最大种子大小（GB）) set
 
@@ -408,7 +408,7 @@ services:
 
 **Setup 3: several sites**
 
-- Configure RSS separately for each site
+- Create a brush task for each site (one task covers one site), and add RSS feeds per site where you need them
 - Configure several downloaders (at home and at the office, for example)
 - Set different download folders
 - Use tags to tell the sources apart
@@ -417,6 +417,7 @@ services:
 
 Related pages:
 
+- [Seed boosting (brush tasks)](guide/brush.md)
 - [RSS subscriptions](guide/rss-subscription.md)
 - [Cookies and API keys](guide/get-cookie-apikey.md)
 - [Filter rules and TV series](guide/filter-rules-tv-series.md)

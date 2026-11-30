@@ -127,7 +127,7 @@ This page collects common problems with pt-tools and how to solve them.
 
 ### Do I need to set up RSS to brush?
 
-No. [Brush tasks](guide/brush.md) read the torrent list with your site credentials: once a downloader and the site credentials are set up, create a task under Downloads → Brush tasks (下载 → 刷流任务) and tick Enable after saving (保存后开启). RSS tasks (RSS 任务) in the status bar do not need to be started either. RSS subscriptions are optional: use them for downloads that follow a feed, for particular releases with filter rules, or to brush through RSS; see [RSS subscriptions](guide/rss-subscription.md).
+No. [Brush tasks](guide/brush.md) read the torrent list with your site credentials: once a downloader is added and the site has its credentials and is enabled, create a task under Downloads → Brush tasks (下载 → 刷流任务): enter a task name, choose the site and the downloader, set at least one removal rule (a new task only removes torrents still downloading when their free period ends), tick Enable after saving (保存后开启) and click Create (创建). The step-by-step version is in [Quick start](guide/quick-start.md#4-create-a-brush-task). RSS tasks (RSS 任务) in the status bar do not need to be started either. RSS subscriptions are optional: use them for downloads that follow a feed, for particular releases with filter rules, or to brush through RSS; see [RSS subscriptions](guide/rss-subscription.md).
 
 ### An RSS feed cannot be read
 
