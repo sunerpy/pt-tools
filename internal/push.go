@@ -36,7 +36,7 @@ type PushTorrentRequest struct {
 	Category    string // 分类
 	Tags        string // 标签
 	SavePath    string // 保存路径（可选）
-	// ForceSavePath 要下载器照 SavePath 放（qBittorrent 另外传 autoTMM=false）：订阅与按条目推送「按条目建子目录」时用
+	// ForceSavePath 要下载器照 SavePath 放（qBittorrent 另外传 autoTMM=false）：订阅与按条目推送「按条目建子目录」、转移与辅种时用
 	ForceSavePath bool
 	DownloaderID  uint // 下载器ID
 	// Source 写入 TorrentInfo.DownloadSource（如 brush）；为空时是 manual_push。
@@ -57,6 +57,9 @@ type PushTorrentRequest struct {
 	AddPaused bool
 	// Rename 是加进下载器以后显示的名字（qB 的 rename；Transmission 没有这个选项，忽略）。
 	Rename string
+	// OriginalLayout 要下载器按种子里的原样放文件（qB 的 contentLayout=Original，不按它的「内容布局」设置建子文件夹、
+	// 去掉顶层文件夹；Transmission 本来就按原样）：辅种用，文件要和原种子一模一样才能校验到 100%（#933）。
+	OriginalLayout bool
 	// UpLimitKBs、DlLimitKBs 是调用方要的限速（KB/s，0 表示不限），和站点设置的限速取更严的。
 	UpLimitKBs int
 	DlLimitKBs int
@@ -264,7 +267,10 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	}
 	startAfter := decision.Monitor && target.AutoStart && !req.AddPaused && !req.ReuseExistingData
 	if name := strings.TrimSpace(req.Rename); name != "" {
-		opts.AdvanceOptions = map[string]any{"rename": name}
+		setAdvanceOption(&opts, "rename", name)
+	}
+	if req.OriginalLayout {
+		setAdvanceOption(&opts, "contentLayout", "Original")
 	}
 
 	// 按站点应用速度限制（从 SiteSetting 读取），调用方另给了限速时取更严的
@@ -762,6 +768,14 @@ func truncateUTF8(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// setAdvanceOption 往加入选项的高级选项里加一项，不覆盖已有的别的项。
+func setAdvanceOption(opts *downloader.AddTorrentOptions, key string, value any) {
+	if opts.AdvanceOptions == nil {
+		opts.AdvanceOptions = map[string]any{}
+	}
+	opts.AdvanceOptions[key] = value
 }
 
 // snapshotFromMeta 把调用方给的优惠信息整理成记录用的快照；没有取得时间，不能当作要求免费的凭据。

@@ -495,6 +495,9 @@ func (s *Service) add(ctx context.Context, j *models.TorrentTransferJob) error {
 	if err := s.moveTo(ctx, j, models.TransferAdding, "正在加入目标下载器"); err != nil {
 		return err
 	}
+	// 数据已经在保存路径里：照它放，显式关掉 qB 的自动管理（实测 qB 4.6.7、5.3.1 给了保存路径时本来就不用）。
+	// 辅种另外按种子原样放文件：qB 的「内容布局」不是原始时会建子文件夹或去掉顶层文件夹，校验不到 100%（两个版本实测）。
+	// 转移不强制原始布局：源种子本身可能不是按原样放的（#933）
 	res, pushErr := s.cfg.Push(ctx, ptinternal.PushTorrentRequest{
 		SiteID:            j.SiteName,
 		TorrentID:         j.TorrentID,
@@ -503,6 +506,8 @@ func (s *Service) add(ctx context.Context, j *models.TorrentTransferJob) error {
 		Category:          j.Category,
 		Tags:              withOwnerTags(j.Tags, j),
 		SavePath:          j.TargetSavePath,
+		ForceSavePath:     true,
+		OriginalLayout:    j.Kind == models.JobKindReseed,
 		DownloaderID:      j.TargetDownloaderID,
 		Source:            pushSource(j.Kind),
 		ReuseExistingData: true,

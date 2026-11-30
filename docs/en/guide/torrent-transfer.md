@@ -13,11 +13,11 @@ Tick torrents in the Downloader web UI (下载器 Web UI), from one or more down
 After Create N transfer jobs (建 N 个转移任务), the jobs run in the background, one at a time:
 
 1. Get the torrent file.
-2. Add the torrent to the target downloader paused, with the mapped save path and two tags on top of its category and tags: `pt-tools-transfer` and `pt-tools-transfer-<job number>`, which belongs to this job only. This goes through the same entry point as pushing a torrent: the site seeding capacity limit still applies; the data is already on disk, so no disk space is reserved.
+2. Add the torrent to the target downloader paused, with the mapped save path (in qBittorrent it is placed at that path, with Automatic Torrent Management off) and two tags on top of its category and tags: `pt-tools-transfer` and `pt-tools-transfer-<job number>`, which belongs to this job only. This goes through the same entry point as pushing a torrent: the site seeding capacity limit still applies; the data is already on disk, so no disk space is reserved.
 3. Let the target downloader check the data.
 4. Once the check reaches 100%, start seeding in the target downloader, then remove the torrent from the source downloader, keeping the data files. pt-tools confirms the target is still at 100% right before it starts seeding. The pt-tools records of the torrent on the source downloader move to the target downloader.
 
-If the check stops short of 100% (the data is not at the target path, usually a wrong path mapping) or runs out of time (30 minutes plus the time to read all the data at 20 MiB/s), the torrent is removed from the target downloader with its data kept, the torrent in the source downloader is left alone, and the job is marked Rolled back (已回滚).
+If the check stops short of 100% (the data is not at the target path, usually a wrong path mapping; or the target qBittorrent's Content layout (内容布局) setting differs from the one the source torrent was added with, for example the source torrent keeps the original layout and the target creates a subfolder, in which case set the target's content layout to Original (原始) and transfer again) or runs out of time (30 minutes plus the time to read all the data at 20 MiB/s), the torrent is removed from the target downloader with its data kept, the torrent in the source downloader is left alone, and the job is marked Rolled back (已回滚).
 
 Each target downloader checks one transferred torrent at a time and the rest wait, so that many checks at once do not saturate the disk. After pt-tools restarts, each job continues from the step where it stopped.
 

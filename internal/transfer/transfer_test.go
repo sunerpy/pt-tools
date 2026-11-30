@@ -426,6 +426,9 @@ func TestTransferHappyPath(t *testing.T) {
 	p := e.pushes[0]
 	assert.True(t, p.ReuseExistingData)
 	assert.Equal(t, "/data/movies", p.SavePath)
+	// #933 P0：照保存路径放（qB 默认自动管理时会按分类路径放），转移不强制原始布局（源种子本身可能不是原始布局）
+	assert.True(t, p.ForceSavePath)
+	assert.False(t, p.OriginalLayout)
 	assert.Equal(t, TransferSource, p.Source)
 	assert.Equal(t, "hdsky", p.SiteID)
 	assert.Equal(t, "movies", p.Category)
@@ -1044,6 +1047,9 @@ func TestReseedJob(t *testing.T) {
 	p := e.pushes[0]
 	assert.True(t, p.ReuseExistingData)
 	assert.Equal(t, "/data/movies", p.SavePath)
+	// #933 P0：辅种照原种子的保存路径、按种子原样放文件，不跟 qB 的自动管理与内容布局设置
+	assert.True(t, p.ForceSavePath)
+	assert.True(t, p.OriginalLayout)
 	assert.Equal(t, "hdsky,"+models.ReseedTag+","+models.JobTag(models.JobKindReseed, j.ID), p.Tags)
 	assert.Equal(t, ReseedSource, p.Source)
 	e.svc.RunOnce(ctx) // 校验
