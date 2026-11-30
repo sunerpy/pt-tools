@@ -132,7 +132,7 @@ func parseUserIDList(raw json.RawMessage) []int64 {
 // botAPI is the minimal telego.Bot surface used by the adapter, kept narrow
 // so tests can substitute a fake without standing up an HTTPS server.
 type botAPI interface {
-	GetMe(ctx context.Context) (*telego.User, error)
+	GetMe(ctx context.Context) (*telego.BotFullInfo, error)
 	SendMessage(ctx context.Context, params *telego.SendMessageParams) (*telego.Message, error)
 	AnswerCallbackQuery(ctx context.Context, params *telego.AnswerCallbackQueryParams) error
 	EditMessageReplyMarkup(ctx context.Context, params *telego.EditMessageReplyMarkupParams) (*telego.Message, error)
