@@ -27,7 +27,7 @@ const (
 	// ChallengeOpenCDCaptcha 是 OpenCD 签到插件的验证码：GET /plugin_sign-in.php 取表单里的 csrf_token、imagehash 与验证码图片，
 	// POST /plugin_sign-in.php?cmd=signin 提交。
 	ChallengeOpenCDCaptcha AttendanceChallenge = "opencd_captcha"
-	// ChallengeBakaQuiz 是 CHDBits、52PT 的签到答题（bakatest.php）：单选或多选，选项的值是 1、2、4、8，
+	// ChallengeBakaQuiz 是 CHDBits 的签到答题（bakatest.php）：单选或多选，选项的值是 1、2、4、8，
 	// 按「提交」答题；答错站点照样记签到，只是奖励少。
 	ChallengeBakaQuiz AttendanceChallenge = "baka_quiz"
 )

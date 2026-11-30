@@ -24,6 +24,7 @@ var attendanceUnsupported = map[string]string{
 	"audiences":    "已取消签到",
 	"iptorrents":   "没有每日签到",
 	"hdwing":       "签到入口",
+	"52pt":         "人机验证",
 }
 
 // 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php。
@@ -37,7 +38,6 @@ var attendanceChallenges = map[string]v2.AttendanceChallenge{
 	"hdsky":     v2.ChallengeHDSkyCaptcha,
 	"opencd":    v2.ChallengeOpenCDCaptcha,
 	"ptchdbits": v2.ChallengeBakaQuiz,
-	"52pt":      v2.ChallengeBakaQuiz,
 }
 
 // M1c：每个内置站点的签到配置都能解析——NexusPHP 默认 GET /attendance.php，例外站点写明原因，其他架构不支持。
