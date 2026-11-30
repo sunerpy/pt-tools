@@ -36,7 +36,7 @@ const fiveTwoPTInfoBlock = `<table id="info_block" cellpadding="4" cellspacing="
  <td class="bottom" align="left"><span class="medium">欢迎回来, <span class="nowrap"><a  href="userdetails.php?id=70001" class='CrazyUser_Name'><b>demo_user</b></a></span>  [<a href="logout.php">退出</a>][<a href="suicide.php"><font color="red" >自助封号</font></a>]   [<a href="torrents.php?inclbookmarked=1&allsec=1&incldead=0">我的收藏夹</a>] <font class = 'color_bonus'>魔力值 </font>[<a href="mybonus.php"><font color=red>查看魔力值用途</font></a>]: 123,456.7 	<span id="gamelist" class="dropmenu" style="display: none"><ul>
 				<li><a href="nebuirobot.php"><b><b>做种会员签到处</b></b></a></li>	</ul></span>
 				 <font class = 'color_invite'>邀请系统</font>[<a href="invite.php?id=70001">发送/查看我的邀请 当前剩余0</a>] <br />
-				<font class="color_ratio">分享率：</font> 4.260  <font class='color_uploaded'>上传量：</font> 1.25 TB<font class='color_downloaded'> 下载量：</font> 300.50 GB  <font class='color_active'>当前活动：</font> <a href=getusertorrentlist.php?type=seeding><img class="arrowup" alt="Torrents seeding" title="当前做种" src="pic/trans.gif" />做种数:2</a>  <a href="getusertorrentlist.php?type=leeching"><img class="arrowdown" alt="Torrents leeching" title="当前下载" src="pic/trans.gif" />下载数:1</a>&nbsp;&nbsp;<font color='rgb($i,".(255-$j).",0)'><b><a href="myhr.php">【一键清除不达标H&R</font> 考查中3/<font color=red>未达标1</a>】</b> &nbsp;&nbsp;<font class='color_connectable'>可连接：</font><b><font color="green">是</font></b> <font class='color_slots'>连接数：</font>无限制</td>
+				<font class="color_ratio">分享率：</font> 4.260  <font class='color_uploaded'>上传量：</font> 1.25 TB<font class='color_downloaded'> 下载量：</font> 300.50 GB  <font class='color_active'>当前活动：</font> <a href=getusertorrentlist.php?type=seeding><img class="arrowup" alt="Torrents seeding" title="当前做种" src="pic/trans.gif" />做种数:2</a>  <a href="getusertorrentlist.php?type=leeching"><img class="arrowdown" alt="Torrents leeching" title="当前下载" src="pic/trans.gif" />下载数:3</a>&nbsp;&nbsp;<font color='rgb($i,".(255-$j).",0)'><b><a href="myhr.php">【一键清除不达标H&R</font> 考查中3/<font color=red>未达标1</a>】</b> &nbsp;&nbsp;<font class='color_connectable'>可连接：</font><b><font color="green">是</font></b> <font class='color_slots'>连接数：</font>无限制</td>
 </tr></table></td>
 </tr></table>
 <table  cellpadding="2" cellspacing="0" border="0" width="100%">
@@ -169,7 +169,7 @@ const fiveTwoPTSeedingFixture = `<b>2</b>条记录<br /><table border="1" cellsp
 <tr><td class="rowfollow nowrap" valign="middle" style='padding: 0px'><a href="torrents.php?allsec=1&amp;cat=402"><img class="c_tvseries" src="pic/cattrans.gif" alt="TV Series/剧集" title="TV Series/剧集" style="background-image: url(pic/category/chd/scenetorrents/chs/catsprites.png);" /></a></td>
 <td class="rowfollow" width="100%" align="left"><a href="details.php?id=700102&amp;hit=1" title="Sample Show S01 2010 1080p BluRay x265 10bit DTS-HD MA 5.1-HDS"><b>Sample Show S01 2010 1080p BluRay x265 10bit DTS-HD MA 5.1-HDS</b></a> <span style='display:inline-block; width:36px; height:12px; background:#000; color:#fff; font-size:12px; text-align:center; line-height:12px; margin-left:1px;' title='100%（黑种 下载量全额统计）'>100%</span><br />样例剧 第一季 全4集 | 4K HDR</td><td class="rowfollow" align="center">12.50<br />GB</td><td class="rowfollow" align="center">3</td><td class="rowfollow" align="center">0</td><td class="rowfollow" align="center">0.00<br />KB</td><td class="rowfollow" align="center">0.00<br />KB</td><td class="rowfollow" align="center">---</td></tr>
 <tr><td class="rowfollow nowrap" valign="middle" style='padding: 0px'><a href="torrents.php?allsec=1&amp;cat=401"><img class="c_movies" src="pic/cattrans.gif" alt="Movies/电影" title="Movies/电影" style="background-image: url(pic/category/chd/scenetorrents/chs/catsprites.png);" /></a></td>
-<td class="rowfollow" width="100%" align="left"><a href="details.php?id=700201&amp;hit=1" title="Sample Movie 1988 BluRay 1080p x264 DTS-HD MA 2.0 2Audio-MTeam"><b>Sample Movie 1988 BluRay 1080p x264 DTS-HD MA 2.0 2Audio-MTeam</b></a> <img class="pro_50pctdown" src="pic/trans.gif" alt="50%" title="50%（下载量按50%统计）" /><br />样片 | 1988 | 喜剧 | ARDTU</td><td class="rowfollow" align="center">1.20<br />TB</td><td class="rowfollow" align="center">6</td><td class="rowfollow" align="center">0</td><td class="rowfollow" align="center">2.40<br />GB</td><td class="rowfollow" align="center">0.00<br />KB</td><td class="rowfollow" align="center">Inf.</td></tr>
+<td class="rowfollow" width="100%" align="left"><a href="details.php?id=700201&amp;hit=1" title="Sample Movie 1988 BluRay 1080p x264 DTS-HD MA 2.0 2Audio-MTeam"><b>Sample Movie 1988 BluRay 1080p x264 DTS-HD MA 2.0 2Audio-MTeam</b></a> <img class="pro_50pctdown" src="pic/trans.gif" alt="50%" title="50%（下载量按50%统计）" /><br />样片 | 1988 | 喜剧 | ARDTU</td><td class="rowfollow" align="center">1.20<br />TB</td><td class="rowfollow" align="center">6</td><td class="rowfollow" align="center">0</td><td class="rowfollow" align="center">3.15<br />GB</td><td class="rowfollow" align="center">0.00<br />KB</td><td class="rowfollow" align="center">Inf.</td></tr>
 </table>
 `
 
@@ -346,7 +346,7 @@ func testFiveTwoPTUserInfo(t *testing.T) {
 			"name":           "demo_user",
 			"bonus":          "123456.7",
 			"seeding":        "2",
-			"leeching":       "1",
+			"leeching":       "3",
 			"hnrUnsatisfied": "1",
 		} {
 			sel, ok := def.UserInfo.Selectors[field]
@@ -427,7 +427,7 @@ func testFiveTwoPTUserInfo(t *testing.T) {
 		assert.InDelta(t, 123456.7, info.Bonus, 0.01)
 		assert.InDelta(t, 45.678, info.BonusPerHour, 0.0001)
 		assert.Equal(t, 2, info.Seeding)
-		assert.Equal(t, 1, info.Leeching)
+		assert.Equal(t, 3, info.Leeching)
 		assert.Equal(t, 1, info.HnRUnsatisfied)
 		assert.Equal(t, "(高中)Crazy User", info.LevelName)
 		assert.Equal(t, time.Date(2024, 3, 9, 10, 20, 30, 0, fiveTwoPTCST).Unix(), info.JoinDate)

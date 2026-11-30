@@ -114,7 +114,7 @@ var FiveTwoPTDefinition = &v2.SiteDefinition{
 					{Name: "parseNumber"},
 				},
 			},
-			// 页头「【一键清除不达标H&R 考查中0/未达标0】」（链接到 myhr.php）：取「未达标」后面的数，「考查中」是还在 5 天里的
+			// 页头「【一键清除不达标H&R 考查中2/未达标1】」（链接到 myhr.php）：取「未达标」后面的数，「考查中」是还在 5 天里的
 			"hnrUnsatisfied": {
 				Selector: []string{"#info_block"},
 				Attr:     "html",
