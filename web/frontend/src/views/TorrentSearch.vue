@@ -49,6 +49,7 @@ import {
   verdictOfItem,
 } from "@/utils/category";
 import { parsedTags } from "@/utils/entrySearch";
+import { hasBrushSection } from "@/utils/brush";
 import { formatShortDateTime } from "@/utils/format";
 import { mediaKindLabel } from "@/utils/media";
 import {
@@ -86,6 +87,9 @@ const searchKeyword = ref("");
 const searchedKeyword = ref("");
 const selectedSites = ref<string[]>([]);
 const availableSites = ref<string[]>([]);
+/** M-Team 分区（#935）：选了 M-Team 时才显示与生效，默认综合区；只在明确选了成人区时才搜成人区 */
+const mteamSection = ref<"normal" | "adult">("normal");
+const mteamSelected = computed(() => selectedSites.value.some(hasBrushSection));
 
 // 搜索结果
 const searchResults = ref<SearchTorrentItem[]>([]);
@@ -277,7 +281,7 @@ function rememberSearch(keyword: string, hits: number, ms: number) {
 
 /**
  * 保存搜索 —— 画板 search-head 的 ha-1。
- * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费」这一组条件，不存结果本体；
+ * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费 + M-Team 分区」这一组条件，不存结果本体；
  * 点一下就把条件恢复并重搜。同样只落 localStorage，后端没有这份数据。
  */
 /**
@@ -309,6 +313,7 @@ function saveCurrentSearch() {
     orderDesc: orderDesc.value,
     category: activeCategory.value,
     freeOnly: freeOnly.value,
+    ...sectionParam(),
   };
   persistSaved(
     [entry, ...savedSearches.value.filter((x) => x.name !== entry.name)].slice(0, SAVED_MAX),
@@ -325,7 +330,15 @@ function applySaved(item: SavedSearch) {
      所以这一行对 v1 迁移过来的值和 v2 的值都成立 */
   activeCategory.value = bucketOf(item.category);
   freeOnly.value = item.freeOnly;
+  mteamSection.value = item.section === "adult" ? "adult" : "normal";
   doSearch();
+}
+
+/** 请求里的分区：选了 M-Team、选的是成人区时才带上，不选时请求和以前一样 */
+function sectionParam(): { section?: "adult" } {
+  return !entry.value && mteamSelected.value && mteamSection.value === "adult"
+    ? { section: "adult" }
+    : {};
 }
 
 function removeSaved(name: string) {
@@ -600,6 +613,7 @@ function saveToCache() {
     totalResults: totalResults.value,
     selectedSites: selectedSites.value,
     categoryFilters: selectedCategoryFilters.value,
+    mteamSection: mteamSection.value,
     timestamp: Date.now(),
   };
   try {
@@ -636,6 +650,7 @@ function loadFromCache() {
     totalResults.value = data.totalResults || 0;
     selectedSites.value = data.selectedSites || [];
     selectedCategoryFilters.value = data.categoryFilters || {};
+    mteamSection.value = data.mteamSection === "adult" ? "adult" : "normal";
     return true;
   } catch {
     return false;
@@ -732,6 +747,7 @@ async function doSearch() {
       sortBy: sortBy.value,
       orderDesc: orderDesc.value,
       siteParams: buildSiteParams(),
+      ...sectionParam(),
       timeoutSecs: 30, // Set 30 second timeout for search
     };
     return await searchApi.multiSite(req);
@@ -2001,6 +2017,16 @@ onUnmounted(() => {
             </el-option>
           </el-select>
         </el-tooltip>
+        <!-- M-Team 的综合区与成人区是两张列表（#935）：选了 M-Team 才有，别的站点不受影响 -->
+        <el-select
+          v-if="mteamSelected"
+          v-model="mteamSection"
+          class="tb__ctl tb__ctl--section"
+          aria-label="M-Team 分区"
+          data-testid="search-mteam-section">
+          <el-option label="M-Team 综合区" value="normal" />
+          <el-option label="M-Team 成人区" value="adult" />
+        </el-select>
 
         <!--
           这一排以前还有一组「按站点 + 升序」，和下面工具栏带上的「排序: 站点 + ↑」绑的是同一份状态，
@@ -2718,7 +2744,8 @@ onUnmounted(() => {
               <el-button link type="primary" @click="applySaved(item)">{{ item.name }}</el-button>
               <span class="hist__meta">
                 {{ item.sites.length > 0 ? `${item.sites.length} 个站点` : "全部站点" }} ·
-                {{ categoryLabel(item.category) }}{{ item.freeOnly ? " · 仅免费" : "" }}
+                {{ categoryLabel(item.category) }}{{ item.freeOnly ? " · 仅免费" : ""
+                }}{{ item.section === "adult" ? " · M-Team 成人区" : "" }}
               </span>
               <el-button
                 link
@@ -2729,7 +2756,9 @@ onUnmounted(() => {
               </el-button>
             </li>
           </ul>
-          <p class="hist__foot">存的是搜索条件（关键词、站点、排序、分类、仅免费），不含结果。</p>
+          <p class="hist__foot">
+            存的是搜索条件（关键词、站点、排序、分类、仅免费、M-Team 分区），不含结果。
+          </p>
         </PtPanel>
       </div>
     </template>
@@ -2945,6 +2974,11 @@ onUnmounted(() => {
 
 .tb__ctl--sites {
   width: 208px;
+}
+
+/* M-Team 分区：两个选项，放得下「M-Team 成人区」就够 */
+.tb__ctl--section {
+  width: 150px;
 }
 
 .site-head {

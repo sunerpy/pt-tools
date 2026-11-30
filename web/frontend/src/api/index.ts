@@ -1310,6 +1310,8 @@ export interface MultiSiteSearchRequest {
   sortBy?: "sourceSite" | "publishTime" | "size" | "seeders" | "leechers" | "snatched";
   orderDesc?: boolean;
   siteParams?: Record<string, SiteSearchParams>;
+  /** 只对 M-Team：normal 综合区、adult 成人区，不带等于综合区 */
+  section?: "normal" | "adult";
   timeoutSecs?: number; // Timeout in seconds for the search
 }
 

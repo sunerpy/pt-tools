@@ -7,7 +7,7 @@ Download → Torrent search (下载 → 种子搜索) searches your sites for to
 
 ## Keyword search
 
-Type a keyword and press Enter or click Search (搜索). With no sites selected every enabled site is searched; the row below the box narrows it to a few. Sites that support categories each get a button that filters by the site's own categories. A search waits at most 30 seconds; sites that did not answer are listed under Sites without results (没返回的站点) and do not hold up the others.
+Type a keyword and press Enter or click Search (搜索). With no sites selected every enabled site is searched; the row below the box narrows it to a few. Sites that support categories each get a button that filters by the site's own categories. With M-Team selected, a section menu appears next to the site selector: it searches the general section (M-Team 综合区) by default, and the adult section only when you choose M-Team 成人区; other sites are not affected. A search waits at most 30 seconds; sites that did not answer are listed under Sites without results (没返回的站点) and do not hold up the others.
 
 | Toolbar                                        | What it does                                                                                                                                                         |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -16,7 +16,7 @@ Type a keyword and press Enter or click Search (搜索). With no sites selected 
 | Filters (筛选)                                 | Filters by the resolution, source, release group and so on parsed from the title, see [Filters](#filters)                                                            |
 | Sort (排序)                                    | By seeders, leechers, snatches, size, upload time or site                                                                                                            |
 | Columns (列设置)                               | Which columns the table shows                                                                                                                                        |
-| Save search (保存搜索)                         | Saves the keyword, sites, sort order, category and Free only; saved searches are listed under Saved searches (已保存的搜索), and one click runs a saved search again |
+| Save search (保存搜索)                         | Saves the keyword, sites, sort order, category, Free only and M-Team section; saved searches are listed under Saved searches (已保存的搜索), and one click reruns it |
 | Recent searches (最近搜索)                     | The button to the right of the box lists the last 8 searches; click one to run it again                                                                              |
 
 Under each title the row shows what was parsed from it: resolution, source, platform, codec, HDR, release group and Chinese subtitles, next to the site's category and H&R. Push to downloader (推送到下载器) asks for the downloader, save path, category and tags; the push goes through the usual disk space protection and site seeding capacity checks. For a series torrent, Follow (追剧) starts following the show from that torrent (see [follow and subscribe](media-subscribe.md#starting-from-a-torrent)). The More (更多) menu at the end of each row has Wait for free (等免费) and Don't want (不要), see [waiting for free](#waiting-for-free) and [blocking](#blocking) below.

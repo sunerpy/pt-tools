@@ -29,6 +29,8 @@ export interface SavedSearch {
   /** v2 起是桶 ID，空串表示不限分类 */
   category: CategoryBucket;
   freeOnly: boolean;
+  /** M-Team 分区：只记成人区，没有这一项时是综合区（#935） */
+  section?: "adult";
 }
 
 /** 存储可用性：隐私模式下 localStorage 会抛，所有出口都得容忍 */
