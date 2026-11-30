@@ -49,6 +49,7 @@ func TestParseDownloadURL(t *testing.T) {
 	gazelle := &SiteDefinition{ID: "gz", Schema: SchemaGazelle, URLs: []string{"https://gz.example.com/"}}
 	mteam := &SiteDefinition{ID: "mteam", Schema: SchemaMTorrent, URLs: []string{"https://kp.m-team.cc/"}}
 	ipt := &SiteDefinition{ID: "ipt", Schema: SchemaIPTorrents, URLs: []string{"https://ipt.example.com/"}}
+	ff := &SiteDefinition{ID: "ff", Schema: SchemaFireFly, URLs: []string{"https://ff.example.com/"}}
 	cases := []struct {
 		def  *SiteDefinition
 		raw  string
@@ -73,6 +74,13 @@ func TestParseDownloadURL(t *testing.T) {
 		{ipt, "https://ipt.example.com/t/42", ""},
 		{ipt, "https://ipt.example.com/download.php/abc/x.torrent", ""},
 		{ipt, "https://evil.example.net/download.php/42/x.torrent", ""},
+		// FireFly（Star-space）的下载地址是 /p_torrent/download.php?tid={id}&passkey=…（视频区与音乐区共用）
+		{ff, "https://ff.example.com/p_torrent/download.php?tid=1004338&passkey=x", "1004338"},
+		{ff, "https://ff.example.com/p_torrent/download.php?id=42", ""},
+		{ff, "https://ff.example.com/download.php?tid=42", ""},
+		{ff, "https://ff.example.com/p_torrent/video_detail.php?tid=42", ""},
+		{ff, "https://ff.example.com/p_torrent/download.php?tid=abc", ""},
+		{ff, "https://evil.example.net/p_torrent/download.php?tid=42", ""},
 		{nil, "https://hdsky.me/download.php?id=1", ""},
 		{nexus, "::bad", ""},
 	}
@@ -91,4 +99,37 @@ func TestParseDownloadURL(t *testing.T) {
 	assert.False(t, ok)
 	_, _, ok = r.ResolveDownloadURL("https://hdsky.me/details.php?id=5")
 	assert.False(t, ok)
+}
+
+// ParseTorrentPageURL 给 RSS 条目认编号：下载地址照 ParseDownloadURL；FireFly 两个区的详情页与下载地址共用编号，也认。
+func TestParseTorrentPageURL(t *testing.T) {
+	nexus := &SiteDefinition{ID: "hdsky", Schema: SchemaNexusPHP, URLs: []string{"https://hdsky.me/"}}
+	ff := &SiteDefinition{ID: "ff", Schema: SchemaFireFly, URLs: []string{"https://ff.example.com/"}}
+	cases := []struct {
+		def  *SiteDefinition
+		raw  string
+		want string
+	}{
+		{ff, "https://ff.example.com/p_torrent/download.php?tid=42&passkey=x", "42"},
+		{ff, "https://ff.example.com/p_torrent/video_detail.php?tid=42", "42"},
+		{ff, "https://ff.example.com/p_torrent/video_detail.php?tid=42&peer=1", "42"},
+		{ff, "https://ff.example.com/p_music/music_detail.php?tid=42", "42"},
+		{ff, "https://ff.example.com/p_torrent/video_detail.php?tid=abc", ""},
+		{ff, "https://ff.example.com/p_torrent/video_detail.php?id=42", ""},
+		{ff, "https://ff.example.com/p_torrent/video_list_t.php?tid=42", ""},
+		{ff, "https://ff.example.com/video_detail.php?tid=42", ""},
+		{ff, "https://evil.example.net/p_torrent/video_detail.php?tid=42", ""},
+		{ff, "/p_torrent/video_detail.php?tid=42", ""},
+		{ff, "0123456789abcdef0123456789abcdef01234567", ""},
+		// 别的架构只认下载地址
+		{nexus, "https://hdsky.me/download.php?id=7", "7"},
+		{nexus, "https://hdsky.me/details.php?id=7", ""},
+		{nil, "https://ff.example.com/p_torrent/video_detail.php?tid=42", ""},
+		{ff, "::bad", ""},
+	}
+	for _, c := range cases {
+		got, ok := ParseTorrentPageURL(c.def, c.raw)
+		assert.Equal(t, c.want, got, c.raw)
+		assert.Equal(t, c.want != "", ok, c.raw)
+	}
 }

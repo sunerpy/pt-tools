@@ -132,6 +132,11 @@ type IPTorrentsOptions struct {
 	Cookie string `json:"cookie"`
 }
 
+// FireFlyOptions 是 FireFly 站点（Star-space）实例的凭据：登录后浏览器里的整串 Cookie（ffid、ff1、ff2 与 PHPSESSID）。
+type FireFlyOptions struct {
+	Cookie string `json:"cookie"`
+}
+
 type SiteFactory struct {
 	logger *zap.Logger
 }
@@ -151,6 +156,7 @@ var typeToSchemaMap = map[string]Schema{
 	"hddolby":    SchemaHDDolby,
 	"rousi":      SchemaRousi,
 	"iptorrents": SchemaIPTorrents,
+	"firefly":    SchemaFireFly,
 }
 
 func typeToSchema(t string) Schema {

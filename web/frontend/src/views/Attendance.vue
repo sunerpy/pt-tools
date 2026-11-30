@@ -222,8 +222,19 @@ async function toggle(s: SiteAttendance, enabled: boolean) {
   }
 }
 
+/**
+ * 自动签到开关能不能点：站点要启用；不支持签到的站点只能关、不能开。以前开着、后来站点改成不支持的
+ * （52PT、Audiences）要能关掉，不然每天都记一条「不支持」，签到汇总里也有这一行
+ */
+function canToggle(s: SiteAttendance): boolean {
+  return s.site_enabled && (s.supported || s.attendance_enabled);
+}
+
 function toggleTip(s: SiteAttendance): string {
-  if (!s.supported) return s.unsupported_reason || "该站点不支持自动签到";
+  if (!s.supported) {
+    const reason = s.unsupported_reason || "该站点不支持自动签到";
+    return canToggle(s) ? `${reason}。点一下关闭自动签到` : reason;
+  }
   if (!s.site_enabled) return "站点没有启用：先在站点列表里启用";
   return s.attendance_enabled ? "点一下关闭自动签到" : "点一下开启自动签到";
 }
@@ -396,7 +407,7 @@ onBeforeUnmount(stopPoll);
                     :model-value="row.attendance_enabled"
                     size="small"
                     :loading="toggling[row.site_name]"
-                    :disabled="!row.supported || !row.site_enabled"
+                    :disabled="!canToggle(row)"
                     :data-testid="`att-toggle-${row.site_name}`"
                     @change="(v: string | number | boolean) => toggle(row, Boolean(v))" />
                 </span>
@@ -468,7 +479,7 @@ onBeforeUnmount(stopPoll);
               <el-switch
                 :model-value="s.attendance_enabled"
                 :loading="toggling[s.site_name]"
-                :disabled="!s.supported || !s.site_enabled"
+                :disabled="!canToggle(s)"
                 inline-prompt
                 active-text="自动"
                 inactive-text="手动"

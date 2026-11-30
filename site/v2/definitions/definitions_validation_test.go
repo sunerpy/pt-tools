@@ -292,6 +292,8 @@ func fakeOptionsForSchema(schema v2.Schema) json.RawMessage {
 		return json.RawMessage(`{"passkey":"FAKE_TEST_PASSKEY_1234"}`)
 	case v2.SchemaIPTorrents:
 		return json.RawMessage(`{"cookie":"uid=1; pass=FAKE_TEST_PASS"}`)
+	case v2.SchemaFireFly:
+		return json.RawMessage(`{"cookie":"ffid=1; ff1=FAKE; ff2=FAKE"}`)
 	default:
 		return json.RawMessage(`{}`)
 	}

@@ -215,6 +215,7 @@ func TestSchema_DefaultAuthMethod(t *testing.T) {
 	assert.Equal(t, AuthMethodCookie, SchemaNexusPHP.DefaultAuthMethod())
 	assert.Equal(t, AuthMethodCookie, SchemaGazelle.DefaultAuthMethod())
 	assert.Equal(t, AuthMethodCookie, SchemaIPTorrents.DefaultAuthMethod())
+	assert.Equal(t, AuthMethodCookie, SchemaFireFly.DefaultAuthMethod())
 }
 
 // IPTorrents 是站点自己写的程序，单独一个架构：认得出、对应自己的站点类型，不回落成 NexusPHP。
@@ -224,6 +225,15 @@ func TestSchemaIPTorrents(t *testing.T) {
 	assert.True(t, SchemaIPTorrents.IsValid())
 	assert.Equal(t, SiteIPTorrents, SchemaIPTorrents.ToSiteKind())
 	assert.Equal(t, SchemaIPTorrents, typeToSchema("iptorrents"))
+}
+
+// FireFly 是 Star-space 自己写的程序，单独一个架构：认得出、对应自己的站点类型，不回落成 NexusPHP。
+func TestSchemaFireFly(t *testing.T) {
+	assert.Equal(t, Schema("FireFly"), SchemaFireFly)
+	assert.Equal(t, SiteKind("firefly"), SiteFireFly)
+	assert.True(t, SchemaFireFly.IsValid())
+	assert.Equal(t, SiteFireFly, SchemaFireFly.ToSiteKind())
+	assert.Equal(t, SchemaFireFly, typeToSchema("firefly"))
 }
 
 // ---------------------------------------------------------------------------

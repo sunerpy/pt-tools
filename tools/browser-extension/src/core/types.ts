@@ -8,6 +8,7 @@ export type SiteSchema =
   | "HDDolby"
   | "Rousi"
   | "IPTorrents"
+  | "FireFly"
   | "Unknown";
 
 export type AuthMethod = "cookie" | "api_key" | "cookie_and_api_key" | "passkey";
