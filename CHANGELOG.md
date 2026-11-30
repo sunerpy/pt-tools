@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0](https://github.com/sunerpy/pt-tools/compare/v1.1.2...v1.2.0) (2026-11-30)
+
+
+### Features
+
+* **deploy:** 发布时附带飞牛 fnOS 应用包（fpk） ([#938](https://github.com/sunerpy/pt-tools/issues/938)) ([7d5ea91](https://github.com/sunerpy/pt-tools/commit/7d5ea9124e76f815768edbc69993d6eff4c694b4))
+* **media:** 删除一部片加「下载器删除」「彻底删除」，找到同一个文件的所有硬链接一起删；剧集能删整部剧 ([#942](https://github.com/sunerpy/pt-tools/issues/942)) ([91e91c0](https://github.com/sunerpy/pt-tools/commit/91e91c082204f9bdf1672f627612cc4b148824fb))
+* **mobile:** App「媒体」页新增「媒体库」标签，按库浏览整理好的电影与剧集 ([#940](https://github.com/sunerpy/pt-tools/issues/940)) ([33e7f3b](https://github.com/sunerpy/pt-tools/commit/33e7f3b19d71a4b6e643b21b61eed337ba24caa4))
+* **mobile:** 手机 App 种子页可以下载器删除与彻底删除（连入库文件与其他硬链接） ([#943](https://github.com/sunerpy/pt-tools/issues/943)) ([d13fd4f](https://github.com/sunerpy/pt-tools/commit/d13fd4f5754c70fe666110e766871ff1c83bdb11))
+* **site:** 新增 Star-space（FireFly 架构） ([#955](https://github.com/sunerpy/pt-tools/issues/955)) ([7d4ba28](https://github.com/sunerpy/pt-tools/commit/7d4ba287a1595959812189830d903e139aee159e))
+* **site:** 新增葡萄（pt.sjtu.edu.cn） ([#950](https://github.com/sunerpy/pt-tools/issues/950)) ([daa21cf](https://github.com/sunerpy/pt-tools/commit/daa21cf1c237f736312f3a3351d578a2109b1b72))
+
+
+### Bug Fixes
+
+* **site:** 52PT 签到改为暂不支持，修正页面解析 ([#953](https://github.com/sunerpy/pt-tools/issues/953)) ([2d2372c](https://github.com/sunerpy/pt-tools/commit/2d2372ccc193a04824cc58a9d0992447faa83600))
+* **site:** 猪猪（PigGo）换了新程序，改用实验室接口的存取令牌 ([#954](https://github.com/sunerpy/pt-tools/issues/954)) ([de09d01](https://github.com/sunerpy/pt-tools/commit/de09d01f63ddd5db87c55dc7c65d40d627d4c68e))
+* **web:** 刷流任务的创建提示与几处只提 RSS 的文案 ([#956](https://github.com/sunerpy/pt-tools/issues/956)) ([b9abd9d](https://github.com/sunerpy/pt-tools/commit/b9abd9d7a62addd57ee73f4bd86ca314de718da6))
+
 ## [1.1.2](https://github.com/sunerpy/pt-tools/compare/v1.1.1...v1.1.2) (2026-11-23)
 
 
