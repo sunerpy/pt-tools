@@ -6,11 +6,11 @@ This page explains how to obtain a site's credentials (a cookie, an API key or a
 
 pt-tools supports three ways of authenticating with a site:
 
-| Method      | Sites                        | Characteristics                                                             | Recommended setup                                |
-| ----------- | ---------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------ |
-| **Cookie**  | HDSky, SpringSunday, NovaHD  | The traditional way; expires from time to time                              | ✅ Synced automatically by the browser extension |
-| **API key** | M-Team, UHDDolby (RSS key)   | M-Team's lasts a long time; UHDDolby's RSS key expires after 30 to 180 days | Entered by hand                                  |
-| **Passkey** | Rousi Pro (personal API key) | Valid for a long time                                                       | Entered by hand                                  |
+| Method      | Sites                                            | Characteristics                                                                        | Recommended setup                                |
+| ----------- | ------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| **Cookie**  | HDSky, SpringSunday, NovaHD                      | The traditional way; expires from time to time                                         | ✅ Synced automatically by the browser extension |
+| **API key** | M-Team, UHDDolby (RSS key), PigGo (access token) | M-Team's and PigGo's last a long time; UHDDolby's RSS key expires after 30 to 180 days | Entered by hand                                  |
+| **Passkey** | Rousi Pro (personal API key)                     | Valid for a long time                                                                  | Entered by hand                                  |
 
 **For sites that use a cookie, the browser extension is strongly recommended.** It saves you copying and pasting by hand, and updates the cookie when it expires.
 
@@ -184,7 +184,7 @@ An API key is an access token the site generates for you. Compared with a cookie
 - **It lasts a long time**: it does not expire as often as a cookie
 - **It can be revoked at any time**: if it leaks, you can generate a new one immediately
 
-**Sites**: M-Team
+**Sites**: M-Team, UHDDolby (RSS key), PigGo (access token)
 
 ### Getting an M-Team API key
 
@@ -238,6 +238,19 @@ UHDDolby (HDDolby, 高清杜比, now at `www.uhddolby.com`) searches, downloads 
 - The cookie is optional. It is used for bonus per hour, sign-in and downloads that only know the torrent ID, such as cross-seeding and transfers: the download addresses the site's API gives are only in search results, so when pt-tools only has the ID it downloads with the cookie, the same as clicking Download on the web page. Without a cookie there is no bonus per hour or sign-in, and downloading by ID only works for torrents in recent search results, so cross-seeding older torrents fails; everything else works. It is the cookie the browser extension syncs.
 - The site enforces two-step verification. The first time the cookie is used from the network pt-tools runs on, the site may ask for a two-step code first; bonus per hour, sign-in and downloads by ID then fail with that reason, while searching, user data and downloads from search results or RSS go through the API and keep working.
 - The site's API allows at most 50 requests an hour and blocks you for 4 hours after that; pt-tools stays within this limit. You can download at most 60 torrents an hour (100 for VIP); more gets you blacklisted for 4 hours.
+
+### Getting a PigGo access token
+
+PigGo (猪猪) moved to software of its own in 2026-11. pt-tools now signs in to the site's lab API (实验室接口) with an access token, and the cookie you used before no longer works:
+
+1. Sign in to PigGo in a browser and open 个人中心 → 安全设定 (`https://piggo.me/usercp?tab=security`).
+2. On the 存取令牌 row, click 建立存取令牌.
+3. Copy the token (32 lowercase hexadecimal characters), enter it in the API Key field of PigGo's site details in pt-tools, save, and turn the site on.
+
+- The token never expires and is as powerful as your password; delete it on the same page when you stop using it. If the site turns access tokens off, pt-tools reports that PigGo does not accept the token (猪猪不认这个存取令牌).
+- The 在线调试 button on the same page opens the site's API documentation (`https://piggo.me/lab-api`), where you can try the token first.
+- While a required notice on the site is unread, the API refuses every request; read the notice on the website and it works again.
+- The lab API returns no promotion, H&R or price for torrents (checked on 2026-11-30), so pt-tools treats every PigGo torrent as a normal torrent. After upgrading, replace the old RSS feed address with a feed created on the website's 订阅管理 page; see the PigGo note in [Supported sites](../sites.md).
 
 ### Keeping an API key safe
 
