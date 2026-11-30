@@ -1,6 +1,8 @@
 # Seed boosting (brush tasks)
 
-A brush task picks fresh free torrents (or the other discounts you allow) from one site's torrent list, pushes them to a downloader, and removes them by rule after they have seeded for a while, so you build up upload and bonus. It runs separately from RSS subscriptions; turning a brush task on does not change how RSS works.
+A brush task picks fresh free torrents (or the other discounts you allow) from one site's torrent list, pushes them to a downloader, and removes them by rule after they have seeded for a while, so you build up upload and bonus. It reads the torrent list and downloads torrents with the site credentials, so it needs no RSS link and does not need RSS tasks (RSS 任务) in the status bar to be started: once a downloader and the site credentials are set up, you can start. This is the way pt-tools recommends for brushing.
+
+It runs separately from RSS subscriptions; turning a brush task on does not change how RSS works. You can still brush through RSS if you prefer: add an [RSS subscription](rss-subscription.md) with no filter rules, which downloads freeleech torrents only. An RSS subscription only downloads, though (and pauses or deletes torrents still downloading when freeleech ends); removing torrents once they have seeded enough is left to [auto-delete](auto-cleanup.md), and there are none of the brush task's entry conditions, limits or earnings statistics.
 
 Brushing adds requests to the site and keeps torrents moving in and out of your downloader. Before you turn a task on, make sure the site's rules allow it, and check the site's requirements for new-torrent download speed, H&R, and seeding time.
 

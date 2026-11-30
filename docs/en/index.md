@@ -3,12 +3,12 @@ layout: home
 markdownStyles: false
 title: "pt-tools: automation for private trackers"
 titleTemplate: false
-description: RSS downloads, seed boosting, IYUU cross-seeding, following shows and organising your media library, statistics across sites and downloader management, in the web interface and the mobile app, with control from QQ, Telegram and Feishu or through an AI assistant. Runs in Docker, on Linux and on Windows.
+description: Seed boosting with no RSS setup, IYUU cross-seeding, following shows and organising your media library, RSS downloads, statistics across sites and downloader management, in the web interface and the mobile app, with control from QQ, Telegram and Feishu or through an AI assistant. Runs in Docker, on Linux and on Windows.
 
 hero:
   name: pt-tools
   text: Automation for private trackers
-  tagline: Download, brush and cross-seed with IYUU, follow shows into your media library, and keep every site's statistics and your qBittorrent and Transmission in one place, from the web, the app, QQ, Telegram or Feishu.
+  tagline: Brush straight from a site's torrent list with no RSS setup, cross-seed with IYUU, download from RSS, follow shows into your media library, and keep every site's statistics and your qBittorrent and Transmission in one place, from the web, the app, QQ, Telegram or Feishu.
   actions:
     - theme: brand
       text: Install
@@ -65,22 +65,22 @@ home:
           kind: chips
           items: [Cookie, API key, Passkey]
         link: /en/sites
-      - icon: rss
-        title: Automatic RSS downloads
-        status: available
-        body: Feeds are fetched on a schedule, and a feed without filter rules downloads freeleech torrents only. Rules can limit the size, and a torrent still downloading when its free period ends is paused or deleted, as its subscription chooses.
-        evidence:
-          kind: chips
-          items: [Keywords, Wildcards, Regular expressions]
-        link: /en/guide/rss-subscription
       - icon: trending-up
         title: Brushing and cross-seeding
         status: available
-        body: Brush tasks pick fresh freeleech torrents from a site's list by your conditions and remove them by seeding time, ratio and upload speed. IYUU cross-seeding adds torrents with the same data on other sites to the same downloader, and they seed only after a 100% check.
+        body: Brush tasks read a site's torrent list with your site credentials, pick fresh freeleech torrents by your conditions with no RSS link needed, and remove them by seeding time, ratio and upload speed. IYUU cross-seeding adds torrents with the same data on other sites to the same downloader, and they seed only after a 100% check.
         evidence:
           kind: code
           text: "list 50, matching 4, added 2"
         link: /en/guide/brush
+      - icon: rss
+        title: Automatic RSS downloads (optional)
+        status: available
+        body: Feeds are fetched on a schedule to follow particular releases with filter rules, or to brush; a feed without filter rules downloads freeleech torrents only. Rules can limit the size, and a torrent still downloading when its free period ends is paused or deleted, as its subscription chooses.
+        evidence:
+          kind: chips
+          items: [Keywords, Wildcards, Regular expressions]
+        link: /en/guide/rss-subscription
       - icon: server
         title: Downloaders
         status: available

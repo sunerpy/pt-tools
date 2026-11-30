@@ -2,7 +2,7 @@
 
 This page explains what pt-tools is for, how it works and what each page of its web interface does, so you can decide whether it fits your setup.
 
-pt-tools is a self-hosted manager for private trackers (PT sites). It runs on your own server, NAS or computer and brings your trackers, downloaders and chat notifications into one web interface: it fetches RSS feeds on a schedule and pushes the matching torrents to a downloader, boosts, cross-seeds and transfers torrents, subscribes to films, follows series and files finished downloads into your media library, and collects every site's statistics and login status. You can check and control it from the mobile app, QQ, Telegram or Feishu, or hand tasks to the built-in AI assistant in plain language.
+pt-tools is a self-hosted manager for private trackers (PT sites). It runs on your own server, NAS or computer and brings your trackers, downloaders and chat notifications into one web interface: its brush tasks pick new torrents to seed straight from a site's torrent list, with no RSS setup; it can also fetch RSS feeds on a schedule and push the matching torrents to a downloader, and it cross-seeds and transfers torrents, subscribes to films, follows series and files finished downloads into your media library, and collects every site's statistics and login status. You can check and control it from the mobile app, QQ, Telegram or Feishu, or hand tasks to the built-in AI assistant in plain language.
 
 > [!NOTE]
 > The web interface is in Chinese. These pages give each label in Chinese next to its English name, for example Downloader settings (下载器设置).
@@ -12,9 +12,9 @@ pt-tools is a self-hosted manager for private trackers (PT sites). It runs on yo
 pt-tools is a single program: the web interface and the background jobs run in the same process, and the data is kept in a local SQLite database. It depends on no hosted service.
 
 - **Sites**: every site you add is accessed with your own cookie, API key or passkey. 76 sites are built in; see [Supported sites](../sites.md).
-- **RSS subscriptions**: feeds are fetched at the interval you set, filtered by your rules or by freeleech status, and pushed to a downloader; see [RSS subscriptions](rss-subscription.md).
 - **Downloaders**: qBittorrent and Transmission, as many as you like. Free space and the site's seeding limit are checked before every push.
-- **Seeding**: [brush tasks](brush.md) pick new torrents to seed by your conditions and delete them by rules; [IYUU cross-seeding](reseed.md) seeds the same data on several sites; [torrent transfer](torrent-transfer.md) moves torrents to another downloader.
+- **Brushing and seeding**: [brush tasks](brush.md) read the torrent list with your site credentials, pick new torrents to seed by your conditions and delete them by rules, with no RSS link needed; [IYUU cross-seeding](reseed.md) seeds the same data on several sites; [torrent transfer](torrent-transfer.md) moves torrents to another downloader.
+- **RSS subscriptions (optional)**: feeds are fetched at the interval you set, filtered by your rules or by freeleech status, and pushed to a downloader; use them to follow particular releases with filter rules, or to brush. See [RSS subscriptions](rss-subscription.md).
 - **Following and the media library**: once you subscribe to a film or follow one season of a series, pt-tools searches your sites and also picks it up from RSS, choosing releases by your quality profile; finished downloads are recognized, placed into the library by templates, and Emby, Jellyfin or Plex is told to scan. The pages are in the Media (媒体) group; see [Follow and subscribe](media-subscribe.md) and [Media library organising](media-library.md).
 - **Home page**: the web interface opens on the home page, with the NAS overview, the episodes airing today, things that need attention, and the state of downloaders, storage and backups. System → System check (系统 → 系统体检) checks the services and settings pt-tools relies on in one go. See [Home page and system check](home-and-health.md).
 - **Notifications and ChatOps**: push results and system events can be sent to a chat app, and linked chat accounts can send commands; see [ChatOps quick start](chatops-quickstart.md).
@@ -41,7 +41,7 @@ On a phone the same pages are shown as cards, with the most used ones in a botto
 
 ## Who it is for
 
-- People who build ratio or follow series on several trackers and want downloads to happen by rule.
+- People who build ratio or follow series on several trackers and want downloads to happen by rule. Brushing does not need RSS to be set up first.
 - People who want the same data seeded on several sites.
 - People who subscribe to films and follow series and want finding releases, downloading and filing them into a media library to happen automatically.
 - People who want every site's numbers on one page and a reminder before an inactive account is disabled.

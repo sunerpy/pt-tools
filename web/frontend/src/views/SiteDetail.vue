@@ -997,7 +997,9 @@ function ruleNameOf(id: number): string {
                     <el-switch v-model="form.enabled" :disabled="form.unavailable" />
                   </span>
                 </el-tooltip>
-                <div class="field-tip">停用后该站点的 RSS 任务与登录探测都会跳过</div>
+                <div class="field-tip">
+                  停用后，这个站点的 RSS 订阅与登录探测都不会运行，刷流任务也不再加新种
+                </div>
               </el-form-item>
 
               <el-form-item v-if="form.urls && form.urls.length > 0" label="站点地址">
@@ -1223,8 +1225,8 @@ function ruleNameOf(id: number): string {
           <PtDataState
             v-else
             state="empty"
-            title="还没有 RSS 订阅"
-            sub="订阅是自动下载的入口，先加一条 RSS 链接" />
+            title="没有 RSS 订阅"
+            sub="要按订阅条件自动下载时在这里加一条 RSS 链接；只是刷流不需要 RSS，在「下载 → 刷流任务」新建任务" />
         </PtPanel>
 
         <!-- 画板 p-push 700「最近推送」：这个站点已推送的任务 -->
