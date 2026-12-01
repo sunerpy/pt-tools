@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -57,4 +58,15 @@ func TestWireFreeWatchWorker(t *testing.T) {
 	assert.Equal(t, []string{"free_watch", "7", "pushed", "7"}, []string{rows[0].Source, rows[0].Subject, rows[0].Kind, rows[0].EventKey})
 	assert.Contains(t, rows[0].PayloadJSON, "等到免费了，已推送")
 	assert.Contains(t, rows[0].PayloadJSON, "torrent.free_watch.pushed")
+}
+
+// 一轮的汇总（#935 P2）：主题是 round，去重键是这一轮开始的纳秒，同一秒里的两轮不会撞上；单条的仍按记录编号。
+func TestFreeWatchNotifyKey(t *testing.T) {
+	start := time.Date(2026, 12, 1, 10, 0, 0, 100, time.UTC)
+	subject, key := freeWatchNotifyKey(freewatch.Message{Kind: freewatch.KindRound, Round: &freewatch.Round{Start: start}})
+	assert.Equal(t, "round", subject)
+	_, key2 := freeWatchNotifyKey(freewatch.Message{Kind: freewatch.KindRound, Round: &freewatch.Round{Start: start.Add(time.Millisecond)}})
+	assert.NotEqual(t, key, key2, "同一秒里的两轮")
+	subject, key = freeWatchNotifyKey(freewatch.Message{Kind: freewatch.KindExpired, Watch: models.FreeWatch{ID: 9}})
+	assert.Equal(t, []string{"9", "9"}, []string{subject, key})
 }

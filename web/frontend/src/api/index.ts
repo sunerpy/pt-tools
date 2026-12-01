@@ -5585,11 +5585,99 @@ export interface FreeWatch {
   source: "" | FreeWatchSource;
   /** 登记时搜索结果给的 info hash */
   known_hash: string;
+  /** 不再等的原因（#935 P2）：在等的为空；列表接口给以前的记录按状态补上 */
+  end_reason: "" | FreeWatchEndReason;
+  /** 最近一次读到的优惠（DiscountLevel，没读过时为空）与它的结束时间 */
+  last_discount: string;
+  last_discount_end_at?: string;
+  /** 第一次读到免费的时间 */
+  first_free_at?: string;
+  /** 搜索结果里最近一次看到它免费的时间（只决定先查谁） */
+  free_hint_at?: string;
   created_at: string;
   updated_at: string;
 }
 
 export type FreeWatchSource = "manual" | "batch" | "app";
+
+/** 不再等的原因（与后端 models.FreeWatchEnd* 一致） */
+export type FreeWatchEndReason =
+  | "pushed"
+  | "duplicate"
+  | "elsewhere"
+  | "expired"
+  | "failed"
+  | "user"
+  | "blocked";
+
+/** 等免费列表的一页（#935 P2）：counts 是各状态的条数，不受筛选影响 */
+export interface FreeWatchPage {
+  items: FreeWatch[];
+  total: number;
+  page: number;
+  page_size: number;
+  counts: Partial<Record<FreeWatchStatus, number>>;
+}
+
+export interface FreeWatchQuery {
+  page?: number;
+  page_size?: number;
+  status?: FreeWatchStatus;
+  source?: FreeWatchSource;
+  site?: string;
+  q?: string;
+}
+
+/** 等免费的设置（#935 P2）；limits 是各项能填的范围（含两端） */
+export interface FreeWatchSettings {
+  max_watching: number;
+  max_days: number;
+  site_hourly_requests: number;
+  recheck_minutes: number;
+  default_days: number;
+  watching: number;
+  limits: Record<
+    "max_watching" | "max_days" | "site_hourly_requests" | "recheck_minutes",
+    [number, number]
+  >;
+}
+
+export type FreeWatchSettingsUpdate = Partial<
+  Pick<FreeWatchSettings, "max_watching" | "max_days" | "site_hourly_requests" | "recheck_minutes">
+>;
+
+export interface FreeWatchFunnel {
+  registered: number;
+  became_free: number;
+  pushed: number;
+  duplicate: number;
+  elsewhere: number;
+  expired: number;
+  canceled: number;
+  blocked: number;
+  failed: number;
+  watching: number;
+}
+
+/** 等免费的转化统计（#935 P2）：按登记时间取最近 days 天，用量是最近 24 小时 */
+export interface FreeWatchStats {
+  days: number;
+  total: FreeWatchFunnel;
+  sources: { source: FreeWatchSource; registered: number; became_free: number; pushed: number }[];
+  sites: {
+    site: string;
+    registered: number;
+    became_free: number;
+    pushed: number;
+    /** 这一小时（从整点起）读详情与搜索的次数，受每小时上限限制 */
+    requests_this_hour: number;
+    /** 最近 24 小时的全部请求（含下种子） */
+    requests_24h: number;
+  }[];
+  wait_hours_median: number;
+  site_hourly_requests: number;
+  usage: { site: string; hour: number; reads: number; downloads: number; searches: number }[];
+}
 
 /** 批量等免费跳过的原因（与后端 freewatch.Skip* 一致） */
 export type FreeWatchSkipReason =
@@ -5610,6 +5698,8 @@ export interface FreeWatchBatchItem {
   has_hr?: boolean;
   hr_seed_time_h?: number;
   info_hash?: string;
+  /** 搜索结果里看到它免费：只决定先查谁，推送前照样重读详情 */
+  free?: boolean;
 }
 
 export interface FreeWatchBatchInput {
@@ -5667,16 +5757,30 @@ export interface FreeWatchInput {
 }
 
 export const freeWatchApi = {
-  list: (status?: FreeWatchStatus) =>
-    api.get<{ items: FreeWatch[]; counts: Partial<Record<FreeWatchStatus, number>> }>(
-      `/api/free-watches${status ? `?status=${status}` : ""}`,
-    ),
+  /** 一页记录（#935 P2 起真分页：page 从 1 开始，page_size 默认 50、最多 200） */
+  list: (query: FreeWatchQuery = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    }
+    const tail = qs.toString();
+    return api.get<FreeWatchPage>(`/api/free-watches${tail ? `?${tail}` : ""}`);
+  },
   create: (data: FreeWatchInput) => api.post<FreeWatch>("/api/free-watches", data),
   /** 批量等免费（#935）：dry_run 为真时只算不写；只登记，不推送 */
   batch: (data: FreeWatchBatchInput) =>
     api.post<FreeWatchBatchResult>("/api/free-watches/batch", data),
-  /** 能等免费的站点（启用着、能读种子详情） */
-  sites: () => api.get<{ sites: string[] }>("/api/free-watches/sites"),
+  /** 能等免费的站点（启用着、能读种子详情），以及最长能等几天、默认等几天（按设置） */
+  sites: () =>
+    api.get<{ sites: string[]; max_days?: number; default_days?: number }>(
+      "/api/free-watches/sites",
+    ),
+  settings: () => api.get<FreeWatchSettings>("/api/free-watches/settings"),
+  /** 只带要改的项 */
+  saveSettings: (data: FreeWatchSettingsUpdate) =>
+    api.put<FreeWatchSettings>("/api/free-watches/settings", data),
+  stats: (days: 7 | 30 | 90 = 30) =>
+    api.get<FreeWatchStats>(`/api/free-watches/stats?days=${days}`),
   setExpiry: (id: number, expiresAt: string) =>
     api.patch<FreeWatch>(`/api/free-watches/${id}`, { expires_at: expiresAt }),
   cancel: (id: number) => api.post<FreeWatch>(`/api/free-watches/${id}/cancel`),

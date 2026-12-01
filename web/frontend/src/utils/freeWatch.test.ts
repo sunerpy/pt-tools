@@ -3,12 +3,17 @@ import { describe, expect, it } from "vitest";
 import {
   batchSummaryText,
   checkText,
+  discountText,
+  endReasonLabel,
   expiryDisabled,
   expiryProblem,
   FREE_WATCH_FILTERS,
   filterLabel,
+  freeWatchHeadText,
   freeWatchStatus,
+  remainingText,
   skipReasonLabel,
+  sourceLabel,
 } from "./freeWatch";
 
 describe("等免费", () => {
@@ -84,5 +89,39 @@ describe("批量等免费（#935）", () => {
     expect(skipReasonLabel("pushed")).toBe("种子记录里推送过");
     expect(skipReasonLabel("site_unsupported")).toBe("站点不能等免费");
     expect(skipReasonLabel("other")).toBe("other");
+  });
+
+  it("最长天数按设置（#935 P2）：日期选择与校验跟着改", () => {
+    const now = new Date(2026, 10, 3, 12, 0);
+    expect(expiryDisabled(new Date(2027, 0, 30), now, 90)).toBe(false);
+    expect(expiryDisabled(new Date(2026, 10, 10), now, 5)).toBe(true);
+    expect(expiryProblem(new Date(2026, 10, 9, 12, 0), now, 5)).toBe("最多再等 5 天");
+    expect(expiryProblem(new Date(2026, 10, 8, 11, 0), now, 5)).toBe("");
+  });
+
+  it("优惠、还剩多久、不再等的原因、来源、页头（#935 P2）", () => {
+    expect(discountText("PERCENT_50")).toBe("50%");
+    expect(discountText("2XFREE")).toBe("2X 免费");
+    expect(discountText("NONE")).toBe("无优惠");
+    expect(discountText("")).toBe("—");
+    expect(discountText("WEIRD")).toBe("WEIRD");
+    const now = new Date(2026, 10, 3, 12, 0);
+    expect(remainingText(new Date(2026, 10, 3, 15, 20, 30).toISOString(), now)).toBe(
+      "剩 3 小时 20 分",
+    );
+    expect(remainingText(new Date(2026, 10, 5, 13, 0).toISOString(), now)).toBe("剩 2 天 1 小时");
+    expect(remainingText(new Date(2026, 10, 3, 12, 0, 20).toISOString(), now)).toBe("剩 1 分");
+    expect(remainingText(new Date(2026, 10, 3, 11, 0).toISOString(), now)).toBe("");
+    expect(remainingText(undefined, now)).toBe("");
+    expect(endReasonLabel("elsewhere")).toBe("已从别处下载");
+    expect(endReasonLabel("user")).toBe("取消了");
+    expect(endReasonLabel("")).toBe("");
+    expect(sourceLabel("")).toBe("网页单条");
+    expect(sourceLabel("app")).toBe("App 接口");
+    expect(freeWatchHeadText(30)).toBe(
+      "免费了才推送：没免费时约每 30 分钟看一次，到期还没免费就不再等",
+    );
+    expect(freeWatchHeadText(120)).toContain("约每 2 小时看一次");
+    expect(freeWatchHeadText(undefined)).toContain("约每 30 分钟看一次");
   });
 });

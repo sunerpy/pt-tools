@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /*
- * 等免费（媒体中心 M2b）：搜索结果里点了「等免费」的种子。后台每 5 分钟看一次在等的种子的优惠，免费了（离免费结束还多于
+ * 等免费（媒体中心 M2b）：搜索结果里点了「等免费」的种子。后台按设置里的复查间隔看在等的种子的优惠，免费了（离免费结束还多于
  * 免费期结束前提前处理的分钟数）就推送到记下的下载器；到期还没免费就不再等。这一页能看每条在等的情况，取消，改到期时间。
+ * #935 P2 起分三个标签：列表（真分页、按来源与站点筛、最近读到的优惠）、统计（转化与各站点的请求用量）、设置。
  * 画板没有这一页，沿用下载组列表页的样式：页头 + 筛选 + 表格，手机是行卡。
  */
 import {
@@ -9,46 +10,126 @@ import {
   downloadersApi,
   type FreeWatch,
   freeWatchApi,
+  type FreeWatchSettings as Settings,
+  type FreeWatchSource,
   type FreeWatchStatus,
 } from "@/api";
+import FreeWatchSettings from "@/components/freewatch/FreeWatchSettings.vue";
+import FreeWatchStats from "@/components/freewatch/FreeWatchStats.vue";
 import PtIcon from "@/components/PtIcon";
 import PtDataState from "@/components/ui/PtDataState.vue";
 import PtHeadSub from "@/components/ui/PtHeadSub.vue";
 import PtPanel from "@/components/ui/PtPanel.vue";
 import PtRowCard from "@/components/ui/PtRowCard.vue";
 import PtStatusPill from "@/components/ui/PtStatusPill.vue";
+import PtToolbar from "@/components/ui/PtToolbar.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
 import { formatBytes, formatShortDateTime } from "@/utils/format";
 import {
   checkText,
+  discountText,
+  endReasonLabel,
   expiryDisabled,
   expiryProblem,
   FREE_WATCH_FILTERS,
+  FREE_WATCH_SOURCES,
   filterLabel,
+  freeWatchHeadText,
   freeWatchStatus,
+  MAX_DAYS,
+  remainingText,
+  sourceLabel,
 } from "@/utils/freeWatch";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 
 const isMobile = useIsMobile();
+const route = useRoute();
+const router = useRouter();
 const errText = (e: unknown, fallback: string) => (e as Error)?.message || fallback;
 
-/** 列表最多列几条（同服务端 freewatch.ListLimit） */
-const LIST_LIMIT = 500;
+type Tab = "list" | "stats" | "settings";
+const TABS: { label: string; value: Tab }[] = [
+  { label: "列表", value: "list" },
+  { label: "统计", value: "stats" },
+  { label: "设置", value: "settings" },
+];
+const tabOf = (v: unknown): Tab => (TABS.some((t) => t.value === v) ? (v as Tab) : "list");
+/** 选中的标签放在路由的 ?tab= 上，刷新、分享链接都还在这一页 */
+const tab = ref<Tab>(tabOf(route.query.tab));
+watch(tab, (t) => {
+  if (tabOf(route.query.tab) === t) return;
+  void router.replace({ query: { ...route.query, tab: t === "list" ? undefined : t } });
+});
+watch(
+  () => route.query.tab,
+  (v) => (tab.value = tabOf(v)),
+);
 
+// ---- 设置（页头那一句、改到期的上限都按它） ----
+const settings = ref<Settings | null>(null);
+const maxDays = computed(() => settings.value?.max_days ?? MAX_DAYS);
+async function loadSettings() {
+  try {
+    settings.value = await freeWatchApi.settings();
+  } catch {
+    settings.value = null;
+  }
+}
+
+// ---- 列表 ----
+const PAGE_SIZES = [20, 50, 100, 200];
 const status = ref<"" | FreeWatchStatus>("");
+const source = ref<"" | FreeWatchSource>("");
+const site = ref("");
+const keyword = ref("");
+const page = ref(1);
+const pageSize = ref(50);
 const items = ref<FreeWatch[]>([]);
+const total = ref(0);
 const counts = ref<Partial<Record<FreeWatchStatus, number>>>({});
+const sites = ref<string[]>([]);
 const downloaders = ref<DownloaderSetting[]>([]);
-const ds = useDataState({ filtered: () => Boolean(status.value) });
+const ds = useDataState({
+  filtered: () => Boolean(status.value || source.value || site.value || keyword.value.trim()),
+});
 
 async function load() {
-  const pending = ds.run(() => freeWatchApi.list(status.value || undefined));
+  const pending = ds.run(() =>
+    freeWatchApi.list({
+      page: page.value,
+      page_size: pageSize.value,
+      status: status.value || undefined,
+      source: source.value || undefined,
+      site: site.value || undefined,
+      q: keyword.value.trim() || undefined,
+    }),
+  );
   const got = await pending;
   if (ds.isStale(pending) || !got) return;
   items.value = got.items ?? [];
+  total.value = got.total ?? 0;
   counts.value = got.counts ?? {};
+  // 删掉、筛掉以后这一页空了：退回最后一页
+  const last = Math.max(1, Math.ceil(total.value / pageSize.value));
+  if (page.value > last) {
+    page.value = last;
+    void load();
+  }
+}
+
+/** 换了筛选：回到第一页 */
+function refilter() {
+  page.value = 1;
+  void load();
+}
+
+let typing: ReturnType<typeof setTimeout> | undefined;
+function onKeyword() {
+  clearTimeout(typing);
+  typing = setTimeout(refilter, 300);
 }
 
 async function loadDownloaders() {
@@ -59,12 +140,13 @@ async function loadDownloaders() {
   }
 }
 
-/** 这个筛选下一共几条（列表最多列 LIST_LIMIT 条） */
-const total = computed(() =>
-  status.value
-    ? (counts.value[status.value] ?? 0)
-    : Object.values(counts.value).reduce((a, b) => a + (b ?? 0), 0),
-);
+async function loadSites() {
+  try {
+    sites.value = (await freeWatchApi.sites()).sites ?? [];
+  } catch {
+    sites.value = [];
+  }
+}
 
 const downloaderName = (id: number) =>
   downloaders.value.find((d) => d.id === id)?.name ?? `下载器 ${id}`;
@@ -91,6 +173,18 @@ function timeText(w: FreeWatch): string {
     return w.next_check_at ? `下次 ${formatShortDateTime(w.next_check_at)}` : "马上看";
   return `结束于 ${formatShortDateTime(w.updated_at)}`;
 }
+
+/** 优惠一列的第二行：还剩多久（在等的才写） */
+function discountSub(w: FreeWatch): string {
+  return w.status === "watching" ? remainingText(w.last_discount_end_at) : "";
+}
+
+const rangeText = computed(() => {
+  if (!total.value) return "";
+  const from = (page.value - 1) * pageSize.value + 1;
+  const to = Math.min(page.value * pageSize.value, total.value);
+  return `第 ${from}–${to} 条，共 ${total.value} 条`;
+});
 
 // ---- 取消 ----
 const cancelling = ref<number | null>(null);
@@ -121,7 +215,9 @@ const expiryDialog = ref(false);
 const expiryTarget = ref<FreeWatch | null>(null);
 const expiryAt = ref<Date | null>(null);
 const savingExpiry = ref(false);
-const expiryError = computed(() => (expiryDialog.value ? expiryProblem(expiryAt.value) : ""));
+const expiryError = computed(() =>
+  expiryDialog.value ? expiryProblem(expiryAt.value, new Date(), maxDays.value) : "",
+);
 
 function openExpiry(w: FreeWatch) {
   expiryTarget.value = w;
@@ -145,34 +241,65 @@ async function saveExpiry() {
   }
 }
 
-// 后台每 5 分钟看一轮：页面开着时每分钟静默刷新一次，切到别的标签页、开着弹窗、上一次还没回来时这一拍不刷
+function onSettingsSaved(st: Settings) {
+  settings.value = st;
+}
+
+function refresh() {
+  if (tab.value === "list") void load();
+  if (tab.value === "stats") void statsView.value?.reload();
+  if (tab.value === "settings") void settingsView.value?.reload();
+}
+const statsView = ref<InstanceType<typeof FreeWatchStats> | null>(null);
+const settingsView = ref<InstanceType<typeof FreeWatchSettings> | null>(null);
+
+// 后台按间隔看一轮：列表开着时每分钟静默刷新一次，切到别的标签页、开着弹窗、上一次还没回来时这一拍不刷
 const AUTO_REFRESH_MS = 60_000;
 let timer: ReturnType<typeof setInterval> | undefined;
 
 onMounted(() => {
   void load();
   void loadDownloaders();
+  void loadSettings();
+  void loadSites();
   timer = setInterval(() => {
-    if (document.hidden || expiryDialog.value || ds.loading.value) return;
+    if (tab.value !== "list" || document.hidden || expiryDialog.value || ds.loading.value) return;
     void load();
   }, AUTO_REFRESH_MS);
 });
-
-onBeforeUnmount(() => clearInterval(timer));
+onBeforeUnmount(() => {
+  clearInterval(timer);
+  clearTimeout(typing);
+});
 </script>
 
 <template>
   <div class="pt-cards pt-cards--wide">
-    <PtHeadSub>免费了才推送：每 5 分钟看一次优惠，到期还没免费就不再等</PtHeadSub>
+    <PtHeadSub>{{ freeWatchHeadText(settings?.recheck_minutes) }}</PtHeadSub>
     <Teleport to="#pt-head-acts" :disabled="isMobile">
-      <el-button data-testid="fw-refresh" @click="load">
+      <el-button data-testid="fw-refresh" @click="refresh">
         <PtIcon name="refresh-cw" :size="15" /><span>刷新</span>
       </el-button>
     </Teleport>
 
-    <PtPanel title="等免费" icon="hourglass" :count="total">
+    <PtToolbar band>
+      <el-segmented
+        v-model="tab"
+        class="pt-seg"
+        :options="TABS"
+        :props="{ label: 'label', value: 'value' }"
+        data-testid="fw-tabs" />
+      <template v-if="settings && tab === 'list' && !isMobile" #note
+        >在等 {{ settings.watching }} / {{ settings.max_watching }} 条</template
+      >
+    </PtToolbar>
+
+    <FreeWatchStats v-if="tab === 'stats'" ref="statsView" />
+    <FreeWatchSettings v-else-if="tab === 'settings'" ref="settingsView" @saved="onSettingsSaved" />
+
+    <PtPanel v-else title="等免费" icon="hourglass" :count="total">
       <div class="fw-bar">
-        <el-radio-group v-model="status" size="small" data-testid="fw-status" @change="load">
+        <el-radio-group v-model="status" size="small" data-testid="fw-status" @change="refilter">
           <el-radio-button
             v-for="f in FREE_WATCH_FILTERS"
             :key="f.value || 'all'"
@@ -180,6 +307,40 @@ onBeforeUnmount(() => clearInterval(timer));
             >{{ filterLabel(f, counts) }}</el-radio-button
           >
         </el-radio-group>
+        <el-select
+          v-model="source"
+          size="small"
+          class="fw-select"
+          aria-label="登记来源"
+          data-testid="fw-source"
+          @change="refilter">
+          <el-option
+            v-for="o in FREE_WATCH_SOURCES"
+            :key="o.value || 'all'"
+            :label="o.label"
+            :value="o.value" />
+        </el-select>
+        <el-select
+          v-model="site"
+          size="small"
+          class="fw-select"
+          clearable
+          placeholder="全部站点"
+          aria-label="站点"
+          data-testid="fw-site"
+          @change="refilter">
+          <el-option v-for="s in sites" :key="s" :label="s" :value="s" />
+        </el-select>
+        <el-input
+          v-model="keyword"
+          size="small"
+          class="fw-search"
+          clearable
+          placeholder="按标题找"
+          aria-label="按标题找"
+          data-testid="fw-keyword"
+          @input="onKeyword"
+          @clear="refilter" />
       </div>
 
       <div
@@ -189,9 +350,6 @@ onBeforeUnmount(() => clearInterval(timer));
         <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
         <span>刷新失败：{{ ds.errorText.value }}。下面是上次读到的。</span>
       </div>
-      <p v-if="total > items.length && items.length >= LIST_LIMIT" class="fw-more">
-        一共 {{ total }} 条，只列出最近 {{ LIST_LIMIT }} 条
-      </p>
       <PtDataState
         v-if="!items.length"
         :state="ds.state.value"
@@ -207,39 +365,48 @@ onBeforeUnmount(() => clearInterval(timer));
         row-key="id"
         class="pt-grid"
         data-testid="fw-table">
-        <el-table-column label="种子" min-width="280" class-name="pt-cell-1line">
+        <el-table-column label="种子" min-width="260" class-name="pt-cell-1line">
           <template #default="{ row }">
             <div class="fw-strong" :title="row.title">{{ row.title || row.torrent_id }}</div>
             <div class="fw-sub">{{ metaText(row) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="推到" min-width="160" class-name="pt-cell-1line">
+        <el-table-column label="推到" min-width="150" class-name="pt-cell-1line">
           <template #default="{ row }">
             <div>{{ downloaderName(row.downloader_id) }}</div>
             <div class="fw-sub">{{ targetText(row) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="状态" min-width="220">
+        <el-table-column label="优惠" width="120">
+          <template #default="{ row }">
+            <div :data-testid="`fw-discount-${row.id}`">{{ discountText(row.last_discount) }}</div>
+            <div v-if="discountSub(row)" class="fw-sub">{{ discountSub(row) }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" min-width="210">
           <template #default="{ row }">
             <PtStatusPill :tone="freeWatchStatus(row.status).tone" size="sm">{{
               freeWatchStatus(row.status).label
             }}</PtStatusPill>
+            <div v-if="row.status !== 'watching' && endReasonLabel(row.end_reason)" class="fw-sub">
+              {{ endReasonLabel(row.end_reason) }}
+            </div>
             <div v-if="row.message" class="fw-sub">{{ row.message }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="检查" width="168">
+        <el-table-column label="检查" width="160">
           <template #default="{ row }">
             <div>{{ timeText(row) }}</div>
-            <div class="fw-sub">{{ checkText(row) }}</div>
+            <div class="fw-sub">{{ checkText(row) }} · {{ sourceLabel(row.source) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="到期" width="120">
+        <el-table-column label="到期" width="116">
           <template #default="{ row }">
             <span v-if="row.status === 'watching'">{{ formatShortDateTime(row.expires_at) }}</span>
             <span v-else class="fw-sub">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="" width="150" align="right">
+        <el-table-column label="" width="140" align="right">
           <template #default="{ row }">
             <template v-if="row.status === 'watching'">
               <el-button link :data-testid="`fw-expiry-${row.id}`" @click="openExpiry(row)"
@@ -263,6 +430,13 @@ onBeforeUnmount(() => clearInterval(timer));
           <template #meta>
             <span>{{ metaText(w) }}</span>
             <span>推到 {{ downloaderName(w.downloader_id) }}</span>
+            <span
+              >优惠 {{ discountText(w.last_discount)
+              }}{{ discountSub(w) ? `（${discountSub(w)}）` : "" }}</span
+            >
+            <span v-if="w.status !== 'watching' && endReasonLabel(w.end_reason)" class="fw-full">{{
+              endReasonLabel(w.end_reason)
+            }}</span>
             <span v-if="w.message" class="fw-full">{{ w.message }}</span>
             <span>{{ timeText(w) }} · {{ checkText(w) }}</span>
             <span v-if="w.status === 'watching'">等到 {{ formatShortDateTime(w.expires_at) }}</span>
@@ -285,6 +459,20 @@ onBeforeUnmount(() => clearInterval(timer));
           </template>
         </PtRowCard>
       </div>
+      <div v-if="total > 0" class="pt-band--foot fw-foot" data-testid="fw-foot">
+        <span>{{ rangeText }}</span>
+        <span class="pt-band__spacer" />
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          class="pt-pager"
+          :page-sizes="PAGE_SIZES"
+          :total="total"
+          :pager-count="5"
+          :layout="isMobile ? 'prev, pager, next' : 'sizes, prev, pager, next'"
+          @size-change="refilter"
+          @current-change="load" />
+      </div>
     </PtPanel>
 
     <el-dialog
@@ -300,12 +488,12 @@ onBeforeUnmount(() => clearInterval(timer));
             v-model="expiryAt"
             type="datetime"
             format="YYYY-MM-DD HH:mm"
-            :disabled-date="(d: Date) => expiryDisabled(d)"
+            :disabled-date="(d: Date) => expiryDisabled(d, new Date(), maxDays)"
             :clearable="false"
             style="width: 100%"
             data-testid="fw-expiry-at" />
           <div class="field-tip" :class="{ 'field-tip--warn': expiryError }">
-            {{ expiryError || "最多从现在起再等 30 天；到点还没免费就不再等" }}
+            {{ expiryError || `最多从现在起再等 ${maxDays} 天；到点还没免费就不再等` }}
           </div>
         </el-form-item>
       </el-form>
@@ -333,14 +521,16 @@ onBeforeUnmount(() => clearInterval(timer));
   margin-bottom: 12px;
 }
 
-.fw-note {
-  margin-bottom: 12px;
+.fw-select {
+  width: 128px;
 }
 
-.fw-more {
-  margin: 0 0 8px;
-  font-size: var(--pt-fz-sm);
-  color: var(--pt-t3);
+.fw-search {
+  width: 180px;
+}
+
+.fw-note {
+  margin-bottom: 12px;
 }
 
 .fw-strong {
@@ -365,6 +555,10 @@ onBeforeUnmount(() => clearInterval(timer));
 .fw-full {
   flex-basis: 100%;
   word-break: break-all;
+}
+
+.fw-foot {
+  margin-top: 12px;
 }
 
 .fw-dtitle {

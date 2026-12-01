@@ -2,14 +2,21 @@ package freewatch
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/utils"
 )
 
+// roundListMax 是一轮汇总的正文里最多列几条。
+const roundListMax = 20
+
 // Notice 是一条通知的内置标题、正文与事件（消息模板用）。now 是发出的时间。
 func Notice(m Message, now time.Time) (title, text string, ev *notify.Event) {
+	if m.Kind == KindRound {
+		return roundNotice(m.Round, now)
+	}
 	w := m.Watch
 	name := fmt.Sprintf("「%s」（%s）", w.Title, w.SiteName)
 	base := map[string]any{"site": w.SiteName, "torrent_title": w.Title, "torrent_id": w.TorrentID}
@@ -46,4 +53,47 @@ func remaining(d time.Duration) string {
 		return fmt.Sprintf("%dh%dmin", h, m)
 	}
 	return fmt.Sprintf("%dmin", m)
+}
+
+// roundNotice 是一轮里批量、接口登记的到期与不再等合成的一条：标题写各有几条（为 0 的不写），正文先写总数，
+// 再列最多 20 条，多出来的写还有几条。
+func roundNotice(r *Round, now time.Time) (title, text string, ev *notify.Event) {
+	if r == nil {
+		r = &Round{}
+	}
+	var parts []string
+	if n := len(r.Expired); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d 条到期", n))
+	}
+	if n := len(r.Failed); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d 条不再等", n))
+	}
+	total := len(r.Expired) + len(r.Failed)
+	title = "等免费：这一轮 " + strings.Join(parts, "、")
+	lines := []string{fmt.Sprintf("这一轮有 %d 条批量或接口登记的等免费不再等了（%s）。", total, strings.Join(parts, "、"))}
+	items := make([]map[string]any, 0, total)
+	for _, w := range r.Expired {
+		items = append(items, map[string]any{
+			"site": w.SiteName, "torrent_title": w.Title, "torrent_id": w.TorrentID, "kind": KindExpired, "kind_label": "到期了", "error": "",
+		})
+		if len(lines) <= roundListMax {
+			lines = append(lines, fmt.Sprintf("·「%s」（%s）到期了", w.Title, w.SiteName))
+		}
+	}
+	for _, f := range r.Failed {
+		w := f.Watch
+		items = append(items, map[string]any{
+			"site": w.SiteName, "torrent_title": w.Title, "torrent_id": w.TorrentID, "kind": KindFailed, "kind_label": "不再等", "error": f.Error,
+		})
+		if len(lines) <= roundListMax {
+			lines = append(lines, fmt.Sprintf("·「%s」（%s）不再等：%s", w.Title, w.SiteName, f.Error))
+		}
+	}
+	if total > roundListMax {
+		lines = append(lines, fmt.Sprintf("还有 %d 条，见「下载 → 等免费」", total-roundListMax))
+	}
+	ev = notify.NewEvent(notify.EventFreeWatchRound, now, map[string]any{
+		"expired": len(r.Expired), "failed": len(r.Failed), "count": total, "items": items,
+	})
+	return title, strings.Join(lines, "\n"), ev
 }

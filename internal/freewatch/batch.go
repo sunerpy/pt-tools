@@ -67,7 +67,7 @@ type BatchTarget struct {
 	SavePath     string `json:"save_path"`
 	Category     string `json:"category"`
 	Tags         string `json:"tags"`
-	// Days 是等多久（1–30 天，0 是 7 天）
+	// Days 是等多久（1 到设置里的最长天数，默认 30；0 是 7 天，最长天数小于 7 时是最长天数）
 	Days int `json:"days"`
 }
 
@@ -81,6 +81,8 @@ type BatchItem struct {
 	HasHR       bool   `json:"has_hr"`
 	HRSeedTimeH int    `json:"hr_seed_time_h"`
 	InfoHash    string `json:"info_hash"`
+	// Free 是搜索结果里看到它免费：只决定先查谁（记成 free_hint_at），推送前照样重读详情
+	Free bool `json:"free"`
 }
 
 // BatchInput 是一次批量登记。DryRun 为真时只算不写；Source 由接口层填，用户填不了。
@@ -130,10 +132,10 @@ func defaultHR(site string, sizeBytes int64) (bool, int) {
 	return def != nil && def.HREnabled, ptinternal.HRSeedTimeH(site, def, sizeBytes)
 }
 
-func (t *BatchTarget) normalize() {
+func (t *BatchTarget) normalize(st Settings) {
 	t.SavePath, t.Category, t.Tags = clip(t.SavePath, 1024), clip(t.Category, 128), clip(t.Tags, 255)
 	if t.Days == 0 {
-		t.Days = DefaultDays
+		t.Days = st.DefaultDays()
 	}
 }
 
@@ -146,9 +148,10 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 	if len(in.Items) > MaxBatchItems {
 		return nil, fmt.Errorf("%w: 一次最多 %d 条", ErrInvalid, MaxBatchItems)
 	}
-	in.normalize()
-	if in.Days < 1 || in.Days > MaxDays {
-		return nil, fmt.Errorf("%w: 等多久要在 1 到 %d 天之间", ErrInvalid, MaxDays)
+	st := s.Settings(ctx)
+	in.normalize(st)
+	if in.Days < 1 || in.Days > st.MaxDays {
+		return nil, fmt.Errorf("%w: 等多久要在 1 到 %d 天之间", ErrInvalid, st.MaxDays)
 	}
 	if in.DownloaderID == 0 {
 		return nil, fmt.Errorf("%w: 要选下载器", ErrInvalid)
@@ -185,7 +188,7 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 	}
 
 	now := s.cfg.Now()
-	res := &BatchResult{DryRun: in.DryRun, Total: len(in.Items), Skipped: map[string]int{}, Limit: MaxWatching, Watching: watching}
+	res := &BatchResult{DryRun: in.DryRun, Total: len(in.Items), Skipped: map[string]int{}, Limit: st.MaxWatching, Watching: watching}
 	seen := map[string]bool{}
 	// 同一批里每个站点只问一次能不能等免费（生产的 Site 每次都读站点表）
 	supported := map[string]bool{}
@@ -236,8 +239,8 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 			skip(SkipPushed, known.pushedHash[hash], 0)
 		case known.blocked[key] != "":
 			skip(SkipBlocked, known.blocked[key], 0)
-		case watching+int64(len(rows)) >= MaxWatching:
-			skip(SkipLimit, fmt.Sprintf("在等的已经有 %d 条了，先取消一些", MaxWatching), 0)
+		case watching+int64(len(rows)) >= int64(st.MaxWatching):
+			skip(SkipLimit, fmt.Sprintf("在等的已经有 %d 条了，先取消一些", st.MaxWatching), 0)
 		default:
 			siteHR, hours := hr(it.Site, it.SizeBytes)
 			hasHR := it.HasHR || siteHR
@@ -248,12 +251,16 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 				hours = 0
 			}
 			next := now
+			var hint *time.Time
+			if it.Free {
+				hint = &now
+			}
 			rows = append(rows, &models.FreeWatch{
 				SiteName: it.Site, TorrentID: it.TorrentID, Title: it.Title, Subtitle: it.Subtitle, SizeBytes: it.SizeBytes,
 				HasHR: hasHR, HRSeedTimeH: hours, DownloaderID: in.DownloaderID, SavePath: in.SavePath,
 				Category: in.Category, Tags: in.Tags, Status: models.FreeWatchWatching, NextCheckAt: &next,
 				ExpiresAt: now.Add(time.Duration(in.Days) * 24 * time.Hour), Message: "等第一次检查",
-				Source: source, KnownHash: hash, CreatedAt: now, UpdatedAt: now,
+				Source: source, KnownHash: hash, FreeHintAt: hint, CreatedAt: now, UpdatedAt: now,
 			})
 			rowItems = append(rowItems, len(res.Items))
 			r.Result = ResultWouldCreate
@@ -426,7 +433,7 @@ func (s *Service) CancelWithReason(ctx context.Context, id uint, reason string) 
 	if reason != "" {
 		msg += "：" + reason
 	}
-	return s.finish(ctx, row, models.FreeWatchCanceled, msg, "", false)
+	return s.finish(ctx, row, models.FreeWatchCanceled, models.FreeWatchEndUser, msg, "", false)
 }
 
 // Query 是分页列出等免费的条件。Status、Source 为空时不筛；Source 是 manual 时也认以前空串的记录；
@@ -491,6 +498,9 @@ func (s *Service) Page(ctx context.Context, q Query) (*PageResult, error) {
 	}
 	return &PageResult{Items: rows, Total: total, Counts: counts}, nil
 }
+
+// StatusCounts 是各状态的条数。
+func (s *Service) StatusCounts(ctx context.Context) (Counts, error) { return s.counts(ctx) }
 
 // counts 是各状态的条数。
 func (s *Service) counts(ctx context.Context) (Counts, error) {

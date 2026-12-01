@@ -1,0 +1,140 @@
+package freewatch
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/sunerpy/pt-tools/models"
+)
+
+// 检查前的本地判断（#935 P2）：读详情以前先看本地记录，不用再等的直接结束，不发站点请求、不花配额。
+// 顺序：拉黑了 → 种子记录里推送过 → 下载器里已经有（只对登记时有哈希的）。这几种都不发通知（不是等免费推的）。
+// 查库、查下载器出错时只记日志，照常读详情：本地判断只是省请求，推送时的重复检测还在。
+
+// precheck 用本地记录判断这一条还用不用等，处理掉了返回 true。
+func (s *Service) precheck(ctx context.Context, w models.FreeWatch, r *roundState) bool {
+	if msg, ok := s.blockedText(ctx, w); ok {
+		return s.endLocal(ctx, w, models.FreeWatchCanceled, models.FreeWatchEndBlocked, msg, "")
+	}
+	if msg, hash, ok := s.pushedElsewhere(ctx, w); ok {
+		return s.endLocal(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, msg, hash)
+	}
+	if w.KnownHash != "" && r.present[w.DownloaderID][w.KnownHash] {
+		return s.endLocal(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, "下载器里已经有这个种子，不用再等", w.KnownHash)
+	}
+	return false
+}
+
+// endLocal 按本地判断结束一条。这期间被取消、已经结束时（finish 返回错误）也算处理掉了，不再读详情。
+func (s *Service) endLocal(ctx context.Context, w models.FreeWatch, status, reason, msg, hash string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.finish(ctx, w, status, reason, msg, hash, false); err != nil && !errors.Is(err, ErrNotWatching) {
+		return false
+	}
+	return true
+}
+
+// blockedText 报告这个种子是不是拉黑了：对所有条目生效的拉黑，或者与这条记录的条目（类型、TMDB、季）相同的拉黑。
+func (s *Service) blockedText(ctx context.Context, w models.FreeWatch) (string, bool) {
+	db := s.cfg.DB.WithContext(ctx)
+	if !db.Migrator().HasTable(&models.MediaTorrentBlock{}) {
+		return "", false
+	}
+	q := db.Where("lower(site_name) = ? AND torrent_id = ?", strings.ToLower(w.SiteName), w.TorrentID)
+	if w.TMDBID > 0 {
+		q = q.Where("tmdb_id = 0 OR (tmdb_id = ? AND media_type = ? AND season = ?)", w.TMDBID, w.MediaType, w.Season)
+	} else {
+		q = q.Where("tmdb_id = 0")
+	}
+	var b models.MediaTorrentBlock
+	if err := q.Order("id").Limit(1).Find(&b).Error; err != nil {
+		s.cfg.Logger.Warnf("[等免费] 读取拉黑记录失败，照常检查: %v", err)
+		return "", false
+	}
+	if b.ID == 0 {
+		return "", false
+	}
+	if b.Reason != "" {
+		return "已拉黑（" + b.Reason + "），不再等", true
+	}
+	return "已拉黑，不再等", true
+}
+
+// pushedElsewhere 报告种子记录里有没有推送过这个种子（同站同编号，或者登记时的哈希），以及推送时记下的哈希。
+func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch) (string, string, bool) {
+	db := s.cfg.DB.WithContext(ctx)
+	type pushed struct {
+		TorrentHash    *string
+		DownloadSource string
+		DownloaderName string
+	}
+	for _, table := range []string{"torrent_infos", "torrent_info_archives"} {
+		if !db.Migrator().HasTable(table) {
+			continue
+		}
+		q := db.Table(table).Select("torrent_hash, download_source, downloader_name").Where("is_pushed = ?", true)
+		site := strings.ToLower(w.SiteName)
+		if w.KnownHash != "" {
+			q = q.Where("(lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)) OR lower(torrent_hash) = ?", site, w.TorrentID, w.TorrentID, w.KnownHash)
+		} else {
+			q = q.Where("lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)", site, w.TorrentID, w.TorrentID)
+		}
+		var rows []pushed
+		if err := q.Limit(1).Scan(&rows).Error; err != nil {
+			s.cfg.Logger.Warnf("[等免费] 读取种子记录失败，照常检查: %v", err)
+			return "", "", false
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		p := rows[0]
+		hash := ""
+		if p.TorrentHash != nil {
+			hash = strings.ToLower(*p.TorrentHash)
+		}
+		msg := "已经从别处推送过"
+		var parts []string
+		if p.DownloadSource != "" {
+			parts = append(parts, "来源 "+p.DownloadSource)
+		}
+		if p.DownloaderName != "" {
+			parts = append(parts, "推到 "+p.DownloaderName)
+		}
+		if len(parts) > 0 {
+			msg += "（" + strings.Join(parts, "，") + "）"
+		}
+		return msg + "，不用再等", hash, true
+	}
+	return "", "", false
+}
+
+// presentIn 是这一轮要看的记录里，登记时有哈希的种子哪些已经在下载器里：每个下载器问一次。出错时那个下载器按都没有算。
+func (s *Service) presentIn(ctx context.Context, rows []models.FreeWatch) map[uint]map[string]bool {
+	out := map[uint]map[string]bool{}
+	if s.cfg.Present == nil {
+		return out
+	}
+	byDL := map[uint][]string{}
+	for _, w := range rows {
+		if w.KnownHash != "" {
+			byDL[w.DownloaderID] = append(byDL[w.DownloaderID], w.KnownHash)
+		}
+	}
+	for id, hashes := range byDL {
+		got, err := s.cfg.Present(ctx, id, hashes)
+		if err != nil {
+			s.cfg.Logger.Warnf("[等免费] 查下载器 %d 里有没有这些种子失败，照常检查: %v", id, err)
+			continue
+		}
+		m := map[string]bool{}
+		for h, ok := range got {
+			if ok {
+				m[strings.ToLower(h)] = true
+			}
+		}
+		out[id] = m
+	}
+	return out
+}

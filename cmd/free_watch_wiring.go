@@ -3,12 +3,14 @@ package cmd
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/freewatch"
 	"github.com/sunerpy/pt-tools/scheduler"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // freeWatchNotifySource 是等免费的通知来源（监控通知日志的 source，种类是 pushed、expired、failed）。
@@ -21,12 +23,14 @@ func wireFreeWatchWorker(mgr *scheduler.Manager, store *core.ConfigStore, notifi
 		global.GetSlogger().Warn("等免费跳过初始化：数据库未就绪")
 		return nil
 	}
-	cfg := freewatch.Config{DB: global.GlobalDB.DB, Notify: freeWatchNotifier(notifier), Logger: global.GetSlogger()}
+	cfg := freewatch.Config{
+		DB: global.GlobalDB.DB, Notify: freeWatchNotifier(notifier), Logger: global.GetSlogger(), Present: freeWatchPresent(mgr),
+	}
 	if store != nil {
 		cfg.Site = enabledSite(store)
 	}
 	svc := freewatch.New(cfg)
-	w := scheduler.NewFreeWatchWorker(svc, 0)
+	w := scheduler.NewFreeWatchWorker(svc, svc.Tick())
 	mgr.SetFreeWatchWorker(w)
 	w.Start()
 	global.GetSlogger().Info("等免费后台已启动")
@@ -39,12 +43,44 @@ func freeWatchNotifier(n *scheduler.MonitorNotifier) func(ctx context.Context, m
 		return nil
 	}
 	return func(ctx context.Context, m freewatch.Message) {
-		id := strconv.FormatUint(uint64(m.Watch.ID), 10)
+		subject, key := freeWatchNotifyKey(m)
 		title, text, ev := freewatch.Notice(m, time.Now())
 		if _, err := n.Enqueue(ctx, scheduler.MonitorNotifyEntry{
-			Source: freeWatchNotifySource, Subject: id, Kind: m.Kind, EventKey: id, Title: title, Text: text, Event: ev,
+			Source: freeWatchNotifySource, Subject: subject, Kind: m.Kind, EventKey: key, Title: title, Text: text, Event: ev,
 		}); err != nil {
 			global.GetSlogger().Warnf("[等免费] 写入通知失败: %v", err)
 		}
+	}
+}
+
+// freeWatchNotifyKey 是通知去重用的主题与键：一条记录的通知按记录编号；一轮的汇总（#935 P2）按这一轮开始的时刻
+// （纳秒：Trigger 可能在上一轮结束的同一秒里再开一轮，按秒算两轮会撞上）。
+func freeWatchNotifyKey(m freewatch.Message) (subject, key string) {
+	if m.Kind == freewatch.KindRound && m.Round != nil {
+		return "round", strconv.FormatInt(m.Round.Start.UnixNano(), 10)
+	}
+	id := strconv.FormatUint(uint64(m.Watch.ID), 10)
+	return id, id
+}
+
+// freeWatchPresent 查这些哈希（小写）哪些已经在下载器里（等免费读详情以前的本地判断，#935 P2）。下载器没启用、
+// 连不上时返回错误，等免费照常读详情。
+func freeWatchPresent(mgr *scheduler.Manager) func(ctx context.Context, id uint, hashes []string) (map[string]bool, error) {
+	return func(ctx context.Context, id uint, hashes []string) (map[string]bool, error) {
+		dl, _, err := mgr.TransferDownloader(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		list, err := dl.GetTorrentsBy(downloader.TorrentFilter{Hashes: hashes})
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]bool, len(list))
+		for _, t := range list {
+			if t.InfoHash != "" {
+				out[strings.ToLower(t.InfoHash)] = true
+			}
+		}
+		return out, nil
 	}
 }

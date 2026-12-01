@@ -51,6 +51,15 @@ type FreeWatch struct {
 	Source string `gorm:"size:16;not null;default:'';index" json:"source"`
 	// KnownHash 是登记时搜索结果给的 info hash（小写的 40 或 64 位十六进制，没有时为空）；推送成功后的哈希仍记在 InfoHash
 	KnownHash string `gorm:"size:64;not null;default:''" json:"known_hash"`
+	// EndReason 是不再等的原因（#935 P2，见 FreeWatchEnd*）；在等的与以前的记录是空串，按状态推断（freewatch.EndReasonOf）
+	EndReason string `gorm:"size:16;not null;default:''" json:"end_reason"`
+	// LastDiscount、LastDiscountEndAt 是最近一次读到的优惠（v2.DiscountLevel）与它的结束时间（没有优惠、长期免费时为空）
+	LastDiscount      string     `gorm:"size:16;not null;default:''" json:"last_discount"`
+	LastDiscountEndAt *time.Time `json:"last_discount_end_at,omitempty"`
+	// FirstFreeAt 是第一次读到免费的时间，之后不改（统计「变免费」用）
+	FirstFreeAt *time.Time `json:"first_free_at,omitempty"`
+	// FreeHintAt 是搜索结果里最近一次看到它免费的时间：只决定先查谁，不是免费的凭据
+	FreeHintAt *time.Time `json:"free_hint_at,omitempty"`
 	// Message 是最近一次检查的结果说明
 	Message   string    `gorm:"size:1024;not null;default:''" json:"message"`
 	CreatedAt time.Time `json:"created_at"`
@@ -58,3 +67,51 @@ type FreeWatch struct {
 }
 
 func (FreeWatch) TableName() string { return "free_watches" }
+
+// 不再等的原因（FreeWatch.EndReason）。
+const (
+	// FreeWatchEndPushed 等到免费推送了
+	FreeWatchEndPushed = "pushed"
+	// FreeWatchEndDuplicate 推送时下载器里已经有这个种子
+	FreeWatchEndDuplicate = "duplicate"
+	// FreeWatchEndElsewhere 检查前发现已经从别处下载（种子记录推送过，或者下载器里已经有）
+	FreeWatchEndElsewhere = "elsewhere"
+	// FreeWatchEndExpired 等到期了
+	FreeWatchEndExpired = "expired"
+	// FreeWatchEndFailed 连续读不到，不再等
+	FreeWatchEndFailed = "failed"
+	// FreeWatchEndUser 用户取消
+	FreeWatchEndUser = "user"
+	// FreeWatchEndBlocked 检查前发现拉黑了
+	FreeWatchEndBlocked = "blocked"
+)
+
+// FreeWatchSetting 是等免费的设置（#935 P2），只有一行（ID 为 1）。0 是用默认值（见 freewatch.Settings）。
+type FreeWatchSetting struct {
+	ID uint `gorm:"primaryKey" json:"id"`
+	// MaxWatching 是最多同时在等几条
+	MaxWatching int `gorm:"not null;default:0" json:"max_watching"`
+	// MaxDays 是一条最多等几天
+	MaxDays int `gorm:"not null;default:0" json:"max_days"`
+	// SiteHourlyRequests 是等免费每个站点每小时最多发几次读详情（下种子不算在里面）
+	SiteHourlyRequests int `gorm:"not null;default:0" json:"site_hourly_requests"`
+	// RecheckMinutes 是还没免费时隔多久再看（实际在 80%–120% 之间随机）
+	RecheckMinutes int       `gorm:"not null;default:0" json:"recheck_minutes"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+func (FreeWatchSetting) TableName() string { return "free_watch_settings" }
+
+// FreeWatchUsage 是等免费每个站点每小时发了几次请求（#935 P2），按整点分桶，留 48 小时。
+type FreeWatchUsage struct {
+	// SiteName 是小写的站点名
+	SiteName string `gorm:"primaryKey;size:64" json:"site_name"`
+	// Hour 是整点的 Unix 秒
+	Hour int64 `gorm:"primaryKey;autoIncrement:false" json:"hour"`
+	// Reads 是读详情的次数（受每小时上限限制）；Downloads 是下种子文件的次数（不受限制）；Searches 是搜索订阅的搜索（P3）
+	Reads     int `gorm:"not null;default:0" json:"reads"`
+	Downloads int `gorm:"not null;default:0" json:"downloads"`
+	Searches  int `gorm:"not null;default:0" json:"searches"`
+}
+
+func (FreeWatchUsage) TableName() string { return "free_watch_usage" }
