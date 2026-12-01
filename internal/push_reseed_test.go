@@ -248,6 +248,10 @@ func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
 		"任务在别的下载器": func(*PushTorrentRequest) { f.state.DownloaderID = dlID + 100 },
 		"任务结束了":    func(*PushTorrentRequest) { f.state = PushReseedState{Result: "failed", DownloaderID: dlID} },
 		"入口没要求查":   func(r *PushTorrentRequest) { f.state.Result, r.ReseedCheck = "active", ReseedCheckOff },
+		// 刷流只查不辅种：照旧是「已经有了」（跳过这个种子），不回 reseed_queued（刷流会当成推送被拒绝、停下这一轮）
+		"刷流只查不辅种": func(r *PushTorrentRequest) {
+			r.Policy.SourceKind, r.Source, r.ReseedCheck = SourceKindBrush, SourceKindBrush, ReseedCheckSkip
+		},
 	} {
 		f.state = PushReseedState{Result: "active", DownloaderID: dlID}
 		req := freeWatchReq(t, dlID)
@@ -255,5 +259,6 @@ func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
 		res, err := PushTorrentToDownloader(context.Background(), req)
 		require.NoError(t, err, name)
 		assert.Equal(t, PushStatusDuplicate, res.Status, name)
+		assert.True(t, res.Skipped, name)
 	}
 }
