@@ -451,12 +451,13 @@ var notifyEvents = []EventSpec{
 			{Key: "size", Type: VarString, Desc: "大小（不知道时为空）", Sample: "15.00 GiB"},
 			{Key: "free_end", Type: VarString, Desc: "免费到什么时候（本地时间；长期免费时为空）", Sample: "2026-11-05 08:00:00"},
 			{Key: "free_remaining", Type: VarString, Desc: "免费还剩多久（长期免费时为空）", Sample: "23h59min"},
+			{Key: "push_error", Type: VarBool, Desc: "推送时下载器报了错，种子其实加进去了（可能还暂停着，需要时手动开始）", Sample: false},
 		},
 		SampleTitle: "等到免费了，已推送",
 		SampleText:  "「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）免费了，已推送到 家里的 qB。\n免费到 2026-11-05 08:00:00（还剩 23h59min），到时候没下完会暂停。",
 	},
 	{
-		Type: EventFreeWatchExpired, Name: "等免费到期", Desc: "等免费的种子等到期了还没免费，不再等",
+		Type: EventFreeWatchExpired, Name: "等免费到期", Desc: "等免费的种子等到期了还没推送（一直没免费，或读到过免费但一直没推成），不再等",
 		Vars: []Var{
 			{Key: "site", Type: VarString, Desc: "站点", Sample: "hdtime"},
 			{Key: "torrent_title", Type: VarString, Desc: "种子标题", Sample: "Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE"},
