@@ -65,6 +65,9 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | POST   | `/torrents/purge`                             | 操作        | 按查找结果彻底删除一个种子                   |
 | POST   | `/search`                                     | 读取        | 多站搜索                                     |
 | POST   | `/push`                                       | 操作        | 把搜索到的种子推送到下载器                   |
+| GET    | `/free-watches`                               | 读取        | 等免费的记录                                 |
+| POST   | `/free-watches/batch`                         | 操作        | 批量登记等免费（`dry_run` 只算不写）         |
+| POST   | `/free-watches/{id}/cancel`                   | 操作        | 取消一条在等的                               |
 | GET    | `/tasks`                                      | 读取        | 任务列表（推送记录）                         |
 | GET    | `/brush/tasks`                                | 读取        | 刷流任务                                     |
 | GET    | `/brush/stats`                                | 读取        | 刷流收益按日、周、月、季度或年分段           |
@@ -246,6 +249,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | `category`    | 分类                                                                        |
 | `free_only`   | 只要免费的                                                                  |
 | `min_seeders` | 做种人数下限                                                                |
+| `section`     | 只对 M-Team：`normal` 综合区、`adult` 成人区，不填等于综合区；别的站点忽略  |
 
 回应：
 
@@ -265,6 +269,46 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 `save_path` 是下载器里看到的目录，不填时用下载器自己的默认目录；网页「下载器设置」里给各下载器预设的目录在 [`GET /mobile/options`](#手机编辑与统计导出) 的 `directories` 里。`tags` 多个时用英文逗号隔开。下载器现有的分类与标签见 [`GET /downloaders/{id}/labels`](#get-downloadersidlabels)；推到 Transmission 时 `category` 会写成第一个 label。
 
 回应有 `success`、`skipped`（下载器里已经有这个种子）、`message`、`info_hash`、`downloader_id`、`downloader`。被磁盘空间保护或站点做种容量拦下时 `success` 是 `false`、`message` 写明原因，状态码仍是 200；种子文件下载失败时回 502。推送前搜索过这个种子时，搜索结果里的体积、H&R、免费与免费到期会一并记进任务记录（H&R 保护与免费到期清理要用）。
+
+## 等免费
+
+`/meta` 的 `features` 含 `free_watch` 时才有这几个接口。批量登记只写等免费的记录，从不推送：免费了以后由后台检查照常重读种子详情、过免费检查与推送闸门再推，规则见[等免费](../guide/torrent-search.md#等免费)。
+
+### GET /free-watches
+
+等免费的记录，新建的在前。查询参数：`status`（`watching`、`pushed`、`expired`、`canceled`、`failed`）、`source`（`manual` 网页单条、`batch` 网页多选、`app` App API；`manual` 也包括以前没有来源的记录）、`site`（不分大小写）、`torrent_id`、`q`（在标题里找，最多 100 个字）、`page`、`page_size`（最多 100）。回应有 `items`、`total`、`page`、`page_size` 和 `counts`（各状态的条数，不受筛选影响）。每条有 `id`、`site`、`torrent_id`、`title`、`size`、`has_hr`、`downloader_id`、`downloader`、`status`、`source`、`message`（最近一次检查的结果）、`check_count`、`failures`、`next_check_at`、`last_check_at`、`expires_at`、`info_hash`（推送以后的哈希）等，时间是 Unix 秒。
+
+### POST /free-watches/batch
+
+批量登记，一次最多 200 条。`dry_run` 为 `true` 时只算不写，回应和正式登记一样。
+
+| 字段                            | 说明                                                                                     |
+| ------------------------------- | ---------------------------------------------------------------------------------------- |
+| `items`                         | 必填，每条 `site`、`torrent_id`，可选 `title`、`subtitle`、`size`、`has_hr`、`info_hash` |
+| `downloader_id`                 | 推到哪台下载器；不填时用默认下载器（同 `POST /push`）                                    |
+| `save_path`、`category`、`tags` | 推送时用的保存目录、分类与标签                                                           |
+| `days`                          | 等多久，1–30 天，不填是 7 天                                                             |
+| `dry_run`                       | 只算不写                                                                                 |
+
+最近搜索过的种子，标题、体积、H&R 按搜索结果补全；补不上标题的，推送时用种子文件里的名字。回应有 `created`（登记了几条，试算时是会登记几条）、`skipped`（按原因数）、`total_size`、`unknown_size`、`watching`、`limit`、`downloader_id`、`downloader`，以及逐条的 `items`：`result` 是 `created`、`would_create` 或 `skipped`，跳过时 `reason` 是下面之一，`message` 写明详情，`exists` 时 `id` 是已有那条。
+
+| `reason`           | 什么时候跳过                                                      |
+| ------------------ | ----------------------------------------------------------------- |
+| `invalid`          | 站点没填，或编号不是字母、数字与 `._-`                            |
+| `duplicate`        | 同一批里前面出现过                                                |
+| `site_unsupported` | 站点没有启用，或者读不了种子详情                                  |
+| `exists`           | 同一个种子已经有一条等免费的记录（不论状态）                      |
+| `pushed`           | 种子记录里推送过（含 RSS 推送与已归档的记录），或同一个哈希推送过 |
+| `blocked`          | 拉黑了（对所有条目生效的拉黑）                                    |
+| `limit`            | 在等的已经满了（最多 200 条）                                     |
+
+审计记一行，参数只有 `dry_run`、条数、`created` 与 `skipped`，不记标题。试算、或者只因去重（`exists`、`pushed`、`blocked`、`duplicate`）跳过时结果是 `success`；有条目因为 `limit`、`site_unsupported`、`invalid` 被跳过时，有登记的记 `error:partial`，一条都没登记的记 `error:none_created`。
+
+### POST /free-watches/{id}/cancel
+
+取消一条在等的。请求体可以不带，也可以带 `{"reason": "已入库"}`（最多 100 个字，写进说明，变成「取消了：已入库」）。回应是取消以后的记录；没有这条回 404，已经不在等了回 409 `conflict`。
+
+脚本的常见用法：先 `dry_run` 看汇总，再正式登记；入库、云盘、演员这类过滤留在脚本里；要撤销某个种子，先 `GET /free-watches?site=mteam&torrent_id=912345&status=watching` 找到编号，再调 cancel 并写原因。
 
 ## 任务列表
 

@@ -17,6 +17,7 @@ import (
 func (s *Server) registerFreeWatchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/free-watches", s.auth(s.apiFreeWatches))
 	mux.HandleFunc("POST /api/free-watches", s.auth(s.apiFreeWatchCreate))
+	mux.HandleFunc("POST /api/free-watches/batch", s.auth(s.apiFreeWatchBatch))
 	mux.HandleFunc("GET /api/free-watches/sites", s.auth(s.apiFreeWatchSites))
 	mux.HandleFunc("PATCH /api/free-watches/{id}", s.auth(s.apiFreeWatchUpdate))
 	mux.HandleFunc("POST /api/free-watches/{id}/cancel", s.auth(s.apiFreeWatchCancel))
@@ -87,6 +88,65 @@ func (s *Server) apiFreeWatchCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	worker.Trigger()
 	writeJSON(w, row)
+}
+
+// apiFreeWatchBatch handles POST /api/free-watches/batch：关键字搜索里多选「批量等免费」（#935）。请求是
+// freewatch.BatchInput（dry_run 为真时只算不写），回应是逐条结果与汇总。只登记，不推送；正式登记有新增时马上检查一轮。
+func (s *Server) apiFreeWatchBatch(w http.ResponseWriter, r *http.Request) {
+	worker, svc, ok := s.freeWatchService(w)
+	if !ok {
+		return
+	}
+	var in freewatch.BatchInput
+	if !decodeStrictBody(w, r, &in) {
+		return
+	}
+	in.Source = freewatch.SourceBatch
+	in.Items = enrichFreeWatchItems(in.Items, nil)
+	res, err := svc.CreateBatch(r.Context(), in)
+	if err != nil {
+		writeFreeWatchError(w, err)
+		return
+	}
+	if !in.DryRun && res.Created > 0 {
+		worker.Trigger()
+	}
+	writeJSON(w, res)
+}
+
+// enrichFreeWatchItems 用最近的搜索结果补全批量登记的条目：空的标题、副标题、体积、哈希用缓存里的，H&R 取两者的「或」。
+// hit 是 App 搜索记下的命中（为 nil 时不查）。缓存里没有时用请求里的。
+func enrichFreeWatchItems(items []freewatch.BatchItem, hit func(site, id string) (size int64, hasHR, ok bool)) []freewatch.BatchItem {
+	out := make([]freewatch.BatchItem, len(items))
+	for i, it := range items {
+		if searchOrchestrator != nil {
+			if c, ok := searchOrchestrator.CachedTorrent(it.Site, it.TorrentID); ok {
+				if it.Title == "" {
+					it.Title = c.Title
+				}
+				if it.Subtitle == "" {
+					it.Subtitle = c.Subtitle
+				}
+				if it.SizeBytes <= 0 {
+					it.SizeBytes = c.SizeBytes
+				}
+				if it.InfoHash == "" {
+					it.InfoHash = c.InfoHash
+				}
+				it.HasHR = it.HasHR || c.HasHR
+			}
+		}
+		if hit != nil {
+			if size, hasHR, ok := hit(it.Site, it.TorrentID); ok {
+				if it.SizeBytes <= 0 {
+					it.SizeBytes = size
+				}
+				it.HasHR = it.HasHR || hasHR
+			}
+		}
+		out[i] = it
+	}
+	return out
 }
 
 // apiFreeWatchSites handles GET /api/free-watches/sites：能等免费的站点（启用着、能读种子详情）。

@@ -60,6 +60,13 @@ lib/model/app_episode_unlock.dart
 lib/model/app_error.dart
 lib/model/app_explore_item.dart
 lib/model/app_explore_page.dart
+lib/model/app_free_watch.dart
+lib/model/app_free_watch_batch_item.dart
+lib/model/app_free_watch_batch_item_result.dart
+lib/model/app_free_watch_batch_request.dart
+lib/model/app_free_watch_batch_result.dart
+lib/model/app_free_watch_cancel.dart
+lib/model/app_free_watch_page.dart
 lib/model/app_from_torrent.dart
 lib/model/app_library_ref.dart
 lib/model/app_media_history.dart

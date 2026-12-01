@@ -184,6 +184,64 @@ class AppApi {
     return null;
   }
 
+  /// 取消一条在等的；已经不在等了回 409
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [int] id (required):
+  ///
+  /// * [AppFreeWatchCancel] appFreeWatchCancel:
+  Future<Response> cancelFreeWatchWithHttpInfo(int id, { AppFreeWatchCancel? appFreeWatchCancel, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/free-watches/{id}/cancel'
+      .replaceAll('{id}', id.toString());
+
+    // ignore: prefer_final_locals
+    Object? postBody = appFreeWatchCancel;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 取消一条在等的；已经不在等了回 409
+  ///
+  /// Parameters:
+  ///
+  /// * [int] id (required):
+  ///
+  /// * [AppFreeWatchCancel] appFreeWatchCancel:
+  Future<AppFreeWatch?> cancelFreeWatch(int id, { AppFreeWatchCancel? appFreeWatchCancel, Future<void>? abortTrigger, }) async {
+    final response = await cancelFreeWatchWithHttpInfo(id, appFreeWatchCancel: appFreeWatchCancel, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppFreeWatch',) as AppFreeWatch;
+
+    }
+    return null;
+  }
+
   /// 新建会话；带了 message 时接着发这一条（回 202 与这次运行）
   ///
   /// Note: This method returns the HTTP [Response].
@@ -280,6 +338,59 @@ class AppApi {
     // FormatException when trying to decode an empty string.
     if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
       return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppBrushConfig',) as AppBrushConfig;
+
+    }
+    return null;
+  }
+
+  /// 批量登记等免费（dry_run 只算不写）：只写记录，从不推送，免费了由后台检查照常过免费门禁与推送闸门再推
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [AppFreeWatchBatchRequest] appFreeWatchBatchRequest (required):
+  Future<Response> createFreeWatchBatchWithHttpInfo(AppFreeWatchBatchRequest appFreeWatchBatchRequest, { Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/free-watches/batch';
+
+    // ignore: prefer_final_locals
+    Object? postBody = appFreeWatchBatchRequest;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 批量登记等免费（dry_run 只算不写）：只写记录，从不推送，免费了由后台检查照常过免费门禁与推送闸门再推
+  ///
+  /// Parameters:
+  ///
+  /// * [AppFreeWatchBatchRequest] appFreeWatchBatchRequest (required):
+  Future<AppFreeWatchBatchResult?> createFreeWatchBatch(AppFreeWatchBatchRequest appFreeWatchBatchRequest, { Future<void>? abortTrigger, }) async {
+    final response = await createFreeWatchBatchWithHttpInfo(appFreeWatchBatchRequest, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppFreeWatchBatchResult',) as AppFreeWatchBatchResult;
 
     }
     return null;
@@ -1985,6 +2096,109 @@ class AppApi {
       return (await apiClient.deserializeAsync(responseBody, 'List<AppEpisodeRule>') as List)
         .cast<AppEpisodeRule>()
         .toList(growable: false);
+
+    }
+    return null;
+  }
+
+  /// 等免费的记录（新建的在前）与各状态的条数；`/meta` 的 features 含 free_watch 时才有
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [String] status:
+  ///
+  /// * [String] source_:
+  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API
+  ///
+  /// * [String] site:
+  ///   站点（不分大小写）
+  ///
+  /// * [String] torrentId:
+  ///
+  /// * [String] q:
+  ///
+  /// * [int] page:
+  ///
+  /// * [int] pageSize:
+  Future<Response> listFreeWatchesWithHttpInfo({ String? status, String? source_, String? site, String? torrentId, String? q, int? page, int? pageSize, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/free-watches';
+
+    // ignore: prefer_final_locals
+    Object? postBody;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    if (status != null) {
+      queryParams.addAll(_queryParams('', 'status', status));
+    }
+    if (source_ != null) {
+      queryParams.addAll(_queryParams('', 'source', source_));
+    }
+    if (site != null) {
+      queryParams.addAll(_queryParams('', 'site', site));
+    }
+    if (torrentId != null) {
+      queryParams.addAll(_queryParams('', 'torrent_id', torrentId));
+    }
+    if (q != null) {
+      queryParams.addAll(_queryParams('', 'q', q));
+    }
+    if (page != null) {
+      queryParams.addAll(_queryParams('', 'page', page));
+    }
+    if (pageSize != null) {
+      queryParams.addAll(_queryParams('', 'page_size', pageSize));
+    }
+
+    const contentTypes = <String>[];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'GET',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 等免费的记录（新建的在前）与各状态的条数；`/meta` 的 features 含 free_watch 时才有
+  ///
+  /// Parameters:
+  ///
+  /// * [String] status:
+  ///
+  /// * [String] source_:
+  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API
+  ///
+  /// * [String] site:
+  ///   站点（不分大小写）
+  ///
+  /// * [String] torrentId:
+  ///
+  /// * [String] q:
+  ///
+  /// * [int] page:
+  ///
+  /// * [int] pageSize:
+  Future<AppFreeWatchPage?> listFreeWatches({ String? status, String? source_, String? site, String? torrentId, String? q, int? page, int? pageSize, Future<void>? abortTrigger, }) async {
+    final response = await listFreeWatchesWithHttpInfo(status: status, source_: source_, site: site, torrentId: torrentId, q: q, page: page, pageSize: pageSize, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppFreeWatchPage',) as AppFreeWatchPage;
 
     }
     return null;

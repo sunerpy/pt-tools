@@ -21,6 +21,7 @@ import {
   type TorrentPushItem,
 } from "@/api";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
+import BatchWatchDialog from "@/components/search/BatchWatchDialog.vue";
 import PtIcon from "@/components/PtIcon";
 import SubscribeDialog, {
   type FollowTorrent,
@@ -165,6 +166,9 @@ const downloaders = ref<DownloaderSetting[]>([]);
 // 推送对话框
 const pushDialogVisible = ref(false);
 const batchPushDialogVisible = ref(false);
+/** 批量等免费（#935）：选中的种子里有能等免费的站点时才能点 */
+const batchWatchOpen = ref(false);
+const canBatchWatch = computed(() => selectedTorrents.value.some((t) => canWatch(t)));
 const pushLoading = ref(false);
 const currentPushTorrent = ref<SearchTorrentItem | null>(null);
 const pushForm = ref({
@@ -2716,6 +2720,13 @@ onUnmounted(() => {
         <el-button :loading="batchDownloading" @click="batchDownloadTorrents">
           <PtIcon v-if="!batchDownloading" name="file-down" :size="15" /><span>打包下载</span>
         </el-button>
+        <el-button
+          :disabled="!canBatchWatch"
+          data-testid="batch-watch-open"
+          :title="canBatchWatch ? '' : '选中的种子所在的站点都不能等免费'"
+          @click="batchWatchOpen = true">
+          <PtIcon name="hourglass" :size="15" /><span>批量等免费</span>
+        </el-button>
         <el-button type="primary" @click="openBatchPushDialog">
           <PtIcon name="upload" :size="15" /><span>批量推送</span>
         </el-button>
@@ -2936,6 +2947,13 @@ onUnmounted(() => {
       scope="对所有条目生效：哪个订阅都不再选它，关键字搜索里标成已拉黑。"
       :busy="blockBusy"
       @confirm="confirmBlock" />
+
+    <BatchWatchDialog
+      v-model="batchWatchOpen"
+      :torrents="selectedTorrents"
+      :downloaders="downloaders"
+      :watch-sites="watchSites"
+      @done="clearSelection" />
 
     <!-- 批量推送对话框 -->
     <el-dialog

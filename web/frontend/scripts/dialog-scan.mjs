@@ -191,6 +191,8 @@ const NOT_ON_BOARD = {
     "「不要这个种子」（媒体中心 M2b）晚于画板 40 定稿：按条目搜索、关键字搜索与订阅详情共用，写原因、作用范围，订阅详情里还能顺手删种",
   "views/FreeWatches.vue":
     "等免费页（媒体中心 M2b）晚于画板 40 定稿：改到期时间的弹窗不在那张清点图里",
+  "components/search/BatchWatchDialog.vue":
+    "「批量等免费」（#935）晚于画板 40 定稿：关键字搜索多选后一次登记等免费，先试算会登记几条、跳过几条；表单沿用推送弹窗，见 docs/guide/torrent-search.md",
   "components/media/ImportLibraryDialog.vue":
     "「导入已有文件」（媒体中心 M5）晚于画板 40 定稿：媒体库页每个库的导入弹窗，以及它里面在库目录里浏览的「选一个文件夹」",
   "components/media/MediaDeleteDialog.vue":

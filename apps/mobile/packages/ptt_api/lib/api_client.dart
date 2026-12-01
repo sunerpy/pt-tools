@@ -285,6 +285,20 @@ class ApiClient {
           return AppExploreItem.fromJson(value);
         case 'AppExplorePage':
           return AppExplorePage.fromJson(value);
+        case 'AppFreeWatch':
+          return AppFreeWatch.fromJson(value);
+        case 'AppFreeWatchBatchItem':
+          return AppFreeWatchBatchItem.fromJson(value);
+        case 'AppFreeWatchBatchItemResult':
+          return AppFreeWatchBatchItemResult.fromJson(value);
+        case 'AppFreeWatchBatchRequest':
+          return AppFreeWatchBatchRequest.fromJson(value);
+        case 'AppFreeWatchBatchResult':
+          return AppFreeWatchBatchResult.fromJson(value);
+        case 'AppFreeWatchCancel':
+          return AppFreeWatchCancel.fromJson(value);
+        case 'AppFreeWatchPage':
+          return AppFreeWatchPage.fromJson(value);
         case 'AppFromTorrent':
           return AppFromTorrent.fromJson(value);
         case 'AppLibraryRef':

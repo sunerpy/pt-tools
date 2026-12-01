@@ -65,6 +65,9 @@ An error responds with `{"error": "code", "message": "explanation"}`. `message` 
 | POST   | `/torrents/purge`                             | Operate          | Delete a torrent completely using the search result                           |
 | POST   | `/search`                                     | Read             | Multi-site search                                                             |
 | POST   | `/push`                                       | Operate          | Push a search result to a downloader                                          |
+| GET    | `/free-watches`                               | Read             | Wait-for-free records                                                         |
+| POST   | `/free-watches/batch`                         | Operate          | Register wait-for-free in bulk (`dry_run` only computes)                      |
+| POST   | `/free-watches/{id}/cancel`                   | Operate          | Cancel a waiting record                                                       |
 | GET    | `/tasks`                                      | Read             | Task list (push records)                                                      |
 | GET    | `/brush/tasks`                                | Read             | Brush tasks                                                                   |
 | GET    | `/brush/stats`                                | Read             | Brush earnings by day, week, month, quarter or year                           |
@@ -246,6 +249,7 @@ pt-tools first reads every downloader again: when one cannot be read, or the sea
 | `category`    | Category                                                                                                                                         |
 | `free_only`   | Free torrents only                                                                                                                               |
 | `min_seeders` | Minimum number of seeders                                                                                                                        |
+| `section`     | M-Team only: `normal` for the general section, `adult` for the adult section; empty means general. Other sites ignore it                         |
 
 The response:
 
@@ -265,6 +269,46 @@ Pushes one torrent to a downloader: pt-tools downloads the torrent file from the
 `save_path` is a folder as the downloader sees it; when empty, the downloader's own default folder is used. The folders preset for each downloader under Downloader settings in the web UI are in `directories` from [`GET /mobile/options`](#mobile-editors-and-statistics-export). Separate several `tags` with commas. The categories and tags a downloader already has come from [`GET /downloaders/{id}/labels`](#get-downloadersidlabels); when pushing to Transmission, `category` becomes the first label.
 
 The response has `success`, `skipped` (the downloader already has this torrent), `message`, `info_hash`, `downloader_id` and `downloader`. When disk space protection or the site seeding capacity stops the push, `success` is `false` and `message` gives the reason, still with status 200; when the torrent file cannot be downloaded, the status is 502. If the torrent was found by a search shortly before, its size, H&R, free status and free expiry from the search result are recorded with the task (H&R protection and free-expiry cleanup use them).
+
+## Waiting for free
+
+These endpoints exist when `features` in `/meta` contains `free_watch`. Registering in bulk only writes wait-for-free records and never pushes: once a torrent is free, the background check reads its details again and pushes it through the usual free check and push gates, see [waiting for free](../guide/torrent-search.md#waiting-for-free).
+
+### GET /free-watches
+
+Wait-for-free records, newest first. Query parameters: `status` (`watching`, `pushed`, `expired`, `canceled`, `failed`), `source` (`manual` single web registration, `batch` web multi-select, `app` App API; `manual` also covers older records without a source), `site` (case-insensitive), `torrent_id`, `q` (searches titles, up to 100 characters), `page`, `page_size` (at most 100). The response has `items`, `total`, `page`, `page_size` and `counts` (records per status, not affected by the filters). Each record has `id`, `site`, `torrent_id`, `title`, `size`, `has_hr`, `downloader_id`, `downloader`, `status`, `source`, `message` (the last check's result), `check_count`, `failures`, `next_check_at`, `last_check_at`, `expires_at`, `info_hash` (the hash after the push) and more; times are Unix seconds.
+
+### POST /free-watches/batch
+
+Registers up to 200 torrents at once. With `dry_run` set to `true` nothing is saved, and the response is the same as for a real registration.
+
+| Field                           | Description                                                                                               |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `items`                         | Required; each has `site` and `torrent_id`, optionally `title`, `subtitle`, `size`, `has_hr`, `info_hash` |
+| `downloader_id`                 | The downloader to push to; empty means the default downloader (as for `POST /push`)                       |
+| `save_path`, `category`, `tags` | Save directory, category and tags used for the push                                                       |
+| `days`                          | How long to wait, 1–30 days, 7 by default                                                                 |
+| `dry_run`                       | Only compute, save nothing                                                                                |
+
+For torrents found by a recent search, the title, size and H&R are filled in from the search results; when no title can be filled in, the name in the torrent file is used when it is pushed. The response has `created` (how many were registered; for a dry run, how many would be), `skipped` (counts per reason), `total_size`, `unknown_size`, `watching`, `limit`, `downloader_id`, `downloader`, and per-torrent `items`: `result` is `created`, `would_create` or `skipped`; a skipped one has one of the `reason` values below and a `message` with details, and for `exists` the `id` of the existing record.
+
+| `reason`           | When a torrent is skipped                                                                                       |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `invalid`          | No site, or the id is not made of letters, digits and `._-`                                                     |
+| `duplicate`        | It appeared earlier in the same batch                                                                           |
+| `site_unsupported` | The site is not enabled or cannot read torrent details                                                          |
+| `exists`           | The same torrent already has a wait-for-free record (in any state)                                              |
+| `pushed`           | The torrent records show it was pushed (including RSS pushes and archived records), or the same hash was pushed |
+| `blocked`          | It is blocked (a block that applies to every title)                                                             |
+| `limit`            | The number of waits is at the limit (200)                                                                       |
+
+The audit gets one row whose arguments are only `dry_run`, the number of items, `created` and `skipped`, without titles. A dry run, or a batch whose skips are only deduplication (`exists`, `pushed`, `blocked`, `duplicate`), records `success`; when items were skipped for `limit`, `site_unsupported` or `invalid`, it records `error:partial` if some were registered and `error:none_created` if none were.
+
+### POST /free-watches/{id}/cancel
+
+Cancels a waiting record. The body can be omitted or be `{"reason": "in library"}` (up to 100 characters, written into the message as 取消了：in library). The response is the cancelled record; an unknown id returns 404, and a record that is no longer waiting returns 409 `conflict`.
+
+A typical script does a `dry_run` first to see the summary, then registers for real; filters such as "already in the library", cloud drives or actors stay in the script. To undo one torrent, find its id with `GET /free-watches?site=mteam&torrent_id=912345&status=watching`, then call cancel with a reason.
 
 ## Task list
 

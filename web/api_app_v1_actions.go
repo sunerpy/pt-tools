@@ -30,6 +30,8 @@ type AppSearchRequest struct {
 	Category   string   `json:"category"`
 	FreeOnly   bool     `json:"free_only"`
 	MinSeeders int      `json:"min_seeders"`
+	// Section 只对 M-Team：normal 综合区、adult 成人区，空着等于 normal；别的站点忽略（#935）
+	Section string `json:"section"`
 }
 
 // AppSearchItem 是一个搜索结果：只有站点与种子编号，不含详情、下载与磁力链接；推送用 POST /push。
@@ -88,6 +90,12 @@ func (s *Server) appSearch(w http.ResponseWriter, r *http.Request) {
 		appError(w, http.StatusBadRequest, "invalid_argument", "sites 最多 100 个，min_seeders 不能是负数，category 最多 64 个字符")
 		return
 	}
+	switch req.Section {
+	case "", v2.MTeamSectionNormal, v2.MTeamSectionAdult:
+	default:
+		appError(w, http.StatusBadRequest, "invalid_argument", "section 只能是 normal（综合区）或 adult（成人区）")
+		return
+	}
 	orch := GetSearchOrchestrator()
 	if orch == nil {
 		appError(w, http.StatusServiceUnavailable, "unavailable", "搜索服务没有启动")
@@ -104,7 +112,7 @@ func (s *Server) appSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), appSearchTimeout)
 	defer cancel()
 	res, err := orch.Search(ctx, v2.MultiSiteSearchQuery{
-		SearchQuery: v2.SearchQuery{Keyword: req.Keyword, Category: req.Category, FreeOnly: req.FreeOnly},
+		SearchQuery: v2.SearchQuery{Keyword: req.Keyword, Category: req.Category, FreeOnly: req.FreeOnly, Section: req.Section},
 		Sites:       sites, Timeout: appSearchTimeout, MinSeeders: req.MinSeeders,
 	})
 	if err != nil {
