@@ -52,6 +52,8 @@ func TestReseedJobPushOriginUpdatesEntryRecord(t *testing.T) {
 	assert.Equal(t, uint(dstID), *rec.DownloaderID)
 	assert.Equal(t, h, rec.DownloaderTaskID)
 	assert.True(t, rec.IsCompleted)
+	require.NotNil(t, rec.CompletedAt, "算这次下载完成：整理入库的补查按完成时间找")
+	assert.WithinDuration(t, e.now, *rec.CompletedAt, time.Second)
 	assert.Empty(t, rec.LastError)
 	assert.Nil(t, rec.PushPendingAt)
 	require.NotNil(t, rec.PushedFilterRuleID)
@@ -82,8 +84,10 @@ func TestReseedJobPushOriginUpdatesEntryRecord(t *testing.T) {
 	f.svc.RunOnce(ctx)
 	f.svc.RunOnce(ctx)
 	require.Equal(t, models.TransferDone, f.job(j2.ID).State)
-	require.NoError(t, f.db.Where("site_name = ? AND torrent_id = ?", "hdsky", "guid-2").First(&rec).Error)
-	assert.Equal(t, ReseedSource, rec.DownloadSource)
+	var rec2 models.TorrentInfo
+	require.NoError(t, f.db.Where("site_name = ? AND torrent_id = ?", "hdsky", "guid-2").First(&rec2).Error)
+	assert.Equal(t, ReseedSource, rec2.DownloadSource)
+	assert.Nil(t, rec2.CompletedAt, "照 IYUU 辅种写的记录没有完成时间")
 }
 
 // 推送前辅种的任务在同一台下载器的队列里排在 IYUU 辅种前面。
