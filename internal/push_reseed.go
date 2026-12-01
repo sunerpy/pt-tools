@@ -9,8 +9,8 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 )
 
-// 推送前辅种（#933）：RSS、等免费推送新种子以前，先在下载器里找同一个种子，或者文件完全相同、已经下完的种子；
-// 找到时不再下载，把新种子加进数据所在的那台下载器辅种（暂停加入、校验到 100% 才开始做种）。
+// 推送前辅种（#933）：RSS、等免费、订阅推送新种子以前，先在下载器里找同一个种子，或者文件完全相同、已经下完的种子；
+// 找到时不再下载，把新种子加进数据所在的那台下载器辅种（暂停加入、校验到 100% 才开始做种）。刷流只查不辅种：别处已有时不收。
 // 查找与建任务在 internal/reseed，由 cmd 用 SetPushReseeder 接上；没接上、设置里没开时推送和以前完全一样。
 
 // ReseedCheckMode 是一次推送要不要先查推送前辅种。
@@ -19,8 +19,11 @@ type ReseedCheckMode string
 const (
 	// ReseedCheckOff 不查，推送和以前完全一样
 	ReseedCheckOff ReseedCheckMode = ""
-	// ReseedCheckAuto 命中就辅种（RSS、等免费）
+	// ReseedCheckAuto 命中就辅种（RSS、等免费、订阅）
 	ReseedCheckAuto ReseedCheckMode = "auto"
+	// ReseedCheckSkip 只查不辅种：同一个种子在别处、有文件完全相同的种子（下完没下完都算）或者已有进行中的辅种任务时
+	// 不推（刷流：别处已有的数据不用再刷）
+	ReseedCheckSkip ReseedCheckMode = "skip"
 )
 
 // PushReseedAction 是推送前辅种查到的结果。
@@ -35,6 +38,8 @@ const (
 	PushReseedQueued PushReseedAction = "queued"
 	// PushReseedWaiting 是文件完全相同的原种子还没下完，在等它
 	PushReseedWaiting PushReseedAction = "waiting"
+	// PushReseedSameData 是只查不辅种（ReseedCheckSkip）时下载器里已有这份数据：不推送
+	PushReseedSameData PushReseedAction = "same_data"
 )
 
 // PushReseedQuery 是推送前辅种要查的种子。
@@ -159,6 +164,8 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	switch res.Action {
 	case PushReseedElsewhere:
 		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedElsewhere
+	case PushReseedSameData:
+		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedSameData
 	case PushReseedQueued:
 		// 等免费、订阅这类入口的 H&R、体积、条目要记下来：辅种成了以后按这条记录认种子
 		if !req.KeepRecord {

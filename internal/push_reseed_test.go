@@ -202,3 +202,23 @@ func TestPushReseedWaitHours(t *testing.T) {
 	assert.False(t, PushReseedState{Result: "done"}.Pending())
 	assert.False(t, PushReseedStateOf(context.Background(), PushReseedKey{Site: "hdsky", Hash: "h"}).Pending(), "没接上时是零值")
 }
+
+// 只查不辅种（刷流）查到已有这份数据：skipped_same_data（同「已经有了」，Success、Skipped 为真），不加入、不写记录。
+func TestPushReseed_SameData(t *testing.T) {
+	db, dlID := pushReseedSetup(t, 0)
+	f := &fakeReseeder{res: PushReseedResult{Action: PushReseedSameData, DownloaderID: 9, Message: "下载器 保种 里已有文件完全相同的种子「A」，不收"}}
+	withReseeder(t, f)
+	req := freeWatchReq(t, dlID)
+	req.Policy.SourceKind, req.Source, req.ReseedCheck = SourceKindBrush, SourceKindBrush, ReseedCheckSkip
+	res, err := PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusSkippedSameData, res.Status)
+	assert.True(t, res.Success)
+	assert.True(t, res.Skipped)
+	assert.Equal(t, "下载器 保种 里已有文件完全相同的种子「A」，不收", res.Message)
+	require.Len(t, f.calls, 1)
+	assert.Equal(t, ReseedCheckSkip, f.calls[0].Mode)
+	var n int64
+	require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Count(&n).Error)
+	assert.Zero(t, n, "不新建记录")
+}

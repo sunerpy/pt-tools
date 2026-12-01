@@ -1,0 +1,74 @@
+package scheduler
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
+)
+
+// 推送前辅种只查不辅种（#933 P2）：刷流的推送请求带 Skip；推送回下载器里已有这份数据、或者同一个种子在别的下载器里时
+// 记跳过，接着下一个；之后 24 小时挑候选时跳过它，不再下它的种子文件，运行记录里写有几个。
+func TestBrushSkipsSameData(t *testing.T) {
+	for _, status := range []ptinternal.PushStatus{ptinternal.PushStatusSkippedSameData, ptinternal.PushStatusSkippedElsewhere} {
+		r := newBrushRig(t)
+		task := r.task(t, func(bt *models.BrushTask) { bt.MaxDownloading = 5 })
+		r.addItem(t, "1", func(i *v2.TorrentItem) { i.Leechers = 90 })
+		r.addItem(t, "2", func(i *v2.TorrentItem) { i.Leechers = 50 })
+		push := r.mon.cfg.Push
+		r.mon.cfg.Push = func(ctx context.Context, req ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+			if req.TorrentID == "1" {
+				r.pushes = append(r.pushes, req)
+				return &ptinternal.PushTorrentResult{Success: true, Skipped: true, Status: status, Message: "下载器 保种 里已有文件完全相同的种子「A」，不收"}, nil
+			}
+			return push(ctx, req)
+		}
+		res, err := r.mon.RunTask(context.Background(), task.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Added, status)
+		require.Len(t, res.Skipped, 1)
+		assert.Contains(t, res.Skipped[0], "下载器 保种 里已有文件完全相同的种子「A」，不收")
+		require.Len(t, r.pushes, 2)
+		for _, p := range r.pushes {
+			assert.Equal(t, ptinternal.ReseedCheckSkip, p.ReseedCheck)
+		}
+		assert.Equal(t, []string{"1", "2"}, r.site.downloads)
+
+		// 下一轮：不再下 1 的种子文件
+		r.clock.Advance(10 * time.Minute)
+		res, err = r.mon.RunTask(context.Background(), task.ID)
+		require.NoError(t, err)
+		assert.Zero(t, res.Added)
+		assert.Equal(t, []string{"1", "2"}, r.site.downloads, "24 小时内不再下它的种子文件")
+		rows, _, err := models.NewBrushRepository(r.db.DB).ListRuns(task.ID, 10, 0)
+		require.NoError(t, err)
+		require.NotEmpty(t, rows)
+		assert.Contains(t, stepTexts(rows[0], brushStepInfo), "以前加过的 1 个、别处已有相同数据 1 个、符合条件 0 个")
+	}
+}
+
+// 记下的「别处已有相同数据」按站点与编号认，24 小时以后不再跳过，记新的时顺手清掉过期的。
+func TestBrushSameDataTTL(t *testing.T) {
+	r := newBrushRig(t)
+	m := r.mon
+	m.noteSameData("HDSky", "1")
+	skip := m.sameDataSkip("hdsky")
+	assert.True(t, skip("1"))
+	assert.False(t, skip("2"))
+	assert.False(t, m.sameDataSkip("mteam")("1"), "别的站点的同一个编号不算")
+	r.clock.Advance(sameDataTTL - time.Minute)
+	assert.True(t, skip("1"))
+	r.clock.Advance(time.Minute)
+	assert.False(t, skip("1"), "24 小时以后再试")
+	m.noteSameData("hdsky", "2")
+	m.sameMu.Lock()
+	_, kept := m.sameData["hdsky|1"]
+	m.sameMu.Unlock()
+	assert.False(t, kept, "过期的清掉")
+}

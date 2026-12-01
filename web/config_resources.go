@@ -154,7 +154,7 @@ func (s *Server) configResources() []*configResource {
 			Hints: map[string]string{
 				"token": "IYUU 的令牌", "site_names": "要辅种的站点（sites 的 name）", "downloader_ids": "要辅种的下载器（downloaders 的 id）",
 				"push_enabled":        "推送前辅种的开关，不要 IYUU 令牌",
-				"push_sources":        "推送前辅种参与的入口：rss、free_watch、subscribe",
+				"push_sources":        "推送前辅种参与的入口：rss、free_watch、subscribe、brush（刷流只查不辅种：别处已有这份数据就不收）",
 				"push_downloader_ids": "推送前辅种在哪些下载器里找（downloaders 的 id），空是全部启用的",
 				"push_incomplete":     "原种子没下完时：wait（等它下完）或 download（照常下载）",
 			},

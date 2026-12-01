@@ -3128,7 +3128,7 @@ export interface ReseedSettings {
   push_wait_hours: number;
 }
 
-export type ReseedPushSource = "rss" | "free_watch" | "subscribe";
+export type ReseedPushSource = "rss" | "free_watch" | "subscribe" | "brush";
 export type ReseedPushIncomplete = "wait" | "download";
 
 export type ReseedNotifyMode = "off" | "always" | "changes";

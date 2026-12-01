@@ -511,9 +511,13 @@ func TestPushReseedSettings(t *testing.T) {
 	assert.Equal(t, []string{"free_watch"}, got.PushSources)
 	assert.Equal(t, []uint{2, 1}, got.PushDownloaderIDs)
 
-	bad := []string{"brush"}
+	bad := []string{"bogus"}
 	_, err = e.svc.SaveSettings(ctx, SettingsUpdate{PushSources: &bad})
 	assert.ErrorIs(t, err, ErrInvalid)
+	all := []string{"rss", "free_watch", "subscribe", "brush"}
+	got, err = e.svc.SaveSettings(ctx, SettingsUpdate{PushSources: &all})
+	require.NoError(t, err, "订阅、刷流也能选")
+	assert.Equal(t, all, got.PushSources)
 	empty := []string{}
 	_, err = e.svc.SaveSettings(ctx, SettingsUpdate{PushSources: &empty})
 	assert.ErrorIs(t, err, ErrInvalid, "开着时至少一个来源")

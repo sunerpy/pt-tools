@@ -48,6 +48,7 @@ export const PUSH_SOURCES: { label: string; value: ReseedPushSource }[] = [
   { label: "RSS 订阅", value: "rss" },
   { label: "等免费", value: "free_watch" },
   { label: "订阅", value: "subscribe" },
+  { label: "刷流（只查不辅种）", value: "brush" },
 ];
 
 /** 记录来源的筛选选项 */

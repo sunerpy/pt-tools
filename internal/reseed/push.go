@@ -19,7 +19,8 @@ import (
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
-// 推送前辅种（#933）：RSS、等免费、订阅推送新种子以前，在下载器里找同一个种子，或者文件完全相同、已经下完的种子 A。
+// 推送前辅种（#933）：RSS、等免费、订阅推送新种子以前，在下载器里找同一个种子，或者文件完全相同、已经下完的种子 A；
+// 刷流只查不辅种（ReseedCheckSkip）。
 // 找到 A 就在 A 所在的下载器里建一个辅种任务（复用 IYUU 辅种的状态机：暂停加入、校验到 100% 才开始做种），
 // 这次不推送；记录复用辅种记录，来源写入口。不下载额外的种子文件，不占 IYUU「每站每天」的名额，也不进统计。
 
@@ -85,6 +86,12 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	switch result {
 	case RecordActive:
 		name := s.downloaderName(ctx, rec.DownloaderID)
+		if q.Mode == ptinternal.ReseedCheckSkip {
+			return ptinternal.PushReseedResult{
+				Action: ptinternal.PushReseedSameData, DownloaderID: rec.DownloaderID, DownloaderName: name,
+				Message: fmt.Sprintf("已在下载器 %s 里辅种（任务 %d），不收", name, derefUint(rec.JobID)),
+			}, nil
+		}
 		return ptinternal.PushReseedResult{
 			Action: ptinternal.PushReseedQueued, DownloaderID: rec.DownloaderID, DownloaderName: name, JobID: derefUint(rec.JobID),
 			Message: fmt.Sprintf("已在下载器 %s 里辅种（任务 %d），这次没有推送", name, derefUint(rec.JobID)),
@@ -118,6 +125,16 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	}
 
 	full, partial, layout := s.findSameFiles(ctx, q, hash, blocked, dls, targets)
+	if q.Mode == ptinternal.ReseedCheckSkip {
+		// 只查不辅种（刷流）：下载器里已有这份数据就不收，不建任务、不等，也不动别的入口在等的记录
+		switch {
+		case full != nil:
+			return sameData(full, "已有文件完全相同的种子"), nil
+		case partial != nil:
+			return sameData(partial, "有文件完全相同、还在下载的种子"), nil
+		}
+		return none, nil
+	}
 	now := s.cfg.Now()
 	switch {
 	case full != nil:
@@ -129,6 +146,14 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 		s.endPushWait(ctx, rec.ID, "文件相同的原种子不在了或者不再下载，照常推送")
 	}
 	return none, nil
+}
+
+// sameData 是只查不辅种时「下载器里已有这份数据」的结果。
+func sameData(a *pushCand, what string) ptinternal.PushReseedResult {
+	return ptinternal.PushReseedResult{
+		Action: ptinternal.PushReseedSameData, DownloaderID: a.d.id, DownloaderName: a.d.name, SourceName: a.t.Name,
+		Message: fmt.Sprintf("下载器 %s 里%s「%s」，不收", a.d.name, what, a.t.Name),
+	}
 }
 
 // pushRecord 读这个站点这个种子的辅种记录与它现在的结果；没有时 rec.ID 为 0。
