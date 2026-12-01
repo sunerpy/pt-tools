@@ -3037,6 +3037,7 @@ onUnmounted(() => {
       v-model="reseedOpen"
       :found="reseedFound"
       :torrent-title="currentPushTorrent?.title ?? ''"
+      :selected-ids="pushForm.downloaderIds"
       :busy="pushLoading"
       @choose="onReseedChoice" />
 

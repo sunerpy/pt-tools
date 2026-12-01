@@ -14,6 +14,8 @@ const props = defineProps<{
   modelValue: boolean;
   found: TorrentPushReseed | null;
   torrentTitle: string;
+  /** 你选的下载器：数据所在的下载器在不在里面，提示的说法不同 */
+  selectedIds?: number[];
   busy?: boolean;
 }>();
 
@@ -32,13 +34,21 @@ const visible = computed({
 const sameFiles = computed(() => props.found?.kind === "same_files");
 const canReseed = computed(() => sameFiles.value && !!props.found?.sourceComplete);
 
+/** 改为辅种时你选的下载器里哪些不加：数据所在的那台在你选的里面时只说其他的，只选了它时不说 */
+const notAdded = computed(() => {
+  const ids = props.selectedIds ?? [];
+  const at = props.found?.downloaderId;
+  if (at == null || !ids.includes(at)) return "，也不加进你选的下载器";
+  return ids.some((id) => id !== at) ? "，也不加进你选的其他下载器" : "";
+});
+
 const hint = computed(() => {
   const f = props.found;
   if (!f) return "";
   switch (f.kind) {
     case "same_files":
       return f.sourceComplete
-        ? `改为辅种：新种子加进 ${f.downloaderName}，用那份数据，校验到 100% 才开始做种，不再下载，也不加进你选的下载器。照常下载：推送到你选的下载器，再下一份。`
+        ? `改为辅种：新种子加进 ${f.downloaderName}，用那份数据，校验到 100% 才开始做种，不再下载${notAdded.value}。照常下载：推送到你选的下载器，再下一份。`
         : "那个种子下完以后再推一次就能改为辅种。照常下载：推送到你选的下载器，再下一份。";
     case "same_hash":
       return "照常推送会把它再加进你选的下载器，两台下载器各下一份。";
