@@ -904,6 +904,34 @@ func TestPushReseedSkipsDownloaderHoldingTorrent(t *testing.T) {
 	assert.Equal(t, uint(3), res.DownloaderID, "挑没有这个种子的下载器")
 }
 
+// 网页推送选了几台下载器（推送前辅种按选的全部挑），同一个种子已经在选的另一台里、那台里也有文件相同的种子：
+// 改为辅种不在那台里建任务（加不进去），也不改写那条已经成了的辅种记录（#933 手动推送第二轮复核）。
+func TestPushReseedForceSkipsSelectedDownloaderHoldingTorrent(t *testing.T) {
+	p := newPushEnv(t)
+	_, err := p.svc.SaveSettings(p.ctx, SettingsUpdate{PushSources: &[]string{ptinternal.SourceKindManual}})
+	require.NoError(t, err)
+	p.dls[2].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	done := models.ReseedRecord{InfoHash: p.hash, SiteName: "hdsky", TorrentID: "77", SourceHash: "aaaa", DownloaderID: 2, State: models.ReseedDone}
+	require.NoError(t, p.db.Create(&done).Error)
+	q := p.query(1, 2)
+	q.Source = ptinternal.SourceKindManual
+	for _, mode := range []ptinternal.ReseedCheckMode{ptinternal.ReseedCheckAsk, ptinternal.ReseedCheckForce} {
+		q.Mode = mode
+		res := p.check(q)
+		assert.NotEqual(t, ptinternal.PushReseedQueued, res.Action, "%s: %+v", mode, res)
+		assert.NotEqual(t, ptinternal.PushReseedFound, res.Action, "%s：先问也不报能改为辅种", mode)
+		p.expire()
+	}
+	var n int64
+	require.NoError(t, p.db.Model(&models.TorrentTransferJob{}).Count(&n).Error)
+	assert.Zero(t, n, "不建任务")
+	var got models.ReseedRecord
+	require.NoError(t, p.db.First(&got, done.ID).Error)
+	assert.Equal(t, models.ReseedDone, got.State, "已经成了的记录不改")
+	assert.Empty(t, got.Origin)
+}
+
 // 「没看清接着等」只看在等的那个原种子（#933 第二轮评审）：别的下载器读不了时，原种子暂停、停止、删掉照样结束等待、
 // 照常推送；原种子所在的下载器读不了才接着等。候选再多，在等的那个原种子也最先比对：下完了照样辅种。
 // PushReseedState 的「可以再推」同一个规则：暂停、停止的原种子、删掉或停用的下载器都算可以再推。
