@@ -61,21 +61,25 @@ func (f *fileLists) reader(ctx context.Context, dl downloader.Downloader) func(d
 }
 
 // pendingReseeds 是这台下载器里进行中的辅种任务要用到数据的原种子（小写 hash → 辅种的名字）：
-// 辅种任务排队时新种子还没加进下载器，下载器里看不出它们共用数据。
+// 辅种任务排队时新种子还没加进下载器，下载器里看不出它们共用数据。读不了时返回错误（调用方按不转处理）；
+// 没有辅种记录表（只在测试库里）时按没有算。
 func (s *Service) pendingReseeds(ctx context.Context, dlID uint) (map[string]string, error) {
-	db := s.cfg.DB.WithContext(ctx)
-	if !db.Migrator().HasTable(&models.ReseedRecord{}) {
-		return nil, nil
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("读取进行中的辅种任务失败: %w", err)
 	}
 	var rows []struct {
 		SourceHash string
 		Name       string
 	}
-	if err := db.Table("reseed_records AS r").Select("r.source_hash, r.name").
+	err := s.cfg.DB.WithContext(ctx).Table("reseed_records AS r").Select("r.source_hash, r.name").
 		Joins("JOIN torrent_transfer_jobs AS j ON j.id = r.job_id").
 		Where("j.kind = ? AND j.target_downloader_id = ? AND j.state IN ? AND r.source_hash <> ''",
 			models.JobKindReseed, dlID, models.TransferActiveStates).
-		Scan(&rows).Error; err != nil {
+		Scan(&rows).Error
+	switch {
+	case err != nil && strings.Contains(err.Error(), "no such table"):
+		return nil, nil
+	case err != nil:
 		return nil, fmt.Errorf("读取进行中的辅种任务失败: %w", err)
 	}
 	out := make(map[string]string, len(rows))
@@ -101,13 +105,19 @@ func sharedReason(ds *downloader.DataSharing, pending map[string]string, t downl
 	switch {
 	case len(shared) > 0:
 		return fmt.Sprintf("和这台下载器里的 %d 个种子（「%s」%s）共用数据", len(shared), shared[0].Name, etc(len(shared))) + tail, shareYes
-	case pending[strings.ToLower(t.InfoHash)] != "":
+	case hasPending(pending, t.InfoHash):
 		return fmt.Sprintf("这台下载器里有进行中的辅种任务（「%s」）要用它的数据", pending[strings.ToLower(t.InfoHash)]) + tail, shareYes
 	case len(unsure) > 0:
 		return fmt.Sprintf("读不到文件列表，没法确认是不是和同目录的 %d 个种子（「%s」%s）共用数据，这次没有转，稍后再试",
 			len(unsure), unsure[0].Name, etc(len(unsure))), shareUnsure
 	}
 	return "", shareNone
+}
+
+// hasPending 报告有进行中的辅种任务要用这个种子的数据（名字为空也算）。
+func hasPending(pending map[string]string, hash string) bool {
+	_, ok := pending[strings.ToLower(hash)]
+	return ok
 }
 
 func etc(n int) string {
@@ -118,8 +128,9 @@ func etc(n int) string {
 }
 
 // sharedAtFinish 在收尾（从源移除）以前再看一次源下载器：建任务以后才加进来、和它共用数据的种子，或者要用它的数据、
-// 还在排队的辅种任务。有的话返回原因（不收尾，回滚）。源下载器读不了、读不到文件列表时返回错误，下一轮再收尾；
-// 源里已经没有这个种子（上一轮移除了、只是没记下）时不用看。
+// 还在排队的辅种任务。有的话返回原因（不收尾，回滚）。源下载器读不了、读不到文件列表时返回错误，下一轮再收尾。
+// 源里已经没有这个种子时（上一轮移除了、只是没记下，或者被别处移除了、数据还在）按任务记下的保存路径与名字拼一个替身照样看：
+// 数据还在源下载器的位置上，辅种照样会把新种子加回那里。
 func (s *Service) sharedAtFinish(ctx context.Context, j *models.TorrentTransferJob) (string, error) {
 	src, _, err := s.cfg.Downloaders.TransferDownloader(ctx, j.SourceDownloaderID)
 	if err != nil {
@@ -137,7 +148,7 @@ func (s *Service) sharedAtFinish(ctx context.Context, j *models.TorrentTransferJ
 		}
 	}
 	if st == nil {
-		return "", nil
+		st = &downloader.Torrent{InfoHash: j.InfoHash, Name: j.Name, SavePath: j.SourceSavePath}
 	}
 	pending, err := s.pendingReseeds(ctx, j.SourceDownloaderID)
 	if err != nil {

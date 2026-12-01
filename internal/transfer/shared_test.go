@@ -220,3 +220,53 @@ func TestFileListsReader(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 3, dl.fileCalls, "取消了不再读")
 }
+
+// 源里已经没有这个种子（被别处移除了、数据还在）时收尾照样看：源下载器里按任务记下的位置有共用数据的种子，
+// 或者排队要用它数据的辅种任务，都不收尾、回滚；都没有时照常完成（#974 第三轮评审）。
+func TestTransferFinishSourceGone(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+	id := e.toVerified(x)
+	require.NoError(t, e.src.RemoveTorrent(x, false))
+	e.src.removed = nil
+	w := e.seed(e.src.fakeDL, "Movie.W", 1<<30, true)
+	e.src.set(w, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+	e.svc.RunOnce(ctx)
+	got := e.job(id)
+	assert.Equal(t, models.TransferRolledBack, got.State)
+	assert.Contains(t, got.Message, "收尾前发现和这台下载器里的 1 个种子（「Movie.W」）共用数据")
+	assert.Empty(t, e.dst.resumed)
+
+	e2 := newEnv(t)
+	x2 := e2.seed(e2.src.fakeDL, "Movie.X", 1<<30, true)
+	id2 := e2.toVerified(x2)
+	e2.pendingReseed(x2, "")
+	require.NoError(t, e2.src.RemoveTorrent(x2, false))
+	e2.svc.RunOnce(ctx)
+	got = e2.job(id2)
+	assert.Equal(t, models.TransferRolledBack, got.State, "排队的辅种任务要用它的数据（辅种的名字为空也算）")
+	assert.Contains(t, got.Message, "进行中的辅种任务")
+}
+
+// 读进行中的辅种任务失败时报错（调用方按不转处理），不当成没有；没有辅种记录表时按没有算。
+func TestPendingReseedsFailClosed(t *testing.T) {
+	e := newEnv(t)
+	got, err := e.svc.pendingReseeds(context.Background(), srcID)
+	require.NoError(t, err, "没有表")
+	assert.Empty(t, got)
+	x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+	e.pendingReseed(x, "Movie.X.other")
+	got, err = e.svc.pendingReseeds(context.Background(), srcID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{x: "Movie.X.other"}, got)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = e.svc.pendingReseeds(ctx, srcID)
+	assert.ErrorIs(t, err, context.Canceled)
+	rows, err := e.svc.Preview(ctx, dstID, []Item{{srcID, x}})
+	if err == nil {
+		require.Len(t, rows, 1)
+		assert.False(t, rows[0].OK, "读不了时不转")
+	}
+}
