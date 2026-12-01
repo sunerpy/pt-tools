@@ -3584,11 +3584,18 @@ components:
       properties:
         name: { type: string, description: "组名，最多 20 个字；空的时候运行记录里写「第几组」" }
         window_min: { type: integer, minimum: 5, maximum: 1440, description: "看最近多少分钟" }
-        max_upload_kbs: { type: number, description: "这段时间的平均上传低于多少 KB/s（必填，大于 0）" }
-        min_seeds: { type: integer, minimum: 0, description: "窗口里种子群做种人数的最大值不少于它，0 不看人数" }
+        max_upload_kbs:
+          type: number
+          description: "这段时间的平均上传低于多少 KB/s（必填，大于 0）"
+        min_seeds:
+          type: integer
+          minimum: 0
+          description: "窗口里种子群做种人数的最大值不少于它，0 不看人数"
         min_size_gb: { type: number, minimum: 0, description: "体积下限（GB），0 不限" }
         max_size_gb: { type: number, minimum: 0, description: "体积上限（GB），0 不限" }
-        progress: { type: string, description: "只看哪些种子：空不限、downloading 下载中、completed 已下完" }
+        progress:
+          type: string
+          description: "只看哪些种子：空不限、downloading 下载中、completed 已下完"
     AppBrushWindow:
       type: object
       required: [days, start, end]
