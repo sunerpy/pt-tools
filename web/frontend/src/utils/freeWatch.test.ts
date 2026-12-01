@@ -11,10 +11,18 @@ import {
   filterLabel,
   freeWatchHeadText,
   freeWatchStatus,
+  intervalText,
   remainingText,
+  searchConditionText,
+  searchProblem,
+  searchRunReasonLabel,
+  searchRunResult,
+  searchRunSkippedText,
+  searchRunSummaryText,
   skipReasonLabel,
   sourceLabel,
 } from "./freeWatch";
+import type { FreeWatchSearchInput } from "@/api";
 
 describe("等免费", () => {
   it("状态的叫法与颜色；不认识的原样写", () => {
@@ -123,5 +131,97 @@ describe("批量等免费（#935）", () => {
     );
     expect(freeWatchHeadText(120)).toContain("约每 2 小时看一次");
     expect(freeWatchHeadText(undefined)).toContain("约每 30 分钟看一次");
+  });
+});
+
+describe("按搜索登记（#935 P3）", () => {
+  const form = (over: Partial<FreeWatchSearchInput> = {}): FreeWatchSearchInput => ({
+    name: "番号订阅",
+    enabled: true,
+    site_name: "hdtime",
+    keyword: "FAKE",
+    section: "",
+    site_filters: {},
+    min_size_bytes: 0,
+    max_size_bytes: 0,
+    within_days: 0,
+    match_type: "",
+    match_pattern: "",
+    match_field: "",
+    exclude_pattern: "",
+    work_key_pattern: "",
+    keep_policy: "newest",
+    max_per_run: 20,
+    interval_minutes: 120,
+    downloader_id: 1,
+    save_path: "",
+    category: "",
+    tags: "",
+    days: 7,
+    ...over,
+  });
+
+  it("表单还缺什么：名字、站点、关键词或本地匹配、匹配内容、体积范围、下载器、间隔", () => {
+    expect(searchProblem(form())).toBe("");
+    expect(searchProblem(form({ name: "  " }))).toBe("写一个名字");
+    expect(searchProblem(form({ name: "字".repeat(65) }))).toBe("名字最多 64 个字");
+    expect(searchProblem(form({ site_name: "" }))).toBe("选一个站点");
+    expect(searchProblem(form({ keyword: " " }))).toBe("关键词和本地匹配至少填一个");
+    expect(searchProblem(form({ keyword: "", match_type: "regex", match_pattern: "^A" }))).toBe("");
+    expect(searchProblem(form({ match_type: "keyword", match_pattern: "" }))).toBe(
+      "写上本地匹配的内容",
+    );
+    expect(searchProblem(form({ min_size_bytes: 10, max_size_bytes: 5 }))).toBe(
+      "体积下限不能大于上限",
+    );
+    expect(searchProblem(form({ min_size_bytes: 10, max_size_bytes: 0 })), "上限 0 是不限").toBe(
+      "",
+    );
+    expect(searchProblem(form({ downloader_id: 0 }))).toBe("选一个下载器");
+    expect(searchProblem(form({ interval_minutes: 30 }))).toBe("间隔要在 60 到 1440 分钟之间");
+  });
+
+  it("条件与间隔的写法", () => {
+    expect(searchConditionText(form({ keyword: "" }))).toEqual(["读站点最新的一页"]);
+    expect(
+      searchConditionText(
+        form({
+          match_type: "wildcard",
+          match_pattern: "FAKE-*",
+          exclude_pattern: "VR",
+          work_key_pattern: "(?P<key>x)",
+          keep_policy: "largest",
+        }),
+      ),
+    ).toEqual(["关键词「FAKE」", "本地通配符「FAKE-*」", "排除「VR」", "按作品去重，换成体积大的"]);
+    expect(intervalText(120)).toBe("每 2 小时");
+    expect(intervalText(90)).toBe("每 90 分钟");
+  });
+
+  it("运行结果：去向、原因、汇总；来源与不再等的原因", () => {
+    expect(searchRunResult({ result: "create" }, true)).toEqual({ label: "会登记", tone: "ok" });
+    expect(searchRunResult({ result: "replace" }, false).label).toBe("已替换");
+    expect(searchRunResult({ result: "filtered" }, true).label).toBe("没对上");
+    expect(searchRunReasonLabel("work_pushed")).toBe("同一作品推送过");
+    expect(searchRunReasonLabel("run_limit"), "批量登记的跳过原因").toBe("这次登记满了");
+    expect(searchRunReasonLabel("bogus")).toBe("bogus");
+    const run = {
+      dry_run: true,
+      found: 50,
+      matched: 12,
+      groups: 8,
+      created: 5,
+      replaced: 1,
+      hinted: 2,
+      skipped: { work_pushed: 2, too_old: 4, run_limit: 0 },
+      items: [],
+    };
+    expect(searchRunSummaryText(run)).toBe(
+      "搜到 50 条，本地对上 12 条，分成 8 个作品：会登记 5 条、会替换 1 条，跳过或没对上 6 条；在等的里有 2 条显示免费，正式运行时会提前检查",
+    );
+    expect(searchRunSkippedText(run)).toBe("同一作品推送过 2、发布太早 4");
+    expect(sourceLabel("search")).toBe("搜索订阅");
+    expect(endReasonLabel("replaced")).toBe("换成了新版本");
+    expect(skipReasonLabel("work_changed")).toBe("要换掉的那条已不在等");
   });
 });

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /*
- * 等免费的设置（#935 P2）：最多同时在等几条、最长等几天、每个站点每小时最多读几次详情、还没免费时隔多久再看。
+ * 等免费的设置（#935 P2）：最多同时在等几条、最长等几天、每个站点每小时最多请求几次（读详情与搜索订阅的搜索）、
+ * 还没免费时隔多久再看。
  * 只发改过的项；范围来自接口的 limits。
  */
 import { freeWatchApi, type FreeWatchSettings, type FreeWatchSettingsUpdate } from "@/api";
@@ -141,7 +142,7 @@ onMounted(reload);
           新建时默认等 7 天（最长天数小于 7 时用最长天数）。改小不缩短已有记录的到期时间。
         </div>
       </el-form-item>
-      <el-form-item label="每个站点每小时最多读几次详情">
+      <el-form-item label="每个站点每小时最多请求几次">
         <span class="fw-num">
           <el-input-number
             v-model="form.site_hourly_requests"
@@ -149,13 +150,13 @@ onMounted(reload);
             :max="limit('site_hourly_requests')[1]"
             :precision="0"
             controls-position="right"
-            aria-label="每个站点每小时最多读几次详情"
+            aria-label="每个站点每小时最多请求几次"
             data-testid="fw-set-hourly" />
           <span>次</span>
         </span>
         <div class="field-tip">
-          等免费每次检查读一次种子详情，这里限制每个站点每小时的总数，平均分到每 5
-          分钟一轮。下种子文件不算在里面：它只在已经免费、要推送时发生。
+          检查一条等免费读一次种子详情，搜索订阅每搜一次也算一次；这里限制每个站点每小时的总数，读详情平均分到每
+          5 分钟一轮。下种子文件不算在里面：它只在已经免费、要推送时发生。
         </div>
       </el-form-item>
       <el-form-item label="还没免费时隔多久再看">

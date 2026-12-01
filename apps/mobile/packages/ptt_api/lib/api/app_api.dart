@@ -2110,7 +2110,7 @@ class AppApi {
   /// * [String] status:
   ///
   /// * [String] source_:
-  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API
+  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API、search 搜索订阅
   ///
   /// * [String] site:
   ///   站点（不分大小写）
@@ -2177,7 +2177,7 @@ class AppApi {
   /// * [String] status:
   ///
   /// * [String] source_:
-  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API
+  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API、search 搜索订阅
   ///
   /// * [String] site:
   ///   站点（不分大小写）

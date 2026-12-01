@@ -5628,11 +5628,17 @@ export interface FreeWatch {
   first_free_at?: string;
   /** 搜索结果里最近一次看到它免费的时间（只决定先查谁） */
   free_hint_at?: string;
+  /** 登记它的搜索订阅（来源为 search 时，#935 P3；订阅删了也留着）；不是搜索订阅登记的为 0 */
+  search_id: number;
+  /** 登记时按订阅的作品键正则算出的作品键（只用于显示） */
+  work_key: string;
+  /** 搜索结果里的发布时间 */
+  published_at?: string;
   created_at: string;
   updated_at: string;
 }
 
-export type FreeWatchSource = "manual" | "batch" | "app";
+export type FreeWatchSource = "manual" | "batch" | "app" | "search";
 
 /** 不再等的原因（与后端 models.FreeWatchEnd* 一致） */
 export type FreeWatchEndReason =
@@ -5642,7 +5648,8 @@ export type FreeWatchEndReason =
   | "expired"
   | "failed"
   | "user"
-  | "blocked";
+  | "blocked"
+  | "replaced";
 
 /** 等免费列表的一页（#935 P2）：counts 是各状态的条数，不受筛选影响 */
 export interface FreeWatchPage {
@@ -5660,6 +5667,96 @@ export interface FreeWatchQuery {
   source?: FreeWatchSource;
   site?: string;
   q?: string;
+  /** 只列这条搜索订阅登记的（#935 P3） */
+  search_id?: number;
+}
+
+/* ---------------------------------------------------------- 按搜索登记等免费（#935 P3） */
+
+export type FreeWatchKeepPolicy = "newest" | "largest" | "first";
+export type FreeWatchMatchType = "" | "keyword" | "wildcard" | "regex";
+export type FreeWatchMatchField = "" | "title" | "tag" | "both";
+
+/** 搜索订阅的表单（新建、整份保存、试运行都发它）；site_filters 只属于这个站点：筛选项 → 选中的值 */
+export interface FreeWatchSearchInput {
+  name: string;
+  enabled: boolean;
+  site_name: string;
+  keyword: string;
+  section: "" | "normal" | "adult";
+  site_filters?: SiteSearchParams;
+  min_size_bytes: number;
+  max_size_bytes: number;
+  within_days: number;
+  match_type: FreeWatchMatchType;
+  match_pattern: string;
+  match_field: FreeWatchMatchField;
+  exclude_pattern: string;
+  work_key_pattern: string;
+  keep_policy: FreeWatchKeepPolicy;
+  max_per_run: number;
+  interval_minutes: number;
+  downloader_id: number;
+  save_path: string;
+  category: string;
+  tags: string;
+  days: number;
+}
+
+/** 一条搜索订阅：表单加运行状态与它登记的在等、已推送的条数 */
+export interface FreeWatchSearch extends Omit<FreeWatchSearchInput, "site_filters"> {
+  id: number;
+  site_filters: SiteSearchParams | null;
+  last_run_at?: string;
+  next_run_at?: string;
+  last_result: string;
+  failures: number;
+  last_error: string;
+  watching: number;
+  pushed: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 搜索订阅自己的跳过、筛掉原因（与后端 freewatch.Run* 一致） */
+export type FreeWatchSearchRunReason =
+  | "too_old"
+  | "no_match"
+  | "excluded"
+  | "not_chosen"
+  | "work_pushed"
+  | "work_canceled"
+  | "work_watching"
+  | "not_better";
+
+/** 一次运行里一条搜索结果的去向：create 会登记、replace 会换掉旧的、skip 跳过、filtered 本地没对上 */
+export interface FreeWatchSearchRunItem {
+  torrent_id: string;
+  title: string;
+  size_bytes: number;
+  discount: string;
+  free: boolean;
+  published_at?: number;
+  work_key?: string;
+  result: "create" | "replace" | "skip" | "filtered";
+  /** 跳过、筛掉的原因：FreeWatchSearchRunReason 或批量登记的 FreeWatchSkipReason */
+  reason?: FreeWatchSearchRunReason | FreeWatchSkipReason;
+  message?: string;
+  replaces_id?: number;
+  id?: number;
+}
+
+export interface FreeWatchSearchRun {
+  dry_run: boolean;
+  found: number;
+  matched: number;
+  groups: number;
+  created: number;
+  replaced: number;
+  hinted: number;
+  skipped: Partial<Record<FreeWatchSearchRunReason | FreeWatchSkipReason, number>>;
+  items: FreeWatchSearchRunItem[];
+  error?: string;
 }
 
 /** 等免费的设置（#935 P2）；limits 是各项能填的范围（含两端） */
@@ -5690,6 +5787,8 @@ export interface FreeWatchFunnel {
   canceled: number;
   blocked: number;
   failed: number;
+  /** 被搜索订阅换成新版本的（#935 P3） */
+  replaced: number;
   watching: number;
 }
 
@@ -5721,7 +5820,9 @@ export type FreeWatchSkipReason =
   | "exists"
   | "pushed"
   | "blocked"
-  | "limit";
+  | "limit"
+  | "run_limit"
+  | "work_changed";
 
 export interface FreeWatchBatchItem {
   site: string;
@@ -5818,6 +5919,25 @@ export const freeWatchApi = {
   setExpiry: (id: number, expiresAt: string) =>
     api.patch<FreeWatch>(`/api/free-watches/${id}`, { expires_at: expiresAt }),
   cancel: (id: number) => api.post<FreeWatch>(`/api/free-watches/${id}/cancel`),
+};
+
+export const freeWatchSearchApi = {
+  list: () => api.get<{ items: FreeWatchSearch[] }>("/api/free-watch-searches"),
+  create: (data: FreeWatchSearchInput) =>
+    api.post<FreeWatchSearch>("/api/free-watch-searches", data),
+  /** 整份保存 */
+  update: (id: number, data: FreeWatchSearchInput) =>
+    api.put<FreeWatchSearch>(`/api/free-watch-searches/${id}`, data),
+  /** cancelWatching：一起取消它登记、还在等的 */
+  remove: (id: number, cancelWatching = false) =>
+    api.delete<{ ok: boolean; canceled: number }>(
+      `/api/free-watch-searches/${id}${cancelWatching ? "?cancel_watching=1" : ""}`,
+    ),
+  /** 按还没保存的表单试运行一次，不写库；编辑已有的带上 id 才能算出替换 */
+  preview: (data: FreeWatchSearchInput, id?: number) =>
+    api.post<FreeWatchSearchRun>(`/api/free-watch-searches/preview${id ? `?id=${id}` : ""}`, data),
+  run: (id: number) =>
+    api.post<{ ok: boolean; next_run_at: string }>(`/api/free-watch-searches/${id}/run`, {}),
 };
 
 export const reseedApi = {

@@ -107,6 +107,7 @@ func AllModels() []any {
 		&FreeWatch{},
 		&FreeWatchSetting{},
 		&FreeWatchUsage{},
+		&FreeWatchSearch{},
 		// 媒体服务器索引与待处理问题（媒体中心 M6）
 		&MediaServerItem{},
 		&MediaIssue{},

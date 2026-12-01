@@ -264,6 +264,7 @@ func (s *Server) buildHandler() http.Handler {
 	s.registerHomeRoutes(mux)
 	s.registerNASRoutes(mux)
 	s.registerFreeWatchRoutes(mux)
+	s.registerFreeWatchSearchRoutes(mux)
 	s.registerExtensionActionRoutes(mux)
 	s.registerTokenRoutes(mux)
 	s.registerQbitCompatRoutes(mux)

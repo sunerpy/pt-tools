@@ -193,6 +193,11 @@ const NOT_ON_BOARD = {
     "等免费页（媒体中心 M2b）晚于画板 40 定稿：改到期时间的弹窗不在那张清点图里",
   "components/search/BatchWatchDialog.vue":
     "「批量等免费」（#935）晚于画板 40 定稿：关键字搜索多选后一次登记等免费，先试算会登记几条、跳过几条；表单沿用推送弹窗，见 docs/guide/torrent-search.md",
+  "components/freewatch/FreeWatchSearchEditor.vue":
+    "「新建 / 编辑搜索订阅」（#935 P3）晚于画板 40 定稿：等免费页的搜索订阅与关键字搜索的「定时登记等免费…」共用，" +
+    "底部「试运行」按还没保存的表单搜一次；表单沿用批量等免费弹窗，见 docs/guide/torrent-search.md",
+  "components/freewatch/FreeWatchSearchList.vue":
+    "搜索订阅列表（#935 P3）晚于画板 40 定稿：按存着的条件试运行的结果弹窗，与删除订阅的弹窗（可勾选一起取消它登记、还在等的）",
   "components/media/ImportLibraryDialog.vue":
     "「导入已有文件」（媒体中心 M5）晚于画板 40 定稿：媒体库页每个库的导入弹窗，以及它里面在库目录里浏览的「选一个文件夹」",
   "components/media/MediaDeleteDialog.vue":

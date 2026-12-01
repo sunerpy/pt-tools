@@ -174,6 +174,16 @@ func TestAppAPI_TokensCannotReachSessionAPIs(t *testing.T) {
 		{http.MethodPost, "/api/media/organize/preview"},
 		{http.MethodGet, "/api/downloader-torrents"},
 		{http.MethodPost, "/api/v2/torrents/push"},
+		// 等免费的设置、统计与搜索订阅（#935 P2、P3）只给网页会话
+		{http.MethodGet, "/api/free-watches/settings"},
+		{http.MethodPut, "/api/free-watches/settings"},
+		{http.MethodGet, "/api/free-watches/stats"},
+		{http.MethodGet, "/api/free-watch-searches"},
+		{http.MethodPost, "/api/free-watch-searches"},
+		{http.MethodPost, "/api/free-watch-searches/preview"},
+		{http.MethodPut, "/api/free-watch-searches/1"},
+		{http.MethodDelete, "/api/free-watch-searches/1"},
+		{http.MethodPost, "/api/free-watch-searches/1/run"},
 	} {
 		w := e.do(appReq{method: c.method, path: c.path, bearer: all, body: "{}"})
 		assert.Contains(t, []int{http.StatusUnauthorized, http.StatusFound}, w.Code, "%s %s 回了 %d", c.method, c.path, w.Code)

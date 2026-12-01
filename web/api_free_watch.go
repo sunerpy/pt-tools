@@ -58,9 +58,9 @@ var freeWatchStatuses = []string{
 }
 
 // freeWatchSources 是列表能筛的登记来源。
-var freeWatchSources = []string{freewatch.SourceManual, freewatch.SourceBatch, freewatch.SourceApp}
+var freeWatchSources = []string{freewatch.SourceManual, freewatch.SourceBatch, freewatch.SourceApp, freewatch.SourceSearch}
 
-// apiFreeWatches handles GET /api/free-watches?page=&page_size=&status=&source=&site=&q=（#935 P2 起真分页）：
+// apiFreeWatches handles GET /api/free-watches?page=&page_size=&status=&source=&site=&q=&search_id=（#935 P2 起真分页）：
 // 一页记录（新建的在前，page 从 1 开始，page_size 默认 50、最多 200）、合计条数与各状态的条数（不受筛选影响）。
 // 以前的记录没写来源与不再等的原因，回应里按状态补上。
 func (s *Server) apiFreeWatches(w http.ResponseWriter, r *http.Request) {
@@ -83,8 +83,17 @@ func (s *Server) apiFreeWatches(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "来源不对", http.StatusBadRequest)
 		return
 	}
+	var searchID uint
+	if t := q.Get("search_id"); t != "" {
+		n, err := strconv.ParseUint(t, 10, 64)
+		if err != nil || n == 0 {
+			http.Error(w, "search_id 要是正整数", http.StatusBadRequest)
+			return
+		}
+		searchID = uint(n)
+	}
 	res, err := svc.Page(r.Context(), freewatch.Query{
-		Status: status, Source: source, Site: strings.TrimSpace(q.Get("site")), Keyword: q.Get("q"),
+		Status: status, Source: source, Site: strings.TrimSpace(q.Get("site")), Keyword: q.Get("q"), SearchID: searchID,
 		Limit: size, Offset: (page - 1) * size,
 	})
 	if err != nil {
