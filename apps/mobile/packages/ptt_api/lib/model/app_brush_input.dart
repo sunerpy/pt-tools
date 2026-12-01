@@ -45,6 +45,8 @@ class AppBrushInput {
     this.runWindows,
     this.runWindowMode,
     this.lowYieldRules,
+    this.pauseDates,
+    this.offHoursIncomplete,
   });
 
   ///
@@ -288,6 +290,12 @@ class AppBrushInput {
   /// 低收益规则组；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
   List<AppBrushLowYieldRule>? lowYieldRules;
 
+  /// 停刷日期；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
+  List<AppBrushDateRange>? pauseDates;
+
+  /// 空继续下载、remove 删除；不给或 null 不变
+  String? offHoursIncomplete;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushInput &&
     other.name == name &&
@@ -321,7 +329,9 @@ class AppBrushInput {
     other.removeWithData == removeWithData &&
     _deepEquality.equals(other.runWindows, runWindows) &&
     other.runWindowMode == runWindowMode &&
-    _deepEquality.equals(other.lowYieldRules, lowYieldRules);
+    _deepEquality.equals(other.lowYieldRules, lowYieldRules) &&
+    _deepEquality.equals(other.pauseDates, pauseDates) &&
+    other.offHoursIncomplete == offHoursIncomplete;
 
   @override
   int get hashCode =>
@@ -357,10 +367,12 @@ class AppBrushInput {
     (removeWithData == null ? 0 : removeWithData!.hashCode) +
     (runWindows == null ? 0 : runWindows!.hashCode) +
     (runWindowMode == null ? 0 : runWindowMode!.hashCode) +
-    (lowYieldRules == null ? 0 : lowYieldRules!.hashCode);
+    (lowYieldRules == null ? 0 : lowYieldRules!.hashCode) +
+    (pauseDates == null ? 0 : pauseDates!.hashCode) +
+    (offHoursIncomplete == null ? 0 : offHoursIncomplete!.hashCode);
 
   @override
-  String toString() => 'AppBrushInput[name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode, lowYieldRules=$lowYieldRules]';
+  String toString() => 'AppBrushInput[name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode, lowYieldRules=$lowYieldRules, pauseDates=$pauseDates, offHoursIncomplete=$offHoursIncomplete]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -524,6 +536,16 @@ class AppBrushInput {
     } else {
       json[r'low_yield_rules'] = null;
     }
+    if (this.pauseDates != null) {
+      json[r'pause_dates'] = this.pauseDates;
+    } else {
+      json[r'pause_dates'] = null;
+    }
+    if (this.offHoursIncomplete != null) {
+      json[r'off_hours_incomplete'] = this.offHoursIncomplete;
+    } else {
+      json[r'off_hours_incomplete'] = null;
+    }
     return json;
   }
 
@@ -590,6 +612,8 @@ class AppBrushInput {
         runWindows: AppBrushWindow.listFromJson(json[r'run_windows']),
         runWindowMode: mapValueOfType<String>(json, r'run_window_mode'),
         lowYieldRules: AppBrushLowYieldRule.listFromJson(json[r'low_yield_rules']),
+        pauseDates: AppBrushDateRange.listFromJson(json[r'pause_dates']),
+        offHoursIncomplete: mapValueOfType<String>(json, r'off_hours_incomplete'),
       );
     }
     return null;

@@ -332,8 +332,8 @@ func brushDue(task models.BrushTask, now time.Time, loc *time.Location) bool {
 	if !now.Before(task.LastRunAt.Add(interval)) {
 		return true
 	}
-	// 上一轮以后过了运行时段的边界（能否加种的状态变了）：马上跑一轮，不等间隔，边界在一分钟内生效
-	if len(task.RunWindows) > 0 {
+	// 上一轮以后过了运行时段或停刷日期的边界（能否加种的状态变了）：马上跑一轮，不等间隔，边界在一分钟内生效
+	if len(task.RunWindows) > 0 || len(task.PauseDates) > 0 {
 		_, _, next := BrushAddGate(task, *task.LastRunAt, loc)
 		return !next.IsZero() && !now.Before(next)
 	}
@@ -503,6 +503,9 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 		seen[id] = l
 		return l
 	}
+	// 不加种的时段里没下完的种子（#932 P1）：任务开着、选了删除、现在确实是设定的不加种的时段（设置读不出来时不算）才删
+	offHoursRemove := task.Enabled && task.OffHoursIncomplete == models.BrushOffHoursRemove &&
+		BrushGateAt(*task, m.cfg.Clock.Now(), m.cfg.Location).OffHours
 	var active []models.BrushTorrent
 	for _, id := range ids {
 		l := list(id)
@@ -512,13 +515,13 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 			active = append(active, groups[id]...)
 			continue
 		}
-		active = append(active, m.sampleAndRemove(ctx, task, l.dl, groups[id], l.byHash, protectTags, tagErr == nil, res)...)
+		active = append(active, m.sampleAndRemove(ctx, task, l.dl, groups[id], l.byHash, protectTags, tagErr == nil, offHoursRemove, res)...)
 	}
 	if !task.Enabled {
 		res.stop("任务已关闭，不加种")
 		return nil
 	}
-	// 运行时段（#932）：采样与删种照常做完，不加种的时段里不读列表、不推送
+	// 运行时段与停刷日期（#932）：采样与删种照常做完，不加种的时段里不读列表、不推送
 	if ok, why, _ := BrushAddGate(*task, m.cfg.Clock.Now(), m.cfg.Location); !ok {
 		res.stop(why)
 		return nil
@@ -532,8 +535,8 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 
 // sampleAndRemove 给一个下载器里的刷流种子采样并按规则删除；返回删完之后仍在做的种子（含这轮没法判断的）。
 // 带保留标签（pt-tools-keep）或保护标签的种子交还给用户（终态，刷流不再管它，也不会再加回来），不删。
-// canRemove 为假（读不出保护标签）时只采样、不删。
-func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTask, dl downloader.Downloader, rows []models.BrushTorrent, byHash map[string]downloader.Torrent, protectTags []string, canRemove bool, res *BrushRunResult) []models.BrushTorrent {
+// canRemove 为假（读不出保护标签）时只采样、不删。offHoursRemove 为真时没下完的种子也删（不加种的时段，#932 P1）。
+func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTask, dl downloader.Downloader, rows []models.BrushTorrent, byHash map[string]downloader.Torrent, protectTags []string, canRemove, offHoursRemove bool, res *BrushRunResult) []models.BrushTorrent {
 	taskTag := models.BrushTaskTag(task.ID)
 	kept := make([]models.BrushTorrent, 0, len(rows))
 	all := make([]downloader.Torrent, 0, len(byHash))
@@ -588,7 +591,7 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 				res.addError(err.Error())
 			}
 		}
-		remove, reason := brushRemoval(*task, bt, t, samples, hrRatio, now)
+		remove, reason := brushRemoval(*task, bt, t, samples, hrRatio, offHoursRemove, now)
 		if !remove || !canRemove {
 			kept = append(kept, withProgress(bt, t))
 			continue

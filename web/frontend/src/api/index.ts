@@ -2570,6 +2570,15 @@ export interface BrushLowYieldRule {
 }
 
 /** 刷流任务的配置（与 models.BrushTask 同名字段；体积单位 GB，时长单位见字段名） */
+/** 刷流任务的一段停刷日期：YYYY-MM-DD，含首尾两天 */
+export interface BrushPauseRange {
+  from: string;
+  to: string;
+}
+
+/** 不加种的时段里没下完的种子：空继续下载、remove 删除 */
+export type BrushOffHoursIncomplete = "" | "remove";
+
 export interface BrushTaskConfig {
   name: string;
   enabled: boolean;
@@ -2609,6 +2618,10 @@ export interface BrushTaskConfig {
   run_window_mode?: BrushWindowMode | "";
   /** 低收益规则组（#934），最多 5 组；不带时服务器保留原来的，带空数组才清空 */
   low_yield_rules?: BrushLowYieldRule[];
+  /** 停刷日期（#932 P1，含首尾两天，按服务器时区）：这几天整天不加种；没带时保留原来的 */
+  pause_dates?: BrushPauseRange[];
+  /** 不加种的时段里没下完的种子：空继续下载、remove 删除；没带时保留原来的 */
+  off_hours_incomplete?: BrushOffHoursIncomplete;
 }
 
 export interface BrushStat {
@@ -2638,6 +2651,8 @@ export interface BrushTask extends BrushTaskConfig {
   /** 运行时段的当前状态；没有时段时不给 */
   run_window_state?: BrushWindowState;
   low_yield_rules: BrushLowYieldRule[];
+  pause_dates: BrushPauseRange[];
+  off_hours_incomplete: BrushOffHoursIncomplete;
 }
 
 export type BrushTorrentState = "active" | "removed" | "gone";

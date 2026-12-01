@@ -26,6 +26,7 @@ lib/model/app_assistant_status.dart
 lib/model/app_assistant_tool_call.dart
 lib/model/app_assistant_usage.dart
 lib/model/app_brush_config.dart
+lib/model/app_brush_date_range.dart
 lib/model/app_brush_input.dart
 lib/model/app_brush_low_yield_rule.dart
 lib/model/app_brush_period.dart

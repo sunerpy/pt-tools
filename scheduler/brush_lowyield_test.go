@@ -129,21 +129,21 @@ func TestBrushRemoval_LowYieldGroups(t *testing.T) {
 	never := models.BrushLowYieldRule{Name: "大包", WindowMin: 30, MaxUploadKBs: 100, MinSizeGB: 1000}
 	task := models.BrushTask{IntervalMin: 10, LowYieldRules: models.BrushLowYieldRules{never, slow}}
 
-	ok, why := brushRemoval(task, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), 0, brushNow)
+	ok, why := brushRemoval(task, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), 0, false, brushNow)
 	assert.True(t, ok)
 	assert.Contains(t, why, "低收益「慢种」", "第一组不满足，第二组满足")
 
-	ok, _ = brushRemoval(task, models.BrushTorrent{AddedAt: added, HasHR: true, HRSeedTimeH: 72}, tor, lySamples(0), 0, brushNow)
+	ok, _ = brushRemoval(task, models.BrushTorrent{AddedAt: added, HasHR: true, HRSeedTimeH: 72}, tor, lySamples(0), 0, false, brushNow)
 	assert.False(t, ok, "H&R 没做满的不删，下载中的也一样")
 
 	// 单条规则先判：分享率也满足时原因写分享率
 	task.RemoveRatio = 0.05
-	ok, why = brushRemoval(task, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), 0, brushNow)
+	ok, why = brushRemoval(task, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), 0, false, brushNow)
 	assert.True(t, ok)
 	assert.Contains(t, why, "分享率")
 
 	// 没有组：以前的规则都不满足时不删
-	ok, _ = brushRemoval(models.BrushTask{IntervalMin: 10}, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), 0, brushNow)
+	ok, _ = brushRemoval(models.BrushTask{IntervalMin: 10}, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), 0, false, brushNow)
 	assert.False(t, ok)
 }
 
@@ -162,7 +162,7 @@ func TestBrushRemoval_LowSpeedUsesItsOwnWindow(t *testing.T) {
 	}
 	samples = append(samples, models.BrushTorrentSample{At: brushNow, Uploaded: 901 * mib, Active: activePtr(true)})
 	tor := downloader.Torrent{State: downloader.TorrentSeeding, Progress: 1, SeedingTime: 3 * 3600, TotalUploaded: 901 * mib}
-	ok, why := brushRemoval(task, models.BrushTorrent{AddedAt: brushNow.Add(-3 * time.Hour)}, tor, samples, 0, brushNow)
+	ok, why := brushRemoval(task, models.BrushTorrent{AddedAt: brushNow.Add(-3 * time.Hour)}, tor, samples, 0, false, brushNow)
 	assert.True(t, ok)
 	assert.Contains(t, why, "最近 30 分钟平均上传 0.5 KB/s")
 	assert.Equal(t, 120*time.Minute, brushSampleWindow(task))

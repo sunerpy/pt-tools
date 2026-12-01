@@ -3,6 +3,7 @@ import {
   type BrushDeleteResult,
   type BrushDeleteTorrents,
   type BrushLowYieldRule,
+  type BrushPauseRange,
   type BrushRun,
   type BrushRunResult,
   type BrushRunStep,
@@ -67,7 +68,12 @@ export function taskDiscounts(discounts: string): string[] {
 
 /** 网页编辑用的配置：运行时段总是带上（整份保存时一起提交，没有时段时是空数组） */
 export type BrushTaskForm = BrushTaskConfig &
-  Required<Pick<BrushTaskConfig, "run_windows" | "run_window_mode" | "low_yield_rules">>;
+  Required<
+    Pick<
+      BrushTaskConfig,
+      "run_windows" | "run_window_mode" | "low_yield_rules" | "pause_dates" | "off_hours_incomplete"
+    >
+  >;
 
 /** 新建任务的默认值：关闭、10 分钟一轮、同时下载 3 个、只收免费、排除 H&R、免费到期未完成就删、全天都能加种 */
 export function defaultBrushConfig(): BrushTaskForm {
@@ -104,6 +110,8 @@ export function defaultBrushConfig(): BrushTaskForm {
     run_windows: [],
     run_window_mode: "inside",
     low_yield_rules: [],
+    pause_dates: [],
+    off_hours_incomplete: "",
   };
 }
 
@@ -117,7 +125,48 @@ export function configOf(task: BrushTask): BrushTaskForm {
   out.run_windows = copyWindows(task.run_windows ?? []);
   out.run_window_mode = windowModeOf(task.run_window_mode);
   out.low_yield_rules = (task.low_yield_rules ?? []).map((r) => ({ ...r }));
+  out.pause_dates = (task.pause_dates ?? []).map((d) => ({ ...d }));
+  out.off_hours_incomplete = task.off_hours_incomplete === "remove" ? "remove" : "";
   return out;
+}
+
+/* ------------------------------------------------------------------ 停刷日期（#932 P1） */
+
+/** 停刷日期最多几段（与 schedule.MaxDateRanges 一致） */
+export const MAX_PAUSE_DATES = 20;
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 停刷日期写得对不对（与后端同样的规则）：对时是空串 */
+export function pauseDatesProblem(rows: readonly BrushPauseRange[]): string {
+  if (rows.length > MAX_PAUSE_DATES) return `停刷日期最多 ${MAX_PAUSE_DATES} 段`;
+  for (const [i, r] of rows.entries()) {
+    const from = r.from.trim();
+    const to = r.to.trim();
+    if (
+      !DATE_RE.test(from) ||
+      !DATE_RE.test(to) ||
+      Number.isNaN(Date.parse(from)) ||
+      Number.isNaN(Date.parse(to))
+    )
+      return `停刷日期第 ${i + 1} 段要填开始和结束日期`;
+    if (to < from) return `停刷日期第 ${i + 1} 段的结束日期早于开始日期`;
+  }
+  return "";
+}
+
+/** 保存用的停刷日期：去空白、按开始日期排（与后端规整的结果一致） */
+export function serializePauseDates(rows: readonly BrushPauseRange[]): BrushPauseRange[] {
+  return rows
+    .map((r) => ({ from: r.from.trim(), to: r.to.trim() }))
+    .sort((a, b) => a.from.localeCompare(b.from));
+}
+
+/** 一段停刷日期的说明：「12-24 至 12-26」，同一天写「12-24」，不是今年的带年份 */
+export function pauseRangeText(r: BrushPauseRange, now = new Date()): string {
+  const year = String(now.getFullYear());
+  const short = (d: string) => (d.startsWith(year + "-") ? d.slice(5) : d);
+  return r.from === r.to ? short(r.from) : `${short(r.from)} 至 ${short(r.to)}`;
 }
 
 /* ------------------------------------------------------------------ 低收益规则组（#934） */
@@ -339,6 +388,8 @@ export function removalSummary(c: BrushTaskConfig): string {
   if (c.remove_free_expired_incomplete) parts.push("免费到期时尚未下完");
   const groups = c.low_yield_rules?.length ?? 0;
   if (groups) parts.push(`${groups} 组低收益规则`);
+  const scheduled = (c.run_windows?.length ?? 0) + (c.pause_dates?.length ?? 0) > 0;
+  if (scheduled && c.off_hours_incomplete === "remove") parts.push("不加种的时段里没下完");
   if (!parts.length) return "不会自动删种";
   return parts.join("、");
 }

@@ -54,6 +54,11 @@ type BrushTask struct {
 	// 调度器也从不改 Enabled。RunWindowMode 是 inside（时段内加种，空值同）或 outside（时段内不加种）。
 	RunWindows    BrushRunWindows `gorm:"type:text;default:''" json:"run_windows"`
 	RunWindowMode string          `gorm:"size:16;default:''" json:"run_window_mode"`
+	// PauseDates 是停刷日期（#932 P1）：这几天整天不加种（含首尾两天，按服务器时区），优先于运行时段。
+	PauseDates BrushPauseDates `gorm:"type:text;default:''" json:"pause_dates"`
+	// OffHoursIncomplete 是不加种的时段（运行时段与停刷日期）里没下完的种子怎么办：空是继续下载，
+	// remove 是删除（H&R 没做满的、带保留或保护标签的不删）。只在任务开着、时段设置读得出来时才删。
+	OffHoursIncomplete string `gorm:"size:16;default:''" json:"off_hours_incomplete"`
 
 	// 入场条件
 	// Discounts 是允许的优惠类型（逗号分隔的 DiscountLevel，如 FREE,2XFREE）；为空时只收免费（FREE、2XFREE）。
@@ -98,6 +103,8 @@ type BrushTask struct {
 const (
 	BrushWindowInside  = "inside"
 	BrushWindowOutside = "outside"
+	// BrushOffHoursRemove 是 OffHoursIncomplete 的「删除」；空值是继续下载
+	BrushOffHoursRemove = "remove"
 )
 
 // BrushRunWindows 是刷流任务的运行时段，库里存成 JSON 文本（没有时段时是空串），接口里是数组（没有时是 []）。
@@ -144,6 +151,58 @@ func (w *BrushRunWindows) Scan(src any) error {
 
 // BrokenWindowClock 是库里的运行时段读不出来时换上的钟点：不是 HH:MM，校验不过，加种闸门按「读不出来」处理。
 const BrokenWindowClock = "??:??"
+
+// BrushPauseDates 是刷流任务的停刷日期，库里存成 JSON 文本（没有时是空串），接口里是数组（没有时是 []）。
+type BrushPauseDates []schedule.DateRange
+
+// Value 写库：没有停刷日期时写空串。
+func (d BrushPauseDates) Value() (driver.Value, error) {
+	if len(d) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal([]schedule.DateRange(d))
+	if err != nil {
+		return nil, fmt.Errorf("停刷日期写不进库: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan 读库：空串、NULL 是没有停刷日期；读不出来时换成一段写不对的日期（加种闸门按「读不出来」不加种），
+// 不让整张任务表读不出来。
+func (d *BrushPauseDates) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case nil:
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return fmt.Errorf("停刷日期的列类型不对: %T", src)
+	}
+	if strings.TrimSpace(text) == "" {
+		*d = nil
+		return nil
+	}
+	var out []schedule.DateRange
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		*d = BrushPauseDates{{From: BrokenPauseDate, To: BrokenPauseDate}}
+		return nil
+	}
+	*d = out
+	return nil
+}
+
+// BrokenPauseDate 是库里的停刷日期读不出来时换上的日期：不是 YYYY-MM-DD，校验不过。
+const BrokenPauseDate = "????-??-??"
+
+// MarshalJSON 没有停刷日期时写 []，不写 null（配置网关整份提交时形状要一致）。
+func (d BrushPauseDates) MarshalJSON() ([]byte, error) {
+	if d == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]schedule.DateRange(d))
+}
 
 // MarshalJSON 没有时段时写 []，不写 null：配置网关按列表接口的值整份提交，形状要和请求一样。
 func (w BrushRunWindows) MarshalJSON() ([]byte, error) {

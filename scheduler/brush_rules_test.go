@@ -298,7 +298,7 @@ func TestBrushRemoval(t *testing.T) {
 			if tc.task != nil {
 				tc.task(&tk)
 			}
-			remove, reason := brushRemoval(tk, tc.bt, tc.tor, tc.samples, tc.hrRatio, brushNow)
+			remove, reason := brushRemoval(tk, tc.bt, tc.tor, tc.samples, tc.hrRatio, false, brushNow)
 			assert.Equal(t, tc.remove, remove, reason)
 			if tc.remove {
 				assert.Contains(t, reason, tc.reason)
@@ -328,7 +328,7 @@ func TestBrushRemoval_InactiveUsesDownloaderLastActivity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			remove, reason := brushRemoval(task, tc.bt, downloader.Torrent{Progress: 1, LastActivity: tc.last}, nil, 0, brushNow)
+			remove, reason := brushRemoval(task, tc.bt, downloader.Torrent{Progress: 1, LastActivity: tc.last}, nil, 0, false, brushNow)
 			assert.Equal(t, tc.remove, remove, reason)
 			if tc.remove {
 				assert.Equal(t, "已 7.0 小时没有上传或下载", reason, "文案不变")

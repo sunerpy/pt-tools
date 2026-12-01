@@ -21,10 +21,14 @@ import {
   lowYieldProblem,
   lowYieldSummary,
   MAX_LOW_YIELD_RULES,
+  MAX_PAUSE_DATES,
   MAX_RUN_WINDOWS,
   nextRunAt,
+  pauseDatesProblem,
+  pauseRangeText,
   removalSummary,
   runMessage,
+  serializePauseDates,
   serializeWindows,
   taskDiscounts,
   weekPreview,
@@ -397,5 +401,57 @@ describe("删除任务", () => {
     );
     expect(brushDeletedText("keep", { success: true, kept: 3 }, 3)).toBe("已删除，3 个种子已保留");
     expect(brushDeletedText("keep", undefined, 0)).toBe("已删除");
+  });
+});
+
+describe("停刷日期（#932 P1）", () => {
+  it("写错时说明第几段；最多 20 段", () => {
+    expect(pauseDatesProblem([{ from: "2026-12-24", to: "2026-12-24" }])).toBe("");
+    expect(pauseDatesProblem([{ from: "2026-12-24", to: "" }])).toBe(
+      "停刷日期第 1 段要填开始和结束日期",
+    );
+    expect(
+      pauseDatesProblem([
+        { from: "2026-12-24", to: "2026-12-26" },
+        { from: "2026-12-26", to: "2026-12-24" },
+      ]),
+    ).toBe("停刷日期第 2 段的结束日期早于开始日期");
+    const many = Array.from({ length: MAX_PAUSE_DATES + 1 }, () => ({
+      from: "2026-12-24",
+      to: "2026-12-24",
+    }));
+    expect(pauseDatesProblem(many)).toBe("停刷日期最多 20 段");
+  });
+
+  it("保存时去空白、按开始日期排；说明里今年的不写年份", () => {
+    expect(
+      serializePauseDates([
+        { from: " 2027-02-10", to: "2027-02-12 " },
+        { from: "2026-12-24", to: "2026-12-26" },
+      ]),
+    ).toEqual([
+      { from: "2026-12-24", to: "2026-12-26" },
+      { from: "2027-02-10", to: "2027-02-12" },
+    ]);
+    const now = new Date(2026, 11, 1);
+    expect(pauseRangeText({ from: "2026-12-24", to: "2026-12-26" }, now)).toBe("12-24 至 12-26");
+    expect(pauseRangeText({ from: "2026-12-24", to: "2026-12-24" }, now)).toBe("12-24");
+    expect(pauseRangeText({ from: "2027-02-10", to: "2027-02-12" }, now)).toBe(
+      "2027-02-10 至 2027-02-12",
+    );
+  });
+
+  it("删种摘要：有时段或停刷日期、选了删除时写上", () => {
+    const base = { ...defaultBrushConfig(), remove_free_expired_incomplete: false };
+    expect(removalSummary({ ...base, off_hours_incomplete: "remove" }), "没有时段时不生效").toBe(
+      "不会自动删种",
+    );
+    expect(
+      removalSummary({
+        ...base,
+        off_hours_incomplete: "remove",
+        pause_dates: [{ from: "2026-12-24", to: "2026-12-24" }],
+      }),
+    ).toBe("不加种的时段里没下完");
   });
 });

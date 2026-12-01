@@ -217,6 +217,8 @@ class ApiClient {
           return AppAssistantUsage.fromJson(value);
         case 'AppBrushConfig':
           return AppBrushConfig.fromJson(value);
+        case 'AppBrushDateRange':
+          return AppBrushDateRange.fromJson(value);
         case 'AppBrushInput':
           return AppBrushInput.fromJson(value);
         case 'AppBrushLowYieldRule':

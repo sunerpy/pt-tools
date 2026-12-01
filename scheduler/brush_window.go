@@ -7,32 +7,77 @@ import (
 	"github.com/sunerpy/pt-tools/models"
 )
 
-// BrushAddGate 是这一刻能不能加种（运行时段，#932）：没有时段时总能；「时段内加种」只在时段里能，「时段内不加种」只在时段外能。
-// 不能时 reason 写「暂停加种，17:30 起恢复」。next 是之后第一次进出时段的时刻（能否加种的状态在那时变化），找不到时为零值。
-// 只管加种：采样、删种不看它，任务开关也不动。
-func BrushAddGate(task models.BrushTask, now time.Time, loc *time.Location) (ok bool, reason string, next time.Time) {
-	if len(task.RunWindows) == 0 {
-		return true, "", time.Time{}
+// BrushGate 是一个刷流任务这一刻能不能加种（#932）。
+type BrushGate struct {
+	// CanAdd 为真时能加种
+	CanAdd bool
+	// Reason 是不能加种时的说明，例如「暂停加种，17:30 起恢复」
+	Reason string
+	// Next 是之后第一次变化（能否加种）的时刻，找不到时为零值
+	Next time.Time
+	// OffHours 为真表示现在是任务设定的不加种的时段（运行时段或停刷日期）；设置读不出来时也不能加种，
+	// 但那不是用户设定的时段，不算（没下完的种子不按「不加种的时段」处理）
+	OffHours bool
+}
+
+// BrushGateAt 算一个任务在 now 能不能加种：停刷日期优先，其次是运行时段；都没有时总能。
+// 只管加种：采样、删种照常，任务开关也不动。
+func BrushGateAt(task models.BrushTask, now time.Time, loc *time.Location) BrushGate {
+	if len(task.RunWindows) == 0 && len(task.PauseDates) == 0 {
+		return BrushGate{CanAdd: true}
 	}
 	if schedule.ValidateWindows(task.RunWindows) != nil {
 		// 库里的时段读不出来或写得不对：不加种（两种模式都一样），等用户重新设置
-		return false, "暂停加种：运行时段读不出来，请在任务里重新设置", time.Time{}
+		return BrushGate{Reason: "暂停加种：运行时段读不出来，请在任务里重新设置"}
+	}
+	if schedule.ValidateDateRanges(task.PauseDates) != nil {
+		return BrushGate{Reason: "暂停加种：停刷日期读不出来，请在任务里重新设置"}
 	}
 	if loc == nil {
 		loc = time.Local
 	}
-	in, next := schedule.InWindows(task.RunWindows, now, loc)
-	ok = in
-	if task.RunWindowMode == models.BrushWindowOutside {
-		ok = !in
+	if paused, until := schedule.InDateRanges(task.PauseDates, now, loc); paused {
+		next := until
+		if ok, n := brushWindowsOpen(task, until, loc); !ok {
+			next = n // 停刷日期过了还在不加种的时段：到时段放开为止
+		}
+		reason := "暂停加种（停刷日期）"
+		if !next.IsZero() {
+			reason += "，" + brushClockText(now, next, loc) + " 起恢复"
+		}
+		return BrushGate{Reason: reason, Next: next, OffHours: true}
 	}
+	ok, next := brushWindowsOpen(task, now, loc)
 	if ok {
-		return true, "", next
+		// 能加种时，下一次变化也可能是停刷日期开始
+		if start := schedule.NextDateRangeStart(task.PauseDates, now, loc); !start.IsZero() && (next.IsZero() || start.Before(next)) {
+			next = start
+		}
+		return BrushGate{CanAdd: true, Next: next}
 	}
 	if next.IsZero() {
-		return false, "暂停加种：运行时段里没有能加种的时间", next
+		return BrushGate{Reason: "暂停加种：运行时段里没有能加种的时间", OffHours: true}
 	}
-	return false, "暂停加种，" + brushClockText(now, next, loc) + " 起恢复", next
+	return BrushGate{Reason: "暂停加种，" + brushClockText(now, next, loc) + " 起恢复", Next: next, OffHours: true}
+}
+
+// brushWindowsOpen 是只看运行时段时 at 能不能加种，以及之后第一次进出时段的时刻：没有时段时总能；
+// 「时段内加种」只在时段里能，「时段内不加种」只在时段外能。
+func brushWindowsOpen(task models.BrushTask, at time.Time, loc *time.Location) (bool, time.Time) {
+	if len(task.RunWindows) == 0 {
+		return true, time.Time{}
+	}
+	in, next := schedule.InWindows(task.RunWindows, at, loc)
+	if task.RunWindowMode == models.BrushWindowOutside {
+		return !in, next
+	}
+	return in, next
+}
+
+// BrushAddGate 是 BrushGateAt 的简写：能不能加种、不能时的说明、下一次变化的时刻。
+func BrushAddGate(task models.BrushTask, now time.Time, loc *time.Location) (ok bool, reason string, next time.Time) {
+	g := BrushGateAt(task, now, loc)
+	return g.CanAdd, g.Reason, g.Next
 }
 
 // brushClockText 写一个时刻：今天的只写钟点，明天的写「明天 02:00」，再往后写「12-14 17:30」。

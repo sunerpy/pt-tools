@@ -21,7 +21,12 @@ const api = vi.hoisted(() => ({
   torrents: vi.fn(),
   stats: vi.fn(),
 }));
-const ui = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
+const ui = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+  confirm: vi.fn(),
+}));
 
 vi.mock("@/api", async (orig) => {
   const real = await orig<typeof import("@/api")>();
@@ -78,6 +83,7 @@ vi.mock("element-plus", async (orig) => {
       warning: ui.warning,
       info: vi.fn(),
     }),
+    ElMessageBox: { ...real.ElMessageBox, confirm: ui.confirm },
   };
 });
 
@@ -1212,6 +1218,127 @@ describe("运行时段（#932）", () => {
       (e.textContent ?? "").trim(),
     );
     expect(pills).toEqual(["暂停加种", "已开启"]);
+  });
+  it("停刷日期：加两段、保存时排好序写进请求；结束早于开始时不保存", async () => {
+    await mountPage([]);
+    api.create.mockResolvedValue(task({ id: 9, enabled: false }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    expect(
+      document.querySelector("[data-testid=brush-offhours]"),
+      "没有时段与停刷日期时不问",
+    ).toBeNull();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-pause-add]")!.click();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-pause-add]")!.click();
+    await flush();
+    expect(document.querySelectorAll("[data-testid=brush-pause-row]")).toHaveLength(2);
+    expect(
+      document.querySelector("[data-testid=brush-offhours]"),
+      "有停刷日期以后问",
+    ).not.toBeNull();
+    setInput("第 1 段停刷日期的开始", "2027-02-10");
+    setInput("第 1 段停刷日期的结束", "2027-02-12");
+    setInput("第 2 段停刷日期的开始", "2026-12-24");
+    setInput("第 2 段停刷日期的结束", "2026-12-20");
+    await flush();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() =>
+      expect(ui.warning).toHaveBeenCalledWith("停刷日期第 2 段的结束日期早于开始日期"),
+    );
+    expect(api.create).not.toHaveBeenCalled();
+
+    setInput("第 2 段停刷日期的结束", "2026-12-26");
+    await flush();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    const body = api.create.mock.calls[0][0];
+    expect(body.pause_dates).toEqual([
+      { from: "2026-12-24", to: "2026-12-26" },
+      { from: "2027-02-10", to: "2027-02-12" },
+    ]);
+    expect(body.off_hours_incomplete, "默认继续下载").toBe("");
+  });
+
+  it("不加种的时段里没下完的种子：改成删除要确认（写明在下载的个数），取消不保存；本来就是删除的不再问", async () => {
+    const t = task({ run_windows: WEEKDAY_WINDOWS, downloading_count: 3 });
+    await mountPage([t]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...t, ...(body as object) }),
+    );
+    await openEditOf("HDSky 刷流");
+    const pick = (text: string) => {
+      const radio = [
+        ...document.querySelectorAll<HTMLElement>("[data-testid=brush-offhours] .el-radio"),
+      ].find((el) => el.textContent?.trim() === text);
+      if (!radio) throw new Error(`找不到「${text}」`);
+      radio.querySelector<HTMLInputElement>("input")!.click();
+    };
+    pick("删除");
+    await flush();
+    ui.confirm.mockRejectedValueOnce("cancel");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(ui.confirm).toHaveBeenCalledTimes(1));
+    expect(ui.confirm.mock.calls[0][0]).toContain("现在有 3 个在下载");
+    await flush();
+    expect(api.update, "取消了不保存").not.toHaveBeenCalled();
+
+    ui.confirm.mockResolvedValueOnce("confirm");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].off_hours_incomplete).toBe("remove");
+
+    // 已经是删除的任务再保存：不再问
+    const removing = task({
+      id: 2,
+      name: "已选删除",
+      run_windows: WEEKDAY_WINDOWS,
+      off_hours_incomplete: "remove",
+    });
+    await mountPage([removing]);
+    api.update.mockClear();
+    ui.confirm.mockClear();
+    await openEditOf("已选删除");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(api.update.mock.calls[0][1].off_hours_incomplete).toBe("remove");
+  });
+
+  it("复制到其他任务：选中的任务的停刷日期换成这里的，别的配置原样带回", async () => {
+    const a = task({ pause_dates: [{ from: "2026-12-24", to: "2026-12-26" }] });
+    const b = task({
+      id: 2,
+      name: "M-Team 刷流",
+      site_name: "mteam",
+      interval_min: 30,
+      pause_dates: [],
+    });
+    await mountPage([a, b]);
+    api.update.mockImplementation((id: number, body: unknown) =>
+      Promise.resolve({ ...(id === 1 ? a : b), ...(body as object) }),
+    );
+    await openEditOf("HDSky 刷流");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-pause-copy]")!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-pause-copy-panel]")).not.toBeNull(),
+    );
+    const panel = document.querySelector<HTMLElement>("[data-testid=brush-pause-copy-panel]")!;
+    const boxes = [...panel.querySelectorAll<HTMLElement>(".el-checkbox")];
+    expect(
+      boxes.map((x) => x.textContent?.trim()),
+      "只列别的任务",
+    ).toEqual(["M-Team 刷流"]);
+    boxes[0]!.querySelector<HTMLInputElement>("input")!.click();
+    await flush();
+    panel.querySelector<HTMLButtonElement>("[data-testid=brush-pause-copy-go]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    const [id, body] = api.update.mock.calls[0];
+    expect(id).toBe(2);
+    expect(body.pause_dates).toEqual([{ from: "2026-12-24", to: "2026-12-26" }]);
+    expect(body.name).toBe("M-Team 刷流");
+    expect(body.interval_min).toBe(30);
+    await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已把停刷日期复制到 1 个任务"));
   });
 });
 

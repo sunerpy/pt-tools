@@ -46,6 +46,8 @@ class AppBrushConfig {
     this.runWindows = const [],
     this.runWindowMode,
     this.lowYieldRules = const [],
+    this.pauseDates = const [],
+    this.offHoursIncomplete,
   });
 
   ///
@@ -303,6 +305,18 @@ class AppBrushConfig {
   /// 低收益规则组（最多 5 组）：组内条件都满足才删，组与组之间、和单条删种规则之间任一满足即删；空数组是不按组删
   List<AppBrushLowYieldRule> lowYieldRules;
 
+  /// 停刷日期（按主机时区，含首尾两天）：这几天整天不加种，优先于运行时段；空数组是没有
+  List<AppBrushDateRange> pauseDates;
+
+  /// 不加种的时段（运行时段与停刷日期）里没下完的种子：空继续下载，remove 删除
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? offHoursIncomplete;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushConfig &&
     other.id == id &&
@@ -337,7 +351,9 @@ class AppBrushConfig {
     other.removeWithData == removeWithData &&
     _deepEquality.equals(other.runWindows, runWindows) &&
     other.runWindowMode == runWindowMode &&
-    _deepEquality.equals(other.lowYieldRules, lowYieldRules);
+    _deepEquality.equals(other.lowYieldRules, lowYieldRules) &&
+    _deepEquality.equals(other.pauseDates, pauseDates) &&
+    other.offHoursIncomplete == offHoursIncomplete;
 
   @override
   int get hashCode =>
@@ -374,10 +390,12 @@ class AppBrushConfig {
     (removeWithData == null ? 0 : removeWithData!.hashCode) +
     (runWindows.hashCode) +
     (runWindowMode == null ? 0 : runWindowMode!.hashCode) +
-    (lowYieldRules.hashCode);
+    (lowYieldRules.hashCode) +
+    (pauseDates.hashCode) +
+    (offHoursIncomplete == null ? 0 : offHoursIncomplete!.hashCode);
 
   @override
-  String toString() => 'AppBrushConfig[id=$id, name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode, lowYieldRules=$lowYieldRules]';
+  String toString() => 'AppBrushConfig[id=$id, name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode, lowYieldRules=$lowYieldRules, pauseDates=$pauseDates, offHoursIncomplete=$offHoursIncomplete]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -538,6 +556,12 @@ class AppBrushConfig {
       json[r'run_window_mode'] = null;
     }
       json[r'low_yield_rules'] = this.lowYieldRules;
+      json[r'pause_dates'] = this.pauseDates;
+    if (this.offHoursIncomplete != null) {
+      json[r'off_hours_incomplete'] = this.offHoursIncomplete;
+    } else {
+      json[r'off_hours_incomplete'] = null;
+    }
     return json;
   }
 
@@ -605,6 +629,8 @@ class AppBrushConfig {
         runWindows: AppBrushWindow.listFromJson(json[r'run_windows']),
         runWindowMode: mapValueOfType<String>(json, r'run_window_mode'),
         lowYieldRules: AppBrushLowYieldRule.listFromJson(json[r'low_yield_rules']),
+        pauseDates: AppBrushDateRange.listFromJson(json[r'pause_dates']),
+        offHoursIncomplete: mapValueOfType<String>(json, r'off_hours_incomplete'),
       );
     }
     return null;
