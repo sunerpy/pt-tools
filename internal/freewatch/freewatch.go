@@ -105,8 +105,10 @@ type Config struct {
 	Jitter func(limit time.Duration) time.Duration
 	// Present 报告这些哈希（小写）里哪些已经在下载器里（检查前的本地判断用，为空时不查）
 	Present func(ctx context.Context, downloaderID uint, hashes []string) (map[string]bool, error)
-	Now     func() time.Time
-	Logger  *zap.SugaredLogger
+	// Search 是搜索订阅用的多站点搜索（生产是带缓存的搜索编排器，#935 P3）；为空时搜索订阅报错不跑
+	Search func(ctx context.Context, q v2.MultiSiteSearchQuery) (*v2.MultiSiteSearchResult, error)
+	Now    func() time.Time
+	Logger *zap.SugaredLogger
 }
 
 // Service 管理等免费的记录并做定时检查。
@@ -361,6 +363,11 @@ func (s *Service) RunOnce(ctx context.Context) int {
 	for _, w := range expired {
 		s.expire(ctx, w.ID, r)
 	}
+	r.usage = s.loadUsage(ctx, now)
+	defer s.saveUsage(ctx, r.usage, now)
+	// 搜索订阅（#935 P3）在检查以前跑：这一轮新登记的、已经免费的种子同一轮就能被检查
+	s.runDueSearches(ctx, r)
+	now = s.cfg.Now()
 	due := db.Model(&models.FreeWatch{}).Where("status = ? AND julianday(next_check_at) <= julianday(?) AND julianday(expires_at) > julianday(?)",
 		models.FreeWatchWatching, now, now)
 	var sites []string
@@ -371,8 +378,6 @@ func (s *Service) RunOnce(ctx context.Context) int {
 	if len(sites) == 0 {
 		return 0
 	}
-	r.usage = s.loadUsage(ctx, now)
-	defer s.saveUsage(ctx, r.usage, now)
 	slice := r.st.RoundSlice(s.cfg.Tick)
 	soon := now.Add(24 * time.Hour)
 	order := clause.OrderBy{Expression: clause.Expr{

@@ -2,7 +2,8 @@
 /*
  * 等免费（媒体中心 M2b）：搜索结果里点了「等免费」的种子。后台按设置里的复查间隔看在等的种子的优惠，免费了（离免费结束还多于
  * 免费期结束前提前处理的分钟数）就推送到记下的下载器；到期还没免费就不再等。这一页能看每条在等的情况，取消，改到期时间。
- * #935 P2 起分三个标签：列表（真分页、按来源与站点筛、最近读到的优惠）、统计（转化与各站点的请求用量）、设置。
+ * #935 P2 起分三个标签：列表（真分页、按来源与站点筛、最近读到的优惠）、统计（转化与各站点的请求用量）、设置；
+ * #935 P3 在列表后加「搜索订阅」：定时在一个站点上搜、命中的登记成等免费。
  * 画板没有这一页，沿用下载组列表页的样式：页头 + 筛选 + 表格，手机是行卡。
  */
 import {
@@ -10,10 +11,13 @@ import {
   downloadersApi,
   type FreeWatch,
   freeWatchApi,
+  type FreeWatchSearch,
+  freeWatchSearchApi,
   type FreeWatchSettings as Settings,
   type FreeWatchSource,
   type FreeWatchStatus,
 } from "@/api";
+import FreeWatchSearchList from "@/components/freewatch/FreeWatchSearchList.vue";
 import FreeWatchSettings from "@/components/freewatch/FreeWatchSettings.vue";
 import FreeWatchStats from "@/components/freewatch/FreeWatchStats.vue";
 import PtIcon from "@/components/PtIcon";
@@ -50,9 +54,10 @@ const route = useRoute();
 const router = useRouter();
 const errText = (e: unknown, fallback: string) => (e as Error)?.message || fallback;
 
-type Tab = "list" | "stats" | "settings";
+type Tab = "list" | "searches" | "stats" | "settings";
 const TABS: { label: string; value: Tab }[] = [
   { label: "列表", value: "list" },
+  { label: "搜索订阅", value: "searches" },
   { label: "统计", value: "stats" },
   { label: "设置", value: "settings" },
 ];
@@ -60,6 +65,7 @@ const tabOf = (v: unknown): Tab => (TABS.some((t) => t.value === v) ? (v as Tab)
 /** 选中的标签放在路由的 ?tab= 上，刷新、分享链接都还在这一页 */
 const tab = ref<Tab>(tabOf(route.query.tab));
 watch(tab, (t) => {
+  if (t === "list") void loadSearchNames();
   if (tabOf(route.query.tab) === t) return;
   void router.replace({ query: { ...route.query, tab: t === "list" ? undefined : t } });
 });
@@ -88,6 +94,8 @@ async function loadSettings() {
 const PAGE_SIZES = [20, 50, 100, 200];
 const status = ref<"" | FreeWatchStatus>("");
 const source = ref<"" | FreeWatchSource>("");
+/** 只列这条搜索订阅登记的（从「搜索订阅」点「在等 N」过来）；0 是不按订阅筛 */
+const searchId = ref(0);
 const site = ref("");
 const keyword = ref("");
 const page = ref(1);
@@ -98,7 +106,8 @@ const counts = ref<Partial<Record<FreeWatchStatus, number>>>({});
 const sites = ref<string[]>([]);
 const downloaders = ref<DownloaderSetting[]>([]);
 const ds = useDataState({
-  filtered: () => Boolean(status.value || source.value || site.value || keyword.value.trim()),
+  filtered: () =>
+    Boolean(status.value || source.value || searchId.value || site.value || keyword.value.trim()),
 });
 
 async function load() {
@@ -108,6 +117,7 @@ async function load() {
       page_size: pageSize.value,
       status: status.value || undefined,
       source: source.value || undefined,
+      search_id: searchId.value || undefined,
       site: site.value || undefined,
       q: keyword.value.trim() || undefined,
     }),
@@ -152,6 +162,53 @@ async function loadSites() {
   } catch {
     sites.value = [];
   }
+}
+
+/* ---- 搜索订阅的名字（来源一列写「搜索订阅「名字」」，删掉了的写「已删除」） ---- */
+const searchNames = ref<Map<number, string> | null>(null);
+async function loadSearchNames() {
+  try {
+    const got = await freeWatchSearchApi.list();
+    searchNames.value = new Map((got.items ?? []).map((x) => [x.id, x.name]));
+  } catch {
+    searchNames.value = null;
+  }
+}
+
+/** 来源的写法；搜索订阅登记的带上订阅的名字 */
+function sourceText(w: FreeWatch): string {
+  if (w.source !== "search") return sourceLabel(w.source);
+  if (!searchNames.value || !w.search_id) return sourceLabel(w.source);
+  const name = searchNames.value.get(w.search_id);
+  return name ? `搜索订阅「${name}」` : "搜索订阅（已删除）";
+}
+
+/** 按订阅筛时筛选条上的那一枚 */
+const searchFilterName = computed(() =>
+  searchId.value ? (searchNames.value?.get(searchId.value) ?? `#${searchId.value}`) : "",
+);
+/** 来源换成别的：按订阅筛的那一枚一起去掉（别的来源里没有它登记的） */
+function onSourceChange() {
+  if (source.value !== "search") searchId.value = 0;
+  refilter();
+}
+
+function clearSearchFilter() {
+  searchId.value = 0;
+  refilter();
+}
+
+/** 从「搜索订阅」跳过来：列表按这条订阅登记的筛 */
+function showSearch(v: { search: FreeWatchSearch; status: "" | FreeWatchStatus }) {
+  searchNames.value = new Map(searchNames.value ?? []).set(v.search.id, v.search.name);
+  searchId.value = v.search.id;
+  source.value = "search";
+  status.value = v.status;
+  site.value = "";
+  keyword.value = "";
+  page.value = 1;
+  tab.value = "list";
+  void load();
 }
 
 const downloaderName = (id: number) =>
@@ -252,11 +309,16 @@ function onSettingsSaved(st: Settings) {
 }
 
 function refresh() {
-  if (tab.value === "list") void load();
+  if (tab.value === "list") {
+    void load();
+    void loadSearchNames();
+  }
+  if (tab.value === "searches") void searchView.value?.reload();
   if (tab.value === "stats") void statsView.value?.reload();
   if (tab.value === "settings") void settingsView.value?.reload();
 }
 const statsView = ref<InstanceType<typeof FreeWatchStats> | null>(null);
+const searchView = ref<InstanceType<typeof FreeWatchSearchList> | null>(null);
 const settingsView = ref<InstanceType<typeof FreeWatchSettings> | null>(null);
 
 // 后台按间隔看一轮：列表开着时每分钟静默刷新一次，切到别的标签页、开着弹窗、上一次还没回来时这一拍不刷
@@ -268,8 +330,12 @@ onMounted(() => {
   void loadDownloaders();
   void loadSettings();
   void loadSites();
+  void loadSearchNames();
   timer = setInterval(() => {
-    if (tab.value !== "list" || document.hidden || expiryDialog.value || ds.loading.value) return;
+    if (document.hidden) return;
+    if (tab.value === "searches" && searchView.value && !searchView.value.busy)
+      void searchView.value.reload();
+    if (tab.value !== "list" || expiryDialog.value || ds.loading.value) return;
     void load();
   }, AUTO_REFRESH_MS);
 });
@@ -300,7 +366,12 @@ onBeforeUnmount(() => {
       >
     </PtToolbar>
 
-    <FreeWatchStats v-if="tab === 'stats'" ref="statsView" />
+    <FreeWatchSearchList
+      v-if="tab === 'searches'"
+      ref="searchView"
+      :max-days="settings?.max_days"
+      @show="showSearch" />
+    <FreeWatchStats v-else-if="tab === 'stats'" ref="statsView" />
     <FreeWatchSettings v-else-if="tab === 'settings'" ref="settingsView" @saved="onSettingsSaved" />
 
     <PtPanel v-else title="等免费" icon="hourglass" :count="total">
@@ -320,7 +391,7 @@ onBeforeUnmount(() => {
           :empty-values="[null, undefined]"
           aria-label="登记来源"
           data-testid="fw-source"
-          @change="refilter">
+          @change="onSourceChange">
           <el-option
             v-for="o in FREE_WATCH_SOURCES"
             :key="o.value || 'all'"
@@ -338,6 +409,14 @@ onBeforeUnmount(() => {
           @change="refilter">
           <el-option v-for="s in sites" :key="s" :label="s" :value="s" />
         </el-select>
+        <el-tag
+          v-if="searchId"
+          closable
+          class="fw-chip"
+          data-testid="fw-search-filter"
+          @close="clearSearchFilter"
+          >搜索订阅「{{ searchFilterName }}」</el-tag
+        >
         <el-input
           v-model="keyword"
           size="small"
@@ -404,7 +483,9 @@ onBeforeUnmount(() => {
         <el-table-column label="检查" width="160">
           <template #default="{ row }">
             <div>{{ timeText(row) }}</div>
-            <div class="fw-sub">{{ checkText(row) }} · {{ sourceLabel(row.source) }}</div>
+            <div class="fw-sub" :data-testid="`fw-source-${row.id}`">
+              {{ checkText(row) }} · {{ sourceText(row) }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="到期" width="116">
@@ -446,6 +527,7 @@ onBeforeUnmount(() => {
             }}</span>
             <span v-if="w.message" class="fw-full">{{ w.message }}</span>
             <span>{{ timeText(w) }} · {{ checkText(w) }}</span>
+            <span class="fw-full">{{ sourceText(w) }}</span>
             <span v-if="w.status === 'watching'">等到 {{ formatShortDateTime(w.expires_at) }}</span>
           </template>
           <template #status>
@@ -534,6 +616,12 @@ onBeforeUnmount(() => {
 
 .fw-search {
   width: 180px;
+}
+
+.fw-chip {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fw-note {

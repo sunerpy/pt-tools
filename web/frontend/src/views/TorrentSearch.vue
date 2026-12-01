@@ -3,6 +3,7 @@ import {
   downloadersApi,
   type DownloaderSetting,
   type ExploreItem,
+  type FreeWatchSearchInput,
   freeWatchApi,
   type MediaKind,
   type MediaSearchMember,
@@ -22,6 +23,7 @@ import {
 } from "@/api";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
 import BatchWatchDialog from "@/components/search/BatchWatchDialog.vue";
+import FreeWatchSearchEditor from "@/components/freewatch/FreeWatchSearchEditor.vue";
 import PtIcon from "@/components/PtIcon";
 import SubscribeDialog, {
   type FollowTorrent,
@@ -335,6 +337,36 @@ function saveCurrentSearch() {
     [entry, ...savedSearches.value.filter((x) => x.name !== entry.name)].slice(0, SAVED_MAX),
   );
   ElMessage.success("已保存这组搜索条件");
+}
+
+/*
+ * 「定时登记等免费…」（#935 P3）：按现在的关键词、站点、M-Team 分区与这个站点生效的分类筛选建一条搜索订阅。
+ * 一条订阅只搜一个站点，所以只选了一个能等免费的站点时才能点。
+ */
+const searchSubOpen = ref(false);
+const searchSubInit = ref<Partial<FreeWatchSearchInput> | null>(null);
+const searchSubSite = computed(() =>
+  selectedSites.value.length === 1 && watchSites.value.has(selectedSites.value[0].toLowerCase())
+    ? selectedSites.value[0]
+    : "",
+);
+function openSearchSub() {
+  const siteId = searchSubSite.value;
+  if (!siteId) return;
+  const site = siteId.toLowerCase();
+  searchSubInit.value = {
+    site_name: site,
+    keyword: searchKeyword.value.trim(),
+    section: site === "mteam" ? mteamSection.value : "",
+    site_filters:
+      effectiveSiteFilters(
+        selectedCategoryFilters.value,
+        siteCategories.value,
+        [siteId],
+        filterSection(),
+      )[siteId] ?? {},
+  };
+  searchSubOpen.value = true;
 }
 
 async function applySaved(item: SavedSearch) {
@@ -2013,6 +2045,23 @@ onUnmounted(() => {
         <el-button v-if="!entry" :disabled="!searchKeyword.trim()" @click="saveCurrentSearch">
           <PtIcon name="bookmark" :size="15" /><span>保存搜索</span>
         </el-button>
+        <el-tooltip
+          v-if="!entry"
+          :content="
+            searchSubSite
+              ? '按这组条件定时搜这个站点，命中的登记成等免费'
+              : '先只选一个能等免费的站点（一条搜索订阅只搜一个站点）'
+          "
+          placement="top">
+          <span class="pt-tip-anchor">
+            <el-button
+              :disabled="!searchSubSite"
+              data-testid="search-sub-btn"
+              @click="openSearchSub">
+              <PtIcon name="calendar-clock" :size="15" /><span>定时登记等免费…</span>
+            </el-button>
+          </span>
+        </el-tooltip>
         <template v-if="entry && !isMobile">
           <span class="pt-band__spacer" />
           <!-- 画板 merge：开关 28×16 在字左 8，默认开 -->
@@ -2958,6 +3007,8 @@ onUnmounted(() => {
       scope="对所有条目生效：哪个订阅都不再选它，关键字搜索里标成已拉黑。"
       :busy="blockBusy"
       @confirm="confirmBlock" />
+
+    <FreeWatchSearchEditor v-model="searchSubOpen" :prefill="searchSubInit" />
 
     <BatchWatchDialog
       v-model="batchWatchOpen"

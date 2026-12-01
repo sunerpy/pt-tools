@@ -34,10 +34,10 @@ type AppFreeWatch struct {
 	TMDBID       int    `json:"tmdb_id,omitempty"`
 	Season       int    `json:"season,omitempty"`
 	Status       string `json:"status"`
-	// Source 是登记来源：manual 网页单条、batch 网页多选、app App API
+	// Source 是登记来源：manual 网页单条、batch 网页多选、app App API、search 搜索订阅
 	Source string `json:"source"`
 	// EndReason 是不再等的原因（在等的为空）：pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、
-	// expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+	// expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了、replaced 被同一搜索订阅的新版本换掉了
 	EndReason string `json:"end_reason,omitempty"`
 	// LastDiscount 是最近一次读到的优惠（NONE、FREE、2XFREE、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、2X50；没读过时为空），
 	// LastDiscountEndAt 是它的结束时间（没有时不带）
@@ -117,7 +117,7 @@ type AppFreeWatchCancel struct {
 	Reason string `json:"reason"`
 }
 
-var appFreeWatchSources = []string{freewatch.SourceManual, freewatch.SourceBatch, freewatch.SourceApp}
+var appFreeWatchSources = []string{freewatch.SourceManual, freewatch.SourceBatch, freewatch.SourceApp, freewatch.SourceSearch}
 
 // appFreeWatchService 是等免费服务；没有启动时回 503。
 func (s *Server) appFreeWatchService(w http.ResponseWriter) (*freewatch.Service, func(), bool) {
@@ -191,7 +191,7 @@ func (s *Server) appFreeWatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if source != "" && !slices.Contains(appFreeWatchSources, source) {
-		appError(w, http.StatusBadRequest, "invalid_argument", "source 只能是 manual、batch、app")
+		appError(w, http.StatusBadRequest, "invalid_argument", "source 只能是 manual、batch、app、search")
 		return
 	}
 	res, err := svc.Page(r.Context(), freewatch.Query{
