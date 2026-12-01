@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/sunerpy/pt-tools/models"
 )
@@ -62,7 +63,9 @@ func (s *Service) blockedText(ctx context.Context, w models.FreeWatch) (string, 
 	return "已拉黑，不再等", true
 }
 
-// pushedElsewhere 报告种子记录里有没有推送过这个种子（同站同编号，或者登记时的哈希），以及推送时记下的哈希。
+// pushedElsewhere 报告这个种子是不是登记以后从别处推送了、现在还在下载器里（种子记录里同站同编号，或者登记时的哈希），
+// 以及推送时记下的哈希。推送过但后来删掉了的（免费期结束自动删除、用户删掉以后任务编号清空，归档了的）不算：
+// 删掉以后再等免费、免费了再推是支持的用法。登记以前就推送过的也不算，照常读详情，推送时再按下载器里有没有判断。
 func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch) (string, string, bool) {
 	db := s.cfg.DB.WithContext(ctx)
 	type pushed struct {
@@ -70,25 +73,23 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch) (stri
 		DownloadSource string
 		DownloaderName string
 	}
-	for _, table := range []string{"torrent_infos", "torrent_info_archives"} {
-		if !db.Migrator().HasTable(table) {
-			continue
-		}
-		q := db.Table(table).Select("torrent_hash, download_source, downloader_name").Where("is_pushed = ?", true)
-		site := strings.ToLower(w.SiteName)
-		if w.KnownHash != "" {
-			q = q.Where("(lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)) OR lower(torrent_hash) = ?", site, w.TorrentID, w.TorrentID, w.KnownHash)
-		} else {
-			q = q.Where("lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)", site, w.TorrentID, w.TorrentID)
-		}
-		var rows []pushed
-		if err := q.Limit(1).Scan(&rows).Error; err != nil {
-			s.cfg.Logger.Warnf("[等免费] 读取种子记录失败，照常检查: %v", err)
-			return "", "", false
-		}
-		if len(rows) == 0 {
-			continue
-		}
+	if !db.Migrator().HasTable("torrent_infos") {
+		return "", "", false
+	}
+	q := db.Table("torrent_infos").Select("torrent_hash, download_source, downloader_name").
+		Where("is_pushed = ? AND downloader_task_id <> '' AND push_time IS NOT NULL AND julianday(push_time) >= julianday(?)", true, w.CreatedAt)
+	site := strings.ToLower(w.SiteName)
+	if w.KnownHash != "" {
+		q = q.Where("(lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)) OR lower(torrent_hash) = ?", site, w.TorrentID, w.TorrentID, w.KnownHash)
+	} else {
+		q = q.Where("lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)", site, w.TorrentID, w.TorrentID)
+	}
+	var rows []pushed
+	if err := q.Limit(1).Scan(&rows).Error; err != nil {
+		s.cfg.Logger.Warnf("[等免费] 读取种子记录失败，照常检查: %v", err)
+		return "", "", false
+	}
+	if len(rows) > 0 {
 		p := rows[0]
 		hash := ""
 		if p.TorrentHash != nil {
@@ -110,6 +111,9 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch) (stri
 	return "", "", false
 }
 
+// presentTimeout 是本地判断时问一个下载器最多等多久；超时按这个下载器里都没有算，照常读详情。
+var presentTimeout = 10 * time.Second
+
 // presentIn 是这一轮要看的记录里，登记时有哈希的种子哪些已经在下载器里：每个下载器问一次。出错时那个下载器按都没有算。
 func (s *Service) presentIn(ctx context.Context, rows []models.FreeWatch) map[uint]map[string]bool {
 	out := map[uint]map[string]bool{}
@@ -123,7 +127,10 @@ func (s *Service) presentIn(ctx context.Context, rows []models.FreeWatch) map[ui
 		}
 	}
 	for id, hashes := range byDL {
-		got, err := s.cfg.Present(ctx, id, hashes)
+		// 每个下载器单独限时：连不上的下载器重连可能要等几十秒，不能拖住这一轮
+		pctx, cancel := context.WithTimeout(ctx, presentTimeout)
+		got, err := s.cfg.Present(pctx, id, hashes)
+		cancel()
 		if err != nil {
 			s.cfg.Logger.Warnf("[等免费] 查下载器 %d 里有没有这些种子失败，照常检查: %v", id, err)
 			continue

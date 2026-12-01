@@ -2225,7 +2225,7 @@ components:
             type: integer,
             minimum: 0,
             maximum: 90,
-            description: 等多久（天），1 到设置里的最长天数（默认 30）；0 是 7 天,
+            description: 等多久（天），1 到设置里的最长天数（默认 30）；0 是 7 天（最长天数小于 7 时用最长天数）,
           }
         items:
           type: array

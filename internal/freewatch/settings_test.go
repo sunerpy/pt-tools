@@ -189,8 +189,9 @@ func TestRecheckJitterBounds(t *testing.T) {
 	}
 }
 
-// 检查前的本地判断：拉黑（对所有条目的、对这个条目的）记成取消；种子记录里推送过（同站同编号、按登记时的哈希）、
-// 下载器里已经有记成已推送（已经从别处下载）；都不读详情、不通知。下载器查不了时照常读详情。
+// 检查前的本地判断：拉黑（对所有条目的、对这个条目的）记成取消；种子记录里登记以后推送过、现在还在下载器里的
+// （同站同编号、按登记时的哈希），以及下载器里已经有的，记成已推送（已经从别处下载）；都不读详情、不通知。
+// 推送过但后来删掉了的（免费期结束自动删除、归档了的）、登记以前推送过的不算，照常读详情。下载器查不了时照常读详情。
 func TestPrecheck(t *testing.T) {
 	e := newEnv(t)
 	e.withKnownTables()
@@ -200,8 +201,19 @@ func TestPrecheck(t *testing.T) {
 	require.NoError(t, e.db.Create(&models.MediaTorrentBlock{SiteName: "HDTime", TorrentID: "b-all", Reason: "画质差"}).Error)
 	require.NoError(t, e.db.Create(&models.MediaTorrentBlock{SiteName: "hdtime", TorrentID: "b-item", TMDBID: 603, MediaType: models.MediaKindMovie}).Error)
 	require.NoError(t, e.db.Create(&models.MediaTorrentBlock{SiteName: "hdtime", TorrentID: "b-other", TMDBID: 604, MediaType: models.MediaKindMovie}).Error)
-	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "hdtime", TorrentID: "pushed", IsPushed: &yes, TorrentHash: &other, DownloadSource: "rss", DownloaderName: "家里的 qB"}).Error)
-	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "mteam", TorrentID: "elsewhere", IsPushed: &yes, TorrentHash: &hash}).Error)
+	later := e.Now().Add(time.Minute)
+	earlier := e.Now().Add(-time.Hour)
+	require.NoError(t, e.db.Create(&models.TorrentInfo{
+		SiteName: "hdtime", TorrentID: "pushed", IsPushed: &yes, TorrentHash: &other, DownloadSource: "rss", DownloaderName: "家里的 qB",
+		DownloaderTaskID: other, PushTime: &later,
+	}).Error)
+	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "mteam", TorrentID: "elsewhere", IsPushed: &yes, TorrentHash: &hash, DownloaderTaskID: hash, PushTime: &later}).Error)
+	// 免费期结束自动删掉了（任务编号清空）、登记以前推送的、归档了的：都不算
+	gone := strings.Repeat("01", 20)
+	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "hdtime", TorrentID: "deleted", IsPushed: &yes, TorrentHash: &gone, PushTime: &later}).Error)
+	before := strings.Repeat("02", 20)
+	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "hdtime", TorrentID: "before", IsPushed: &yes, TorrentHash: &before, DownloaderTaskID: before, PushTime: &earlier}).Error)
+	require.NoError(t, e.db.Create(&models.TorrentInfoArchive{SiteName: "hdtime", TorrentID: "archived", IsPushed: &yes, PushTime: &later}).Error)
 	mk := func(id string, mod func(*models.FreeWatch)) models.FreeWatch {
 		r := e.seed("hdtime", id, 1, func(_ int, w *models.FreeWatch) {
 			w.TorrentID = id
@@ -218,6 +230,9 @@ func TestPrecheck(t *testing.T) {
 	byHash := mk("by-hash", func(w *models.FreeWatch) { w.KnownHash = hash })
 	inDL := mk("in-dl", func(w *models.FreeWatch) { w.KnownHash = strings.Repeat("ef", 20) })
 	plain := mk("plain", nil)
+	deleted := mk("deleted", nil)
+	pushedBefore := mk("before", nil)
+	archived := mk("archived", nil)
 	var asked [][]string
 	e.svc.cfg.Present = func(_ context.Context, id uint, hashes []string) (map[string]bool, error) {
 		asked = append(asked, hashes)
@@ -240,7 +255,11 @@ func TestPrecheck(t *testing.T) {
 	check(inDL, models.FreeWatchPushed, models.FreeWatchEndElsewhere, "下载器里已经有这个种子")
 	assert.Equal(t, models.FreeWatchWatching, e.row(bOther.ID).Status, "对别的条目的拉黑不挡")
 	assert.Equal(t, models.FreeWatchWatching, e.row(plain.ID).Status)
-	assert.ElementsMatch(t, []string{"hdtime/b-other", "hdtime/plain"}, e.order, "本地判断处理掉的不读详情")
+	for _, w := range []models.FreeWatch{deleted, pushedBefore, archived} {
+		assert.Equal(t, models.FreeWatchWatching, e.row(w.ID).Status, "推送过但已经不在下载器里、或者登记以前推送的，照常读详情："+w.TorrentID)
+	}
+	assert.ElementsMatch(t, []string{"hdtime/b-other", "hdtime/plain", "hdtime/deleted", "hdtime/before", "hdtime/archived"}, e.order,
+		"本地判断处理掉的不读详情")
 	require.Len(t, asked, 1, "每个下载器问一次")
 	assert.ElementsMatch(t, []string{hash, strings.Repeat("ef", 20)}, asked[0])
 	assert.Empty(t, e.kinds(), "本地判断不通知")
@@ -345,6 +364,17 @@ func TestRoundNotice(t *testing.T) {
 	assert.EqualValues(t, 2, ev.Fields["expired"])
 	assert.EqualValues(t, 1, ev.Fields["failed"])
 	assert.EqualValues(t, 3, ev.Fields["count"])
+	evItems, ok := ev.Fields["items"].([]any)
+	require.True(t, ok, "items 是列表：%T", ev.Fields["items"])
+	require.Len(t, evItems, 3)
+	assert.Equal(t, map[string]any{
+		"site": "hdtime", "torrent_title": "Fake.Movie.b1", "torrent_id": "b1", "kind": KindExpired, "kind_label": "到期了", "error": "",
+	}, evItems[0])
+	assert.Equal(t, map[string]any{
+		"site": "hdtime", "torrent_title": "Fake.Movie.f1", "torrent_id": "f1", "kind": KindFailed, "kind_label": "不再等",
+		"error": "读不到种子现在的优惠",
+	}, evItems[2])
+	assert.EqualValues(t, 0, ev.Fields["items_more"])
 
 	// 超过 20 条：正文只列 20 条，写还有几条
 	many := &Round{}
@@ -355,6 +385,47 @@ func TestRoundNotice(t *testing.T) {
 	assert.Equal(t, "等免费：这一轮 23 条到期", title)
 	assert.Equal(t, 22, strings.Count(text, "\n")+1, "一句总数、20 条、一句还有几条")
 	assert.Contains(t, text, "还有 3 条，见「下载 → 等免费」")
+}
+
+// 这一轮超时或停机（ctx 已经失效）：轮首已经结束的记录照样收到汇总通知（发通知用不会被取消的 ctx）。
+func TestRoundNoticeAfterTimeout(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.CreateBatch(e.ctx, BatchInput{BatchTarget: BatchTarget{DownloaderID: e.dlID, Days: 1}, Items: items("b1")})
+	require.NoError(t, err)
+	e.advance(25 * time.Hour)
+	e.seed("hdtime", "due", 1, nil) // 这一轮要读详情的一条：读的时候这一轮超时
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	e.svc.cfg.Fresh = func(context.Context, v2.Site, string, string, time.Time) *v2.PromotionSnapshot {
+		cancel()
+		return nil
+	}
+	var errs []error
+	e.svc.cfg.Notify = func(c context.Context, m Message) {
+		if m.Kind == KindRound {
+			errs = append(errs, c.Err())
+		}
+	}
+	e.svc.RunOnce(ctx)
+	require.Len(t, errs, 1, "到期的批量记录照样有汇总通知")
+	assert.NoError(t, errs[0], "发通知的 ctx 没有跟着这一轮失效")
+}
+
+// 本地判断问下载器单独限时：下载器一直不回（在重连）时，按都没有算，照常读详情。
+func TestPresentTimeout(t *testing.T) {
+	old := presentTimeout
+	presentTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { presentTimeout = old })
+	e := newEnv(t)
+	w := e.seed("hdtime", "x", 1, func(_ int, w *models.FreeWatch) { w.KnownHash = strings.Repeat("ab", 20) })[0]
+	e.svc.cfg.Present = func(ctx context.Context, _ uint, _ []string) (map[string]bool, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	start := time.Now()
+	assert.Equal(t, 1, e.svc.RunOnce(e.ctx), "照常读详情")
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, models.FreeWatchWatching, e.row(w.ID).Status)
 }
 
 // 转化统计：按登记时间取最近几天；以前没有原因的按状态推断；按来源、站点分组；等到免费的中位数；最近 24 小时的用量。

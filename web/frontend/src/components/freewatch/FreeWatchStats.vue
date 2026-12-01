@@ -4,6 +4,7 @@
  * 站点表写出这一小时已经读了几次详情（对比每小时上限）和最近 24 小时的全部请求。
  */
 import { freeWatchApi, type FreeWatchStats } from "@/api";
+import PtIcon from "@/components/PtIcon";
 import PtDataState from "@/components/ui/PtDataState.vue";
 import PtPanel from "@/components/ui/PtPanel.vue";
 import PtRowCard from "@/components/ui/PtRowCard.vue";
@@ -25,6 +26,8 @@ let asked = 0;
 
 async function reload() {
   const mine = ++asked;
+  // 换了天数：上一个窗口的数字不能留在新选的天数下面，先画加载中
+  if (stats.value && stats.value.days !== days.value) stats.value = null;
   loading.value = true;
   error.value = "";
   try {
@@ -83,6 +86,10 @@ onMounted(reload);
       :sub="error"
       data-testid="fw-stats-state" />
     <template v-else>
+      <div v-if="error" class="pt-note pt-note--warn fws-note" data-testid="fw-stats-stale">
+        <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
+        <span>刷新失败：{{ error }}。下面是上次读到的。</span>
+      </div>
       <p class="fws-funnel" data-testid="fw-stats-funnel">{{ funnel }}</p>
       <p class="fws-sub">
         {{ waitText }}。按登记时间取最近
@@ -104,6 +111,7 @@ onMounted(reload);
         <el-table-column label="变免费" prop="became_free" width="100" />
         <el-table-column label="推送" prop="pushed" width="100" />
       </el-table>
+      <p v-else-if="!stats.sources.length" class="fws-sub">没有记录</p>
       <div v-else class="fws-cards">
         <PtRowCard v-for="s in stats.sources" :key="s.source">
           <template #title>{{ sourceLabel(s.source) }}</template>
@@ -129,6 +137,7 @@ onMounted(reload);
         </el-table-column>
         <el-table-column label="24 小时请求" prop="requests_24h" width="110" />
       </el-table>
+      <p v-else-if="!stats.sites.length" class="fws-sub">没有记录</p>
       <div v-else class="fws-cards">
         <PtRowCard v-for="s in stats.sites" :key="s.site">
           <template #title>{{ s.site }}</template>
@@ -147,6 +156,10 @@ onMounted(reload);
 
 <style scoped>
 .fws-bar {
+  margin-bottom: 12px;
+}
+
+.fws-note {
   margin-bottom: 12px;
 }
 

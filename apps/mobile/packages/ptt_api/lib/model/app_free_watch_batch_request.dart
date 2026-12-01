@@ -64,7 +64,7 @@ class AppFreeWatchBatchRequest {
   ///
   String? tags;
 
-  /// 等多久（天），1 到设置里的最长天数（默认 30）；0 是 7 天
+  /// 等多久（天），1 到设置里的最长天数（默认 30）；0 是 7 天（最长天数小于 7 时用最长天数）
   ///
   /// Minimum value: 0
   /// Maximum value: 90

@@ -5785,7 +5785,7 @@ export interface FreeWatchInput {
   media_type?: MediaKind;
   tmdb_id?: number;
   season?: number;
-  /** 等多久（1–30 天，默认 7） */
+  /** 等多久（1 到设置里的最长天数，默认 7；最长天数小于 7 时用最长天数） */
   days?: number;
 }
 

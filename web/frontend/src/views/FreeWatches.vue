@@ -71,6 +71,11 @@ watch(
 // ---- 设置（页头那一句、改到期的上限都按它） ----
 const settings = ref<Settings | null>(null);
 const maxDays = computed(() => settings.value?.max_days ?? MAX_DAYS);
+/** 工具条上「在等 N 条」：跟着列表刷新（取消一条以后马上变），列表还没读出来时用设置里的 */
+const listLoaded = ref(false);
+const watchingNow = computed(() =>
+  listLoaded.value ? (counts.value.watching ?? 0) : (settings.value?.watching ?? 0),
+);
 async function loadSettings() {
   try {
     settings.value = await freeWatchApi.settings();
@@ -112,6 +117,7 @@ async function load() {
   items.value = got.items ?? [];
   total.value = got.total ?? 0;
   counts.value = got.counts ?? {};
+  listLoaded.value = true;
   // 删掉、筛掉以后这一页空了：退回最后一页
   const last = Math.max(1, Math.ceil(total.value / pageSize.value));
   if (page.value > last) {
@@ -290,7 +296,7 @@ onBeforeUnmount(() => {
         :props="{ label: 'label', value: 'value' }"
         data-testid="fw-tabs" />
       <template v-if="settings && tab === 'list' && !isMobile" #note
-        >在等 {{ settings.watching }} / {{ settings.max_watching }} 条</template
+        >在等 {{ watchingNow }} / {{ settings.max_watching }} 条</template
       >
     </PtToolbar>
 
@@ -311,6 +317,7 @@ onBeforeUnmount(() => {
           v-model="source"
           size="small"
           class="fw-select"
+          :empty-values="[null, undefined]"
           aria-label="登记来源"
           data-testid="fw-source"
           @change="refilter">
