@@ -69,16 +69,19 @@ func siteSeedingUsage(ctx context.Context, siteName string, dl downloader.Downlo
 }
 
 // reseedLinks 返回 pt-tools 辅种加进下载器的种子与它的原种子（核对过文件、放在原种子的位置）：
-// 辅种的种子 info hash → 原种子 info hash，都是小写。只取建成了辅种任务的记录（任务进行中或已完成）；
-// 失败、站点已删除、回滚与取消的辅种没有留下种子。
+// 辅种的种子 info hash → 原种子 info hash，都是小写。只取辅种成了的记录，和任务还在、没有撤回失败取消的记录；
+// 失败、站点已删除、撤回与取消的辅种没有留下种子（撤回以后同一个种子照常下载的，自己占一份数据，照常计入）。
 func reseedLinks() (map[string]string, error) {
 	if global.GlobalDB == nil {
 		return nil, nil
 	}
 	var rows []models.ReseedRecord
-	if err := global.GlobalDB.DB.Model(&models.ReseedRecord{}).Select("info_hash", "source_hash").
-		Where("state IN ? AND source_hash != ''", []string{models.ReseedQueued, models.ReseedDone}).
-		Find(&rows).Error; err != nil {
+	if err := global.GlobalDB.DB.Table("reseed_records AS rr").Select("rr.info_hash", "rr.source_hash").
+		Joins("LEFT JOIN torrent_transfer_jobs j ON j.id = rr.job_id").
+		Where("rr.source_hash != ''").
+		Where("(rr.state = ? OR (rr.state = ? AND j.id IS NOT NULL AND j.state NOT IN ?))", models.ReseedDone, models.ReseedQueued,
+			[]string{models.TransferRolledBack, models.TransferFailed, models.TransferCanceled}).
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	links := make(map[string]string, len(rows))

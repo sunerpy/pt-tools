@@ -22,6 +22,8 @@ type selection struct {
 	torrents []downloader.Torrent
 	// denied 是没打开完全控制时跳过的、不是经兼容入口加的种子个数
 	denied int
+	// all 是下载器里的全部种子（按 hash）：连数据删时看数据还有没有别的种子用着
+	all map[string]downloader.Torrent
 }
 
 // selectTargets 解析 hashes（| 分隔；all 是全部），按设置挑出能动的种子：完全控制打开时不限，否则只要经兼容入口加进这台下载器的
@@ -38,7 +40,7 @@ func (s *Server) selectTargets(ctx context.Context, b *backend, param string) (s
 			return selection{}, err
 		}
 	}
-	var sel selection
+	sel := selection{all: byHash}
 	pick := func(h string) {
 		t, ok := byHash[h]
 		if !ok {
@@ -118,17 +120,44 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request, c *call) {
 	s.mutate(w, r, c, "torrents/resume", nil, func(b *backend, sel selection) error { return b.dl.ResumeTorrents(sel.ids) })
 }
 
-// deleteTorrents 是 torrents/delete（deleteFiles=true 时连数据一起删）。
+// deleteTorrents 是 torrents/delete（deleteFiles=true 时连数据一起删）。连数据删时，数据还被这一批以外的种子用着的
+// （辅种和原种子共用一份数据）只删种子、留下数据，否则另一个种子就坏了；审计里记下留了几个（kept_data）。
 func (s *Server) deleteTorrents(w http.ResponseWriter, r *http.Request, c *call) {
 	_ = r.ParseForm()
 	withFiles := formBool(r.Form.Get("deleteFiles"))
-	s.mutate(w, r, c, "torrents/delete", map[string]any{"delete_files": withFiles}, func(b *backend, sel selection) error {
-		if err := b.dl.RemoveTorrents(sel.ids, withFiles); err != nil {
-			return err
+	extra := map[string]any{"delete_files": withFiles}
+	s.mutate(w, r, c, "torrents/delete", extra, func(b *backend, sel selection) error {
+		ids, keep := sel.ids, []string(nil)
+		if withFiles {
+			all := slices.Collect(maps.Values(sel.all))
+			withData, keepData := downloader.NewDataSharing(all, downloader.FilesOf(b.dl)).KeepSharedData(sel.torrents)
+			ids, keep = torrentIDs(withData), torrentIDs(keepData)
+			if len(keep) > 0 {
+				extra["kept_data"] = len(keep)
+			}
+		}
+		if len(keep) > 0 {
+			if err := b.dl.RemoveTorrents(keep, false); err != nil {
+				return err
+			}
+		}
+		if len(ids) > 0 {
+			if err := b.dl.RemoveTorrents(ids, withFiles); err != nil {
+				return err
+			}
 		}
 		// 删掉了就不再归兼容入口：之后同一个种子从别处加回来，没有完全控制时动不了它
 		return s.disown(r.Context(), b.setting.ID, sel.hashes)
 	})
+}
+
+// torrentIDs 是种子在下载器里的编号。
+func torrentIDs(ts []downloader.Torrent) []string {
+	out := make([]string, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, t.ID)
+	}
+	return out
 }
 
 // setCategory 是 torrents/setCategory（category 为空时去掉分类）。qB 要求分类已经存在：后端是 qB 时先建一下（已经有了不算失败）。
