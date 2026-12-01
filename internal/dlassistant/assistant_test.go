@@ -22,6 +22,7 @@ type fakeDL struct {
 	tagsSet    map[string]string
 	removed    map[string]bool
 	filesErr   error
+	files      map[string][]downloader.TorrentFile
 	edits      [][3]string
 	editErr    error
 	setTagsErr error
@@ -29,7 +30,12 @@ type fakeDL struct {
 
 func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) { return f.torrents, nil }
 
-func (f *fakeDL) GetTorrentFiles(string) ([]downloader.TorrentFile, error) { return nil, f.filesErr }
+func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
+	if f.filesErr != nil {
+		return nil, f.filesErr
+	}
+	return f.files[id], nil
+}
 
 func (f *fakeDL) GetTorrentTrackers(id string) ([]downloader.TorrentTracker, error) {
 	if err := f.trackerErr[id]; err != nil {
@@ -345,6 +351,26 @@ func TestDeleteDeadTorrentsUnsureSharing(t *testing.T) {
 	assert.Equal(t, 2, res.KeptData)
 	assert.Equal(t, 2, res.KeptUnsure, "按删完以后数（和下载器页面一样）：确实共用的 dx、dy 都删了，只剩没法确认的 z")
 	assert.Equal(t, map[string]bool{"dx": false, "dy": false}, g.removed)
+
+	// 平铺种子和自带文件夹的种子部分重叠（共用关系不传递）：f1、a 都只删了种子，文件都还在，两个都算留下
+	h := newFake()
+	h.torrents = []downloader.Torrent{
+		{ID: "f1", InfoHash: "f1", Name: "flat 1", SavePath: "/d/P", ContentPath: "/d/P"},
+		{ID: "a", InfoHash: "a", Name: "folder", SavePath: "/d", ContentPath: "/d/P"},
+		{ID: "f2", InfoHash: "f2", Name: "flat 2", SavePath: "/d/P", ContentPath: "/d/P"},
+	}
+	h.files = map[string][]downloader.TorrentFile{
+		"f1": {{Name: "1.mkv"}, {Name: "2.mkv"}},
+		"a":  {{Name: "P/1.mkv"}, {Name: "P/2.mkv"}, {Name: "P/3.mkv"}, {Name: "P/4.mkv"}},
+		"f2": {{Name: "3.mkv"}, {Name: "4.mkv"}},
+	}
+	for _, id := range []string{"f1", "a"} {
+		h.trackers[id] = []downloader.TorrentTracker{{URL: "https://tracker.hdsky.me/announce.php", Status: 4, Message: "Unregistered torrent"}}
+	}
+	res, err = DeleteDeadTorrents(context.Background(), h, []string{"f1", "a"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"f1": false, "a": false}, h.removed)
+	assert.Equal(t, 2, res.KeptData, "都没连数据删：两个都算留下")
 }
 
 func TestRedactTrackerMessage(t *testing.T) {

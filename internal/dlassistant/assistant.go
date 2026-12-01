@@ -470,6 +470,7 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 	sharing := downloader.NewDataSharing(torrents, downloader.FilesOf(dl))
 	removed := map[string]bool{}      // 已经删掉的不算“别的种子”，共用数据的最后一个连数据删
 	var keptOnly []downloader.Torrent // 要删数据、却只删了种子的
+	withDataDone := map[string]bool{} // 连数据删了的
 	seen := map[string]bool{}
 	for _, h := range hashes {
 		if err := ctx.Err(); err != nil {
@@ -502,15 +503,17 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 			continue
 		}
 		removed[downloader.TorrentKey(t)] = true
-		if removeData && !withData {
+		if withData {
+			withDataDone[downloader.TorrentKey(t)] = true
+		} else if removeData {
 			keptOnly = append(keptOnly, t)
 		}
 		res.Done++
 	}
-	// 留下了几份数据按删完以后数（和下载器页面一样按整批）：一起删的共用数据的种子，前面的只删了种子、最后一个连数据删了
+	// 留下了几份数据按删完以后数（和下载器页面一样按整批）：一起删的共用数据的种子，前面的只删了种子、后面有一个连数据删了
 	// 同一份文件，不算留下；留下的看还有没有确实共用的种子，只剩读不到文件列表、没法确认的另外计数
 	for _, t := range keptOnly {
-		if !sharing.Shares(t, removed) {
+		if slices.ContainsFunc(sharing.Sharers(t), func(o downloader.Torrent) bool { return withDataDone[downloader.TorrentKey(o)] }) {
 			continue
 		}
 		res.KeptData++
