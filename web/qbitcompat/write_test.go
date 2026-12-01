@@ -2,6 +2,7 @@ package qbitcompat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -393,4 +394,52 @@ func TestWriteFailuresAudited(t *testing.T) {
 		"POST /api/v2/torrents/add error:nothing_added",
 		"POST /api/v2/torrents/pause error:http_503",
 	}, got)
+}
+
+// 连数据删时，数据还被这一批以外的种子用着（辅种和原种子共用一份数据）：只删种子、留下数据，审计记下留了几个；
+// 共用数据的种子一起删时照常连数据删
+func TestDeleteKeepsSharedData(t *testing.T) {
+	const hashReseed = "3333333333333333333333333333333333333333"
+	setup := func(t *testing.T) (*env, *http.Cookie) {
+		t.Helper()
+		e := newEnv(t)
+		ck := e.login(e.token(apitoken.ScopeQbitCompat))
+		// 辅种加的：和 hashMovie 是同一份数据（同一个位置、同一个名字）
+		e.dl.list(downloader.Torrent{
+			ID: hashReseed, InfoHash: hashReseed, Name: "Dune.Part.Two.2024.2160p", SavePath: "/movies", Progress: 1, IsCompleted: true,
+			DateAdded: 1700000200, State: downloader.TorrentSeeding, TotalSize: 60 << 30,
+		})
+		e.markCompat(hashReseed)
+		e.markCompat(hashMovie)
+		e.markCompat(hashDebian)
+		return e, ck
+	}
+	del := func(t *testing.T, e *env, ck *http.Cookie, hashes string) {
+		t.Helper()
+		w := e.do(http.MethodPost, "/api/v2/torrents/delete", url.Values{"hashes": {hashes}, "deleteFiles": {"true"}}, ck)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+
+	t.Run("别的种子还用着：只删种子", func(t *testing.T) {
+		e, ck := setup(t)
+		del(t, e, ck, hashReseed+"|"+hashDebian)
+		assert.Equal(t, []string{"remove " + hashReseed + " data=false", "remove " + hashDebian + " data=true"}, e.dl.got())
+		a := e.audit.all()
+		assert.Equal(t, 1, a[len(a)-1].Args["kept_data"])
+		assert.Equal(t, "success", a[len(a)-1].Result)
+	})
+	t.Run("一起删：连数据删", func(t *testing.T) {
+		e, ck := setup(t)
+		del(t, e, ck, hashReseed+"|"+hashMovie)
+		assert.Equal(t, []string{"remove " + hashMovie + "," + hashReseed + " data=true"}, e.dl.got())
+		a := e.audit.all()
+		assert.NotContains(t, a[len(a)-1].Args, "kept_data")
+	})
+	t.Run("只删种子的那一步失败：不再连数据删别的", func(t *testing.T) {
+		e, ck := setup(t)
+		e.dl.failWrite = errors.New("boom")
+		w := e.do(http.MethodPost, "/api/v2/torrents/delete", url.Values{"hashes": {hashReseed + "|" + hashDebian}, "deleteFiles": {"true"}}, ck)
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, []string{"remove " + hashReseed + " data=false"}, e.dl.got())
+	})
 }
