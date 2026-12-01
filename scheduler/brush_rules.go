@@ -363,12 +363,13 @@ func sortBrushCandidates(items []v2.TorrentItem) {
 }
 
 // brushRemoval 判断一个刷流种子这一轮要不要删，返回原因。samples 是 SamplesSince(now - 窗口) 的结果
-// （第一条是窗口起点之前最近的一条），只在低速规则里用到。
+// （第一条是窗口起点之前最近的一条），只在低速规则里用到。offHoursRemove 为真时（不加种的时段、任务选了删除）
+// 没下完的种子也删。
 //
 // H&R 保护与自动清理（cleanup_monitor 的 hrInfo）同一判断：有 H&R 且要求的做种时长还没满时一律不删，
 // 包括免费到期还没下完的情况 —— 删掉未完成的 H&R 种子同样会被站点记一次 H&R。hrRatio 是站点设置里现在填的
 // 「H&R 上传量达标」（#542，0 是不用）：下完、上传量达到体积的这么多倍也算做满（体积用记录的，没有时用下载器给的）。
-func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.Torrent, samples []models.BrushTorrentSample, hrRatio float64, now time.Time) (bool, string) {
+func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.Torrent, samples []models.BrushTorrentSample, hrRatio float64, offHoursRemove bool, now time.Time) (bool, string) {
 	if bt.HasHR {
 		// 要求时长未知（<= 0）时按未满处理（fail-closed），只有上传量能放行；入场时已经拒收两样都判断不了的种子，这里兜底
 		size := bt.SizeBytes
@@ -387,6 +388,11 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 		if !now.Before(bt.FreeEndAt.Add(-interval)) {
 			return true, "免费即将到期，尚未下完"
 		}
+	}
+	// 不加种的时段里没下完的种子：任务选了删除时删（H&R 保护在上面，保留与保护标签在调用方先判）。
+	// 校验、出错的种子进度不可信（qBittorrent 校验时报的是校验进度，重启后校验续传数据时接近 0）：不按没下完删
+	if offHoursRemove && t.Progress < 1 && t.State != downloader.TorrentChecking && t.State != downloader.TorrentError {
+		return true, "不加种的时段，删除没下完的种子"
 	}
 	if task.RemoveSeedTimeH > 0 && completed && float64(t.SeedingTime) >= task.RemoveSeedTimeH*3600 {
 		return true, fmt.Sprintf("做种 %.1f 小时，达到 %.1f 小时", float64(t.SeedingTime)/3600, task.RemoveSeedTimeH)

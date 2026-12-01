@@ -2167,7 +2167,7 @@ components:
         total: { $ref: "#/components/schemas/AppBrushStat" }
         add_paused:
           type: string
-          description: 运行时段让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、没有时段或任务关着时不给
+          description: 运行时段或停刷日期让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、两样都没有或任务关着时不给
     AppMediaHistoryPage:
       type: object
       required: [items, total, page, page_size]
@@ -3578,6 +3578,19 @@ components:
           type: array
           description: 低收益规则组（最多 5 组）：组内条件都满足才删，组与组之间、和单条删种规则之间任一满足即删；空数组是不按组删
           items: { $ref: "#/components/schemas/AppBrushLowYieldRule" }
+        pause_dates:
+          type: array
+          description: 停刷日期（按主机时区，含首尾两天）：这几天整天不加种，优先于运行时段；空数组是没有
+          items: { $ref: "#/components/schemas/AppBrushDateRange" }
+        off_hours_incomplete:
+          type: string
+          description: 不加种的时段（运行时段与停刷日期）里没下完的种子：空继续下载，remove 删除
+    AppBrushDateRange:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, description: "开始日期，YYYY-MM-DD" }
+        to: { type: string, description: "结束日期，YYYY-MM-DD（含这一天）" }
     AppBrushLowYieldRule:
       type: object
       required: [window_min, max_upload_kbs]
@@ -3770,3 +3783,13 @@ components:
           maxItems: 5
           description: 低收益规则组；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
           items: { $ref: "#/components/schemas/AppBrushLowYieldRule" }
+        pause_dates:
+          type: array
+          nullable: true
+          maxItems: 20
+          description: 停刷日期；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
+          items: { $ref: "#/components/schemas/AppBrushDateRange" }
+        off_hours_incomplete:
+          type: string
+          nullable: true
+          description: 空继续下载、remove 删除；不给或 null 不变

@@ -282,6 +282,9 @@ func (s *Server) configResources() []*configResource {
 				"run_windows": "运行时段（按服务器时区）：数组，每段 {\"days\": [星期几，0 是星期日，空数组是每天], \"start\": \"17:30\", \"end\": \"02:00\"}；" +
 					"结束不晚于开始表示到次日，开始等于结束是 24 小时；最多 14 段；空数组是全天都能加种",
 				"run_window_mode": "inside 时段内加种（默认）、outside 时段内不加种",
+				"pause_dates": "停刷日期（按服务器时区，含首尾两天）：数组，每段 {\"from\": \"2026-12-24\", \"to\": \"2026-12-26\"}，最多 20 段；" +
+					"这几天整天不加种，优先于运行时段；空数组是没有停刷日期",
+				"off_hours_incomplete": "不加种的时段（运行时段与停刷日期）里没下完的种子：空是继续下载（默认），remove 是删除（H&R 没做满的、带保留或保护标签的不删）",
 				"low_yield_rules": "低收益规则组：数组，最多 5 组，每组 {\"name\": \"大包慢种\", \"window_min\": 20（5–1440）, \"max_upload_kbs\": 1024（必填，大于 0）, " +
 					"\"min_seeds\": 0（窗口里做种人数的最大值不少于它，0 不看）, \"min_size_gb\": 40, \"max_size_gb\": 0（0 不限）, \"progress\": \"\"（空不限、downloading、completed）}；" +
 					"组内条件都满足才删，组与组之间、和单条删种规则之间任一满足即删；空数组是不按组删",
@@ -290,13 +293,15 @@ func (s *Server) configResources() []*configResource {
 				"开着的任务会按间隔往下载器里加种子、按条件删种", "任务正在运行一轮时不能保存，稍后再试",
 				"优惠类型里有非免费的（含 NONE）时，推送不要求免费，下载量按种子的优惠计入账号（普通种全额计入）",
 				"删除任务时，留下的种子交给自动删种",
-				"设了运行时段时，不加种的时段里只停加种：没下完的种子继续下载，采样与删种照常，任务开关不变",
+				"设了运行时段或停刷日期时，不加种的时段里停加种，采样与删种照常，任务开关不变；没下完的种子默认继续下载，off_hours_incomplete 是 remove 时会被删除（已下载的量白费）",
 				"低收益规则组会删下载中的种子（加入下载器满一个窗口以后）：已下载的量白费，任务允许非免费优惠时这部分下载照样计费；H&R 没做满的不删",
 			},
 			// 接口里这几项没带（null）是保留原值；网关里 null 一律是清空（预览、结果都这样写），这里换成清空的写法，
 			// 免得预览写着清空、保存时却保留了
 			before: func(_ string, _, values map[string]any) error {
-				for k, empty := range map[string]any{"run_windows": []any{}, "run_window_mode": "", "low_yield_rules": []any{}} {
+				for k, empty := range map[string]any{
+					"run_windows": []any{}, "run_window_mode": "", "low_yield_rules": []any{}, "pause_dates": []any{}, "off_hours_incomplete": "",
+				} {
 					if v, ok := values[k]; ok && v == nil {
 						values[k] = empty
 					}

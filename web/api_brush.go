@@ -70,6 +70,10 @@ type BrushTaskRequest struct {
 	RunWindowMode *string            `json:"run_window_mode,omitempty"`
 	// LowYieldRules 是低收益规则组（#934）；和运行时段一样没带（nil）时保留原来的，带了空数组才清空
 	LowYieldRules *[]models.BrushLowYieldRule `json:"low_yield_rules,omitempty"`
+	// PauseDates 是停刷日期（#932 P1，含首尾两天）、OffHoursIncomplete 是不加种的时段里没下完的种子怎么办
+	// （空继续下载、remove 删除）；没带时保留原来的，停刷日期带空数组才清空
+	PauseDates         *[]schedule.DateRange `json:"pause_dates,omitempty"`
+	OffHoursIncomplete *string               `json:"off_hours_incomplete,omitempty"`
 }
 
 // BrushWindowState 是运行时段的当前状态（只读）：现在能不能加种、不能时的原因、下次能否加种的状态变化的时刻。
@@ -97,7 +101,7 @@ type BrushTaskView struct {
 	ActiveSizeBytes  int64         `json:"active_size_bytes"`
 	Today            BrushStatView `json:"today"`
 	Total            BrushStatView `json:"total"`
-	// RunWindowState 是运行时段的当前状态，没有时段时不给
+	// RunWindowState 是运行时段与停刷日期决定的当前状态，两样都没有时不给
 	RunWindowState *BrushWindowState `json:"run_window_state,omitempty"`
 }
 
@@ -639,12 +643,18 @@ func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask
 			t.LowYieldRules = nil
 		}
 	}
+	if req.PauseDates != nil {
+		t.PauseDates = models.BrushPauseDates(schedule.NormalizeDateRanges(*req.PauseDates))
+	}
+	if req.OffHoursIncomplete != nil {
+		t.OffHoursIncomplete = *req.OffHoursIncomplete
+	}
 	return t, 0, nil
 }
 
-// brushWindowState 是任务运行时段的当前状态（与刷流监控同一个判断、同一个时区）；没有时段时为 nil。
+// brushWindowState 是任务运行时段与停刷日期的当前状态（与刷流监控同一个判断、同一个时区）；两样都没有时为 nil。
 func brushWindowState(t models.BrushTask, now time.Time) *BrushWindowState {
-	if len(t.RunWindows) == 0 {
+	if len(t.RunWindows) == 0 && len(t.PauseDates) == 0 {
 		return nil
 	}
 	ok, reason, next := scheduler.BrushAddGate(t, now, time.Local)
@@ -780,6 +790,20 @@ func validateBrushTask(req *BrushTaskRequest) (int, error) {
 			return bad("%v", err)
 		}
 		req.LowYieldRules = &rules
+	}
+	if req.PauseDates != nil {
+		if err := schedule.ValidateDateRanges(*req.PauseDates); err != nil {
+			return bad("%v", err)
+		}
+	}
+	if req.OffHoursIncomplete != nil {
+		v := strings.ToLower(strings.TrimSpace(*req.OffHoursIncomplete))
+		switch v {
+		case "", models.BrushOffHoursRemove:
+		default:
+			return bad("不认识的处理方式 %s（空是继续下载、remove 是删除）", v)
+		}
+		req.OffHoursIncomplete = &v
 	}
 	return 0, nil
 }

@@ -39,8 +39,8 @@ import {
   brushSectionFor,
   type BrushTaskForm,
   configOf,
-  type DaySpan,
   dayPreviewText,
+  type DaySpan,
   defaultBrushConfig,
   defaultLowYieldRule,
   discountLabel,
@@ -50,10 +50,14 @@ import {
   lowYieldProblem,
   lowYieldSummary,
   MAX_LOW_YIELD_RULES,
+  MAX_PAUSE_DATES,
   MAX_RUN_WINDOWS,
   nextRunAt,
+  pauseDatesProblem,
+  pauseRangeText,
   removalSummary,
   runMessage,
+  serializePauseDates,
   serializeWindows,
   taskDiscounts,
   WEEKDAY_PRESETS,
@@ -74,7 +78,7 @@ import {
   saveBrushPeriod,
 } from "@/utils/brushPeriods";
 import { formatBytes, formatRatio, formatShortDateTime } from "@/utils/format";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 
 /*
@@ -516,6 +520,75 @@ function addWindow() {
   formWindows.value.push({ days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "08:00" });
 }
 
+/* 停刷日期（#932 P1）：直接编辑在 form.pause_dates 上；「复制到其他任务」把这里的日期写进选中的任务（各自保存） */
+function addPauseDate() {
+  if (form.value.pause_dates.length >= MAX_PAUSE_DATES) return;
+  const today = new Date();
+  const d = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  form.value.pause_dates.push({ from: d, to: d });
+}
+
+/** 能把停刷日期复制过去的任务：除了正在编辑的这一个 */
+const pauseCopyTargets = computed(() => tasks.value.filter((t) => t.id !== editingId.value));
+const pauseCopyTo = ref<number[]>([]);
+const pauseCopying = ref(false);
+
+async function copyPauseDatesTo() {
+  const wrong = pauseDatesProblem(form.value.pause_dates);
+  if (wrong) {
+    ElMessage.warning(wrong);
+    return;
+  }
+  const dates = serializePauseDates(form.value.pause_dates);
+  const targets = pauseCopyTargets.value.filter((t) => pauseCopyTo.value.includes(t.id));
+  if (!targets.length || pauseCopying.value) return;
+  /* 选了「删除」的任务：停刷日期一生效就会删掉它没下完的种子，先确认（选项可能因为没有时段一直藏着） */
+  const removing = dates.length ? targets.filter((t) => t.off_hours_incomplete === "remove") : [];
+  if (removing.length) {
+    const names = removing
+      .map((t) =>
+        t.downloading_count ? `${t.name}（现在有 ${t.downloading_count} 个在下载）` : t.name,
+      )
+      .join("、");
+    try {
+      await ElMessageBox.confirm(
+        `${names} 选了在不加种的时段里删除没下完的种子：复制以后，停刷日期里会删掉它们没下完的种子，已经下载的量白费。`,
+        "复制停刷日期",
+        { type: "warning", confirmButtonText: "确定复制", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
+  }
+  pauseCopying.value = true;
+  const failed: string[] = [];
+  try {
+    for (const t of targets) {
+      try {
+        // 按最新的配置写：列表是打开页面时读的，别处（手机、AI 助手）改过的不能被它盖回去
+        const fresh = await brushApi.get(t.id);
+        await brushApi.update(t.id, { ...configOf(fresh), pause_dates: dates });
+      } catch (e: unknown) {
+        failed.push(`${t.name}：${(e as Error).message || "保存失败"}`);
+      }
+    }
+  } finally {
+    pauseCopying.value = false;
+  }
+  pauseCopyTo.value = [];
+  if (failed.length) ElMessage.error(`有 ${failed.length} 个任务没复制成：${failed.join("；")}`);
+  else ElMessage.success(`已把停刷日期复制到 ${targets.length} 个任务`);
+  await loadAll();
+}
+
+/** 「不加种的时段里没下完的种子」的单选：继续下载存成空串，单选框不认空串，换成 keep 显示 */
+const offHoursChoice = computed({
+  get: () => (form.value.off_hours_incomplete === "remove" ? "remove" : "keep"),
+  set: (v: string) => {
+    form.value.off_hours_incomplete = v === "remove" ? "remove" : "";
+  },
+});
+
 function copyWindowsFrom(id: number | undefined) {
   const src = tasks.value.find((t) => t.id === id);
   copyFrom.value = undefined;
@@ -560,6 +633,7 @@ function openCreate() {
   formDiscounts.value = taskDiscounts(form.value.discounts);
   formWindows.value = [];
   formWindowMode.value = "inside";
+  pauseCopyTo.value = [];
   showLowYield.value = false;
   showDialog.value = true;
 }
@@ -570,6 +644,7 @@ function openEdit(task: BrushTask) {
   formDiscounts.value = taskDiscounts(form.value.discounts);
   formWindows.value = windowRows(form.value.run_windows ?? []);
   formWindowMode.value = windowModeOf(form.value.run_window_mode);
+  pauseCopyTo.value = [];
   showLowYield.value = false;
   showDialog.value = true;
 }
@@ -582,6 +657,7 @@ async function saveTask() {
     discounts: formDiscounts.value.join(","),
     run_windows: serializeWindows(formWindows.value),
     run_window_mode: formWindowMode.value,
+    pause_dates: serializePauseDates(form.value.pause_dates),
   };
   if (!body.name.trim()) {
     ElMessage.warning("填一个任务名称");
@@ -606,6 +682,31 @@ async function saveTask() {
     ElMessage.warning(lowYieldWrong);
     return;
   }
+  const pauseWrong = pauseDatesProblem(form.value.pause_dates);
+  if (pauseWrong) {
+    ElMessage.warning(pauseWrong);
+    return;
+  }
+  /* 改成「删除」时先确认：进入不加种的时段时这个任务没下完的种子会被删 */
+  const editing = tasks.value.find((t) => t.id === editingId.value);
+  const scheduled = (body.run_windows?.length ?? 0) + (body.pause_dates?.length ?? 0) > 0;
+  if (
+    body.off_hours_incomplete === "remove" &&
+    editing?.off_hours_incomplete !== "remove" &&
+    scheduled
+  ) {
+    const n = editing?.downloading_count ?? 0;
+    try {
+      await ElMessageBox.confirm(
+        `进入不加种的时段时，这个任务没下完的种子会被删除${n ? `（现在有 ${n} 个在下载）` : ""}，已经下载的量白费；` +
+          "H&R 没做满的、带保留或保护标签的不删。",
+        "删除没下完的种子",
+        { type: "warning", confirmButtonText: "确定删除", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
+  }
   saving.value = true;
   try {
     if (editingId.value === null) await brushApi.create(body);
@@ -623,7 +724,10 @@ async function saveTask() {
   }
 }
 
-const formRemoval = computed(() => removalSummary({ ...form.value }));
+/* 编辑中的运行时段在 formWindows 里（保存时才合进请求）：删种摘要按它判断有没有不加种的时段 */
+const formRemoval = computed(() =>
+  removalSummary({ ...form.value, run_windows: serializeWindows(formWindows.value) }),
+);
 
 /* ------------------------------------------------------------------ 种子抽屉 */
 
@@ -1229,7 +1333,7 @@ function progressText(t: BrushTorrent): string {
             <el-radio value="outside">时段内不加种</el-radio>
           </el-radio-group>
           <div class="field-tip">
-            只管加种：不加种的时段里，采样和删种照常，没下完的种子继续下载，任务开关不会被改。不填时段时全天都能加种。按服务器时区（运行
+            只管加种：不加种的时段里，采样和删种照常，任务开关不会被改；没下完的种子怎么办见下面。不填时段时全天都能加种。按服务器时区（运行
             pt-tools 的机器或容器）判断
           </div>
         </el-form-item>
@@ -1339,6 +1443,93 @@ function progressText(t: BrushTorrent): string {
             <span><i class="brush-week__key" />暂停加种</span>
           </div>
         </div>
+        <el-form-item label="停刷日期">
+          <div class="brush-pause" data-testid="brush-pause">
+            <div
+              v-for="(d, i) in form.pause_dates"
+              :key="i"
+              class="brush-pause__row"
+              data-testid="brush-pause-row">
+              <el-input
+                v-model="d.from"
+                type="date"
+                size="small"
+                class="brush-pause__date"
+                :aria-label="`第 ${i + 1} 段停刷日期的开始`" />
+              <span class="brush-sub">到</span>
+              <el-input
+                v-model="d.to"
+                type="date"
+                size="small"
+                class="brush-pause__date"
+                :aria-label="`第 ${i + 1} 段停刷日期的结束`" />
+              <el-button
+                link
+                type="danger"
+                size="small"
+                :aria-label="`删除第 ${i + 1} 段停刷日期`"
+                @click="form.pause_dates.splice(i, 1)">
+                <PtIcon name="trash-2" :size="14" />
+              </el-button>
+            </div>
+            <div class="brush-windows__acts">
+              <el-button
+                size="small"
+                :disabled="form.pause_dates.length >= MAX_PAUSE_DATES"
+                data-testid="brush-pause-add"
+                @click="addPauseDate">
+                <PtIcon name="plus" :size="14" /><span>添加停刷日期</span>
+              </el-button>
+              <el-popover
+                v-if="form.pause_dates.length && pauseCopyTargets.length"
+                trigger="click"
+                placement="bottom-start"
+                :width="260">
+                <template #reference>
+                  <el-button size="small" data-testid="brush-pause-copy">复制到其他任务</el-button>
+                </template>
+                <div class="brush-pause__copy" data-testid="brush-pause-copy-panel">
+                  <el-checkbox-group v-model="pauseCopyTo" aria-label="把停刷日期复制到哪些任务">
+                    <el-checkbox v-for="t in pauseCopyTargets" :key="t.id" :value="t.id">{{
+                      t.name
+                    }}</el-checkbox>
+                  </el-checkbox-group>
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :disabled="!pauseCopyTo.length"
+                    :loading="pauseCopying"
+                    data-testid="brush-pause-copy-go"
+                    @click="copyPauseDatesTo"
+                    >复制</el-button
+                  >
+                  <div class="field-tip">选中的任务的停刷日期会换成这里的，各自马上保存</div>
+                </div>
+              </el-popover>
+              <span v-if="form.pause_dates.length >= MAX_PAUSE_DATES" class="brush-sub"
+                >最多 {{ MAX_PAUSE_DATES }} 段</span
+              >
+            </div>
+            <div class="field-tip">
+              这几天整天不加种（含首尾两天，按服务器时区），优先于上面的运行时段<template
+                v-if="form.pause_dates.length"
+                >：{{ form.pause_dates.map((d) => pauseRangeText(d)).join("、") }}</template
+              >
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item
+          v-if="formWindows.length || form.pause_dates.length"
+          label="不加种的时段里没下完的种子">
+          <el-radio-group v-model="offHoursChoice" data-testid="brush-offhours">
+            <el-radio value="keep">继续下载</el-radio>
+            <el-radio value="remove">删除</el-radio>
+          </el-radio-group>
+          <div class="field-tip">
+            删除时 H&amp;R
+            没做满的、带保留或保护标签的不删，数据被别的种子用着时只删种子；已经下载的量白费，任务允许非免费优惠时这部分下载照样计费
+          </div>
+        </el-form-item>
 
         <div class="field-head">删种规则（任一条满足即删）</div>
         <div class="field-row field-row--3">
@@ -1838,6 +2029,32 @@ function progressText(t: BrushTorrent): string {
 
 .brush-window__del {
   margin-left: auto;
+}
+
+/* 停刷日期（#932 P1）：每段一行，开始到结束 */
+.brush-pause {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  width: 100%;
+}
+
+.brush-pause__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pt-space-2);
+}
+
+.brush-pause__date {
+  width: 150px;
+}
+
+.brush-pause__copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pt-space-2);
 }
 
 .brush-windows__copy {

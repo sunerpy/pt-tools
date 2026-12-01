@@ -656,3 +656,34 @@ func TestBrushTask_LowYieldRulesCorruptedRow(t *testing.T) {
 	require.Len(t, tasks, 1)
 	assert.Empty(t, tasks[0].LowYieldRules)
 }
+
+// #932 P1：停刷日期随任务存成 JSON 文本，读回原样；没有时存空串、接口里是 []；读不出来时换成写不对的一段
+func TestBrushTask_PauseDatesRoundTrip(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "p", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	var raw string
+	require.NoError(t, db.Raw("SELECT pause_dates FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "没有停刷日期时存空串")
+	got, err := repo.GetTask(task.ID)
+	require.NoError(t, err)
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"pause_dates":[]`)
+	assert.Contains(t, string(b), `"off_hours_incomplete":""`)
+
+	task.PauseDates = BrushPauseDates{{From: "2026-12-24", To: "2026-12-26"}}
+	task.OffHoursIncomplete = BrushOffHoursRemove
+	require.NoError(t, repo.SaveTask(task))
+	got, err = repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, task.PauseDates, got.PauseDates)
+	assert.Equal(t, BrushOffHoursRemove, got.OffHoursIncomplete)
+
+	require.NoError(t, db.Exec("UPDATE brush_tasks SET pause_dates = ? WHERE id = ?", `{"from":1}`, task.ID).Error)
+	tasks, err := repo.ListTasks()
+	require.NoError(t, err, "一行坏了不让整张表读不出来")
+	require.Len(t, tasks, 1)
+	assert.Equal(t, BrushPauseDates{{From: BrokenPauseDate, To: BrokenPauseDate}}, tasks[0].PauseDates)
+}
