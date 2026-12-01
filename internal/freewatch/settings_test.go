@@ -547,8 +547,8 @@ func TestPushRecordedAfterCancel(t *testing.T) {
 	assert.Equal(t, []string{"pushed:1"}, e.kinds())
 }
 
-// 推送时这一轮被打断（停机、本轮超时）：推送出错、闸门因为读不到磁盘拒绝时都不记失败、不推迟，下一轮马上再试；
-// 已经失败过 4 次的也不会因此结束（#935 P2 第三轮评审）。
+// 推送时这一轮被打断（停机、本轮超时）：推送出错、闸门因为读不到磁盘拒绝时，第一次只写说明、不加失败次数、不推迟，
+// 下一轮马上再试；连着第二次被打断按失败退避（#935 P2 第三、四轮评审）。
 func TestPushInterruptedNotCounted(t *testing.T) {
 	for name, res := range map[string]*ptinternal.PushTorrentResult{
 		"出错":    nil,
@@ -556,43 +556,76 @@ func TestPushInterruptedNotCounted(t *testing.T) {
 	} {
 		e := newEnv(t)
 		w := e.create("1", nil)
-		require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).Update("failures", 4).Error)
 		e.setSnap("1", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
-		ctx, cancel := context.WithCancel(e.ctx)
-		e.svc.cfg.Push = func(c context.Context, _ ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
-			cancel()
-			if res == nil {
-				return nil, fmt.Errorf("推送种子失败: %w", c.Err())
+		round := func() {
+			ctx, cancel := context.WithCancel(e.ctx)
+			defer cancel()
+			e.svc.cfg.Push = func(c context.Context, _ ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+				cancel()
+				if res == nil {
+					return nil, fmt.Errorf("推送种子失败: %w", c.Err())
+				}
+				return res, nil
 			}
-			return res, nil
+			e.svc.RunOnce(ctx)
 		}
 		before := e.row(w.ID)
-		e.svc.RunOnce(ctx)
-		cancel()
+		round()
 		got := e.row(w.ID)
 		assert.Equal(t, models.FreeWatchWatching, got.Status, name)
-		assert.Equal(t, 4, got.Failures, name)
-		assert.Equal(t, before.Message, got.Message, name)
+		assert.Zero(t, got.Failures, name)
+		assert.Equal(t, interruptedText, got.Message, name)
+		assert.Equal(t, 1, got.CheckCount, name)
 		require.NotNil(t, got.NextCheckAt)
 		sameInstant(t, *before.NextCheckAt, *got.NextCheckAt, name)
 		assert.Empty(t, e.kinds(), name)
+
+		round()
+		got = e.row(w.ID)
+		assert.Equal(t, models.FreeWatchWatching, got.Status, name)
+		assert.Equal(t, 1, got.Failures, name+"：连着两次按失败退避")
+		assert.Contains(t, got.Message, "推送连着两次被这一轮打断", name)
+		require.NotNil(t, got.NextCheckAt)
+		assert.True(t, got.NextCheckAt.After(e.Now()), name)
 	}
 }
 
-// 选的下载器里那份是刷流加的（#935 P2 第三轮评审）：不结束，过一个复查间隔再看，不读详情；登记时不知道哈希的，
-// 推送查到重复以后记下哈希，之后同样不读详情；刷流删掉以后照常推。
+// 这一轮剩下的时间不够一次推送：这一条不开始（不读详情、不下种子文件），留到下一轮（#935 P2 第四轮评审）。
+func TestCheckSkippedWhenRoundAlmostOver(t *testing.T) {
+	e := newEnv(t)
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+	ctx, cancel := context.WithTimeout(e.ctx, pushBudget/2)
+	defer cancel()
+	assert.Zero(t, e.svc.RunOnce(ctx))
+	assert.Zero(t, e.reads)
+	assert.Empty(t, e.pushes)
+	assert.Equal(t, models.FreeWatchWatching, e.row(w.ID).Status)
+	e.svc.RunOnce(e.ctx)
+	assert.Equal(t, models.FreeWatchPushed, e.row(w.ID).Status)
+}
+
+// withBrush 建刷流的表，在选的下载器上记一个刷流正在管的种子（state 为 active），返回它的记录。
+func (e *env) withBrush(hash string) models.BrushTorrent {
+	e.t.Helper()
+	require.NoError(e.t, e.db.AutoMigrate(&models.BrushTask{}, &models.BrushTorrent{}))
+	task := models.BrushTask{Name: "刷流", SiteName: "hdtime", DownloaderID: e.dlID}
+	require.NoError(e.t, e.db.Create(&task).Error)
+	bt := models.BrushTorrent{
+		TaskID: task.ID, InfoHash: hash, SiteName: "hdtime", TorrentID: "b1", DownloaderID: e.dlID,
+		State: models.BrushTorrentActive, AddedAt: e.Now(),
+	}
+	require.NoError(e.t, e.db.Create(&bt).Error)
+	return bt
+}
+
+// 选的下载器里那份是刷流正在管的（按刷流记录认，#935 P2 第三、四轮评审）：不结束，过一个复查间隔再看，不读详情；
+// 登记时不知道哈希的，推送查到重复以后记下哈希，之后同样不读详情；刷流删掉以后照常推。
 func TestBrushHeldInSelectedDownloader(t *testing.T) {
 	e := newEnv(t)
 	e.withKnownTables()
-	yes := true
 	h := strings.Repeat("ab", 20)
-	at := e.Now().Add(-time.Hour)
-	brushRow := func(id string) {
-		require.NoError(t, e.db.Create(&models.TorrentInfo{
-			SiteName: "hdtime", TorrentID: id, IsPushed: &yes, TorrentHash: &h, DownloadSource: models.DownloadSourceBrush,
-			DownloaderID: &e.dlID, DownloaderName: "家里的 qB", DownloaderTaskID: h, PushTime: &at,
-		}).Error)
-	}
+	e.withBrush(h)
 	present := true
 	e.svc.cfg.Present = func(_ context.Context, id uint, hashes []string) (map[string]bool, error) {
 		out := map[string]bool{}
@@ -603,7 +636,6 @@ func TestBrushHeldInSelectedDownloader(t *testing.T) {
 	}
 
 	// 登记时知道哈希：本地判断就认出来
-	brushRow("b1")
 	known := e.seed("hdtime", "b1", 1, func(_ int, w *models.FreeWatch) { w.TorrentID, w.KnownHash = "b1", h })[0]
 	e.svc.RunOnce(e.ctx)
 	got := e.row(known.ID)
@@ -614,29 +646,25 @@ func TestBrushHeldInSelectedDownloader(t *testing.T) {
 	assert.True(t, got.NextCheckAt.After(e.Now()))
 	assert.Empty(t, e.order, "不读详情")
 
-	// 登记时不知道哈希：读详情、免费了去推，下载器里已有、是刷流的：照常等，记下哈希
+	// 登记时不知道哈希：读详情、免费了去推，下载器里已有、是刷流在管的：照常等，记下哈希
 	f := newEnv(t)
 	f.withKnownTables()
-	h2 := h
-	require.NoError(t, f.db.Create(&models.TorrentInfo{
-		SiteName: "hdtime", TorrentID: "1", IsPushed: &yes, TorrentHash: &h2, DownloadSource: models.DownloadSourceBrush,
-		DownloaderID: &f.dlID, DownloaderName: "家里的 qB", DownloaderTaskID: h2, PushTime: &at,
-	}).Error)
+	f.withBrush(strings.ToUpper(h))
 	f.svc.cfg.Present = func(_ context.Context, id uint, hashes []string) (map[string]bool, error) {
 		out := map[string]bool{}
 		for _, x := range hashes {
-			out[x] = present && x == h2 && id == f.dlID
+			out[x] = present && x == h && id == f.dlID
 		}
 		return out, nil
 	}
 	w := f.create("1", nil)
 	f.setSnap("1", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
-	f.pushRes = &ptinternal.PushTorrentResult{Success: true, Skipped: true, Status: ptinternal.PushStatusDuplicate, TorrentHash: strings.ToUpper(h2)}
+	f.pushRes = &ptinternal.PushTorrentResult{Success: true, Skipped: true, Status: ptinternal.PushStatusDuplicate, TorrentHash: strings.ToUpper(h)}
 	f.svc.RunOnce(f.ctx)
 	got = f.row(w.ID)
 	assert.Equal(t, models.FreeWatchWatching, got.Status)
 	assert.Equal(t, "免费了，但"+brushHeldText, got.Message)
-	assert.Equal(t, h2, got.KnownHash, "记下哈希")
+	assert.Equal(t, h, got.KnownHash, "记下哈希")
 	assert.Empty(t, f.kinds())
 	reads := f.reads
 	f.advance(2 * time.Hour)
@@ -652,6 +680,46 @@ func TestBrushHeldInSelectedDownloader(t *testing.T) {
 	assert.Greater(t, f.reads, reads)
 	assert.Equal(t, models.FreeWatchPushed, f.row(w.ID).Status)
 	assert.Equal(t, models.FreeWatchEndPushed, f.row(w.ID).EndReason)
+}
+
+// 刷流已经交还给用户的（保留、摘标签、删任务以后刷流记录不再是 active）：算用户的，本地判断记成已从别处下载、推送查到重复记成
+// 下载器里已有，不再当成刷流的一直等（#935 P2 第四轮评审）。种子记录的来源仍是刷流、推到别处还在的，同样算已从别处推送过。
+func TestBrushHandedBackCountsAsUsers(t *testing.T) {
+	e := newEnv(t)
+	e.withKnownTables()
+	h := strings.Repeat("ab", 20)
+	bt := e.withBrush(h)
+	require.NoError(t, e.db.Model(&bt).Update("state", models.BrushTorrentGone).Error)
+	e.svc.cfg.Present = func(_ context.Context, id uint, hashes []string) (map[string]bool, error) {
+		return map[string]bool{h: id == e.dlID}, nil
+	}
+	known := e.seed("hdtime", "b1", 1, func(_ int, w *models.FreeWatch) { w.TorrentID, w.KnownHash = "b1", h })[0]
+	f := e.create("2", nil)
+	e.setSnap("2", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+	e.pushRes = &ptinternal.PushTorrentResult{Success: true, Skipped: true, Status: ptinternal.PushStatusDuplicate, TorrentHash: h}
+	e.svc.RunOnce(e.ctx)
+	assert.Equal(t, models.FreeWatchEndElsewhere, e.row(known.ID).EndReason)
+	assert.Equal(t, models.FreeWatchEndDuplicate, e.row(f.ID).EndReason)
+
+	// 种子记录的来源是刷流、交还了、推到另一台还在：已从别处推送过
+	g := newEnv(t)
+	g.withKnownTables()
+	gb := g.withBrush(h)
+	other := uint(77)
+	require.NoError(t, g.db.Model(&gb).Updates(map[string]any{"state": models.BrushTorrentGone, "downloader_id": other}).Error)
+	yes := true
+	later := g.Now().Add(time.Minute)
+	require.NoError(t, g.db.Create(&models.TorrentInfo{
+		SiteName: "hdtime", TorrentID: "x1", IsPushed: &yes, TorrentHash: &h, DownloadSource: models.DownloadSourceBrush,
+		DownloaderID: &other, DownloaderName: "另一台", DownloaderTaskID: h, PushTime: &later,
+	}).Error)
+	g.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
+		return map[string]bool{h: id == other}, nil
+	}
+	x := g.seed("hdtime", "x1", 1, func(_ int, w *models.FreeWatch) { w.TorrentID = "x1" })[0]
+	g.svc.RunOnce(g.ctx)
+	assert.Equal(t, models.FreeWatchEndElsewhere, g.row(x.ID).EndReason)
+	assert.Contains(t, g.row(x.ID).Message, "来源 brush")
 }
 
 // 自动删种删过（is_expired）、登记以后又推到别的下载器、现在还在的：现查那台下载器，记成已从别处下载，不再推（#935 P2 第三轮评审）；
