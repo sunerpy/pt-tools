@@ -341,6 +341,11 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 	}
 	sources := map[string]source{}
 	present := map[string]bool{}
+	moving, err := s.transferring(ctx)
+	if err != nil {
+		res.addError(err.Error())
+		return sources, present
+	}
 	for _, id := range ids {
 		dl, set, err := s.downloader(ctx, id)
 		if err != nil {
@@ -353,10 +358,46 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 			continue
 		}
 		res.Downloaders++
-		done := addTorrents(id, dl, torrents, sources, present)
-		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完", set.Name, len(torrents), done)
+		done, busy := addTorrents(id, dl, torrents, sources, present, moving)
+		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	}
 	return sources, present
+}
+
+// transferKey 是一台下载器里的一个种子（小写 info hash）。
+type transferKey struct {
+	dlID uint
+	hash string
+}
+
+// transferring 是进行中的转移任务涉及的种子（源下载器与目标下载器里的都算）：转移途中不拿它们当原种子辅种。
+// 目标里那份在收尾以前一直暂停，转移回滚时会被移除；源里那份收尾时会被移除；拿它们辅种，新种子会和转走或撤回的那份
+// 跨下载器共用数据（#933）。转移结束以后的轮次照常用它们。源或目标下载器已经删掉了的任务收不了尾，不算（不然这些种子
+// 永远不辅种）。一轮途中才建的转移任务，建辅种任务时在同一个事务里再查一次（transfer.CheckSourceNotTransferring）。
+func (s *Service) transferring(ctx context.Context) (map[transferKey]bool, error) {
+	var jobs []models.TorrentTransferJob
+	if err := s.cfg.DB.WithContext(ctx).Select("source_downloader_id", "target_downloader_id", "info_hash").
+		Where("kind = ? AND state IN ?", models.JobKindTransfer, models.TransferActiveStates).
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.source_downloader_id)").
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.target_downloader_id)").
+		Find(&jobs).Error; err != nil {
+		return nil, fmt.Errorf("读取进行中的转移任务失败，这一轮不辅种: %w", err)
+	}
+	out := make(map[transferKey]bool, 2*len(jobs))
+	for _, j := range jobs {
+		h := strings.ToLower(j.InfoHash)
+		out[transferKey{j.SourceDownloaderID, h}] = true
+		out[transferKey{j.TargetDownloaderID, h}] = true
+	}
+	return out, nil
+}
+
+// movingNote 是读下载器那一步里写的「转移中的不作原种子」。
+func movingNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("（其中 %d 个在转移，这一轮不拿来辅种）", n)
 }
 
 // downloader 取一台下载器；没有配置下载器来源时（测试里）返回错误。
@@ -368,9 +409,10 @@ func (s *Service) downloader(ctx context.Context, id uint) (downloader.Downloade
 }
 
 // addTorrents 把一台下载器里的种子记进 present（全部）与 sources（已经下完的，按小写 info hash，先读到的为准），
-// 返回新记进 sources 的个数。
-func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torrent, sources map[string]source, present map[string]bool) int {
-	done := 0
+// 返回新记进 sources 的个数，与已经下完、但在转移（moving）所以没记进 sources 的个数。
+func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torrent, sources map[string]source, present map[string]bool,
+	moving map[transferKey]bool,
+) (done, busy int) {
 	for _, t := range torrents {
 		h := strings.ToLower(t.InfoHash)
 		if h == "" {
@@ -380,12 +422,16 @@ func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torren
 		if !(t.IsCompleted || t.Progress >= 1) || t.State == downloader.TorrentError || t.State == downloader.TorrentChecking {
 			continue
 		}
+		if moving[transferKey{id, h}] {
+			busy++
+			continue
+		}
 		if _, ok := sources[h]; !ok {
 			sources[h] = source{dlID: id, dl: dl, torrent: t}
 			done++
 		}
 	}
-	return done
+	return done, busy
 }
 
 // sidSha1 返回查询要带的站点哈希：报告的站点没变、7 天之内就用缓存的；force 时重新报告。
@@ -642,8 +688,12 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		SiteName: site, TorrentID: c.TorrentID, SourceSavePath: src.torrent.SavePath, TargetSavePath: src.torrent.SavePath,
 		Category: src.torrent.Category, Tags: site, TorrentData: data, ContentLayout: layout,
 	}
-	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」
+	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」。
+	// 这一轮读完下载器以后原种子才开始转移的，在这里再挡一次（建转移任务时也在事务里查排队的辅种任务）
 	err = s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {
+		if terr := transfer.CheckSourceNotTransferring(tx, src.dlID, src.torrent.InfoHash); terr != nil {
+			return terr
+		}
 		created := rec
 		created.State, created.JobID = models.ReseedQueued, &job.ID
 		if uerr := upsertRecord(tx, &created, s.cfg.Now()); uerr != nil {
@@ -659,6 +709,11 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 			// 种子已经下载、核对过了：名额照占，统计里算跳过，不算失败
 			res.skip(SkipActive)
 			finish(models.ReseedAttemptActive, SkipActive)
+		case errors.Is(err, transfer.ErrSourceTransferring):
+			// 同上，不写记录：转移结束以后的轮次再试
+			res.skip(SkipTransferring)
+			finish(models.ReseedAttemptActive, SkipTransferring)
+			res.log.add(stepSkip, "%s：%s", label, SkipTransferring)
 		case errors.Is(err, transfer.ErrInvalid):
 			fail(err.Error())
 		default:

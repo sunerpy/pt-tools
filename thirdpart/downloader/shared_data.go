@@ -15,6 +15,8 @@ type DataSharing struct {
 	all   []Torrent
 	files func(Torrent) ([]TorrentFile, error)
 	cache map[string]map[string]bool // TorrentKey → 文件的完整路径；nil 表示读不到
+	// byPath 是数据路径 → all 里的下标（第一次用时建）：每次只看同一路径的那几个，不用每次扫一遍全部种子
+	byPath map[string][]int
 }
 
 // NewDataSharing 用下载器里的全部种子建一个 DataSharing。files 读一个种子的文件列表（见 FilesOf），
@@ -38,40 +40,78 @@ func (s *DataSharing) Shares(t Torrent, deleting map[string]bool) bool {
 	return false
 }
 
-// Sharers 返回和 t 共用数据的种子（不含 t 自己）。
+// Sharers 返回和 t 共用数据的种子（不含 t 自己，按下载器列出的顺序）：读不到文件列表、按共用算的也在里面。
 func (s *DataSharing) Sharers(t Torrent) []Torrent {
-	p := DataPath(t)
-	if p == "" {
-		return nil
-	}
-	self := TorrentKey(t)
 	var out []Torrent
-	for _, o := range s.all {
-		if TorrentKey(o) == self || DataPath(o) != p {
-			continue
-		}
-		if s.sameData(t, o) {
+	for _, o := range s.candidates(t) {
+		if s.compare(t, o) != dataDiffer {
 			out = append(out, o)
 		}
 	}
 	return out
 }
 
-// sameData 判断数据路径相同的两个种子是不是同一份数据。
-func (s *DataSharing) sameData(a, b Torrent) bool {
+// Check 和 Sharers 一样，只是分成确认共用的（shared）与读不到文件列表、按共用算的（unsure）：
+// 要写明原因的地方（转移做种）据此区分「确实共用」和「这次没能确认」。
+func (s *DataSharing) Check(t Torrent) (shared, unsure []Torrent) {
+	for _, o := range s.candidates(t) {
+		switch s.compare(t, o) {
+		case dataSame:
+			shared = append(shared, o)
+		case dataUnknown:
+			unsure = append(unsure, o)
+		}
+	}
+	return shared, unsure
+}
+
+// candidates 是和 t 数据路径相同的别的种子（按下载器列出的顺序）。
+func (s *DataSharing) candidates(t Torrent) []Torrent {
+	p := DataPath(t)
+	if p == "" {
+		return nil
+	}
+	if s.byPath == nil {
+		s.byPath = make(map[string][]int, len(s.all))
+		for i, o := range s.all {
+			if op := DataPath(o); op != "" {
+				s.byPath[op] = append(s.byPath[op], i)
+			}
+		}
+	}
+	self := TorrentKey(t)
+	var out []Torrent
+	for _, i := range s.byPath[p] {
+		if TorrentKey(s.all[i]) != self {
+			out = append(out, s.all[i])
+		}
+	}
+	return out
+}
+
+// 两个数据路径相同的种子的比较结果。
+const (
+	dataDiffer = iota
+	dataSame
+	// dataUnknown 是读不到文件列表：当作共用，宁可留下数据
+	dataUnknown
+)
+
+// compare 判断数据路径相同的两个种子是不是同一份数据。
+func (s *DataSharing) compare(a, b Torrent) int {
 	if !flat(a) && !flat(b) {
-		return true
+		return dataSame
 	}
 	fa, fb := s.fileSet(a), s.fileSet(b)
 	if fa == nil || fb == nil {
-		return true // 读不到文件列表：当作共用，宁可留下数据
+		return dataUnknown
 	}
 	for f := range fa {
 		if fb[f] {
-			return true
+			return dataSame
 		}
 	}
-	return false
+	return dataDiffer
 }
 
 // fileSet 是种子文件的完整路径（规范化后），读不到时返回 nil。
