@@ -106,7 +106,7 @@ More → Brush supports creating, editing, enabling, disabling and deleting task
 
 The top of the brush page shows earnings by day, week, month, quarter, or year: the current and previous period's upload and download, a chart with one bar per period (tap or drag across it to see that period's upload, download, added and removed counts), and each task's earnings in the current period. The figures are the same as on the web page; see [Earnings and the daily report](brush.md#earnings-and-the-daily-report). On older hosts without period statistics this section is hidden and tasks keep showing today's earnings.
 
-When a task has [run windows](brush.md#run-windows) and is pausing adding right now, its row shows the reason and when adding resumes (for example 暂停加种，17:30 起恢复). Run windows are set in the web UI; editing a task in the app keeps its run windows unchanged.
+When a task has [run windows](brush.md#run-windows) and is pausing adding right now, its row shows the reason and when adding resumes (for example 暂停加种，17:30 起恢复). Run windows and [low-yield rule groups](brush.md#low-yield-rule-groups) are set in the web UI; editing a task in the app keeps them unchanged.
 
 More → Sites provides statistics and period deltas, with an entry to statistics posters. Posters reuse the web styles, palettes and site selection. Usernames, site names and logos are masked by default, and masking resets whenever the editor opens. Export a PNG to storage or open the Android system share sheet; cancelling sharing does not automatically send or save the image.
 

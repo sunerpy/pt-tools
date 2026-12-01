@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -82,6 +83,9 @@ type BrushTask struct {
 	RemoveInactiveH             float64 `gorm:"not null;default:0" json:"remove_inactive_h"`
 	RemoveFreeExpiredIncomplete bool    `gorm:"not null;default:false" json:"remove_free_expired_incomplete"`
 	RemoveWithData              bool    `gorm:"not null;default:false" json:"remove_with_data"`
+	// LowYieldRules 是低收益规则组（#934）：组内的条件都满足才删，组与组之间、组与上面的单条规则之间任一满足即删。
+	// 默认为空（不按组删），最多 MaxBrushLowYieldRules 组；库里存成 JSON 文本，见 BrushLowYieldRules。
+	LowYieldRules BrushLowYieldRules `gorm:"type:text;default:''" json:"low_yield_rules"`
 
 	LastRunAt  *time.Time `json:"last_run_at,omitempty"`
 	LastError  string     `gorm:"size:1024;default:''" json:"last_error"`
@@ -149,6 +153,113 @@ func (w BrushRunWindows) MarshalJSON() ([]byte, error) {
 	return json.Marshal([]schedule.Window(w))
 }
 
+// BrushLowYieldRule 是一组低收益删种条件（#934），组内的条件都满足才删。平均上传是必填的：
+// 只按体积或做种人数的一组会把整类种子全删掉。做种人数取窗口里采样到的最大值（种子群的人数，不只是连上的）。
+type BrushLowYieldRule struct {
+	Name string `json:"name"`
+	// WindowMin 是看最近多少分钟（5–1440）；MaxUploadKBs 是这段时间的平均上传低于多少 KB/s（大于 0）。
+	WindowMin    int     `json:"window_min"`
+	MaxUploadKBs float64 `json:"max_upload_kbs"`
+	// MinSeeds 是窗口里做种人数的最大值不少于多少，0 不看人数。
+	MinSeeds int `json:"min_seeds"`
+	// MinSizeGB、MaxSizeGB 是体积范围（GB，按 1024³ 算，含两头），0 不限。
+	MinSizeGB float64 `json:"min_size_gb"`
+	MaxSizeGB float64 `json:"max_size_gb"`
+	// Progress 是只看哪些种子：空（不限）、downloading（下载中）、completed（已下完）。
+	Progress string `json:"progress"`
+}
+
+// 低收益规则组的进度条件与上限。
+const (
+	BrushProgressAny         = ""
+	BrushProgressDownloading = "downloading"
+	BrushProgressCompleted   = "completed"
+	MaxBrushLowYieldRules    = 5
+	maxBrushLowYieldName     = 20
+)
+
+// BrushLowYieldRules 是刷流任务的低收益规则组，库里存成 JSON 文本（没有时是空串），接口里是数组（没有时是 []）。
+type BrushLowYieldRules []BrushLowYieldRule
+
+// Value 写库：没有规则组时写空串。
+func (r BrushLowYieldRules) Value() (driver.Value, error) {
+	if len(r) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal([]BrushLowYieldRule(r))
+	if err != nil {
+		return nil, fmt.Errorf("低收益规则组写不进库: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan 读库：空串、NULL 是没有规则组。
+func (r *BrushLowYieldRules) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case nil:
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return fmt.Errorf("低收益规则组的列类型不对: %T", src)
+	}
+	if strings.TrimSpace(text) == "" {
+		*r = nil
+		return nil
+	}
+	var out []BrushLowYieldRule
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		// 读不出来（手改过库等）时不让整张任务表都读不出来：当作没有规则组，只少删、不多删
+		*r = nil
+		return nil
+	}
+	*r = out
+	return nil
+}
+
+// MarshalJSON 没有规则组时写 []，不写 null：配置网关按列表接口的值整份提交，形状要和请求一样。
+func (r BrushLowYieldRules) MarshalJSON() ([]byte, error) {
+	if r == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]BrushLowYieldRule(r))
+}
+
+// NormalizeLowYieldRules 检查并规整低收益规则组：去掉名称两头的空白、进度写成小写；
+// 每组要有时间窗（5–1440 分钟）和平均上传条件（大于 0），体积、人数不能是负数，最小体积不能大于最大体积。
+func NormalizeLowYieldRules(rules []BrushLowYieldRule) ([]BrushLowYieldRule, error) {
+	if len(rules) > MaxBrushLowYieldRules {
+		return nil, fmt.Errorf("低收益规则组最多 %d 组", MaxBrushLowYieldRules)
+	}
+	out := make([]BrushLowYieldRule, 0, len(rules))
+	for i, r := range rules {
+		n := i + 1
+		r.Name = strings.TrimSpace(r.Name)
+		r.Progress = strings.ToLower(strings.TrimSpace(r.Progress))
+		switch {
+		case utf8.RuneCountInString(r.Name) > maxBrushLowYieldName:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的名称不能超过 %d 个字", n, maxBrushLowYieldName)
+		case r.WindowMin < 5 || r.WindowMin > 1440:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的时间窗应为 5–1440 分钟", n)
+		case !(r.MaxUploadKBs > 0):
+			return nil, fmt.Errorf("低收益规则组第 %d 组要填平均上传低于多少 KB/s（大于 0）：只按体积或人数删会把整类种子都删掉", n)
+		case r.MinSeeds < 0 || r.MinSizeGB < 0 || r.MaxSizeGB < 0:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的体积和做种人数不能是负数", n)
+		case r.MaxSizeGB > 0 && r.MinSizeGB > r.MaxSizeGB:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的最小体积不能大于最大体积", n)
+		}
+		switch r.Progress {
+		case BrushProgressAny, BrushProgressDownloading, BrushProgressCompleted:
+		default:
+			return nil, fmt.Errorf("低收益规则组第 %d 组不认识的进度 %s（downloading 下载中、completed 已下完，空是不限）", n, r.Progress)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 // TagList 返回推送时给种子打的全部标签：站点名、pt-tools-brush、任务标签，再加用户标签（去重、保持顺序）。
 func (t BrushTask) TagList() []string {
 	seen := map[string]bool{}
@@ -205,11 +316,17 @@ type BrushTorrent struct {
 // BrushTorrentSample 是一次采样：种子在下载器里的累计上传、下载量。只为算「最近 N 分钟的平均上传速度」保留，
 // 超过最长窗口的旧行定期删掉。
 type BrushTorrentSample struct {
-	ID             uint      `gorm:"primaryKey" json:"id"`
-	BrushTorrentID uint      `gorm:"not null;index:idx_brush_sample_torrent_at,priority:1" json:"brush_torrent_id"`
-	At             time.Time `gorm:"not null;index:idx_brush_sample_torrent_at,priority:2;index" json:"at"`
+	ID uint `gorm:"primaryKey" json:"id"`
+	// idx_brush_sample_torrent_jd 给按 julianday(at) 比较、排序的查询用（SamplesSince）：时间按时刻比较，见那里
+	BrushTorrentID uint      `gorm:"not null;index:idx_brush_sample_torrent_at,priority:1;index:idx_brush_sample_torrent_jd,priority:1" json:"brush_torrent_id"`
+	At             time.Time `gorm:"not null;index:idx_brush_sample_torrent_at,priority:2;index;index:idx_brush_sample_torrent_jd,priority:2,expression:julianday(at)" json:"at"`
 	Uploaded       int64     `gorm:"not null" json:"uploaded"`
 	Downloaded     int64     `gorm:"not null" json:"downloaded"`
+	// Seeds 是采样时种子群的做种人数（#934 低收益规则组用）；没读（任务没有按人数的组）或读不到时为空
+	Seeds *int `json:"seeds,omitempty"`
+	// Active 是采样时种子在不在下载或做种（#934）：排队、暂停、校验时上传不会涨，窗口里有这样的采样就不按平均上传判。
+	// 升级前的采样为空，当作不知道（等攒满新的一个窗口）
+	Active *bool `json:"active,omitempty"`
 }
 
 // BrushDailyStat 是刷流任务每天的收益：(task_id, day) 唯一；上传、下载是当天采样差值的累加。

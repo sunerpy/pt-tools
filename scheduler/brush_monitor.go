@@ -512,7 +512,7 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 			active = append(active, groups[id]...)
 			continue
 		}
-		active = append(active, m.sampleAndRemove(task, l.dl, groups[id], l.byHash, protectTags, tagErr == nil, res)...)
+		active = append(active, m.sampleAndRemove(ctx, task, l.dl, groups[id], l.byHash, protectTags, tagErr == nil, res)...)
 	}
 	if !task.Enabled {
 		res.stop("任务已关闭，不加种")
@@ -533,7 +533,7 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 // sampleAndRemove 给一个下载器里的刷流种子采样并按规则删除；返回删完之后仍在做的种子（含这轮没法判断的）。
 // 带保留标签（pt-tools-keep）或保护标签的种子交还给用户（终态，刷流不再管它，也不会再加回来），不删。
 // canRemove 为假（读不出保护标签）时只采样、不删。
-func (m *BrushMonitor) sampleAndRemove(task *models.BrushTask, dl downloader.Downloader, rows []models.BrushTorrent, byHash map[string]downloader.Torrent, protectTags []string, canRemove bool, res *BrushRunResult) []models.BrushTorrent {
+func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTask, dl downloader.Downloader, rows []models.BrushTorrent, byHash map[string]downloader.Torrent, protectTags []string, canRemove bool, res *BrushRunResult) []models.BrushTorrent {
 	taskTag := models.BrushTaskTag(task.ID)
 	kept := make([]models.BrushTorrent, 0, len(rows))
 	all := make([]downloader.Torrent, 0, len(byHash))
@@ -544,6 +544,12 @@ func (m *BrushMonitor) sampleAndRemove(task *models.BrushTask, dl downloader.Dow
 	removed := map[string]bool{} // 这一轮已删掉的（键见 downloader.TorrentKey）
 	// H&R 上传量要求（#542）按删除时站点设置里填的算：记录写成以后才填的也算，和自动删种的 H&R 保护一样
 	hrRatio := ptinternal.SiteHRUploadRatio(task.SiteName)
+	// 删种规则要用的采样窗口（平均上传低速、低收益规则组里最长的）；有按做种人数判断的组时采样顺带读人数（#934）
+	window := brushSampleWindow(*task)
+	var swarm *swarmReader
+	if brushNeedsSeeds(*task) {
+		swarm = &swarmReader{ctx: ctx, dl: dl}
+	}
 	for i := range rows {
 		bt := rows[i]
 		now := m.cfg.Clock.Now()
@@ -561,16 +567,23 @@ func (m *BrushMonitor) sampleAndRemove(task *models.BrushTask, dl downloader.Dow
 			m.endGone(&bt, "种子"+why+"，交还给用户", now, res)
 			continue
 		}
-		sample := models.BrushTorrentSample{At: now, Uploaded: t.TotalUploaded, Downloaded: t.TotalDownloaded}
+		// 记下这一刻在不在下载或做种：排队、暂停时的采样会把窗口平均拉低（见 brushWindowUpload）
+		active := t.State == downloader.TorrentDownloading || t.State == downloader.TorrentSeeding
+		sample := models.BrushTorrentSample{At: now, Uploaded: t.TotalUploaded, Downloaded: t.TotalDownloaded, Active: &active}
+		if swarm != nil {
+			if n, ok := brushSwarmSeeds(swarm, t); ok {
+				sample.Seeds = &n
+			}
+		}
 		if sampleErr := m.repo.RecordSample(&bt, sample, t.Progress, t.Ratio, t.SeedingTime, m.cfg.Location); sampleErr != nil {
 			res.addError(sampleErr.Error())
 		} else {
 			res.Sampled++
 		}
 		var samples []models.BrushTorrentSample
-		if task.RemoveLowSpeedKBs > 0 && task.RemoveLowSpeedWindowMin > 0 {
+		if window > 0 {
 			var err error
-			samples, err = m.repo.SamplesSince(bt.ID, now.Add(-time.Duration(task.RemoveLowSpeedWindowMin)*time.Minute))
+			samples, err = m.repo.SamplesSince(bt.ID, now.Add(-window))
 			if err != nil {
 				res.addError(err.Error())
 			}

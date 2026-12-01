@@ -45,6 +45,7 @@ class AppBrushConfig {
     this.removeWithData,
     this.runWindows = const [],
     this.runWindowMode,
+    this.lowYieldRules = const [],
   });
 
   ///
@@ -299,6 +300,9 @@ class AppBrushConfig {
   ///
   String? runWindowMode;
 
+  /// 低收益规则组（最多 5 组）：组内条件都满足才删，组与组之间、和单条删种规则之间任一满足即删；空数组是不按组删
+  List<AppBrushLowYieldRule> lowYieldRules;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushConfig &&
     other.id == id &&
@@ -332,7 +336,8 @@ class AppBrushConfig {
     other.removeFreeExpiredIncomplete == removeFreeExpiredIncomplete &&
     other.removeWithData == removeWithData &&
     _deepEquality.equals(other.runWindows, runWindows) &&
-    other.runWindowMode == runWindowMode;
+    other.runWindowMode == runWindowMode &&
+    _deepEquality.equals(other.lowYieldRules, lowYieldRules);
 
   @override
   int get hashCode =>
@@ -368,10 +373,11 @@ class AppBrushConfig {
     (removeFreeExpiredIncomplete == null ? 0 : removeFreeExpiredIncomplete!.hashCode) +
     (removeWithData == null ? 0 : removeWithData!.hashCode) +
     (runWindows.hashCode) +
-    (runWindowMode == null ? 0 : runWindowMode!.hashCode);
+    (runWindowMode == null ? 0 : runWindowMode!.hashCode) +
+    (lowYieldRules.hashCode);
 
   @override
-  String toString() => 'AppBrushConfig[id=$id, name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode]';
+  String toString() => 'AppBrushConfig[id=$id, name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, runWindows=$runWindows, runWindowMode=$runWindowMode, lowYieldRules=$lowYieldRules]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -531,6 +537,7 @@ class AppBrushConfig {
     } else {
       json[r'run_window_mode'] = null;
     }
+      json[r'low_yield_rules'] = this.lowYieldRules;
     return json;
   }
 
@@ -597,6 +604,7 @@ class AppBrushConfig {
         removeWithData: mapValueOfType<bool>(json, r'remove_with_data'),
         runWindows: AppBrushWindow.listFromJson(json[r'run_windows']),
         runWindowMode: mapValueOfType<String>(json, r'run_window_mode'),
+        lowYieldRules: AppBrushLowYieldRule.listFromJson(json[r'low_yield_rules']),
       );
     }
     return null;

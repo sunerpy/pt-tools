@@ -14,9 +14,13 @@ import {
   configOf,
   dayPreviewText,
   defaultBrushConfig,
+  defaultLowYieldRule,
   discountLabel,
   hasBrushSection,
   limitSummary,
+  lowYieldProblem,
+  lowYieldSummary,
+  MAX_LOW_YIELD_RULES,
   MAX_RUN_WINDOWS,
   nextRunAt,
   removalSummary,
@@ -276,6 +280,65 @@ describe("运行时段（#932）", () => {
     expect(brushPausedReason({ enabled: true, run_window_state: { can_add: false } })).toBe(
       "暂停加种",
     );
+  });
+});
+
+describe("低收益规则组（#934）", () => {
+  it("默认没有组；取回配置时整份复制，改编辑框里的不动列表里的任务", () => {
+    expect(defaultBrushConfig().low_yield_rules).toEqual([]);
+    const rule = { ...defaultLowYieldRule(), name: "慢种" };
+    const task = { ...defaultBrushConfig(), id: 1, low_yield_rules: [rule] } as BrushTask;
+    const c = configOf(task);
+    expect(c.low_yield_rules).toEqual([rule]);
+    c.low_yield_rules[0]!.window_min = 99;
+    expect(task.low_yield_rules[0]!.window_min).toBe(30);
+    expect(
+      configOf({ ...task, low_yield_rules: undefined } as unknown as BrushTask).low_yield_rules,
+    ).toEqual([]);
+  });
+
+  it("写得不对时说明第几组哪里不对（与后端一致）", () => {
+    const ok = defaultLowYieldRule();
+    expect(lowYieldProblem([ok])).toBe("");
+    expect(lowYieldProblem([ok, { ...ok, max_upload_kbs: 0 }])).toBe(
+      "低收益规则组第 2 组要填平均上传低于多少 KB/s",
+    );
+    expect(lowYieldProblem([{ ...ok, window_min: 4 }])).toContain("5–1440");
+    // 后端按整数解析：小数会让整份请求 400，还说不清是第几组
+    expect(lowYieldProblem([ok, { ...ok, window_min: 7.5 }])).toBe(
+      "低收益规则组第 2 组的时间窗应为 5–1440 的整数分钟",
+    );
+    expect(lowYieldProblem([{ ...ok, min_seeds: 2.5 }])).toBe(
+      "低收益规则组第 1 组的做种人数要是整数",
+    );
+    expect(lowYieldProblem([{ ...ok, max_upload_kbs: 0.3 }]), "平均上传可以是小数").toBe("");
+    expect(lowYieldProblem([{ ...ok, min_size_gb: 50, max_size_gb: 40 }])).toContain("最小体积");
+    expect(lowYieldProblem([{ ...ok, min_seeds: -1 }])).toContain("负数");
+    expect(lowYieldProblem([{ ...ok, name: "长".repeat(21) }])).toContain("名称不能超过 20 个字");
+    expect(lowYieldProblem(Array.from({ length: MAX_LOW_YIELD_RULES + 1 }, () => ok))).toBe(
+      "低收益规则组最多 5 组",
+    );
+  });
+
+  it("一句话说明与删种摘要", () => {
+    const r = {
+      ...defaultLowYieldRule(),
+      min_seeds: 10,
+      min_size_gb: 40,
+      progress: "downloading" as const,
+    };
+    expect(lowYieldSummary(r)).toBe(
+      "最近 30 分钟平均上传低于 50 KB/s，做种人数不少于 10，40 GB 以上，下载中",
+    );
+    expect(lowYieldSummary({ ...r, min_size_gb: 0, max_size_gb: 20, progress: "" })).toBe(
+      "最近 30 分钟平均上传低于 50 KB/s，做种人数不少于 10，20 GB 以下",
+    );
+    const c = {
+      ...defaultBrushConfig(),
+      remove_free_expired_incomplete: false,
+      low_yield_rules: [r, r],
+    };
+    expect(removalSummary(c)).toBe("2 组低收益规则");
   });
 });
 
