@@ -454,9 +454,10 @@ func (s *Service) expire(ctx context.Context, id uint, r *roundState) {
 	} else if st.Pending() {
 		return
 	}
-	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）
-	if hit, ok := s.ownLanded(ctx, w, r); ok {
-		s.ownPushed(ctx, w, hit, false)
+	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）；
+	// 是别处推送加进去的记成从别处下载（#973 第七轮评审）
+	if hit, ok := s.landedAfterOwnError(ctx, w, r); ok {
+		s.endLanded(ctx, w, hit, false)
 		return
 	}
 	msg := "等到期了还没免费"
@@ -526,8 +527,10 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	}
 	parsed, perr := v2.ParseTorrent(data)
 	if perr == nil && w.KnownHash == "" {
-		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）
+		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）；
+		// 这一次连续失败到了上限时也要用（见 failed）
 		s.rememberHash(ctx, w.ID, parsed.InfoHash)
+		w.KnownHash = strings.ToLower(strings.TrimSpace(parsed.InfoHash))
 	}
 	if w.Title == "" {
 		// 登记时没有标题（App 只带了站点与编号，搜索结果也补不上）：用种子文件里的名字，同 App 推送，
@@ -714,6 +717,13 @@ func (s *Service) failed(ctx context.Context, w models.FreeWatch, why string, r 
 	now := s.cfg.Now()
 	fails := w.Failures + 1
 	if fails >= MaxFailures {
+		// 最后这一次是自己推送报错（或被打断）：先看种子其实加进去了没有，加进去了就不按没成结束（#973 第七轮评审）
+		last := w
+		last.Message = why
+		if hit, ok := s.landedAfterOwnError(ctx, last, r); ok {
+			s.endLanded(ctx, w, hit, true)
+			return
+		}
 		w.Failures = fails
 		row, err := s.finish(ctx, w, models.FreeWatchFailed, models.FreeWatchEndFailed, fmt.Sprintf("%s（连续 %d 次，不再等）", why, fails), "", true)
 		if err != nil {

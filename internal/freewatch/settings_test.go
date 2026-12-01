@@ -935,6 +935,68 @@ func TestOwnPushErrorSeenLater(t *testing.T) {
 		assert.Equal(t, models.FreeWatchExpired, g.row(y.ID).Status)
 		assert.Equal(t, []string{KindExpired + ":1"}, g.kinds())
 	})
+	t.Run("到期时是别处推送加进去的：记成从别处下载、不发通知", func(t *testing.T) {
+		e := newEnv(t)
+		e.withKnownTables()
+		e.sites["hdtime"].file = file
+		w := failOnce(t, e)
+		soon := e.Now().Add(30 * time.Minute)
+		require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).Update("expires_at", soon).Error)
+		yes, dl, pushed := true, e.dlID, e.Now().Add(time.Minute)
+		require.NoError(t, e.db.Create(&models.TorrentInfo{
+			SiteName: "hdtime", TorrentID: "1", IsPushed: &yes, TorrentHash: &hash, DownloadSource: "manual_push",
+			DownloaderID: &dl, DownloaderName: "家里的 qB", DownloaderTaskID: hash, PushTime: &pushed,
+		}).Error)
+		present(e, true)
+		e.advance(31 * time.Minute)
+		e.svc.RunOnce(e.ctx)
+		got := e.row(w.ID)
+		assert.Equal(t, models.FreeWatchPushed, got.Status)
+		assert.Equal(t, models.FreeWatchEndElsewhere, got.EndReason)
+		assert.Contains(t, got.Message, "已经从别处推送过（来源 manual_push")
+		assert.Empty(t, e.kinds(), "不发通知")
+	})
+	t.Run("连续失败到了上限：最后一次是推送报错的先看加进去了没有", func(t *testing.T) {
+		// atLimit 登记一条已经失败 MaxFailures-1 次、读到长期免费的，这一次推送报错（dlErr 不为空时是下种子文件失败）。
+		// knownAtStart 为真时登记时就知道哈希；presentFrom 是第几次问下载器起回答「在」（0 是一直不在）
+		atLimit := func(t *testing.T, knownAtStart bool, presentFrom int, dlErr error) (*env, uint) {
+			t.Helper()
+			e := newEnv(t)
+			e.sites["hdtime"].file = file
+			e.sites["hdtime"].dlErr = dlErr
+			w := e.create("1", nil)
+			known := ""
+			if knownAtStart {
+				known = hash
+			}
+			require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).
+				Updates(map[string]any{"failures": MaxFailures - 1, "known_hash": known}).Error)
+			e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+			e.pushErr = errors.New("context deadline exceeded")
+			calls := 0
+			e.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
+				calls++
+				return map[string]bool{hash: presentFrom > 0 && calls >= presentFrom && id == e.dlID}, nil
+			}
+			e.svc.RunOnce(e.ctx)
+			return e, w.ID
+		}
+		e, id := atLimit(t, false, 1, nil)
+		pushedWithError(t, e, id)
+		assert.Equal(t, 1, e.row(id).CheckCount, "算一次检查")
+
+		f, id := atLimit(t, false, 0, nil)
+		got := f.row(id)
+		assert.Equal(t, models.FreeWatchFailed, got.Status, "下载器里没有：照常不再等")
+		assert.Contains(t, got.Message, "免费了，但推送失败：context deadline exceeded（连续 5 次，不再等）")
+		assert.Equal(t, []string{KindFailed + ":1"}, f.kinds())
+
+		// 登记时知道哈希、这一轮开始时下载器里还没有；最后一次是下种子文件失败：不再看下载器，照常不再等
+		g, id := atLimit(t, true, 2, errors.New("timeout"))
+		got = g.row(id)
+		assert.Equal(t, models.FreeWatchFailed, got.Status, "最后一次不是推送报错")
+		assert.Contains(t, got.Message, "免费了，但下载种子文件失败：timeout")
+	})
 	t.Run("到期时种子记录补记成了已推送", func(t *testing.T) {
 		e := newEnv(t)
 		e.withKnownTables()
