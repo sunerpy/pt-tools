@@ -83,17 +83,11 @@ type SearchRunItem struct {
 	ID uint `json:"id,omitempty"`
 }
 
-// Summary 是写进 last_result 的一句话：「跳过」只数对上了、没登记的，本地没对上的另写。
+// Summary 是写进 last_result 的一句话：「跳过」只数对上了、没登记的，本地没对上的另写。按总数算（Items 最多列 200 条）：
+// 每条结果不是本地没对上，就是对上了；对上的最后是新登记、替换或者跳过。
 func (r *SearchRun) Summary() string {
-	skipped, unmatched := 0, 0
-	for _, it := range r.Items {
-		switch it.Result {
-		case RunSkip:
-			skipped++
-		case RunFiltered:
-			unmatched++
-		}
-	}
+	unmatched := max(r.Found-r.Matched, 0)
+	skipped := max(r.Matched-r.Created-r.Replaced, 0)
 	return fmt.Sprintf("搜到 %d 条，本地对上 %d 条（没对上 %d 条），分成 %d 个作品：新登记 %d 条，替换 %d 条，提前检查 %d 条，跳过 %d 条",
 		r.Found, r.Matched, unmatched, r.Groups, r.Created, r.Replaced, r.Hinted, skipped)
 }
@@ -524,9 +518,11 @@ func (s *Service) runDueSearches(ctx context.Context, r *roundState) {
 	}
 }
 
+// 只写还开着的：搜着的时候关掉了的不写运行结果、不排下次运行（关掉时 next_run_at 已清空，再打开时重排）。
 func (s *Service) saveSearchRun(ctx context.Context, id uint, fields map[string]any) {
 	fields["updated_at"] = s.cfg.Now()
-	if err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Model(&models.FreeWatchSearch{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+	if err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Model(&models.FreeWatchSearch{}).Where("id = ? AND enabled = ?", id, true).
+		Updates(fields).Error; err != nil {
 		s.cfg.Logger.Warnf("[等免费] 保存搜索订阅的运行结果失败: %v", err)
 	}
 }
@@ -535,6 +531,10 @@ func (s *Service) saveSearchRun(ctx context.Context, id uint, fields map[string]
 // 这次搜索计入用量，但不受每小时上限限制（同网页搜索）。
 func (s *Service) PreviewSearch(ctx context.Context, in SearchInput, id uint) (*SearchRun, error) {
 	var row models.FreeWatchSearch
+	if id != 0 {
+		// 已有的订阅照正式运行的规则：最长天数改小以后，更大的天数按现在的上限算（列表上的试运行发的是存着的天数）
+		in.Days = min(in.Days, s.Settings(ctx).MaxDays)
+	}
 	if err := s.normalizeSearch(ctx, in, &row, true); err != nil {
 		return nil, err
 	}

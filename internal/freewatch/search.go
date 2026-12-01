@@ -327,10 +327,22 @@ func (s *Service) UpdateSearch(ctx context.Context, id uint, in SearchInput) (*m
 		row.NextRunAt = nil
 	}
 	row.UpdatedAt = now
-	if err := s.cfg.DB.WithContext(ctx).Save(row).Error; err != nil {
-		return nil, fmt.Errorf("保存搜索订阅失败: %w", err)
+	// 只改表单里的项（不用 Save：同时删掉时 Save 会把它重新建出来，也会拿旧值盖掉后台刚写的运行结果）
+	res := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatchSearch{}).Where("id = ?", id).Select(searchFormColumns).Updates(row)
+	if res.Error != nil {
+		return nil, fmt.Errorf("保存搜索订阅失败: %w", res.Error)
 	}
-	return row, nil
+	if res.RowsAffected == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetSearch(ctx, id)
+}
+
+// searchFormColumns 是改搜索订阅时写的列：表单里的项、开关带出来的下次运行，和更新时间。
+var searchFormColumns = []string{
+	"name", "enabled", "site_name", "keyword", "section", "site_filters", "min_size_bytes", "max_size_bytes", "within_days",
+	"match_type", "match_pattern", "match_field", "exclude_pattern", "work_key_pattern", "keep_policy", "max_per_run",
+	"interval_minutes", "downloader_id", "save_path", "category", "tags", "days", "next_run_at", "updated_at",
 }
 
 // DeleteSearch 删除一条搜索订阅；cancelWatching 为真时一起取消它登记、还在等的记录（原因写「搜索订阅删掉了」），返回取消了几条。

@@ -366,7 +366,11 @@ onBeforeUnmount(() => {
       >
     </PtToolbar>
 
-    <FreeWatchSearchList v-if="tab === 'searches'" ref="searchView" @show="showSearch" />
+    <FreeWatchSearchList
+      v-if="tab === 'searches'"
+      ref="searchView"
+      :max-days="settings?.max_days"
+      @show="showSearch" />
     <FreeWatchStats v-else-if="tab === 'stats'" ref="statsView" />
     <FreeWatchSettings v-else-if="tab === 'settings'" ref="settingsView" @saved="onSettingsSaved" />
 

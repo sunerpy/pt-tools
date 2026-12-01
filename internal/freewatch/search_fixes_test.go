@@ -2,6 +2,7 @@ package freewatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -161,4 +162,142 @@ func TestSearchStatsReplacedAndSummary(t *testing.T) {
 	got := e.search(row.ID)
 	assert.True(t, strings.HasPrefix(got.LastResult, "搜到 3 条，本地对上 1 条（没对上 2 条），分成 1 个作品：新登记 0 条，替换 1 条"), got.LastResult)
 	assert.True(t, strings.HasSuffix(got.LastResult, "跳过 0 条"), got.LastResult)
+}
+
+// 结果超过 200 条（Items 只列 200 条）：last_result 里的「没对上」「跳过」按总数算（#935 P3 第二轮评审）。
+func TestSearchSummaryCountsBeyondListLimit(t *testing.T) {
+	for _, matchedFirst := range []bool{true, false} {
+		e := newSearchEnv(t)
+		mx := 2000
+		_, err := e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxWatching: &mx})
+		require.NoError(t, err)
+		row := e.createSearch(func(in *SearchInput) { in.WorkKeyPattern, in.MaxPerRun = "", 20 })
+		var ok, bad []v2.TorrentItem
+		for i := range 150 {
+			ok = append(ok, e.item("hdtime", fmt.Sprint(1000+i), fmt.Sprintf("ABC-%03d", i), 1<<30, time.Hour, false))
+		}
+		for i := range 100 {
+			bad = append(bad, e.item("hdtime", fmt.Sprint(3000+i), fmt.Sprintf("other %d", i), 1<<30, time.Hour, false))
+		}
+		if matchedFirst {
+			e.results["hdtime"] = append(ok, bad...)
+		} else {
+			e.results["hdtime"] = append(bad, ok...)
+		}
+		e.svc.RunOnce(e.ctx)
+		got := e.search(row.ID)
+		assert.Equal(t, "搜到 250 条，本地对上 150 条（没对上 100 条），分成 150 个作品：新登记 20 条，替换 0 条，提前检查 0 条，跳过 130 条",
+			got.LastResult, "对上的在前=%v", matchedFirst)
+	}
+}
+
+// 搜着的时候关掉了：这一页没有要登记的、搜索出错时也不写运行结果、不排下次运行（#935 P3 第二轮评审）。
+func TestSearchSwitchedOffDuringRunWritesNothing(t *testing.T) {
+	for name, searchErr := range map[string]error{"没有要登记的": nil, "搜索出错": errors.New("站点超时")} {
+		e := newSearchEnv(t)
+		row := e.createSearch(nil)
+		e.results["hdtime"] = []v2.TorrentItem{e.item("hdtime", "1", "no match here", 1<<30, time.Hour, false)}
+		search := e.svc.cfg.Search
+		e.svc.cfg.Search = func(ctx context.Context, q v2.MultiSiteSearchQuery) (*v2.MultiSiteSearchResult, error) {
+			_, err := e.svc.UpdateSearch(context.Background(), row.ID, e.input(func(in *SearchInput) { in.Enabled = false }))
+			require.NoError(t, err)
+			if searchErr != nil {
+				return nil, searchErr
+			}
+			return search(ctx, q)
+		}
+		e.svc.RunOnce(e.ctx)
+		got := e.search(row.ID)
+		assert.False(t, got.Enabled, name)
+		assert.Nil(t, got.LastRunAt, name)
+		assert.Nil(t, got.NextRunAt, name)
+		assert.Zero(t, got.Failures, name)
+		assert.Empty(t, got.LastError, name)
+		assert.Empty(t, got.LastResult, name)
+	}
+}
+
+// 最长天数改小以后，按存着的条件试运行（列表上的「试运行」）照正式运行的规则按上限算，不报越界；新建时照旧严格校验。
+func TestPreviewSavedSearchClampsDays(t *testing.T) {
+	e := newSearchEnv(t)
+	row := e.createSearch(func(in *SearchInput) { in.Days = 30 })
+	mx := 14
+	_, err := e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxDays: &mx})
+	require.NoError(t, err)
+	e.results["hdtime"] = []v2.TorrentItem{e.item("hdtime", "1", "ABC-001", 1<<30, time.Hour, false)}
+	saved := e.input(func(in *SearchInput) { in.Days = 30 })
+	run, err := e.svc.PreviewSearch(e.ctx, saved, row.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, run.Created)
+	_, err = e.svc.PreviewSearch(e.ctx, saved, 0)
+	assert.ErrorIs(t, err, ErrInvalid, "新建的表单照旧按上限校验")
+}
+
+// 改订阅只写表单里的项：读出来以后、写回去以前后台写了运行结果，不被旧值盖掉；这期间被删掉了的不会被重新建出来
+// （以前用 Save：更新不到行时改成插入）（#935 P3 第二轮评审）。
+func TestUpdateSearchDoesNotResurrectOrClobber(t *testing.T) {
+	// during 在 UpdateSearch 读出订阅以后、写回以前执行一次（校验表单时会问站点能不能等免费）
+	hook := func(e *searchEnv, during func()) {
+		site := e.svc.cfg.Site
+		once := false
+		e.svc.cfg.Site = func(name string) v2.Site {
+			if !once {
+				once = true
+				during()
+			}
+			return site(name)
+		}
+	}
+	e := newSearchEnv(t)
+	row := e.createSearch(nil)
+	hook(e, func() {
+		require.NoError(t, e.db.Model(&models.FreeWatchSearch{}).Where("id = ?", row.ID).
+			Updates(map[string]any{"last_result": "搜到 3 条", "failures": 2, "last_error": "站点超时"}).Error)
+	})
+	got, err := e.svc.UpdateSearch(e.ctx, row.ID, e.input(func(in *SearchInput) { in.Name = "改了名字" }))
+	require.NoError(t, err)
+	assert.Equal(t, "改了名字", got.Name)
+	assert.Equal(t, "搜到 3 条", got.LastResult, "后台写的运行结果留着")
+	assert.Equal(t, 2, got.Failures)
+	assert.Equal(t, "站点超时", e.search(row.ID).LastError)
+
+	f := newSearchEnv(t)
+	frow := f.createSearch(nil)
+	hook(f, func() {
+		_, derr := f.svc.DeleteSearch(context.Background(), frow.ID, false)
+		require.NoError(t, derr)
+	})
+	_, err = f.svc.UpdateSearch(f.ctx, frow.ID, f.input(nil))
+	assert.ErrorIs(t, err, ErrNotFound)
+	var n int64
+	require.NoError(t, f.db.Model(&models.FreeWatchSearch{}).Count(&n).Error)
+	assert.Zero(t, n, "不重新建出来")
+}
+
+// 每条订阅开跑前重读：同一轮里前面那条搜着的时候后面那条被删掉或关掉，就不再去站点搜它（#935 P3 第二轮评审）。
+func TestSearchRereadBeforeEachRun(t *testing.T) {
+	for _, del := range []bool{true, false} {
+		e := newSearchEnv(t)
+		first := e.createSearch(func(in *SearchInput) { in.Name = "第一条" })
+		second := e.createSearch(func(in *SearchInput) { in.Name = "第二条" })
+		e.results["hdtime"] = []v2.TorrentItem{e.item("hdtime", "1", "no match", 1<<30, time.Hour, false)}
+		search := e.svc.cfg.Search
+		calls := 0
+		e.svc.cfg.Search = func(ctx context.Context, q v2.MultiSiteSearchQuery) (*v2.MultiSiteSearchResult, error) {
+			calls++
+			if calls == 1 {
+				if del {
+					_, err := e.svc.DeleteSearch(context.Background(), second.ID, false)
+					require.NoError(t, err)
+				} else {
+					_, err := e.svc.UpdateSearch(context.Background(), second.ID, e.input(func(in *SearchInput) { in.Name, in.Enabled = "第二条", false }))
+					require.NoError(t, err)
+				}
+			}
+			return search(ctx, q)
+		}
+		e.svc.RunOnce(e.ctx)
+		assert.Equal(t, 1, calls, "删掉=%v：后面那条不再搜", del)
+		assert.NotNil(t, e.search(first.ID).LastRunAt)
+	}
 }
