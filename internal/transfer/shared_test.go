@@ -53,6 +53,14 @@ func (e *env) pendingReseedIn(sourceHash, name, state string) models.TorrentTran
 	return j
 }
 
+// reseedRecordDL 是这个辅种任务的记录现在记在哪台下载器上。
+func (e *env) reseedRecordDL(jobID uint) uint {
+	e.t.Helper()
+	var r models.ReseedRecord
+	require.NoError(e.t, e.db.Where("job_id = ?", jobID).First(&r).Error)
+	return r.DownloaderID
+}
+
 func (e *env) toVerified(h string) uint {
 	e.t.Helper()
 	id := e.create(Item{srcID, h})[0].ID
@@ -264,6 +272,7 @@ func TestTransferFinishSourceGone(t *testing.T) {
 		assert.Equal(t, models.TransferCanceled, r.State)
 		assert.Equal(t, "原种子已经转移到别的下载器，取消了这次辅种", r.Message)
 		assert.Nil(t, r.TorrentData)
+		assert.Equal(t, uint(dstID), e.reseedRecordDL(rj.ID), "记录跟着原种子改到目标下载器，可以重试")
 	})
 	// addedReseed 在源下载器里放上辅种任务加进去的种子（带它的标签，tagged 为 false 时不带）
 	addedReseed := func(e *env, rj models.TorrentTransferJob, tagged bool) {
@@ -289,8 +298,20 @@ func TestTransferFinishSourceGone(t *testing.T) {
 			r := e.job(rj.ID)
 			assert.Equal(t, models.TransferRolledBack, r.State)
 			assert.Equal(t, "原种子已经转移到别的下载器，撤回了这次辅种：已从下载器移除（数据保留）", r.Message)
+			assert.Equal(t, uint(dstID), e.reseedRecordDL(rj.ID), "记录跟着原种子改到目标下载器")
 		})
 	}
+	t.Run("改不了辅种记录：下一轮再收尾", func(t *testing.T) {
+		e, x, id := setup(t)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferExported)
+		require.NoError(t, e.db.Migrator().DropColumn(&models.ReseedRecord{}, "downloader_id"))
+		e.svc.RunOnce(ctx)
+		got := e.job(id)
+		assert.Equal(t, models.TransferVerified, got.State)
+		assert.Contains(t, got.Message, "改辅种记录的下载器失败，下一轮再收尾")
+		assert.Equal(t, models.TransferCanceled, e.job(rj.ID).State)
+		assert.Empty(t, e.dst.resumed)
+	})
 	t.Run("下载器里同一个种子不是辅种任务加的：不动它，辅种任务记为失败，转移照常收尾", func(t *testing.T) {
 		e, x, id := setup(t)
 		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
