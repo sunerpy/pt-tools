@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -578,6 +579,87 @@ func TestPushReseedStuckDownloader(t *testing.T) {
 	assert.Equal(t, ptinternal.PushReseedNone, res.Action)
 }
 
+// 取下载器本身卡住（等重连）：也只等 pushListTimeout，别的下载器里的同一份数据照样找到；超时按读失败缓存，
+// 下一次检查不再等它（#933 P1b 后续评审）。
+func TestPushReseedStuckDownloaderLookup(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	p := newPushEnv(t)
+	p.dls[3].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	names := map[uint]string{1: "qb", 2: "保种", 3: "tr"}
+	var lookups atomic.Int32
+	dls := transfer.DownloadersFunc(func(ctx context.Context, id uint) (downloader.Downloader, models.DownloaderSetting, error) {
+		if id == 1 {
+			lookups.Add(1)
+			<-ctx.Done() // 等重连，直到调用方的时限到了
+			return nil, models.DownloaderSetting{}, ctx.Err()
+		}
+		return p.dls[id], models.DownloaderSetting{ID: id, Name: names[id]}, nil
+	})
+	tr := transfer.New(transfer.Config{DB: p.db, Downloaders: dls, Now: func() time.Time { return p.now }})
+	p.svc = New(Config{DB: p.db, Cipher: plainCipher{}, Transfer: tr, Downloaders: dls, Now: func() time.Time { return p.now }})
+
+	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	res, err := p.svc.CheckPushReseed(ctx, p.query(2))
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 2*time.Second, "不等满整次检查的时限")
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Equal(t, uint(3), res.DownloaderID)
+
+	q := p.query(2)
+	q.TorrentID, q.DetailID = "guid-2", "78"
+	q.TorrentData, q.InfoHash = torrentWith(t, "Other", map[string]int64{"z.mkv": 5}, "z")
+	start = time.Now()
+	_, err = p.svc.CheckPushReseed(ctx, q)
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), pushListTimeout/2, "卡住的那台不再等")
+	assert.EqualValues(t, 1, lookups.Load(), "缓存期里不再取那台下载器")
+}
+
+// 读种子列表比 pushListTimeout 慢、但读得完的下载器：这次超时，读完以后结果存进缓存，下一次检查用它找到数据
+// （以前晚到的结果丢掉，这样的下载器永远不参与，#933 P1b 后续评审）。
+func TestPushReseedSlowListCachedLate(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	release := make(chan struct{})
+	p.dls[2].mu.Lock()
+	p.dls[2].block = release
+	p.dls[2].mu.Unlock()
+
+	res := p.check(p.query(1))
+	assert.Equal(t, ptinternal.PushReseedNone, res.Action, "这次没等到 2 号的列表")
+	close(release)
+	require.Eventually(t, func() bool {
+		l, ok := p.svc.cachedPushList(2)
+		return ok && l.err == nil && len(l.torrents) == 1
+	}, 5*time.Second, 5*time.Millisecond, "读完的列表存进缓存")
+	res = p.check(p.query(1))
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Equal(t, uint(2), res.DownloaderID)
+	assert.Equal(t, 1, p.dls[2].lists, "用的是晚到的那次，不重读")
+}
+
+// 缓存不被更早开始的那次读盖掉：一次读超时记下的失败（时间是开始读的时候）晚于另一次读完的列表写进来时，留着列表。
+func TestStorePushListKeepsNewer(t *testing.T) {
+	p := newPushEnv(t)
+	list := pushList{at: p.now, torrents: []downloader.Torrent{{InfoHash: "aaaa"}}}
+	p.svc.storePushList(2, list)
+	p.svc.storePushList(2, pushList{at: p.now.Add(-time.Second), err: errors.New("等下载器超时")})
+	got, ok := p.svc.cachedPushList(2)
+	require.True(t, ok)
+	assert.NoError(t, got.err)
+	assert.Len(t, got.torrents, 1)
+	p.svc.storePushList(2, pushList{at: p.now, err: errors.New("读不了")})
+	got, _ = p.svc.cachedPushList(2)
+	assert.Error(t, got.err, "一样新的照常盖")
+}
+
 // 各台下载器同时读：两台都卡住时同时在等，不是一台等完再读下一台（一台卡住会把整次检查的时限用完）。
 func TestPushReseedReadsDownloadersConcurrently(t *testing.T) {
 	old := pushListTimeout
@@ -649,7 +731,7 @@ func TestPushReseedScopeAndCache(t *testing.T) {
 	c.expire()
 	require.Equal(t, ptinternal.PushReseedQueued, c.check(c.query()).Action)
 	before := c.dls[2].lists
-	_, _ = c.svc.pushTorrents(c.ctx, 2, c.dls[2])
+	_, _ = c.svc.pushTorrents(c.ctx, c.ctx, 2, c.dls[2])
 	assert.Equal(t, before+1, c.dls[2].lists, "建了任务以后那台的缓存清掉")
 }
 

@@ -208,7 +208,7 @@ func TestDeleteOldKeepsSharedData(t *testing.T) {
 	assert.Empty(t, e.dl.removed)
 }
 
-// 改为辅种的种子辅种成了：任务收尾不发下载完成的事件、整理入库的补查只在打开了自动整理、种子在范围里时整理它，订阅自己让整理入库整理一次
+// 改为辅种的种子辅种成了：任务收尾时的下载完成事件只在打开了自动整理、种子在范围里时整理它，订阅自己让整理入库整理一次
 // （按订阅的条目与媒体库，Auto）；辅种还没成（校验中）时不整理（#933 订阅评审）。
 func TestSubscribeReseededOrganized(t *testing.T) {
 	e, sub, hash := packEnv(t, []int{1, 2})
