@@ -458,9 +458,10 @@ func ScanDeadTorrents(ctx context.Context, dl downloader.Downloader, r *v2.Track
 	return out, info, nil
 }
 
-// DeleteDeadTorrents 删除选中的失效种子；删除前逐个重新读取 tracker 状态，已经恢复正常的不删。
-// 要求删数据时按整批算（和下载器页面一样）：数据还被这一批以外的种子用着的（如在别的站点辅种的同一份文件）只删种子、
-// 保留数据；共用这份数据的种子一起删时照常连数据删。读不到文件列表、没法确认的按共用算，单独计数（KeptUnsure）。
+// DeleteDeadTorrents 删除选中的失效种子；删除前重新读取每个种子的 tracker 状态（同扫描，几个一起读），已经恢复正常的不删。
+// 要求删数据时按整批算（和下载器页面一样），用复查完以后现读的种子列表：数据还被这一批以外的种子用着的（如在别的站点辅种的
+// 同一份文件，包括复查期间刚加进来的辅种）只删种子、保留数据；共用这份数据的种子一起删时照常连数据删。读不到文件列表、
+// 没法确认的按共用算，单独计数（KeptUnsure）；读不到种子列表时一个也不删。
 func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []string, removeData bool) (ApplyResult, error) {
 	res := newResult()
 	torrents, err := dl.GetAllTorrents()
@@ -468,12 +469,9 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 		return res, fmt.Errorf("读取下载器种子失败: %w", err)
 	}
 	byHash := indexTorrents(torrents)
-	var dead []downloader.Torrent
+	var picked []downloader.Torrent
 	seen := map[string]bool{}
 	for _, h := range hashes {
-		if err := ctx.Err(); err != nil {
-			return res, err
-		}
 		hash := strings.ToLower(strings.TrimSpace(h))
 		if seen[hash] {
 			continue
@@ -484,42 +482,79 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 			res.skip(hash, "", "种子已不在下载器里")
 			continue
 		}
-		fctx, cancel := context.WithTimeout(ctx, trackerFetchTimeout)
-		trs, err := getTrackers(fctx, dl, t.ID)
-		cancel()
-		if err != nil {
-			res.fail(hash, t.Name, fmt.Errorf("读取 tracker 状态失败: %w", err))
-			continue
-		}
-		if _, _, dead := classifyDead(trs); !dead {
-			res.skip(hash, t.Name, "tracker 已经恢复正常，没有删除")
-			continue
-		}
-		dead = append(dead, t)
+		picked = append(picked, t)
 	}
+	type recheck struct {
+		trs []downloader.TorrentTracker
+		err error
+	}
+	checks := make(map[string]recheck, len(picked))
+	var mu sync.Mutex
+	forEachLimited(ctx, picked, func(t downloader.Torrent) {
+		fctx, cancel := context.WithTimeout(ctx, trackerFetchTimeout)
+		defer cancel()
+		trs, err := getTrackers(fctx, dl, t.ID)
+		mu.Lock()
+		checks[hashKey(t)] = recheck{trs: trs, err: err}
+		mu.Unlock()
+	})
+	// 按整批算共用数据：没复查完（取消、超时）时一个也不删
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	var withData, keep []downloader.Torrent
-	sharing := downloader.NewDataSharing(torrents, downloader.FilesOf(dl))
-	deleting := map[string]bool{}
-	if removeData {
-		withData, keep = sharing.KeepSharedData(dead)
-		for _, t := range dead {
-			deleting[downloader.TorrentKey(t)] = true
+	var dead []downloader.Torrent
+	for _, t := range picked {
+		c := checks[hashKey(t)]
+		switch {
+		case c.err != nil:
+			res.fail(hashKey(t), t.Name, fmt.Errorf("读取 tracker 状态失败: %w", c.err))
+		case !isDead(c.trs):
+			res.skip(hashKey(t), t.Name, "tracker 已经恢复正常，没有删除")
+		default:
+			dead = append(dead, t)
 		}
-	} else {
-		keep = dead
 	}
+	if !removeData {
+		for _, t := range dead {
+			if err := dl.RemoveTorrent(t.ID, false); err != nil {
+				res.fail(hashKey(t), t.Name, err)
+				continue
+			}
+			res.Done++
+		}
+		return res, nil
+	}
+	if len(dead) == 0 {
+		return res, nil
+	}
+	// 连数据删：复查要一阵子，这期间可能加进了用着这份数据的种子（IYUU、推送前辅种），按现在的种子列表算共用
+	now, err := dl.GetAllTorrents()
+	if err != nil {
+		for _, t := range dead {
+			res.fail(hashKey(t), t.Name, fmt.Errorf("读不到下载器里的种子，没法确认数据有没有别的种子用着，没有删除: %w", err))
+		}
+		return res, nil
+	}
+	fresh := indexTorrents(now)
+	var current []downloader.Torrent
+	deleting := map[string]bool{}
+	for _, t := range dead {
+		ft, ok := fresh[hashKey(t)]
+		if !ok {
+			res.skip(hashKey(t), t.Name, "种子已不在下载器里")
+			continue
+		}
+		current = append(current, ft)
+		deleting[downloader.TorrentKey(ft)] = true
+	}
+	sharing := downloader.NewDataSharing(now, downloader.FilesOf(dl))
+	withData, keep := sharing.KeepSharedData(current)
 	for _, t := range keep {
 		if err := dl.RemoveTorrent(t.ID, false); err != nil {
-			res.fail(strings.ToLower(t.InfoHash), t.Name, err)
+			res.fail(hashKey(t), t.Name, err)
 			continue
 		}
 		res.Done++
-		if !removeData {
-			continue
-		}
 		res.KeptData++
 		// 这一批以外还有确实共用的种子就是共用；只有读不到文件列表、没法确认的另外计数
 		sure, _ := sharing.Check(t)
@@ -529,12 +564,18 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 	}
 	for _, t := range withData {
 		if err := dl.RemoveTorrent(t.ID, true); err != nil {
-			res.fail(strings.ToLower(t.InfoHash), t.Name, err)
+			res.fail(hashKey(t), t.Name, err)
 			continue
 		}
 		res.Done++
 	}
 	return res, nil
+}
+
+// isDead 报告 tracker 状态是不是失效（未注册、不存在）。
+func isDead(trs []downloader.TorrentTracker) bool {
+	_, _, dead := classifyDead(trs)
+	return dead
 }
 
 // ---------- 共用 ----------
