@@ -3615,8 +3615,12 @@ components:
       properties:
         days:
           type: array
-          description: 星期几（0 是星期日）；空数组是每天
+          description: 星期几（0 是星期日）；空数组是每天。按日子类型选日子时留空
           items: { type: integer, minimum: 0, maximum: 6 }
+        day_type:
+          type: string
+          enum: [workday, weekend, holiday]
+          description: 按主机内置的节假日日历选日子（不给是按星期）：workday 工作日（含调休上班）、weekend 周末、holiday 工作日里的法定假日
         start: { type: string, description: "开始，HH:MM" }
         end:
           type: string

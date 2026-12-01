@@ -14,6 +14,7 @@ import { defaultBrushConfig } from "@/utils/brush";
 const api = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
+  calendar: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
@@ -202,6 +203,7 @@ afterEach(() => {
 async function mountPage(tasks: BrushTask[]) {
   api.list.mockResolvedValue(tasks);
   api.get.mockImplementation((id: number) => Promise.resolve(tasks.find((t) => t.id === id)));
+  api.calendar.mockResolvedValue({ years: [2025, 2026, 2027], notices: [] });
   api.stats.mockResolvedValue(STATS);
   const Page = (await import("./BrushTasks.vue")).default;
   view = mountView(Page);
@@ -1110,6 +1112,62 @@ describe("运行时段（#932）", () => {
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
     expect(api.update.mock.calls[1][1].run_windows).toEqual([]);
     expect(api.update.mock.calls[1][1].run_window_mode).toBe("inside");
+  });
+
+  it("按节假日日历选日子（#932 P2）：选了工作日就不选星期，保存写 day_type；预览按普通的一周画，写明内置的年份", async () => {
+    await mountPage([task()]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...task(), ...(body as object) }),
+    );
+    await openEditOf("HDSky 刷流");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!.click();
+    await vi.waitFor(() => expect(windowRowsEl()).toHaveLength(1));
+    const sel = windowRowsEl()[0]!.querySelector<HTMLElement>(
+      "[data-testid=brush-window-daytype]",
+    )!;
+    (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
+    const listId = sel.querySelector("input")?.getAttribute("aria-controls");
+    const items = () => [
+      ...(document
+        .getElementById(listId ?? "")
+        ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+    ];
+    await vi.waitFor(() => expect(items().length).toBe(4));
+    expect(items().map((o) => (o.textContent ?? "").trim())).toEqual([
+      "按星期",
+      "工作日（含调休上班）",
+      "周末",
+      "工作日里的法定假日",
+    ]);
+    items()[1]!.click();
+    await vi.waitFor(() =>
+      expect(
+        windowRowsEl()[0]!.querySelector(".el-checkbox-group"),
+        "选了工作日不再选星期",
+      ).toBeNull(),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-calendar-note]")?.textContent).toContain(
+        "2025–2027 年",
+      ),
+    );
+    expect(api.calendar).toHaveBeenCalledTimes(1);
+    // 预览：周一到周五 00:00–08:00 能加种，周末不能
+    const bars = [...document.querySelectorAll<HTMLElement>(".brush-week__bar")];
+    expect(bars.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "周一能加种：00:00–08:00",
+      "周二能加种：00:00–08:00",
+      "周三能加种：00:00–08:00",
+      "周四能加种：00:00–08:00",
+      "周五能加种：00:00–08:00",
+      "周六不能加种",
+      "周日不能加种",
+    ]);
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].run_windows).toEqual([
+      { days: [], day_type: "workday", start: "00:00", end: "08:00" },
+    ]);
   });
 
   it("从别的任务复制运行时段：只列别的、有时段的任务，复制时段和模式", async () => {

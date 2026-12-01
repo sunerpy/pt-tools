@@ -182,6 +182,31 @@ func (s *Server) registerBrushRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/brush/tasks", s.auth(s.apiBrushTasks))
 	mux.HandleFunc("/api/brush/tasks/", s.auth(s.apiBrushTaskDetail))
 	mux.HandleFunc("/api/brush/stats", s.auth(s.apiBrushStats))
+	mux.HandleFunc("/api/brush/calendar", s.auth(s.apiBrushCalendar))
+}
+
+// BrushCalendarView 是内置的中国法定节假日日历（#932 P2）：哪几年有放假安排、出自哪份通知。
+// 没有数据的年份，运行时段按周一到周五是工作日、周六周日是周末算。
+type BrushCalendarView struct {
+	Years   []int                     `json:"years"`
+	Notices []schedule.CalendarNotice `json:"notices"`
+}
+
+// brushCalendarHint 写明内置的节假日日历覆盖哪几年（配置网关的说明里用）。
+func brushCalendarHint() string {
+	years := schedule.CalendarYears()
+	if len(years) == 0 {
+		return "没有内置节假日数据，按周一到周五是工作日算"
+	}
+	return fmt.Sprintf("节假日数据内置 %d–%d 年（国务院办公厅的放假通知），没有数据的年份按周一到周五是工作日算", years[0], years[len(years)-1])
+}
+
+func (s *Server) apiBrushCalendar(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, BrushCalendarView{Years: schedule.CalendarYears(), Notices: schedule.CalendarNotices()})
 }
 
 func brushRepo(w http.ResponseWriter) (*models.BrushRepository, bool) {
