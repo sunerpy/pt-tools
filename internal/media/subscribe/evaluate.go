@@ -1,6 +1,7 @@
 package subscribe
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -725,7 +726,12 @@ func (s *Service) downloaderFor(ctx context.Context, sub *models.MediaSubscripti
 func (s *Service) pushOne(ctx context.Context, sub *models.MediaSubscription, o scored, set Settings, want map[int]bool) string {
 	msg := s.pushTorrent(ctx, sub, o, set, want)
 	switch {
-	case strings.HasPrefix(msg, "下载了"):
+	case strings.HasPrefix(msg, "下载了"), strings.HasPrefix(msg, reseedQueuedPrefix):
+		// 改为辅种（#933）也算推送了：种子记下了，这几集在辅种
+		step(ctx, stepPush, "%s", msg)
+		markRun(ctx, func(rl *runLog) { rl.pushed = append(rl.pushed, o.c.Item.Title) })
+	case strings.HasPrefix(msg, reseedWaitPrefix):
+		step(ctx, stepWait, "%s", msg)
 		step(ctx, stepPush, "%s", msg)
 		markRun(ctx, func(rl *runLog) { rl.pushed = append(rl.pushed, o.c.Item.Title) })
 	case strings.HasPrefix(msg, noWantedPrefix):
@@ -748,6 +754,13 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	dlID, err := s.downloaderFor(ctx, sub, set)
 	if err != nil {
 		return err.Error()
+	}
+	// 推送前辅种（#933）还没有结果（辅种进行中、在等原种子下完）：不再下种子文件，等它
+	if o.repush == nil {
+		key := ptinternal.PushReseedKey{Site: o.c.Site, Hash: o.c.Item.InfoHash, TorrentID: o.c.Item.ID}
+		if st := ptinternal.PushReseedStateOf(ctx, key); st.Pending() {
+			return fmt.Sprintf("%s%s：%s", reseedWaitPrefix, o.c.Item.Title, cmp.Or(st.Message, "在等辅种的结果"))
+		}
 	}
 	data, err := fetchTorrent(ctx, site, o.c.Item)
 	markRun(ctx, func(rl *runLog) { rl.fetched(o.c.Site, err == nil) })
@@ -806,9 +819,32 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		// 再推的种子还在下载器里时照样按这次的策略与优惠记账：以前那次的免费早就结束了，按旧的记录改回没下完，
 		// 免费到期处理会马上暂停或删掉它
 		AdoptExisting: o.repush != nil,
+		// 推送前辅种（#933）：再推的不查（下载器里本来就有，或者辅种没成以后照常推）
+		ReseedCheck: reseedCheckFor(o),
 	})
 	if err != nil {
 		return fmt.Sprintf("推送 %s 失败：%v", o.c.Item.Title, err)
+	}
+	switch {
+	case res != nil && res.Status == ptinternal.PushStatusReseedWaiting:
+		return fmt.Sprintf("%s%s：%s", reseedWaitPrefix, o.c.Item.Title, res.Message)
+	case res != nil && res.Status == ptinternal.PushStatusReseedQueued && res.Reseed != nil:
+		// 改为辅种：种子进数据所在的下载器 X，数据都在，不用只下部分文件；照常记下种子、发通知
+		dlID = res.Reseed.DownloaderID
+		var eps []int
+		if o.sp.Whole && sub.MediaType == models.MediaKindTV {
+			if plan != nil {
+				eps = plan.all
+			} else {
+				eps = s.packEpisodes(ctx, sub, o.c.Meta, data)
+			}
+		}
+		s.recordReseeded(ctx, sub, o, hash, size, hasHR, dlID, res.Message, eps)
+		s.notify(ctx, sub, o, set, nil)
+		return fmt.Sprintf("%s%s：%s", reseedQueuedPrefix, o.c.Item.Title, res.Message)
+	case res != nil && res.Status == ptinternal.PushStatusSkippedElsewhere && res.Reseed != nil:
+		// 同一个种子已经在别的下载器里：按那台记下（认领），不再推
+		dlID = res.Reseed.DownloaderID
 	}
 	// 磁盘空间、站点做种容量这些闸门拒绝时不报错，只是没有成功：和失败一样不记下，下次还能再试
 	if res == nil || !res.Success {
@@ -871,6 +907,9 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	}
 	if res.Skipped {
 		row.Message = "下载器里已经有这个种子"
+		if res.Status == ptinternal.PushStatusSkippedElsewhere {
+			row.Message = res.Message
+		}
 	}
 	switch {
 	case len(kept) > 0:
@@ -902,6 +941,41 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		return "下载了 " + o.c.Item.Title + "（只下 " + episodeList(kept) + "）"
 	}
 	return "下载了 " + o.c.Item.Title
+}
+
+// 推送前辅种（#933）的结果说明的开头：改为辅种算推送了，在等原种子下完算等待，都不算失败。
+const (
+	reseedQueuedPrefix = "改为辅种 "
+	reseedWaitPrefix   = "等辅种 "
+)
+
+// reseedCheckFor 是这次推送要不要查推送前辅种：再推的不查。
+func reseedCheckFor(o scored) ptinternal.ReseedCheckMode {
+	if o.repush != nil {
+		return ptinternal.ReseedCheckOff
+	}
+	return ptinternal.ReseedCheckAuto
+}
+
+// recordReseeded 记下改为辅种的种子（下载中、下载器是辅种所在的那台）：之后按它认这几集，辅种成了照常整理入库。
+func (s *Service) recordReseeded(ctx context.Context, sub *models.MediaSubscription, o scored, hash string, size int64, hasHR bool,
+	dlID uint, msg string, eps []int,
+) {
+	now := s.cfg.Now()
+	row := models.MediaSubscriptionTorrent{
+		SubscriptionID: sub.ID, SiteName: o.c.Site, TorrentID: o.c.Item.ID, InfoHash: hash, Title: truncate(o.c.Item.Title, 512),
+		Subtitle: truncate(o.c.Item.Subtitle, 512), Score: o.v.Score, Episode: o.sp.Start, EpisodeEnd: o.sp.End, Complete: o.sp.Whole,
+		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Message: truncate(msg, 1024),
+		Status: models.MediaSubTorrentDownloading, CreatedAt: now, UpdatedAt: now,
+	}
+	if len(eps) > 0 {
+		// 整季包按种子的文件列表核对实际有哪几集（辅种的数据是全的，不按只下缺的集算）
+		b, _ := json.Marshal(eps)
+		row.CoveredEpisodes = string(b)
+	}
+	if err := s.cfg.DB.WithContext(ctx).Create(&row).Error; err != nil {
+		s.cfg.Logger.Warnf("[订阅] 记下改为辅种的种子失败: %v", err)
+	}
 }
 
 // packEpisodes 是整季包里实际有的集：按种子的文件列表里每个视频文件的文件名解析（含剧集组的换算与集号映射；m 是种子标题解析出的）。

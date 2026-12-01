@@ -81,6 +81,8 @@ type PushReseedState struct {
 	DownloaderID   uint
 	DownloaderName string
 	Message        string
+	// Origin 是记录的来源：空串是 IYUU 辅种，推送前辅种是推送的入口（SourceKind*）
+	Origin string
 }
 
 // Pending 报告这个种子的推送前辅种还没有结果：辅种任务进行中，或者还在等原种子下完。这期间不用再下种子文件、不用再推。

@@ -12,6 +12,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 func TestSettingsValidation(t *testing.T) {
@@ -346,6 +347,11 @@ func TestUpgradeMovie(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "洗版：上一个版本还在下载", msg)
 
+	// 下载器里列得出两个种子（删旧种子以前要看它和别的种子是不是共用数据）
+	e.dl.setTorrents(
+		downloader.Torrent{ID: e.hashOf("61"), InfoHash: e.hashOf("61"), Name: "Dune.1080p", SavePath: "/dl", ContentPath: "/dl/Dune.1080p"},
+		downloader.Torrent{ID: e.hashOf("63"), InfoHash: e.hashOf("63"), Name: "Dune.2160p", SavePath: "/dl", ContentPath: "/dl/Dune.2160p"},
+	)
 	e.organized(e.hashOf("63"), models.MediaKindMovie, 693134, 0, 0, "/lib/dune2/2160p.mkv")
 	e.svc.refresh(e.ctx)
 	assert.Equal(t, []uint{old.ID}, e.org.retired, "旧版本的库文件删掉")

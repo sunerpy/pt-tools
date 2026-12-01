@@ -211,7 +211,8 @@ describe("reseed utils", () => {
     expect(reseedRecordOrigin(undefined)).toBe("IYUU");
     expect(reseedRecordOrigin("rss")).toBe("推送前 · RSS 订阅");
     expect(reseedRecordOrigin("free_watch")).toBe("推送前 · 等免费");
-    expect(reseedRecordOrigin("subscribe")).toBe("推送前 · subscribe");
+    expect(reseedRecordOrigin("subscribe")).toBe("推送前 · 订阅");
+    expect(reseedRecordOrigin("brush")).toBe("推送前 · brush");
     expect(reseedRecordRetryable({ result: "waiting" })).toBe(false);
   });
 });

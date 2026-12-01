@@ -1,12 +1,14 @@
 package subscribe
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -57,11 +59,23 @@ func (s *Service) dropVanished(ctx context.Context, rows []models.MediaSubscript
 			}
 			continue
 		}
+		// 推送前辅种（#933）：往这台下载器加它的辅种任务还在排队、校验时下载器里还没有这个种子，不判失败；
+		// 订阅改为辅种的种子辅种没成时说明写辅种（别的入口以前留下的辅种记录不算）
+		st := ptinternal.PushReseedStateOf(ctx, ptinternal.PushReseedKey{Site: t.SiteName, Hash: t.InfoHash})
+		ours := st.DownloaderID == t.DownloaderID
+		if st.Result == "active" && ours {
+			s.forgetGone(t.ID)
+			continue
+		}
 		first := s.noteGone(t.ID, now)
 		if now.Sub(first) < vanishGrace || now.Sub(laterOf(t.CreatedAt, t.UpdatedAt)) < vanishGrace {
 			continue
 		}
-		s.failVanished(ctx, t, now)
+		why := ""
+		if st.Result == "failed" && ours && st.Origin == ptinternal.SourceKindSubscribe {
+			why = cmp.Or(st.Message, "辅种没成")
+		}
+		s.failVanished(ctx, t, now, why)
 	}
 	s.goneMu.Lock()
 	for id := range s.gone {
@@ -141,15 +155,20 @@ func (s *Service) forgetGone(id uint) {
 }
 
 // failVanished 把一个已经不在下载器里的下载中的订阅种子判成失败；判成了的话订阅马上搜一次（追剧记一条运行记录）。
-func (s *Service) failVanished(ctx context.Context, t *models.MediaSubscriptionTorrent, now time.Time) {
+// reseedWhy 不为空时这个种子是推送前辅种（#933）加的、辅种没成：说明写辅种的原因。
+func (s *Service) failVanished(ctx context.Context, t *models.MediaSubscriptionTorrent, now time.Time, reseedWhy string) {
 	eps := "这些集"
 	if list := rowEpisodes(*t); len(list) > 0 {
 		eps = episodesText(list)
 	}
+	rowMsg := "种子已经不在下载器里了（被删掉了），" + eps + "重新算缺的"
+	if reseedWhy != "" {
+		rowMsg = "辅种没成（" + reseedWhy + "），" + eps + "重新算缺的"
+	}
 	res := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscriptionTorrent{}).
 		Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDownloading).
 		Updates(map[string]any{
-			"status": models.MediaSubTorrentFailed, "message": truncate("种子已经不在下载器里了（被删掉了），"+eps+"重新算缺的", 1024),
+			"status": models.MediaSubTorrentFailed, "message": truncate(rowMsg, 1024),
 			"updated_at": now,
 		})
 	if res.Error != nil {
@@ -165,6 +184,9 @@ func (s *Service) failVanished(ctx context.Context, t *models.MediaSubscriptionT
 		what = "认领的" + what
 	}
 	msg := fmt.Sprintf("%s已经不在下载器里了（可能被刷流或手动删掉），%s重新算缺的，马上重新找", what, eps)
+	if reseedWhy != "" {
+		msg = fmt.Sprintf("%s辅种没成（%s），%s重新算缺的，马上重新找", what, reseedWhy, eps)
+	}
 	s.cfg.Logger.Infof("[订阅] %s", msg)
 	sub, err := s.subRow(ctx, t.SubscriptionID)
 	if err != nil || sub.Status != models.MediaSubActive {

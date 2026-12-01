@@ -547,7 +547,9 @@ func (s *Service) replaceOlder(ctx context.Context, sub *models.MediaSubscriptio
 }
 
 // deleteOld 按设置删掉洗版换下来的旧种子（连数据）。拿不准时不删：下载器里原来就有的（不是订阅加进去的）、
-// 推送时知道有 H&R 要求的、种子记录里写着有 H&R 的、读不到或找不到种子记录的都留着。返回结果说明。
+// 推送时知道有 H&R 要求的、种子记录里写着有 H&R 的、读不到或找不到种子记录的都留着。同一台下载器里还有别的种子用着
+// 这份数据时（辅种与原种子；推送前辅种加进来的订阅种子就是这样，#933）只删种子、数据留着，读不到下载器里的种子时不删。
+// 返回结果说明。
 func (s *Service) deleteOld(ctx context.Context, p *models.MediaSubscriptionTorrent) string {
 	if p.Adopted {
 		return "旧种子不是订阅加进下载器的，留着"
@@ -572,7 +574,31 @@ func (s *Service) deleteOld(ctx context.Context, p *models.MediaSubscriptionTorr
 	if err != nil {
 		return "旧种子没有删（下载器连不上）"
 	}
-	if err := dl.RemoveTorrent(p.InfoHash, true); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
+	all, err := dl.GetAllTorrents()
+	if err != nil || len(all) == 0 {
+		return "旧种子没有删（读不到下载器里的种子，没法确认是不是和别的种子共用数据）"
+	}
+	var cur *downloader.Torrent
+	for i := range all {
+		if strings.EqualFold(all[i].InfoHash, p.InfoHash) {
+			cur = &all[i]
+			break
+		}
+	}
+	if cur == nil {
+		return "旧种子已经不在下载器里了"
+	}
+	if others := downloader.NewDataSharing(all, downloader.FilesOf(dl)).Sharers(*cur); len(others) > 0 {
+		if err := dl.RemoveTorrent(cur.ID, false); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
+			return fmt.Sprintf("删除旧种子失败：%v", err)
+		}
+		etc := ""
+		if len(others) > 1 {
+			etc = "等"
+		}
+		return fmt.Sprintf("旧种子和下载器里的 %d 个种子（「%s」%s）共用数据：只删了种子，数据留着", len(others), others[0].Name, etc)
+	}
+	if err := dl.RemoveTorrent(cur.ID, true); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
 		return fmt.Sprintf("删除旧种子失败：%v", err)
 	}
 	return "旧种子连数据删掉了"
