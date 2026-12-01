@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sunerpy/pt-tools/global"
@@ -39,13 +40,38 @@ type TorrentPushRequest struct {
 	Season    int    `json:"season,omitempty"` // 剧集的季
 	// ItemSubdir 为真时按条目建子目录（要带条目）：保存路径（空的是每台下载器的默认保存路径）下按订阅设置里的模板起名的一级子目录
 	ItemSubdir bool `json:"itemSubdir,omitempty"`
+
+	// Reseed 是推送前辅种（#933）：空串不查（和以前一样）；ask 先看下载器里有没有同一个种子或文件完全相同的种子，
+	// 有的话不推，回 reseed 让用户选；reseed 是用户选了改为辅种；download 是用户选了照常下载（不查）
+	Reseed string `json:"reseed,omitempty"`
 }
+
+// 推送前辅种的选择（TorrentPushRequest.Reseed）。
+const (
+	pushReseedAsk      = "ask"
+	pushReseedChoose   = "reseed"
+	pushReseedDownload = "download"
+)
 
 // TorrentPushResponse 种子推送响应
 type TorrentPushResponse struct {
 	Success bool                    `json:"success"`
 	Results []TorrentPushResultItem `json:"results"`
 	Message string                  `json:"message,omitempty"`
+	// Reseed 只在 reseed=ask、找到了时有：这次没有推送，等用户选
+	Reseed *TorrentPushReseed `json:"reseed,omitempty"`
+}
+
+// TorrentPushReseed 是推送前辅种找到的（#933）。Kind：same_hash 是同一个种子已经在别的下载器里；same_files 是有文件完全相同的种子
+// （SourceComplete 是它下完了没有，没下完时不能改为辅种）；reseeding 是这个种子已经有进行中的辅种任务。
+type TorrentPushReseed struct {
+	Kind           string  `json:"kind"`
+	DownloaderID   uint    `json:"downloaderId"`
+	DownloaderName string  `json:"downloaderName"`
+	SourceName     string  `json:"sourceName,omitempty"`
+	SourceComplete bool    `json:"sourceComplete"`
+	SourceProgress float64 `json:"sourceProgress"`
+	Message        string  `json:"message"`
 }
 
 // TorrentPushResultItem 单个下载器的推送结果
@@ -123,6 +149,12 @@ func (s *Server) apiTorrentPush(w http.ResponseWriter, r *http.Request) {
 
 	if len(req.DownloaderIDs) == 0 {
 		http.Error(w, "At least one downloaderId is required", http.StatusBadRequest)
+		return
+	}
+	switch req.Reseed {
+	case "", pushReseedAsk, pushReseedChoose, pushReseedDownload:
+	default:
+		http.Error(w, "reseed must be ask, reseed or download", http.StatusBadRequest)
 		return
 	}
 
@@ -224,6 +256,19 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 		return response
 	}
 
+	// 推送前辅种（#933）：先看一下，找到了就不推，让用户选；用户选了改为辅种时只推一次
+	switch req.Reseed {
+	case pushReseedAsk:
+		if found := previewPushReseed(ctx, req, siteID, torrentID, torrentData); found != nil {
+			response.Success = false
+			response.Reseed = found
+			response.Message = found.Message
+			return response
+		}
+	case pushReseedChoose:
+		return s.pushAsReseed(ctx, req, siteID, torrentID, torrentData)
+	}
+
 	// 推送到每个下载器
 	successCount := 0
 	for _, dlID := range req.DownloaderIDs {
@@ -305,6 +350,83 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 		req.TorrentTitle, siteID, successCount, len(req.DownloaderIDs))
 
 	return response
+}
+
+// previewPushReseed 看这个种子能不能改为辅种（推送前辅种只看，不建任务）：找到了返回给用户选的内容，没开、没找到、查不了时
+// 返回 nil（照常推送；查不了只记日志，不挡用户推送）。
+func previewPushReseed(ctx context.Context, req TorrentPushRequest, siteID, torrentID string, data []byte) *TorrentPushReseed {
+	res, err := internal.PreviewPushReseed(ctx, internal.PushReseedQuery{
+		Source: internal.SourceKindManual, SiteID: siteID, TorrentID: torrentID, DetailID: torrentID,
+		Title: req.TorrentTitle, Category: req.Category, Tags: req.Tags, TorrentData: data,
+		TargetDownloaderIDs: req.DownloaderIDs,
+	})
+	if err != nil {
+		global.GetSlogger().Warnf("[TorrentPush] 推送前辅种查不了，照常推送: site=%s, id=%s, %v", siteID, torrentID, err)
+		return nil
+	}
+	out := &TorrentPushReseed{
+		DownloaderID: res.DownloaderID, DownloaderName: res.DownloaderName, SourceName: res.SourceName,
+		SourceComplete: res.SourceComplete, SourceProgress: res.SourceProgress, Message: res.Message,
+	}
+	switch res.Action {
+	case internal.PushReseedElsewhere:
+		out.Kind = "same_hash"
+	case internal.PushReseedFound:
+		out.Kind = "same_files"
+	case internal.PushReseedQueued:
+		out.Kind = "reseeding"
+	default:
+		return nil
+	}
+	return out
+}
+
+// pushAsReseed 是用户选了改为辅种：推一次（目标是选的第一台下载器，文件完全相同的种子在它里面时优先它），
+// 辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。
+func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteID, torrentID string, data []byte) TorrentPushResponse {
+	pushReq := internal.PushTorrentRequest{
+		SiteID: siteID, TorrentID: torrentID, DetailID: torrentID, TorrentData: data, Title: req.TorrentTitle,
+		Category: req.Category, Tags: req.Tags, SavePath: req.SavePath, DownloaderID: req.DownloaderIDs[0],
+		Policy:      internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},
+		ReseedCheck: internal.ReseedCheckForce,
+	}
+	if req.TMDBID > 0 {
+		pushReq.Media = &internal.PushMedia{Type: req.MediaType, TMDBID: req.TMDBID, Season: req.Season}
+	}
+	item := TorrentPushResultItem{DownloaderID: req.DownloaderIDs[0], DownloaderName: downloaderNameOf(req.DownloaderIDs[0])}
+	res, err := internal.PushTorrentToDownloader(ctx, pushReq)
+	switch {
+	case err != nil:
+		item.Message = err.Error()
+	case res == nil:
+		item.Message = "推送没有结果"
+	case res.Status == internal.PushStatusReseedQueued && res.Reseed != nil:
+		item.DownloaderID, item.DownloaderName = res.Reseed.DownloaderID, res.Reseed.DownloaderName
+		item.Success, item.TorrentHash, item.Message = true, res.TorrentHash, res.Message
+		if !slices.Contains(req.DownloaderIDs, res.Reseed.DownloaderID) {
+			item.Message += "；没有加进你选的下载器"
+		}
+	default:
+		item.Success, item.Skipped, item.TorrentHash, item.Message = res.Success, res.Skipped, res.TorrentHash, res.Message
+		if res.Reseed != nil && res.Status == internal.PushStatusSkippedElsewhere {
+			item.DownloaderID, item.DownloaderName = res.Reseed.DownloaderID, res.Reseed.DownloaderName
+		}
+	}
+	out := TorrentPushResponse{Success: item.Success, Results: []TorrentPushResultItem{item}, Message: item.Message}
+	global.GetSlogger().Infof("[TorrentPush] 改为辅种: title=%s, site=%s, success=%v: %s", req.TorrentTitle, siteID, item.Success, item.Message)
+	return out
+}
+
+// downloaderNameOf 是下载器的名字（读不到时为空）。
+func downloaderNameOf(id uint) string {
+	if global.GlobalDB == nil {
+		return ""
+	}
+	var row struct{ Name string }
+	if err := global.GlobalDB.DB.Table("downloader_settings").Select("name").Where("id = ?", id).First(&row).Error; err != nil {
+		return ""
+	}
+	return row.Name
 }
 
 // itemSubdir 给按条目推送算「按条目建子目录」的保存路径（每台下载器的默认保存路径不同，一台一台算）。算不出时照原来的保存路径推送，

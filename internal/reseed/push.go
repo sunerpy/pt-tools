@@ -20,7 +20,7 @@ import (
 )
 
 // 推送前辅种（#933）：RSS、等免费、订阅推送新种子以前，在下载器里找同一个种子，或者文件完全相同、已经下完的种子 A；
-// 刷流只查不辅种（ReseedCheckSkip）。
+// 刷流只查不辅种（ReseedCheckSkip）；网页手动推送先只看（ReseedCheckAsk），用户选了改为辅种再建任务（ReseedCheckForce）。
 // 找到 A 就在 A 所在的下载器里建一个辅种任务（复用 IYUU 辅种的状态机：暂停加入、校验到 100% 才开始做种），
 // 这次不推送；记录复用辅种记录，来源写入口。不下载额外的种子文件，不占 IYUU「每站每天」的名额，也不进统计。
 
@@ -125,7 +125,8 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	}
 
 	full, partial, layout := s.findSameFiles(ctx, q, hash, blocked, dls, targets)
-	if q.Mode == ptinternal.ReseedCheckSkip {
+	switch q.Mode {
+	case ptinternal.ReseedCheckSkip:
 		// 只查不辅种（刷流）：下载器里已有这份数据就不收，不建任务、不等，也不动别的入口在等的记录
 		switch {
 		case full != nil:
@@ -134,18 +135,41 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 			return sameData(partial, "有文件完全相同、还在下载的种子"), nil
 		}
 		return none, nil
+	case ptinternal.ReseedCheckAsk:
+		// 只看（网页手动推送先问用户）：报出找到的，不建任务、不等、不写记录
+		switch {
+		case full != nil:
+			return found(full, true), nil
+		case partial != nil:
+			return found(partial, false), nil
+		}
+		return none, nil
 	}
 	now := s.cfg.Now()
 	switch {
 	case full != nil:
 		return s.enqueuePushReseed(ctx, q, hash, site, full, layout, now)
-	case partial != nil && pushIncompleteOf(r) == models.ReseedPushWait:
+	case partial != nil && q.Mode == ptinternal.ReseedCheckAuto && pushIncompleteOf(r) == models.ReseedPushWait:
 		return s.waitForSource(ctx, q, hash, site, rec, partial, now)
 	}
-	if rec.ID != 0 && rec.State == models.ReseedWaiting {
+	// 用户选了改为辅种（ReseedCheckForce）却没找到：不动别的入口在等的记录
+	if q.Mode == ptinternal.ReseedCheckAuto && rec.ID != 0 && rec.State == models.ReseedWaiting {
 		s.endPushWait(ctx, rec.ID, "文件相同的原种子不在了或者不再下载，照常推送")
 	}
 	return none, nil
+}
+
+// found 是只看时「找到了文件完全相同的种子」的结果。
+func found(a *pushCand, complete bool) ptinternal.PushReseedResult {
+	what := "已有文件完全相同的种子"
+	if !complete {
+		what = fmt.Sprintf("有文件完全相同、还没下完（%.0f%%）的种子", a.t.Progress*100)
+	}
+	return ptinternal.PushReseedResult{
+		Action: ptinternal.PushReseedFound, DownloaderID: a.d.id, DownloaderName: a.d.name, SourceName: a.t.Name,
+		SourceComplete: complete, SourceProgress: a.t.Progress,
+		Message: fmt.Sprintf("下载器 %s 里%s「%s」", a.d.name, what, a.t.Name),
+	}
 }
 
 // sameData 是只查不辅种时「下载器里已有这份数据」的结果。

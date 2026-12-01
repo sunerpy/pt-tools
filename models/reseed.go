@@ -86,7 +86,7 @@ const (
 // （值同 internal.SourceKind*，internal 里有测试断言它们一致）。以后加的入口要用户自己勾。
 var (
 	ReseedPushDefaultSources = []string{"rss", "free_watch"}
-	ReseedPushSources        = []string{"rss", "free_watch", "subscribe", "brush"}
+	ReseedPushSources        = []string{"rss", "free_watch", "subscribe", "brush", "manual"}
 )
 
 // 每轮结果推送。

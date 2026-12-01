@@ -1379,6 +1379,28 @@ export interface TorrentPushRequest {
   season?: number;
   /** 按条目建子目录（要带条目）：保存路径（空的是每台下载器的默认保存路径）下按订阅设置里的模板建一级子目录 */
   itemSubdir?: boolean;
+  /**
+   * 推送前辅种（#933）：不带时不查；ask 先看下载器里有没有同一个种子或文件完全相同的种子，有的话不推、回 reseed 让用户选；
+   * reseed 是用户选了改为辅种；download 是用户选了照常下载
+   */
+  reseed?: TorrentPushReseedMode;
+}
+
+export type TorrentPushReseedMode = "ask" | "reseed" | "download";
+
+/**
+ * 推送前辅种找到的（只在 reseed=ask、找到了时有，这次没有推送）。kind：same_hash 同一个种子已经在别的下载器里；
+ * same_files 有文件完全相同的种子（sourceComplete 是它下完了没有，没下完时不能改为辅种）；reseeding 已有进行中的辅种任务
+ */
+export interface TorrentPushReseed {
+  kind: "same_hash" | "same_files" | "reseeding";
+  downloaderId: number;
+  downloaderName: string;
+  sourceName?: string;
+  sourceComplete: boolean;
+  /** 0–1 */
+  sourceProgress: number;
+  message: string;
 }
 
 export interface TorrentPushResultItem {
@@ -1394,6 +1416,7 @@ export interface TorrentPushResponse {
   success: boolean;
   results: TorrentPushResultItem[];
   message?: string;
+  reseed?: TorrentPushReseed;
 }
 
 export interface TorrentPushItem {
@@ -3128,7 +3151,7 @@ export interface ReseedSettings {
   push_wait_hours: number;
 }
 
-export type ReseedPushSource = "rss" | "free_watch" | "subscribe" | "brush";
+export type ReseedPushSource = "rss" | "free_watch" | "subscribe" | "brush" | "manual";
 export type ReseedPushIncomplete = "wait" | "download";
 
 export type ReseedNotifyMode = "off" | "always" | "changes";

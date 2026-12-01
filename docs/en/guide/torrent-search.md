@@ -73,6 +73,17 @@ The bottom right of each card has Wait for free (等免费) and Don't want (不�
 
 Merge same release (合并同一资源), at the right of the search bar, is on by default: the same release on different sites becomes one card. When sites give an InfoHash, torrents with the same InfoHash are merged; otherwise torrents with the same size (to the byte), resolution, release group and episode range are merged. A torrent without an InfoHash that looks like several releases with different InfoHashes gets a card of its own and is merged into none of them. With the switch off, each torrent on each site is its own card.
 
+## Reseed before push
+
+With [reseed before push](reseed.md#reseed-before-push) on and Manual push, asks first (手动推送（先问）) among its sources, pushing a torrent from keyword search or search by title first looks in the downloaders:
+
+- A finished torrent has exactly the same files: you are asked whether to cross-seed instead, download as usual or cancel. Cross-seeding adds the new torrent to the downloader that holds the data, uses that data, starts seeding only after the check reaches 100%, downloads nothing and does not add it to the downloaders you chose; with several downloaders chosen it is added once.
+- A torrent with exactly the same files has not finished: Cross-seed (改为辅种) is disabled, and pushing again once that torrent has finished offers it; you can download as usual.
+- The same torrent is already in another downloader, or is already being cross-seeded: you can push as usual or cancel.
+- None of these: it pushes as usual without asking.
+
+After you choose, the torrent file is downloaded from the site again. Batch pushes, the App and the AI assistant do not check.
+
 ## Filters
 
 Filters (筛选) is in the toolbar for keyword search and in the side panel for search by title. Both filter on what was parsed from the torrent titles:

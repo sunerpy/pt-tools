@@ -1,16 +1,20 @@
 package internal
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 )
 
 // 推送前辅种（#933）：RSS、等免费、订阅推送新种子以前，先在下载器里找同一个种子，或者文件完全相同、已经下完的种子；
-// 找到时不再下载，把新种子加进数据所在的那台下载器辅种（暂停加入、校验到 100% 才开始做种）。刷流只查不辅种：别处已有时不收。
+// 找到时不再下载，把新种子加进数据所在的那台下载器辅种（暂停加入、校验到 100% 才开始做种）。刷流只查不辅种：别处已有时不收；
+// 网页手动推送先只看（PreviewPushReseed），用户选了改为辅种再推一次（ReseedCheckForce）。
 // 查找与建任务在 internal/reseed，由 cmd 用 SetPushReseeder 接上；没接上、设置里没开时推送和以前完全一样。
 
 // ReseedCheckMode 是一次推送要不要先查推送前辅种。
@@ -24,6 +28,12 @@ const (
 	// ReseedCheckSkip 只查不辅种：同一个种子在别处、有文件完全相同的种子（下完没下完都算）或者已有进行中的辅种任务时
 	// 不推（刷流：别处已有的数据不用再刷）
 	ReseedCheckSkip ReseedCheckMode = "skip"
+	// ReseedCheckAsk 只看不动（网页手动推送先问用户，见 PreviewPushReseed）：找到同一个种子、文件完全相同的种子
+	// （下完没下完都算）或者进行中的辅种任务时报出来，不建任务、不等、不写记录。推送请求里设它等于不查
+	ReseedCheckAsk ReseedCheckMode = "ask"
+	// ReseedCheckForce 是用户选了改为辅种（网页手动推送）：文件完全相同、已经下完的种子还在就辅种，不等原种子；
+	// 都没有时这次不推（reseed_missed），不会照常下载
+	ReseedCheckForce ReseedCheckMode = "force"
 )
 
 // PushReseedAction 是推送前辅种查到的结果。
@@ -40,6 +50,8 @@ const (
 	PushReseedWaiting PushReseedAction = "waiting"
 	// PushReseedSameData 是只查不辅种（ReseedCheckSkip）时下载器里已有这份数据：不推送
 	PushReseedSameData PushReseedAction = "same_data"
+	// PushReseedFound 是只看（ReseedCheckAsk）时找到了文件完全相同的种子（SourceComplete 是它下完了没有）
+	PushReseedFound PushReseedAction = "found"
 )
 
 // PushReseedQuery 是推送前辅种要查的种子。
@@ -70,6 +82,9 @@ type PushReseedResult struct {
 	JobID      uint
 	// Created 是这次新建了辅种任务（cmd 据此让转移后台马上跑一轮）
 	Created bool
+	// SourceComplete、SourceProgress 是只看（ReseedCheckAsk）时找到的原种子下完了没有、进度（0–1）
+	SourceComplete bool
+	SourceProgress float64
 	// Message 是给日志、种子记录的 last_error 与页面的中文说明，不含地址与密钥
 	Message string
 }
@@ -93,6 +108,24 @@ type PushReseedState struct {
 // Pending 报告这个种子的推送前辅种还没有结果：辅种任务进行中，或者还在等原种子下完。这期间不用再下种子文件、不用再推。
 func (s PushReseedState) Pending() bool {
 	return s.Result == "active" || (s.Result == "waiting" && !s.Ready)
+}
+
+// PreviewPushReseed 只看这个种子能不能改为辅种（网页手动推送先问用户，#933）：不建任务、不等、不写记录。
+// q.InfoHash 为空时按 q.TorrentData 算；没接上时是零值（照常推送）。
+func PreviewPushReseed(ctx context.Context, q PushReseedQuery) (PushReseedResult, error) {
+	r := pushReseeder()
+	if r == nil {
+		return PushReseedResult{}, nil
+	}
+	if q.InfoHash == "" {
+		h, err := qbit.ComputeTorrentHash(q.TorrentData)
+		if err != nil {
+			return PushReseedResult{}, fmt.Errorf("种子文件无法解析: %w", err)
+		}
+		q.InfoHash = strings.ToLower(h)
+	}
+	q.Mode = ReseedCheckAsk
+	return r.CheckPushReseed(ctx, q)
 }
 
 // PushReseeder 是推送前辅种的实现（internal/reseed）。
@@ -148,8 +181,14 @@ func PushReseedWaitHours() int {
 // pushReseedStep 在 pushTorrent 里、写种子记录与磁盘闸门以前查推送前辅种（不在 PushMutex 里）。
 // done 为真时推送到此为止，按返回的结果；为假时照常推送。都不加推送的重试次数。
 func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentRequest, hash string) (*PushTorrentResult, bool, error) {
+	if req.ReseedCheck == ReseedCheckOff || req.ReseedCheck == ReseedCheckAsk {
+		return nil, false, nil
+	}
 	r := pushReseeder()
-	if r == nil || req.ReseedCheck == ReseedCheckOff {
+	if r == nil {
+		if req.ReseedCheck == ReseedCheckForce {
+			return &PushTorrentResult{TorrentHash: hash, Status: PushStatusReseedMissed, Message: "推送前辅种没有启动，这次没有推送"}, true, nil
+		}
 		return nil, false, nil
 	}
 	res, err := r.CheckPushReseed(ctx, PushReseedQuery{
@@ -178,6 +217,13 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	case PushReseedWaiting:
 		out.Status = PushStatusReseedWaiting
 	default:
+		if req.ReseedCheck == ReseedCheckForce {
+			// 用户选了改为辅种：找不到就不推，不会悄悄照常下载
+			out.Status, out.Reseed = PushStatusReseedMissed, nil
+			out.Message = cmp.Or(res.Message, "没有找到文件完全相同、已经下完的种子（可能已经删掉、改了位置，或者推送前辅种关掉了），"+
+				"这次没有推送；可以选照常下载再推一次")
+			return out, true, nil
+		}
 		return nil, false, nil
 	}
 	recordPushDiskProtectError(req.SiteID, req.TorrentID, res.Message)

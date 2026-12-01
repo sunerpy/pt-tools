@@ -196,6 +196,9 @@ const NOT_ON_BOARD = {
   "components/freewatch/FreeWatchSearchEditor.vue":
     "「新建 / 编辑搜索订阅」（#935 P3）晚于画板 40 定稿：等免费页的搜索订阅与关键字搜索的「定时登记等免费…」共用，" +
     "底部「试运行」按还没保存的表单搜一次；表单沿用批量等免费弹窗，见 docs/guide/torrent-search.md",
+  "components/search/PushReseedDialog.vue":
+    "「推送前辅种」（#933 P2）晚于画板 40 定稿：关键字搜索推送一个种子时，下载器里已有同一个种子或文件完全相同的种子，" +
+    "先问改为辅种、照常下载还是取消；样式沿用「不要这个种子」弹窗，见 docs/guide/torrent-search.md",
   "components/freewatch/FreeWatchSearchList.vue":
     "搜索订阅列表（#935 P3）晚于画板 40 定稿：按存着的条件试运行的结果弹窗，与删除订阅的弹窗（可勾选一起取消它登记、还在等的）",
   "components/media/ImportLibraryDialog.vue":
