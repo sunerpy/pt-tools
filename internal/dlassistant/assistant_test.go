@@ -3,8 +3,10 @@ package dlassistant
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,12 +25,29 @@ type fakeDL struct {
 	removed    map[string]bool
 	filesErr   error
 	files      map[string][]downloader.TorrentFile
-	edits      [][3]string
-	editErr    error
-	setTagsErr error
+	// later 不为空时第二次起读全部种子返回它（测复查期间下载器里有了变化）；laterErr 是第二次起读失败
+	later    []downloader.Torrent
+	laterErr error
+	lists    int
+	// trackerGate 不为空时读 tracker 以前先调用（测几个一起读）
+	trackerGate func(id string)
+	edits       [][3]string
+	editErr     error
+	setTagsErr  error
 }
 
-func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) { return f.torrents, nil }
+func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
+	f.lists++
+	if f.lists > 1 {
+		if f.laterErr != nil {
+			return nil, f.laterErr
+		}
+		if f.later != nil {
+			return f.later, nil
+		}
+	}
+	return f.torrents, nil
+}
 
 func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
 	if f.filesErr != nil {
@@ -38,6 +57,9 @@ func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
 }
 
 func (f *fakeDL) GetTorrentTrackers(id string) ([]downloader.TorrentTracker, error) {
+	if f.trackerGate != nil {
+		f.trackerGate(id)
+	}
 	if err := f.trackerErr[id]; err != nil {
 		return nil, err
 	}
@@ -387,6 +409,71 @@ func TestDeleteDeadTorrentsUnsureSharing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"p1": true, "p2": true}, k.removed)
 	assert.Zero(t, res.KeptData)
+}
+
+// 复查 tracker 期间加进来的辅种（和失效种子同一份数据）：按复查完以后现读的列表算共用，失效种子只删种子、数据留着；
+// 现读列表失败时一个也不删（#933 第五轮评审）。
+func TestDeleteDeadTorrentsRereadsListBeforeDeletingData(t *testing.T) {
+	deadTrackers := []downloader.TorrentTracker{{URL: "https://tracker.hdsky.me/announce.php", Status: 4, Message: "Unregistered torrent"}}
+	f := newFake()
+	f.torrents = []downloader.Torrent{{ID: "d1", InfoHash: "d1", Name: "dead", ContentPath: "/d/Movie"}}
+	f.trackers["d1"] = deadTrackers
+	f.later = append(append([]downloader.Torrent(nil), f.torrents...), downloader.Torrent{ID: "x", InfoHash: "x", Name: "new reseed", ContentPath: "/d/Movie"})
+	res, err := DeleteDeadTorrents(context.Background(), f, []string{"d1"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"d1": false}, f.removed, "新加的辅种还用着这份数据：只删种子")
+	assert.Equal(t, 1, res.KeptData)
+	assert.Zero(t, res.KeptUnsure)
+
+	g := newFake()
+	g.torrents = []downloader.Torrent{{ID: "d1", InfoHash: "d1", Name: "dead", ContentPath: "/d/Movie"}}
+	g.trackers["d1"] = deadTrackers
+	g.laterErr = errors.New("连不上")
+	res, err = DeleteDeadTorrents(context.Background(), g, []string{"d1"}, true)
+	require.NoError(t, err)
+	assert.Empty(t, g.removed, "读不到现在的种子列表：一个也不删")
+	require.Len(t, res.Failed, 1)
+	assert.Contains(t, res.Failed[0].Error, "没有删除")
+	assert.Zero(t, res.Done)
+
+	// 只删种子时不用再读
+	h := newFake()
+	h.torrents = []downloader.Torrent{{ID: "d1", InfoHash: "d1", Name: "dead", ContentPath: "/d/Movie"}}
+	h.trackers["d1"] = deadTrackers
+	h.laterErr = errors.New("连不上")
+	res, err = DeleteDeadTorrents(context.Background(), h, []string{"d1"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"d1": false}, h.removed)
+	assert.Equal(t, 1, res.Done)
+}
+
+// 删除前复查 tracker 几个一起读（同扫描）：选得多时一个一个读会超过整次操作的时限，一个也删不掉（#933 第五轮评审）。
+func TestDeleteDeadTorrentsRechecksConcurrently(t *testing.T) {
+	f := newFake()
+	f.torrents = []downloader.Torrent{
+		{ID: "a", InfoHash: "a", Name: "a", ContentPath: "/d/A"},
+		{ID: "b", InfoHash: "b", Name: "b", ContentPath: "/d/B"},
+	}
+	for _, id := range []string{"a", "b"} {
+		f.trackers[id] = []downloader.TorrentTracker{{URL: "https://tracker.hdsky.me/announce.php", Status: 4, Message: "Unregistered torrent"}}
+	}
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	var waitedOut atomic.Bool
+	f.trackerGate = func(string) {
+		arrived.Done()
+		both := make(chan struct{})
+		go func() { arrived.Wait(); close(both) }()
+		select {
+		case <-both:
+		case <-time.After(2 * time.Second):
+			waitedOut.Store(true) // 另一个没有同时在读
+		}
+	}
+	res, err := DeleteDeadTorrents(context.Background(), f, []string{"a", "b"}, false)
+	require.NoError(t, err)
+	assert.False(t, waitedOut.Load(), "两个一起读")
+	assert.Equal(t, 2, res.Done)
 }
 
 func TestRedactTrackerMessage(t *testing.T) {
