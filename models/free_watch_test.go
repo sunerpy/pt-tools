@@ -8,7 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 升级（#935）：AutoMigrate 给已有的等免费表加上 source（带索引）与 known_hash 两列，旧行两列都是空串，别的列不变
+// 升级（#935）：AutoMigrate 给已有的等免费表加上 source（带索引）与 known_hash 两列，旧行两列都是空串，别的列不变；
+// P2 再加不再等的原因、最近的优惠、第一次免费与看到免费的时间几列和设置、用量两张表
 func TestFreeWatch_UpgradeAddsSourceAndKnownHash(t *testing.T) {
 	db := newMemDB(t)
 	type oldFreeWatch struct {
@@ -31,10 +32,16 @@ func TestFreeWatch_UpgradeAddsSourceAndKnownHash(t *testing.T) {
 	}).Error)
 	require.False(t, db.Migrator().HasColumn(&FreeWatch{}, "source"))
 
-	require.NoError(t, db.AutoMigrate(&FreeWatch{}))
+	require.NoError(t, db.AutoMigrate(&FreeWatch{}, &FreeWatchSetting{}, &FreeWatchUsage{}))
 	assert.True(t, db.Migrator().HasColumn(&FreeWatch{}, "source"))
 	assert.True(t, db.Migrator().HasColumn(&FreeWatch{}, "known_hash"))
 	assert.True(t, db.Migrator().HasIndex(&FreeWatch{}, "idx_free_watches_source"))
+	// #935 P2 的列与两张表
+	for _, col := range []string{"end_reason", "last_discount", "last_discount_end_at", "first_free_at", "free_hint_at"} {
+		assert.True(t, db.Migrator().HasColumn(&FreeWatch{}, col), col)
+	}
+	assert.True(t, db.Migrator().HasTable(&FreeWatchSetting{}))
+	assert.True(t, db.Migrator().HasTable(&FreeWatchUsage{}))
 	var rows []FreeWatch
 	require.NoError(t, db.Find(&rows).Error)
 	require.Len(t, rows, 1)
@@ -43,4 +50,6 @@ func TestFreeWatch_UpgradeAddsSourceAndKnownHash(t *testing.T) {
 	assert.Equal(t, "42", rows[0].TorrentID)
 	assert.Equal(t, uint(3), rows[0].DownloaderID)
 	assert.Equal(t, FreeWatchWatching, rows[0].Status)
+	assert.Empty(t, rows[0].EndReason)
+	assert.Nil(t, rows[0].FirstFreeAt)
 }

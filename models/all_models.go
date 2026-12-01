@@ -105,6 +105,8 @@ func AllModels() []any {
 		// 种子黑名单与等免费（媒体中心 M2b）
 		&MediaTorrentBlock{},
 		&FreeWatch{},
+		&FreeWatchSetting{},
+		&FreeWatchUsage{},
 		// 媒体服务器索引与待处理问题（媒体中心 M6）
 		&MediaServerItem{},
 		&MediaIssue{},

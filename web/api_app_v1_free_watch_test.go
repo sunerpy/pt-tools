@@ -33,7 +33,8 @@ func newFreeWatchAppEnv(t *testing.T) *freeWatchAppEnv {
 	t.Helper()
 	e := &freeWatchAppEnv{appEnv: newAppEnv(t)}
 	db := global.GlobalDB.DB
-	require.NoError(t, db.AutoMigrate(&models.FreeWatch{}, &models.DownloaderSetting{}, &models.SiteSetting{}, &models.TorrentInfo{}, &models.TorrentInfoArchive{}, &models.MediaTorrentBlock{}))
+	require.NoError(t, db.AutoMigrate(&models.FreeWatch{}, &models.DownloaderSetting{}, &models.SiteSetting{}, &models.TorrentInfo{}, &models.TorrentInfoArchive{},
+		&models.MediaTorrentBlock{}, &models.FreeWatchSetting{}, &models.FreeWatchUsage{}))
 	e.dl = models.DownloaderSetting{Name: "家里的 qB", Type: "qbittorrent", URL: "http://qb", Enabled: true, IsDefault: true}
 	require.NoError(t, db.Create(&e.dl).Error)
 	sites := map[string]*detailSite{
@@ -189,6 +190,7 @@ func TestAppFreeWatchListAndCancel(t *testing.T) {
 	code, got := cancel(res.Items[0].ID, `{"reason":"已入库"}`)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, models.FreeWatchCanceled, got.Status)
+	assert.Equal(t, models.FreeWatchEndUser, got.EndReason)
 	assert.Equal(t, "取消了：已入库", got.Message)
 	code, _ = cancel(res.Items[0].ID, "")
 	assert.Equal(t, http.StatusConflict, code, "已经不在等了")

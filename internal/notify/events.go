@@ -33,6 +33,7 @@ const (
 	EventFreeWatchPushed     = "torrent.free_watch.pushed"
 	EventFreeWatchExpired    = "torrent.free_watch.expired"
 	EventFreeWatchFailed     = "torrent.free_watch.failed"
+	EventFreeWatchRound      = "torrent.free_watch.round"
 	EventTest                = "test"
 )
 
@@ -448,19 +449,21 @@ var notifyEvents = []EventSpec{
 			{Key: "torrent_id", Type: VarString, Desc: "种子编号", Sample: "300101"},
 			{Key: "downloader", Type: VarString, Desc: "推送到的下载器", Sample: "家里的 qB"},
 			{Key: "size", Type: VarString, Desc: "大小（不知道时为空）", Sample: "15.00 GiB"},
-			{Key: "free_end", Type: VarString, Desc: "免费到什么时候（本地时间；长期免费时为空）", Sample: "2026-11-05 08:00:00"},
-			{Key: "free_remaining", Type: VarString, Desc: "免费还剩多久（长期免费时为空）", Sample: "23h59min"},
+			{Key: "free_end", Type: VarString, Desc: "免费到什么时候（本地时间；长期免费、或 push_error 为真时为空）", Sample: "2026-11-05 08:00:00"},
+			{Key: "free_remaining", Type: VarString, Desc: "免费还剩多久（长期免费、或 push_error 为真时为空）", Sample: "23h59min"},
+			{Key: "push_error", Type: VarBool, Desc: "推送时下载器报了错，种子其实加进去了（可能还暂停着，需要时手动开始）", Sample: false},
 		},
 		SampleTitle: "等到免费了，已推送",
 		SampleText:  "「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）免费了，已推送到 家里的 qB。\n免费到 2026-11-05 08:00:00（还剩 23h59min），到时候没下完会暂停。",
 	},
 	{
-		Type: EventFreeWatchExpired, Name: "等免费到期", Desc: "等免费的种子等到期了还没免费，不再等",
+		Type: EventFreeWatchExpired, Name: "等免费到期", Desc: "等免费的种子等到期了还没推送（一直没免费，或读到过免费但一直没推成），不再等",
 		Vars: []Var{
 			{Key: "site", Type: VarString, Desc: "站点", Sample: "hdtime"},
 			{Key: "torrent_title", Type: VarString, Desc: "种子标题", Sample: "Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE"},
 			{Key: "torrent_id", Type: VarString, Desc: "种子编号", Sample: "300101"},
 			{Key: "days", Type: VarInt, Desc: "等了几天", Sample: int64(7)},
+			{Key: "saw_free", Type: VarBool, Desc: "读到过免费，只是一直没推成（刷流一直在管、磁盘或站点容量一直不放行）", Sample: false},
 		},
 		SampleTitle: "等免费到期了",
 		SampleText:  "「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）等了 7 天还没免费，不再等了。",
@@ -476,6 +479,29 @@ var notifyEvents = []EventSpec{
 		},
 		SampleTitle: "等免费没成，不再等了",
 		SampleText:  "「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）连续 5 次没成，不再等了。最近一次：读不到种子现在的优惠。",
+	},
+	{
+		Type: EventFreeWatchRound, Name: "等免费这一轮的到期与不再等", Desc: "批量、接口登记的等免费这一轮里到期了、不再等的，合成一条（手动登记的仍然逐条通知）",
+		Vars: []Var{
+			{Key: "expired", Type: VarInt, Desc: "到期了几条", Sample: int64(2)},
+			{Key: "failed", Type: VarInt, Desc: "不再等几条", Sample: int64(1)},
+			{Key: "count", Type: VarInt, Desc: "合计几条", Sample: int64(3)},
+			{Key: "items", Type: VarList, Desc: "各条", Item: []Var{
+				{Key: "site", Type: VarString, Desc: "站点"},
+				{Key: "torrent_title", Type: VarString, Desc: "种子标题"},
+				{Key: "torrent_id", Type: VarString, Desc: "种子编号"},
+				{Key: "kind", Type: VarString, Desc: "expired（到期了）或 failed（不再等）"},
+				{Key: "kind_label", Type: VarString, Desc: "到期了（读到过免费但一直没推成时写明）、不再等"},
+				{Key: "error", Type: VarString, Desc: "不再等时最近一次的原因（到期了时为空）"},
+			}, Sample: []map[string]any{
+				{"site": "hdtime", "torrent_title": "Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE", "torrent_id": "300101", "kind": "expired", "kind_label": "到期了", "error": ""},
+				{"site": "hdtime", "torrent_title": "Fake.Show.S01.1080p.WEB-DL-FAKE", "torrent_id": "300102", "kind": "expired", "kind_label": "到期了", "error": ""},
+				{"site": "mteam", "torrent_title": "Fake.Docu.2025.1080p.BluRay-FAKE", "torrent_id": "912345", "kind": "failed", "kind_label": "不再等", "error": "读不到种子现在的优惠"},
+			}},
+			more("省略的条数"),
+		},
+		SampleTitle: "等免费：这一轮 2 条到期、1 条不再等",
+		SampleText:  "这一轮有 3 条批量或接口登记的等免费不再等了（2 条到期、1 条不再等）。\n·「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）到期了\n·「Fake.Show.S01.1080p.WEB-DL-FAKE」（hdtime）到期了\n·「Fake.Docu.2025.1080p.BluRay-FAKE」（mteam）不再等：读不到种子现在的优惠",
 	},
 	{
 		Type: EventTest, Name: "通道测试", Desc: "在通知通道里点了「发送测试」",

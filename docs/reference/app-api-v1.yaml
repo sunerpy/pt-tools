@@ -2177,6 +2177,16 @@ components:
           type: string
           enum: [manual, batch, app]
           description: 登记来源；以前没有来源的记录写 manual
+        end_reason:
+          type: string
+          enum: [pushed, duplicate, elsewhere, expired, failed, user, blocked]
+          description: 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+        last_discount:
+          type: string
+          description: 最近一次读到的优惠（NONE、FREE、2XFREE、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、2X50）；没读过时没有
+        last_discount_end_at:
+          { type: integer, format: int64, description: Unix 秒；优惠的结束时间，没有时没有 }
+        first_free_at: { type: integer, format: int64, description: Unix 秒；第一次读到免费的时间 }
         message: { type: string, description: 最近一次检查的结果说明 }
         check_count: { type: integer }
         failures: { type: integer, description: 连续读不到的次数 }
@@ -2210,7 +2220,13 @@ components:
         save_path: { type: string, maxLength: 1024 }
         category: { type: string, maxLength: 128 }
         tags: { type: string, maxLength: 255 }
-        days: { type: integer, minimum: 0, maximum: 30, description: 等多久（天），0 是 7 天 }
+        days:
+          {
+            type: integer,
+            minimum: 0,
+            maximum: 90,
+            description: 等多久（天），1 到设置里的最长天数（默认 30）；0 是 7 天（最长天数小于 7 时用最长天数）,
+          }
         items:
           type: array
           minItems: 1
