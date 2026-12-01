@@ -50,6 +50,7 @@ import {
   scanNotes,
   scanProgress,
   sharedBy,
+  sharedNote,
   stepKindLabel,
   subscriptionOptions,
   torrentKey,
@@ -268,6 +269,12 @@ const shared = computed<Record<string, string[]>>(() => {
   const c = choice.value;
   if (!preview.value || !c) return {};
   return Object.fromEntries(preview.value.torrents.map((t) => [torrentKey(t), sharedBy(t, c)]));
+});
+/** 只删种子的原因：确实共用，或者读不到文件列表、没法确认 */
+const sharedNotes = computed<Record<string, string>>(() => {
+  const c = choice.value;
+  if (!preview.value || !c) return {};
+  return Object.fromEntries(preview.value.torrents.map((t) => [torrentKey(t), sharedNote(t, c)]));
 });
 /** 「处理」打开的：最上面写要处理的问题 */
 const issuesText = computed(() => {
@@ -545,7 +552,7 @@ async function run() {
                 v-if="shared[torrentKey(t)]?.length"
                 class="md-row__sub"
                 data-testid="delete-torrent-shared">
-                数据还有别的种子在用（{{ shared[torrentKey(t)]!.join("、") }}），只删种子
+                {{ sharedNotes[torrentKey(t)] }}
               </div>
             </div>
             <div class="md-tor__acts">

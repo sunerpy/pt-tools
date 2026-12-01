@@ -5294,7 +5294,8 @@ export interface DeleteTorrent extends ItemTorrent {
   why?: string;
   covers_more: boolean;
   more?: string;
-  shares: { hash: string; name: string }[];
+  /** unsure：读不到文件列表、没法确认是不是共用（照样只删种子） */
+  shares: { hash: string; name: string; unsure?: boolean }[];
 }
 
 /** 删除预览（POST /api/media/items/delete/preview） */

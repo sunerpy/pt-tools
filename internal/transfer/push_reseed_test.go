@@ -2,12 +2,14 @@ package transfer
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sunerpy/pt-tools/internal/events"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 )
@@ -52,8 +54,7 @@ func TestReseedJobPushOriginUpdatesEntryRecord(t *testing.T) {
 	assert.Equal(t, uint(dstID), *rec.DownloaderID)
 	assert.Equal(t, h, rec.DownloaderTaskID)
 	assert.True(t, rec.IsCompleted)
-	require.NotNil(t, rec.CompletedAt, "算这次下载完成：整理入库的补查按完成时间找")
-	assert.WithinDuration(t, e.now, *rec.CompletedAt, time.Second)
+	assert.Nil(t, rec.CompletedAt, "不写完成时间：整理入库的补查不看它（共用文件的辅种没有自己的整理记录，会被每轮重排）")
 	assert.Empty(t, rec.LastError)
 	assert.Nil(t, rec.PushPendingAt)
 	require.NotNil(t, rec.PushedFilterRuleID)
@@ -88,6 +89,53 @@ func TestReseedJobPushOriginUpdatesEntryRecord(t *testing.T) {
 	require.NoError(t, f.db.Where("site_name = ? AND torrent_id = ?", "hdsky", "guid-2").First(&rec2).Error)
 	assert.Equal(t, ReseedSource, rec2.DownloadSource)
 	assert.Nil(t, rec2.CompletedAt, "照 IYUU 辅种写的记录没有完成时间")
+}
+
+// 推送前辅种的任务做完以后发一次下载完成的事件（整理入库按它整理一次）；IYUU 辅种不发（#933 P1b 后续评审）。
+func TestReseedJobPushOriginPublishesCompleted(t *testing.T) {
+	ctx := context.Background()
+	_, ch, cancel := events.Subscribe(64)
+	t.Cleanup(cancel)
+	e := newEnv(t)
+	run := func(name, origin string) string {
+		t.Helper()
+		data := torrentFile(t, name)
+		h, err := qbit.ComputeTorrentHash(data)
+		require.NoError(t, err)
+		j := models.TorrentTransferJob{
+			TargetDownloaderID: dstID, InfoHash: h, Name: name, TotalSize: 1 << 30, SiteName: "hdsky", TorrentID: name,
+			TargetSavePath: "/data/movies", SourceSavePath: "/data/movies", TorrentData: data, Origin: origin,
+		}
+		require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
+		e.svc.RunOnce(ctx)
+		e.svc.RunOnce(ctx)
+		e.dst.finishCheck(h)
+		e.svc.RunOnce(ctx)
+		e.svc.RunOnce(ctx)
+		e.svc.RunOnce(ctx)
+		require.Equal(t, models.TransferDone, e.job(j.ID).State, e.job(j.ID).Message)
+		return h
+	}
+	push := run("Movie.Push", models.JobOriginPush)
+	iyuu := run("Movie.IYUU", "")
+
+	var got []events.TorrentCompletedPayload
+	for len(ch) > 0 {
+		ev := <-ch
+		if ev.Type != events.EvtTorrentCompleted {
+			continue
+		}
+		var pl events.TorrentCompletedPayload
+		require.NoError(t, json.Unmarshal(ev.Payload, &pl))
+		if pl.InfoHash == push || pl.InfoHash == iyuu {
+			got = append(got, pl)
+		}
+	}
+	require.Len(t, got, 1, "推送前辅种发一次，IYUU 辅种不发")
+	assert.Equal(t, events.TorrentCompletedPayload{
+		TorrentID: "Movie.Push", SiteName: "hdsky", Title: "Movie.Push",
+		DownloaderID: dstID, DownloaderName: "tr-dst", TaskID: push, InfoHash: push,
+	}, got[0])
 }
 
 // 推送前辅种的任务在同一台下载器的队列里排在 IYUU 辅种前面。
