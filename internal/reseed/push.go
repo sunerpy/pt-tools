@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -32,6 +33,10 @@ const (
 	// pushMaxCandidates 是最多读几个候选的文件列表
 	pushMaxCandidates = 5
 )
+
+// pushListTimeout 是读一台下载器的种子列表最多等多久。各台同时读，一台卡住时不拖住别的、也给比对文件列表留出时间；
+// 读这一台超时按读失败缓存（pushListTTL），下一次检查不再等它（刷流、订阅每推一个种子都要查，#933 评审）。测试里改小。
+var pushListTimeout = 15 * time.Second
 
 // pushList 是一台下载器缓存的种子列表；读失败也缓存（err 不为空），这段时间里不再等它。
 type pushList struct {
@@ -240,27 +245,40 @@ func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting) (
 		failed[allDownloaders] = true
 		return nil, failed
 	}
+	// 各台同时读（见 pushListTimeout），结果按下载器编号排
+	got := make([]*pushDL, len(rows))
+	var wg sync.WaitGroup
+	for i, row := range rows {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dl, set, err := s.downloader(ctx, row.ID)
+			if err != nil {
+				s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
+				return
+			}
+			torrents, err := s.pushTorrents(ctx, row.ID, dl)
+			if err != nil {
+				s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", set.Name, err)
+				return
+			}
+			got[i] = &pushDL{id: row.ID, name: set.Name, dl: dl, torrents: torrents}
+		}()
+	}
+	wg.Wait()
 	out = make([]*pushDL, 0, len(rows))
-	for _, row := range rows {
-		dl, set, err := s.downloader(ctx, row.ID)
-		if err != nil {
-			s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
-			failed[row.ID] = true
+	for i, d := range got {
+		if d == nil {
+			failed[rows[i].ID] = true
 			continue
 		}
-		torrents, err := s.pushTorrents(ctx, row.ID, dl)
-		if err != nil {
-			s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", set.Name, err)
-			failed[row.ID] = true
-			continue
-		}
-		out = append(out, &pushDL{id: row.ID, name: set.Name, dl: dl, torrents: torrents})
+		out = append(out, d)
 	}
 	return out, failed
 }
 
-// pushTorrents 是一台下载器的全部种子（缓存 pushListTTL；读失败也缓存这么久）。读下载器的方法不收 ctx，放在协程里等，
-// ctx 到期就不再等它（那次的结果也不缓存）。
+// pushTorrents 是一台下载器的全部种子（缓存 pushListTTL；读失败、读这一台超时也缓存这么久）。读下载器的方法不收 ctx，
+// 放在协程里等，最多等 pushListTimeout；这次检查本身到期了、调用方取消了时不再等它，那次的结果也不缓存。
 func (s *Service) pushTorrents(ctx context.Context, id uint, dl downloader.Downloader) ([]downloader.Torrent, error) {
 	now := s.cfg.Now()
 	s.pushMu.Lock()
@@ -269,7 +287,9 @@ func (s *Service) pushTorrents(ctx context.Context, id uint, dl downloader.Downl
 		return l.torrents, l.err
 	}
 	s.pushMu.Unlock()
-	torrents, err := withCtx(ctx, dl.GetAllTorrents)
+	lctx, cancel := context.WithTimeout(ctx, pushListTimeout)
+	torrents, err := withCtx(lctx, dl.GetAllTorrents)
+	cancel()
 	if err != nil && ctx.Err() != nil {
 		return nil, err
 	}
