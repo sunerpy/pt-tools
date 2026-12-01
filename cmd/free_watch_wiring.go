@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/freewatch"
+	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -79,17 +81,38 @@ func freeWatchSearch(ctx context.Context, q v2.MultiSiteSearchQuery) (*v2.MultiS
 // freeWatchPresent 查这些哈希（小写）哪些已经在下载器里（等免费读详情以前的本地判断，#935 P2）。下载器没启用、
 // 连不上时返回错误，等免费照常读详情。
 func freeWatchPresent(mgr *scheduler.Manager) func(ctx context.Context, id uint, hashes []string) (map[string]bool, error) {
+	return presentVia(mgr.TransferDownloader)
+}
+
+// presentVia 是 freeWatchPresent 的实现（get 取下载器）。列种子的接口不看 ctx（qB 自己最长等 30 秒）：放在协程里等，
+// ctx 到期就不再等它，按查不了返回。
+func presentVia(get func(ctx context.Context, id uint) (downloader.Downloader, models.DownloaderSetting, error),
+) func(ctx context.Context, id uint, hashes []string) (map[string]bool, error) {
 	return func(ctx context.Context, id uint, hashes []string) (map[string]bool, error) {
-		dl, _, err := mgr.TransferDownloader(ctx, id)
+		dl, _, err := get(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		list, err := dl.GetTorrentsBy(downloader.TorrentFilter{Hashes: hashes})
-		if err != nil {
-			return nil, err
+		type listed struct {
+			list []downloader.Torrent
+			err  error
 		}
-		out := make(map[string]bool, len(list))
-		for _, t := range list {
+		ch := make(chan listed, 1)
+		go func() {
+			list, err := dl.GetTorrentsBy(downloader.TorrentFilter{Hashes: hashes})
+			ch <- listed{list, err}
+		}()
+		var got listed
+		select {
+		case got = <-ch:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("下载器 %d 没有及时列出种子: %w", id, ctx.Err())
+		}
+		if got.err != nil {
+			return nil, got.err
+		}
+		out := make(map[string]bool, len(got.list))
+		for _, t := range got.list {
 			if t.InfoHash != "" {
 				out[strings.ToLower(t.InfoHash)] = true
 			}

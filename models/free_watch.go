@@ -49,7 +49,8 @@ type FreeWatch struct {
 	InfoHash string `gorm:"size:64;not null;default:''" json:"info_hash"`
 	// Source 是登记来源（#935）：manual 网页单条、batch 网页多选、app App API。以前的记录是空串，按 manual 算
 	Source string `gorm:"size:16;not null;default:'';index" json:"source"`
-	// KnownHash 是登记时搜索结果给的 info hash（小写的 40 或 64 位十六进制，没有时为空）；推送成功后的哈希仍记在 InfoHash
+	// KnownHash 是登记时搜索结果给的 info hash（小写的 40 或 64 位十六进制，没有时为空），或者推送查到选的下载器里有刷流加的
+	// 这个种子时记下的；只给本地判断用，推送成功后的哈希仍记在 InfoHash
 	KnownHash string `gorm:"size:64;not null;default:''" json:"known_hash"`
 	// EndReason 是不再等的原因（#935 P2，见 FreeWatchEnd*）；在等的与以前的记录是空串，按状态推断（freewatch.EndReasonOf）
 	EndReason string `gorm:"size:16;not null;default:''" json:"end_reason"`

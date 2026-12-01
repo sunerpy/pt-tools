@@ -337,7 +337,9 @@ type roundState struct {
 	st      Settings
 	usage   *roundUsage
 	present map[uint]map[string]bool
-	notice  *Round
+	// unreachable 是这一轮查不了的下载器（本地判断不再问它）
+	unreachable map[uint]bool
+	notice      *Round
 }
 
 // RunOnce 做一轮（#935 P2）：先把到期的记成过期，再按站点取到点的记录，各站点轮流检查，每个站点读详情的次数不超过
@@ -507,11 +509,24 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		req.Media = &ptinternal.PushMedia{Type: w.MediaType, TMDBID: w.TMDBID, Season: w.Season}
 	}
 	res, err := s.cfg.Push(ctx, req)
+	done := err == nil && res != nil && (res.Success || res.Skipped || res.Status == ptinternal.PushStatusDuplicate)
+	if !done && ctx.Err() != nil {
+		// 这一轮超时或停机打断了推送（推送出错、闸门读不到磁盘多半就是因为这个）：不记失败、不推迟，下一轮马上再试
+		s.cfg.Logger.Infof("[等免费] 推送「%s」时这一轮被打断，下一轮再试: err=%v, ctx=%v", w.Title, err, ctx.Err())
+		return true
+	}
+	// 推送已经发生了（加进了下载器，或者下载器里本来就有）：之后记结果、发通知不随这一轮超时或停机取消。不然种子进了下载器、
+	// 记录还是「在等」，下一轮的本地判断会把它记成从别处下载，也不发「已推送」的通知
+	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
 		s.failed(ctx, w, "免费了，但推送失败："+err.Error(), r)
 	case res == nil:
 		s.failed(ctx, w, "免费了，但推送没有结果", r)
+	case (res.Status == ptinternal.PushStatusDuplicate || res.Skipped) && s.brushHeld(ctx, w.DownloaderID, res.TorrentHash):
+		// 选的下载器里那份是刷流加的：刷流按自己的规则会删，照常等；记下哈希，之后不用读详情就能看它还在不在
+		s.later(ctx, w, "免费了，但"+brushHeldText, r)
+		s.rememberHash(ctx, w.ID, res.TorrentHash)
 	case res.Status == ptinternal.PushStatusDuplicate || res.Skipped:
 		_, _ = s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndDuplicate, "下载器里已经有这个种子，不用再推", res.TorrentHash, true)
 	case res.Success:
