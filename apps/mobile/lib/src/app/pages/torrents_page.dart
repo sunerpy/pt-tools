@@ -107,12 +107,25 @@ class _TorrentsPageState extends ConsumerState<TorrentsPage> {
               .whereType<String>()
               .join('；') ??
           '';
+      // 成功了也可能带说明：连数据删时数据还被别的种子用着，只删了种子
+      final notes =
+          res?.results
+              .where((r) => r.success)
+              .map((r) => r.message)
+              .whereType<String>()
+              .where((m) => m.isNotEmpty)
+              .toSet()
+              .join('；') ??
+          '';
+      final done = s.actionDone(res?.succeeded ?? 0, res?.failed ?? 0);
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            failed.isEmpty
-                ? s.actionDone(res?.succeeded ?? 0, res?.failed ?? 0)
-                : failed,
+            failed.isNotEmpty
+                ? failed
+                : notes.isEmpty
+                ? done
+                : '$done\n$notes',
           ),
         ),
       );

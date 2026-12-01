@@ -182,6 +182,20 @@ func TestDeleteOldKeepsSharedData(t *testing.T) {
 	assert.Equal(t, "旧种子连数据删掉了", e.svc.deleteOld(e.ctx, &row))
 	assert.Equal(t, []string{h + ":true"}, e.dl.removed)
 
+	// 平铺的多文件种子（内容路径就是保存路径）读不到文件列表：没法确认，只删种子，写明原因（#933 订阅第二轮评审）
+	e.dl.removed = nil
+	flatOld := downloader.Torrent{ID: h, InfoHash: h, Name: "Dune.1080p", SavePath: "/dl", ContentPath: "/dl"}
+	e.dl.setTorrents(flatOld, downloader.Torrent{ID: "z", InfoHash: "z", Name: "Pack", SavePath: "/dl", ContentPath: "/dl"})
+	e.dl.mu.Lock()
+	e.dl.filesErr = map[string]error{h: errors.New("读不了"), "z": errors.New("读不了")}
+	e.dl.mu.Unlock()
+	assert.Equal(t, "读不到文件列表，没法确认旧种子是不是和下载器里的 1 个种子（「Pack」）共用数据：只删了种子，数据留着",
+		e.svc.deleteOld(e.ctx, &row))
+	assert.Equal(t, []string{h + ":false"}, e.dl.removed)
+	e.dl.mu.Lock()
+	e.dl.filesErr = nil
+	e.dl.mu.Unlock()
+
 	e.dl.removed = nil
 	e.dl.setTorrents(downloader.Torrent{ID: "y", InfoHash: "y", Name: "Other", SavePath: "/dl", ContentPath: "/dl/Other"})
 	assert.Equal(t, "旧种子已经不在下载器里了", e.svc.deleteOld(e.ctx, &row))
@@ -304,4 +318,44 @@ func TestSubscribeReseedPackWritesLock(t *testing.T) {
 	var got models.MediaSubscription
 	require.NoError(t, e.db.First(&got, sub.ID).Error)
 	assert.True(t, got.LockGroup != "" || got.LockResolution != "", "锁成了这个版本：%+v", got)
+}
+
+// 认领别的入口（或 IYUU）辅种成了的同一个种子：这一行照改为辅种的算，订阅自己让整理入库整理一次；辅种在别的下载器里的
+// 不算（#933 订阅第二轮评审）。
+func TestSubscribeAdoptsFinishedReseed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dl       uint
+		reseeded bool
+	}{{"辅种就在认领的这台", 9, true}, {"辅种在别的下载器", 7, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, sub, hash := packEnv(t, []int{1, 2})
+			withReseedState(t, &ptinternal.PushReseedState{Result: "done", DownloaderID: tc.dl, Origin: ptinternal.SourceKindRSS})
+			e.mu.Lock()
+			e.pushRes = &ptinternal.PushTorrentResult{
+				Success: true, Skipped: true, Status: ptinternal.PushStatusSkippedElsewhere, TorrentHash: hash,
+				Message: "同一个种子已经在下载器 保种 里，没有再推",
+				Reseed:  &ptinternal.PushReseedResult{Action: ptinternal.PushReseedElsewhere, DownloaderID: 9, DownloaderName: "保种"},
+			}
+			e.mu.Unlock()
+			_, err := e.svc.SearchNow(e.ctx, sub.ID)
+			require.NoError(t, err)
+			rows := e.linked(sub.ID)
+			require.Len(t, rows, 1)
+			assert.True(t, rows[0].Adopted)
+			assert.Equal(t, tc.reseeded, rows[0].Reseeded)
+
+			e.dl.setTorrents(downloader.Torrent{ID: hash, InfoHash: hash, Name: "pack", Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding})
+			e.advance(11 * time.Minute)
+			e.svc.dropVanished(e.ctx, rows)
+			e.org.mu.Lock()
+			n := len(e.org.organized)
+			e.org.mu.Unlock()
+			if tc.reseeded {
+				assert.Equal(t, 1, n, "订阅自己整理一次")
+			} else {
+				assert.Zero(t, n)
+			}
+		})
+	}
 }
