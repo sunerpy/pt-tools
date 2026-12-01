@@ -16,6 +16,7 @@ import {
 } from "@/api";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
 import PtIcon from "@/components/PtIcon";
+import { useIsMobile } from "@/composables/useIsMobile";
 import { MAX_DAYS, batchSummaryText, skipReasonLabel } from "@/utils/freeWatch";
 
 const props = defineProps<{
@@ -31,6 +32,8 @@ const emit = defineEmits<{
   /** 登记成了：清空选择 */
   (e: "done"): void;
 }>();
+
+const isMobile = useIsMobile();
 
 const open = computed({
   get: () => props.modelValue,
@@ -65,6 +68,8 @@ function body(dryRun: boolean): FreeWatchBatchInput {
       subtitle: t.subtitle || undefined,
       size_bytes: t.sizeBytes || undefined,
       has_hr: t.hasHR || undefined,
+      // 带上哈希：推送过的记录按哈希也认得出来（搜索结果没进缓存时服务端补不上）
+      info_hash: t.infoHash || undefined,
     })),
   };
 }
@@ -129,7 +134,7 @@ async function submit() {
     v-model="open"
     class="pt-dialog"
     title="批量等免费"
-    width="560px"
+    :width="isMobile ? '94%' : '560px'"
     align-center
     data-testid="batch-watch-dialog">
     <el-form label-position="top" class="pt-form">

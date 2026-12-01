@@ -123,13 +123,11 @@ type BatchResult struct {
 // HRFunc 给出站点级的 H&R：站点定义开了 H&R 时为真，hours 是这个体积的做种要求（未知时为 0）。
 type HRFunc func(site string, sizeBytes int64) (siteHR bool, hours int)
 
-// defaultHR 照 App 推送：站点定义开了 H&R 时算 H&R，小时数按站点定义与站点设置算。
+// defaultHR 照 App 推送：站点定义开了 H&R 时算 H&R；小时数按站点定义与站点设置算，条目自己标了 H&R 时也用它
+// （只对单个种子有 H&R 的站点，定义里写了时长，例如 120 小时）。
 func defaultHR(site string, sizeBytes int64) (bool, int) {
 	def, _ := v2.GetDefinitionRegistry().Get(site)
-	if def == nil || !def.HREnabled {
-		return false, 0
-	}
-	return true, ptinternal.HRSeedTimeH(site, def, sizeBytes)
+	return def != nil && def.HREnabled, ptinternal.HRSeedTimeH(site, def, sizeBytes)
 }
 
 func (t *BatchTarget) normalize() {
@@ -192,23 +190,23 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 	// 同一批里每个站点只问一次能不能等免费（生产的 Site 每次都读站点表）
 	supported := map[string]bool{}
 	siteOK := func(site string) bool {
-		k := strings.ToLower(site)
-		if v, ok := supported[k]; ok {
+		if v, ok := supported[site]; ok {
 			return v
 		}
 		v := s.Supports(site)
-		supported[k] = v
+		supported[site] = v
 		return v
 	}
 	var rows []*models.FreeWatch
 	var rowItems []int // rows[i] 对应 res.Items 的下标
 	for _, raw := range in.Items {
 		it := raw
-		it.Site, it.TorrentID = strings.TrimSpace(it.Site), strings.TrimSpace(it.TorrentID)
+		// 站点按小写认（站点定义的编号都是小写）：判断能不能等、查重与写进记录用同一个写法，后台检查才找得到站点
+		it.Site, it.TorrentID = strings.ToLower(strings.TrimSpace(it.Site)), strings.TrimSpace(it.TorrentID)
 		it.Title, it.Subtitle = clip(it.Title, 512), clip(it.Subtitle, 512)
 		it.SizeBytes, it.HRSeedTimeH = max(it.SizeBytes, 0), max(it.HRSeedTimeH, 0)
 		r := BatchItemResult{Site: it.Site, TorrentID: it.TorrentID, Title: it.Title, SizeBytes: it.SizeBytes, Result: ResultSkipped}
-		key := strings.ToLower(it.Site) + "|" + it.TorrentID
+		key := it.Site + "|" + it.TorrentID
 		hash := strings.ToLower(strings.TrimSpace(it.InfoHash))
 		if !hashRe.MatchString(hash) {
 			hash = ""

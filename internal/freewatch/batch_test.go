@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
 // withKnownTables 建批量登记查重要读的三张表：种子记录、归档、拉黑。
@@ -264,4 +265,59 @@ func TestPage(t *testing.T) {
 	assert.EqualValues(t, 1, page.Total)
 	_, err = e.svc.Page(e.ctx, Query{Keyword: strings.Repeat("k", 101)})
 	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+// 站点按小写认：同一批里大小写混写（先小写后大写、先大写后小写）都能登记，记录里写小写，后台检查找得到站点。
+func TestCreateBatchSiteCase(t *testing.T) {
+	for _, order := range [][2]string{{"hdtime", "HDTime"}, {"HDTime", "hdtime"}} {
+		e := newEnv(t)
+		res, err := e.svc.CreateBatch(e.ctx, BatchInput{BatchTarget: BatchTarget{DownloaderID: e.dlID}, Items: []BatchItem{
+			{Site: order[0], TorrentID: "1"}, {Site: order[1], TorrentID: "2"},
+		}})
+		require.NoError(t, err)
+		require.Equal(t, 2, res.Created, order)
+		for _, it := range res.Items {
+			assert.Equal(t, "hdtime", it.Site, order)
+			assert.Equal(t, "hdtime", e.row(it.ID).SiteName, order)
+		}
+		e.setSnap("2", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+		e.svc.RunOnce(e.ctx)
+		require.Len(t, e.pushes, 1, order)
+		assert.Equal(t, "hdtime", e.pushes[0].SiteID)
+	}
+}
+
+// 登记时没有标题（App 只带了站点与编号）：免费了推送时用种子文件里的名字，并补记到这一条上。
+func TestCheckFillsTitleFromTorrentFile(t *testing.T) {
+	e := newEnv(t)
+	e.sites["hdtime"].file = []byte("d4:infod6:lengthi1048576e4:name14:Fake.Movie.mkv12:piece lengthi16384eee")
+	res, err := e.svc.CreateBatch(e.ctx, BatchInput{BatchTarget: BatchTarget{DownloaderID: e.dlID}, Items: []BatchItem{{Site: "hdtime", TorrentID: "7"}}, Source: SourceApp})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Created)
+	assert.Empty(t, e.row(res.Items[0].ID).Title)
+	e.setSnap("7", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+	e.svc.RunOnce(e.ctx)
+	require.Len(t, e.pushes, 1)
+	assert.Equal(t, "Fake.Movie.mkv", e.pushes[0].Title)
+	assert.Equal(t, "Fake.Movie.mkv", e.row(res.Items[0].ID).Title)
+}
+
+// 默认的站点级 H&R（defaultHR）：整站 H&R 的站点算 H&R 与小时数；单个种子有 H&R 的站点（定义里写了时长、没开整站）
+// 只在条目标了 H&R 时算，小时数照定义。
+func TestCreateBatchDefaultHR(t *testing.T) {
+	v2.GetDefinitionRegistry().Register(&v2.SiteDefinition{ID: "fwhrall", Name: "整站 H&R", HREnabled: true, HRSeedTimeHours: 72})
+	v2.GetDefinitionRegistry().Register(&v2.SiteDefinition{ID: "fwhrone", Name: "单种 H&R", HRSeedTimeHours: 120})
+	e := newEnv(t)
+	e.sites["fwhrall"], e.sites["fwhrone"] = &fakeSite{detail: true}, &fakeSite{detail: true}
+	res, err := e.svc.CreateBatch(e.ctx, BatchInput{BatchTarget: BatchTarget{DownloaderID: e.dlID}, Items: []BatchItem{
+		{Site: "fwhrall", TorrentID: "1"},
+		{Site: "fwhrone", TorrentID: "2", HasHR: true},
+		{Site: "fwhrone", TorrentID: "3"},
+	}})
+	require.NoError(t, err)
+	require.Equal(t, 3, res.Created)
+	got := func(i int) [2]any { w := e.row(res.Items[i].ID); return [2]any{w.HasHR, w.HRSeedTimeH} }
+	assert.Equal(t, [2]any{true, 72}, got(0))
+	assert.Equal(t, [2]any{true, 120}, got(1))
+	assert.Equal(t, [2]any{false, 0}, got(2))
 }

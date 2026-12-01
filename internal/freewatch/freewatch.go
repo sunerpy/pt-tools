@@ -394,6 +394,17 @@ func (s *Service) check(ctx context.Context, id uint) {
 		s.failed(ctx, w, "免费了，但下载种子文件失败："+err.Error())
 		return
 	}
+	if w.Title == "" {
+		// 登记时没有标题（App 只带了站点与编号，搜索结果也补不上）：用种子文件里的名字，同 App 推送，
+		// 任务列表与通知里不留没有标题的记录
+		if parsed, perr := v2.ParseTorrent(data); perr == nil && strings.TrimSpace(parsed.Name) != "" {
+			w.Title = clip(parsed.Name, 512)
+			if uerr := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ? AND title = ''", w.ID).
+				Update("title", w.Title).Error; uerr != nil {
+				s.cfg.Logger.Warnf("[等免费] 补记 #%d 的标题失败: %v", w.ID, uerr)
+			}
+		}
+	}
 	req := ptinternal.PushTorrentRequest{
 		SiteID: w.SiteName, TorrentID: w.TorrentID, TorrentData: data, Title: w.Title, Category: w.Category, Tags: w.Tags,
 		SavePath: w.SavePath, DownloaderID: w.DownloaderID, Source: ptinternal.SourceKindFreeWatch,

@@ -201,6 +201,16 @@ func TestAppFreeWatchListAndCancel(t *testing.T) {
 	code, _ = cancel(res.Items[2].ID, `{"reason":"`+strings.Repeat("长", 101)+`"}`)
 	assert.Equal(t, http.StatusBadRequest, code)
 	assert.Zero(t, e.pushes)
+	// 超长的原因回 400，审计照样记一行，但只记前 100 个字
+	var reasons []string
+	for _, a := range e.audit.all() {
+		if strings.HasSuffix(a.Command, "/cancel") {
+			r, _ := a.Args["reason"].(string)
+			reasons = append(reasons, r)
+		}
+	}
+	require.NotEmpty(t, reasons)
+	assert.Equal(t, strings.Repeat("长", 100), reasons[len(reasons)-1])
 }
 
 // App 搜索的分区：不认识的回 400；成人区照传给站点。

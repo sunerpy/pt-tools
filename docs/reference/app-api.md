@@ -290,7 +290,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | `days`                          | 等多久，1–30 天，不填是 7 天                                                             |
 | `dry_run`                       | 只算不写                                                                                 |
 
-最近搜索过的种子，标题、体积、H&R 按搜索结果补全。回应有 `created`（登记了几条，试算时是会登记几条）、`skipped`（按原因数）、`total_size`、`unknown_size`、`watching`、`limit`、`downloader_id`、`downloader`，以及逐条的 `items`：`result` 是 `created`、`would_create` 或 `skipped`，跳过时 `reason` 是下面之一，`message` 写明详情，`exists` 时 `id` 是已有那条。
+最近搜索过的种子，标题、体积、H&R 按搜索结果补全；补不上标题的，推送时用种子文件里的名字。回应有 `created`（登记了几条，试算时是会登记几条）、`skipped`（按原因数）、`total_size`、`unknown_size`、`watching`、`limit`、`downloader_id`、`downloader`，以及逐条的 `items`：`result` 是 `created`、`would_create` 或 `skipped`，跳过时 `reason` 是下面之一，`message` 写明详情，`exists` 时 `id` 是已有那条。
 
 | `reason`           | 什么时候跳过                                                      |
 | ------------------ | ----------------------------------------------------------------- |

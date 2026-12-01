@@ -25,8 +25,10 @@ type fakeSite struct {
 	v2.Site
 	detail bool
 	dlErr  error
-	mu     sync.Mutex
-	got    []string
+	// file 不为空时 Download 回它（真的种子文件），否则回「torrent:编号」
+	file []byte
+	mu   sync.Mutex
+	got  []string
 }
 
 func (f *fakeSite) GetDetailFetcher() v2.TorrentDetailFetcher {
@@ -42,6 +44,9 @@ func (f *fakeSite) Download(_ context.Context, id string) ([]byte, error) {
 	f.got = append(f.got, id)
 	if f.dlErr != nil {
 		return nil, f.dlErr
+	}
+	if f.file != nil {
+		return f.file, nil
 	}
 	return []byte("torrent:" + id), nil
 }

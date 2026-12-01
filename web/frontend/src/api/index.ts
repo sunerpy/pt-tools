@@ -1300,6 +1300,8 @@ export interface SearchTorrentItem {
   discountLevel?: string;
   discountEndTime?: number;
   hasHR?: boolean;
+  /** 站点给了 info hash 时有（小写或大写的十六进制） */
+  infoHash?: string;
   sourceSite: string;
   /** 标题与副标题解析出的信息（分辨率、来源、平台、编码、HDR、制作组、中字、季集），按它筛选 */
   meta?: MediaMeta;

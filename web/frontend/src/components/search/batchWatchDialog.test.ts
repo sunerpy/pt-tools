@@ -100,7 +100,7 @@ describe("批量等免费的弹窗（#935）", () => {
       }),
     );
     const { done, open } = await mountDialog([
-      torrent("1", "hdtime"),
+      { ...torrent("1", "hdtime"), infoHash: "AB".repeat(20) },
       torrent("2", "HDTime"),
       torrent("3", "unit3d"),
     ]);
@@ -109,6 +109,7 @@ describe("批量等免费的弹窗（#935）", () => {
     expect(first.dry_run).toBe(true);
     expect(first.downloader_id).toBe(2);
     expect(first.items.map((i) => i.torrent_id)).toEqual(["1", "2"]);
+    expect(first.items.map((i) => i.info_hash)).toEqual(["AB".repeat(20), undefined]);
     expect(document.querySelector("[data-testid=batch-watch-unusable]")?.textContent).toContain(
       "1 个种子",
     );

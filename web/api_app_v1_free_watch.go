@@ -286,7 +286,8 @@ func (s *Server) appFreeWatchCancel(w http.ResponseWriter, r *http.Request) {
 	if !appOptionalBody(w, r, &body) {
 		return
 	}
-	appSetAuditArgs(r, map[string]any{"id": id, "reason": body.Reason})
+	// 审计只记前 100 个字：原因的长度在服务里才校验，超长的请求也会记一行
+	appSetAuditArgs(r, map[string]any{"id": id, "reason": appClipRunes(body.Reason, 100)})
 	row, err := svc.CancelWithReason(r.Context(), id, body.Reason)
 	switch {
 	case errors.Is(err, freewatch.ErrNotFound):
@@ -303,6 +304,14 @@ func (s *Server) appFreeWatchCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	appJSON(w, appFreeWatchView(*row, appFreeWatchDownloaders()))
+}
+
+// appClipRunes 截到前 n 个字。
+func appClipRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }
 
 // appOptionalBody 用在请求体可以不带的写接口：不带或只有空白时什么也不做；带了就严格解析（最多 1 MiB，
