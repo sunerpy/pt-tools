@@ -28,6 +28,8 @@
   "brushStepStop": "Stopped",
   "brushStepError": "Error",
   "brushStepInfo": "Info",
+  "brushStepPause": "Paused",
+  "brushStepResume": "Resumed",
   "mobileEnable": "Enable",
   "mobileDisable": "Disable",
   "mobileDeleteBrush": "Delete this brush task?",

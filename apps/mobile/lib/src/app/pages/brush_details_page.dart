@@ -262,6 +262,8 @@ String _stepKind(S s, String kind) => switch (kind) {
   'stop' => s.brushStepStop,
   'error' => s.brushStepError,
   'info' => s.brushStepInfo,
+  'pause' => s.brushStepPause,
+  'resume' => s.brushStepResume,
   _ => kind,
 };
 

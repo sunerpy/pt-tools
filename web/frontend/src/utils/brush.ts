@@ -126,7 +126,10 @@ export function configOf(task: BrushTask): BrushTaskForm {
   out.run_window_mode = windowModeOf(task.run_window_mode);
   out.low_yield_rules = (task.low_yield_rules ?? []).map((r) => ({ ...r }));
   out.pause_dates = (task.pause_dates ?? []).map((d) => ({ ...d }));
-  out.off_hours_incomplete = task.off_hours_incomplete === "remove" ? "remove" : "";
+  out.off_hours_incomplete =
+    task.off_hours_incomplete === "remove" || task.off_hours_incomplete === "pause"
+      ? task.off_hours_incomplete
+      : "";
   return out;
 }
 
@@ -431,6 +434,8 @@ export function runMessage(
   }
   if (r.removed) parts.push(`删除 ${r.removed} 个`);
   if (r.gone) parts.push(`${r.gone} 个已不在下载器里`);
+  if (r.paused) parts.push(`暂停 ${r.paused} 个没下完的`);
+  if (r.resumed) parts.push(`恢复 ${r.resumed} 个`);
   if (r.stopped) parts.push(r.stopped);
   const errs = r.errors ?? [];
   if (errs.length) parts.push(`${errs.length} 个错误：${errs[0]}`);
@@ -438,8 +443,9 @@ export function runMessage(
 }
 
 /**
- * 删除任务时选了保留、有种子保留失败：接口回 502，正文是 BrushDeleteResult（带 failed）。
- * 是这种情况时返回它，别的错误（任务正在运行一轮、任务不存在、回的不是 JSON）返回 null。
+ * 删除任务没删成、接口回 502，正文是 BrushDeleteResult（带 failed）：选了保留、有种子保留失败，或者交给自动删种时
+ * 有刷流暂停的种子没能恢复下载（#932 P3）。是这种情况时返回它，别的错误（任务正在运行一轮、任务不存在、回的不是 JSON）
+ * 返回 null。
  */
 export function brushDeleteFailure(e: unknown): BrushDeleteResult | null {
   if (!(e instanceof ApiError) || e.status !== 502) return null;
@@ -513,6 +519,8 @@ const STEP_KIND: Record<BrushRunStep["kind"], string> = {
   stop: "停下",
   error: "出错",
   info: "说明",
+  pause: "暂停",
+  resume: "恢复",
 };
 
 export function brushStepKind(kind: string): string {

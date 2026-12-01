@@ -29,6 +29,7 @@ type schedFakeDownloader struct {
 	trackersErr error
 	removeErr   error
 	pauseErr    error
+	resumeErr   error
 	getErr      error
 	// pauseNoop：暂停接口返回成功，但种子状态不变（模拟下载器没真的暂停）
 	pauseNoop bool
@@ -133,6 +134,9 @@ func (f *schedFakeDownloader) PauseTorrent(id string) error {
 }
 
 func (f *schedFakeDownloader) ResumeTorrent(id string) error {
+	if f.resumeErr != nil {
+		return f.resumeErr
+	}
 	f.resumedIDs = append(f.resumedIDs, id)
 	return nil
 }

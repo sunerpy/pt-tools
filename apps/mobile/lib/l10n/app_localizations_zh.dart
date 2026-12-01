@@ -94,6 +94,12 @@ class SZh extends S {
   String get brushStepInfo => '说明';
 
   @override
+  String get brushStepPause => '暂停';
+
+  @override
+  String get brushStepResume => '恢复';
+
+  @override
   String get mobileEnable => '启用';
 
   @override

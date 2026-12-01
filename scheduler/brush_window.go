@@ -98,6 +98,32 @@ func brushWindowsOpen(task models.BrushTask, at time.Time, loc *time.Location) (
 	return in, next
 }
 
+// brushOffHours 是一轮里怎么处理任务名下没下完的种子（#932）。
+type brushOffHours struct {
+	// remove：不加种的时段里删掉没下完的（P1）
+	remove bool
+	// pause：不加种的时段里暂停没下完、正在下载或排队的（P3）
+	pause bool
+	// resume：恢复刷流暂停过的。能加种了、任务关了、改成别的处理方式时都恢复
+	resume bool
+}
+
+// brushOffHoursPlan 按任务设置与这一刻的闸门决定这一轮怎么处理没下完的种子。只有任务开着、现在是用户设定的
+// 不加种的时段（gate.OffHours）才删或暂停。选了暂停、时段设置却读不出来时既不暂停新的也不恢复：那不是用户设定的
+// 时段，也还不能加种，暂停着的保持原样，等用户重新设置。
+func brushOffHoursPlan(task models.BrushTask, gate BrushGate) brushOffHours {
+	off := task.Enabled && gate.OffHours
+	switch {
+	case off && task.OffHoursIncomplete == models.BrushOffHoursRemove:
+		return brushOffHours{remove: true, resume: true}
+	case off && task.OffHoursIncomplete == models.BrushOffHoursPause:
+		return brushOffHours{pause: true}
+	case task.Enabled && task.OffHoursIncomplete == models.BrushOffHoursPause && !gate.CanAdd:
+		return brushOffHours{}
+	}
+	return brushOffHours{resume: true}
+}
+
 // BrushAddGate 是 BrushGateAt 的简写：能不能加种、不能时的说明、下一次变化的时刻。
 func BrushAddGate(task models.BrushTask, now time.Time, loc *time.Location) (ok bool, reason string, next time.Time) {
 	g := BrushGateAt(task, now, loc)

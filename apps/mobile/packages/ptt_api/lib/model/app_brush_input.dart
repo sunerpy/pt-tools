@@ -293,7 +293,7 @@ class AppBrushInput {
   /// 停刷日期；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
   List<AppBrushDateRange>? pauseDates;
 
-  /// 空继续下载、remove 删除；不给或 null 不变
+  /// 空继续下载、remove 删除、pause 暂停（可以加种时恢复）；不给或 null 不变
   String? offHoursIncomplete;
 
   @override

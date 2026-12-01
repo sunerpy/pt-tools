@@ -34,6 +34,9 @@ const (
 	brushStepStop   = "stop"
 	brushStepError  = "error"
 	brushStepInfo   = "info"
+	// brushStepPause、brushStepResume 是不加种的时段里暂停、之后恢复没下完的种子（#932 P3）
+	brushStepPause  = "pause"
+	brushStepResume = "resume"
 )
 
 // brushRunLog 收集一轮的步骤；一轮在一个 goroutine 里跑，不用加锁。nil 时什么都不记（单测直接调 admit 等）。
