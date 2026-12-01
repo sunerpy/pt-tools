@@ -101,7 +101,7 @@ func TestRunRule(t *testing.T) {
 	assert.ErrorContains(t, err, "源下载器不可用")
 }
 
-// 定时规则跳过和别的种子共用数据的种子（#933），写进跳过的原因，不占每次的名额。
+// 定时规则跳过和别的种子共用数据的种子（#933），摘要里写有几个，不占每次的名额。
 func TestRunRuleSkipsSharedData(t *testing.T) {
 	e := newEnv(t)
 	mk := func(name string, added int64, content string) string {
@@ -125,9 +125,9 @@ func TestRunRuleSkipsSharedData(t *testing.T) {
 	require.Len(t, jobs, 2)
 	assert.Equal(t, b, jobs[0].InfoHash)
 	assert.Equal(t, c, jobs[1].InfoHash)
-	require.Len(t, res.Skipped, 2)
-	assert.Equal(t, "A.orig：和 1 个种子共用数据，不单独转", res.Skipped[0])
-	assert.Equal(t, "A.reseed：和 1 个种子共用数据，不单独转", res.Skipped[1])
+	assert.Empty(t, res.Skipped)
+	assert.Equal(t, 2, res.Shared)
+	assert.Equal(t, "符合条件 4 个，建了 2 个任务，另有 2 个和别的种子共用数据，不单独转", res.Summary())
 }
 
 func TestHasTag(t *testing.T) {

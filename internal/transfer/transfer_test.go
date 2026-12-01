@@ -36,8 +36,10 @@ type fakeDL struct {
 	resumed  []string
 	recheck  []string
 	listErr  error
-	// fileList 是 GetTorrentFiles 回的文件列表（按种子 ID）；没有的回空
-	fileList map[string][]downloader.TorrentFile
+	// fileList 是 GetTorrentFiles 回的文件列表（按种子 ID）；没有的回空；filesErr 里有的读不出来；fileCalls 是调用次数
+	fileList  map[string][]downloader.TorrentFile
+	filesErr  map[string]error
+	fileCalls int
 	// 下面几个不为空时对应的调用失败
 	removeErr, resumeErr, recheckErr, existsErr error
 	// kind 是下载器类型（默认 qBittorrent）
@@ -113,6 +115,10 @@ func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
 func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.fileCalls++
+	if err := f.filesErr[id]; err != nil {
+		return nil, err
+	}
 	return f.fileList[id], nil
 }
 
@@ -1025,7 +1031,8 @@ func TestTransferTransientErrors(t *testing.T) {
 		{func() { e.dst.listErr = errors.New("busy") }, func() { e.dst.listErr = nil }, "读取目标下载器的种子失败"},
 		{func() { e.dst.resumeErr = errors.New("busy") }, func() { e.dst.resumeErr = nil }, "恢复目标里的种子失败"},
 		{func() { e.down[srcID] = true }, func() { e.down[srcID] = false }, "源下载器不可用"},
-		{func() { e.src.listErr = errors.New("busy") }, func() { e.src.listErr = nil }, "读取源下载器失败"},
+		// 收尾以前先看源下载器里有没有和它共用数据的种子（#933）：读源失败在恢复目标以前就停下
+		{func() { e.src.listErr = errors.New("busy") }, func() { e.src.listErr = nil }, "读取源下载器的种子失败，下一轮再收尾"},
 		{func() { e.src.removeErr = errors.New("busy") }, func() { e.src.removeErr = nil }, "从源移除失败"},
 	}
 	for _, st := range steps {
