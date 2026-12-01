@@ -3,6 +3,7 @@ package reseed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -28,9 +29,17 @@ type pushDLFake struct {
 	kind     downloader.DownloaderType
 	lists    int
 	listErr  error
+	// block 不为空时读全部种子要等它关上（测等下载器超时）
+	block chan struct{}
 }
 
 func (f *pushDLFake) GetAllTorrents() ([]downloader.Torrent, error) {
+	f.mu.Lock()
+	block := f.block
+	f.mu.Unlock()
+	if block != nil {
+		<-block
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
@@ -359,19 +368,50 @@ func TestPushReseedWaitSourceGone(t *testing.T) {
 	assert.Equal(t, models.ReseedFailed, p.record().State)
 }
 
-// 这一对撤回过（校验没到 100%）：不再用这个原种子；换一个文件也相同的 A2 能建。已有 IYUU 建的进行中的任务时不重复建。
+// 辅种没成以后（撤回、取消、核对没过）不再自动找原种子，照常推送：文件也相同的 A2 也不试（两份轮流试会一直建任务），
+// 在下的原种子也不等；要再试在「记录」里手动重试。暂时的失败照常找。已有 IYUU 建的进行中的任务时不重复建。
 func TestPushReseedBlockedAndActive(t *testing.T) {
-	p := newPushEnv(t)
-	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
-	require.NoError(t, p.db.Create(&models.ReseedRecord{
-		InfoHash: p.hash, SiteName: "hdsky", SourceHash: "aaaa", DownloaderID: 2, State: models.ReseedRolledBack, Origin: "rss",
+	for _, tc := range []struct {
+		name, state, jobState string
+	}{
+		{name: "撤回", state: models.ReseedRolledBack},
+		{name: "取消", state: models.ReseedCanceled},
+		{name: "核对没过", state: models.ReseedFailed},
+		{name: "任务撤回了、记录还没清", state: models.ReseedQueued, jobState: models.TransferRolledBack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPushEnv(t)
+			p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+			p.dls[2].add("bbbb", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+			p.dls[3].add("cccc", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+			rec := models.ReseedRecord{
+				InfoHash: p.hash, SiteName: "hdsky", SourceHash: "aaaa", DownloaderID: 2, State: tc.state, Origin: "rss",
+			}
+			if tc.jobState != "" {
+				job := models.TorrentTransferJob{
+					Kind: models.JobKindReseed, InfoHash: p.hash, TargetDownloaderID: 2, SourceDownloaderID: 2, State: tc.jobState,
+				}
+				require.NoError(t, p.db.Create(&job).Error)
+				rec.JobID = &job.ID
+			}
+			require.NoError(t, p.db.Create(&rec).Error)
+			assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action)
+			assert.Equal(t, tc.state, p.record().State, "记录不动")
+			var jobs int64
+			require.NoError(t, p.db.Model(&models.TorrentTransferJob{}).Where("state <> ?", models.TransferRolledBack).Count(&jobs).Error)
+			assert.Zero(t, jobs, "不建新任务")
+		})
+	}
+
+	// 暂时的失败（站点不可用、等待结束）：照常找
+	f := newPushEnv(t)
+	f.dls[2].add("bbbb", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	require.NoError(t, f.db.Create(&models.ReseedRecord{
+		InfoHash: f.hash, SiteName: "hdsky", SourceHash: "aaaa", DownloaderID: 2, State: models.ReseedFailed, Retryable: true, Origin: "rss",
 	}).Error)
-	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action, "撤回过的这一对不再试")
-	p.expire()
-	p.dls[2].add("bbbb", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
-	res := p.check(p.query())
+	res := f.check(f.query())
 	require.Equal(t, ptinternal.PushReseedQueued, res.Action)
-	assert.Equal(t, "bbbb", p.record().SourceHash)
+	assert.Equal(t, "bbbb", f.record().SourceHash)
 
 	// IYUU 建的进行中的任务
 	q := newPushEnv(t)
@@ -385,6 +425,108 @@ func TestPushReseedBlockedAndActive(t *testing.T) {
 	assert.Equal(t, ptinternal.PushReseedQueued, res.Action)
 	assert.False(t, res.Created)
 	assert.Equal(t, job.ID, res.JobID)
+}
+
+// 等到期以后（后台已经把记录改成没成）再推：不再新开一段等待，照常推送；原种子这时下完了照样辅种。
+func TestPushReseedNoNewWaitAfterExpiry(t *testing.T) {
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+	require.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+	p.now = p.now.Add(25 * time.Hour)
+	p.svc.ExpirePushWaits(p.ctx)
+	require.Equal(t, models.ReseedFailed, p.record().State)
+	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action, "不再等")
+	assert.Equal(t, models.ReseedFailed, p.record().State)
+
+	p.dls[2].set("aaaa", func(t *downloader.Torrent, files []downloader.TorrentFile) {
+		t.Progress, t.IsCompleted, t.State = 1, true, downloader.TorrentSeeding
+		for i := range files {
+			files[i].Progress = 1
+		}
+	})
+	p.expire()
+	assert.Equal(t, ptinternal.PushReseedQueued, p.check(p.query()).Action, "下完了照样辅种")
+}
+
+// 在等的原种子不在了（照常推送）以后又找到一个在下的：最晚等到的时间还是第一次写的。
+func TestPushReseedWaitDeadlineKept(t *testing.T) {
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+	require.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+	until := *p.record().WaitUntil
+	p.dls[2].mu.Lock()
+	p.dls[2].torrents = nil
+	p.dls[2].mu.Unlock()
+	p.expire()
+	require.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action)
+	require.Equal(t, models.ReseedFailed, p.record().State)
+
+	p.dls[3].add("cccc", "Movie", onDisk("Movie"), 0.5, downloader.TorrentDownloading)
+	p.now = p.now.Add(time.Hour)
+	require.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+	assert.True(t, until.Equal(*p.record().WaitUntil), "不重新算")
+}
+
+// 在等的原种子：这次没查完（下载器读不了、读不到候选的文件列表、等下载器超时、候选太多）时接着等，不当成原种子不在了；
+// 读不了的下载器 90 秒内不再读。设置改成照常下载以后不再等。
+func TestPushReseedWaitKeptWhenIncomplete(t *testing.T) {
+	start := func(t *testing.T) *pushEnv {
+		t.Helper()
+		p := newPushEnv(t)
+		p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+		require.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+		p.expire()
+		return p
+	}
+	stillWaiting := func(t *testing.T, p *pushEnv, ctx context.Context) {
+		t.Helper()
+		res, err := p.svc.CheckPushReseed(ctx, p.query())
+		require.NoError(t, err)
+		assert.Equal(t, ptinternal.PushReseedWaiting, res.Action)
+		assert.Contains(t, res.Message, "等它下完再辅种")
+		assert.Equal(t, models.ReseedWaiting, p.record().State)
+	}
+
+	t.Run("下载器读不了", func(t *testing.T) {
+		p := start(t)
+		p.dls[2].listErr = errors.New("连不上")
+		stillWaiting(t, p, p.ctx)
+		n := p.dls[2].lists
+		stillWaiting(t, p, p.ctx)
+		assert.Equal(t, n, p.dls[2].lists, "读不了的 90 秒内不再读")
+
+		dl := models.ReseedPushDownload
+		_, err := p.svc.SaveSettings(p.ctx, SettingsUpdate{PushIncomplete: &dl})
+		require.NoError(t, err)
+		assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action, "改成照常下载：不等")
+		assert.Equal(t, models.ReseedFailed, p.record().State)
+	})
+	t.Run("读不到候选的文件列表", func(t *testing.T) {
+		p := start(t)
+		p.dls[2].mu.Lock()
+		delete(p.dls[2].files, "aaaa")
+		p.dls[2].mu.Unlock()
+		stillWaiting(t, p, p.ctx)
+	})
+	t.Run("等下载器超时", func(t *testing.T) {
+		p := start(t)
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		p.dls[2].mu.Lock()
+		p.dls[2].block = release
+		p.dls[2].mu.Unlock()
+		ctx, cancel := context.WithTimeout(p.ctx, 200*time.Millisecond)
+		defer cancel()
+		stillWaiting(t, p, ctx)
+	})
+	t.Run("候选太多", func(t *testing.T) {
+		p := start(t)
+		// 目标下载器里有 pushMaxCandidates 个总大小一样、文件不同的种子：先读它们，轮不到在等的原种子
+		for i := range pushMaxCandidates {
+			p.dls[1].add(fmt.Sprintf("d%03d", i), fmt.Sprintf("Other%d", i), map[string]int64{"x.mkv": 101}, 1, downloader.TorrentSeeding)
+		}
+		stillWaiting(t, p, p.ctx)
+	})
 }
 
 // 目标下载器里有相同数据时优先它；一台下载器读不到时照样在别的下载器里找；列表缓存 90 秒，建了任务以后那台重读。
@@ -423,7 +565,7 @@ func TestPushReseedScopeAndCache(t *testing.T) {
 	c.expire()
 	require.Equal(t, ptinternal.PushReseedQueued, c.check(c.query()).Action)
 	before := c.dls[2].lists
-	_, _ = c.svc.pushTorrents(2, c.dls[2])
+	_, _ = c.svc.pushTorrents(c.ctx, 2, c.dls[2])
 	assert.Equal(t, before+1, c.dls[2].lists, "建了任务以后那台的缓存清掉")
 }
 
