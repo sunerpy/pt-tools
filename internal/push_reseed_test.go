@@ -110,6 +110,21 @@ func TestPushReseed_Queued(t *testing.T) {
 	assert.Zero(t, GetDiskBudget().Reserved(), "不占磁盘预算")
 }
 
+// 改为辅种以后写种子记录失败：照常回 reseed_queued，不报推送失败（任务已经建好或认领了；报错的话入口会再去推送，
+// #973 第八轮评审）。
+func TestPushReseed_QueuedRecordWriteFails(t *testing.T) {
+	db, dlID := pushReseedSetup(t, 0)
+	f := &fakeReseeder{res: PushReseedResult{Action: PushReseedQueued, DownloaderID: 9, DownloaderName: "保种", Created: true, Message: "已改为辅种"}}
+	f.onCall = func() { require.NoError(t, db.DB.Migrator().DropColumn(&models.TorrentInfo{}, "hr_seed_time_h")) }
+	withReseeder(t, f)
+	res, err := PushTorrentToDownloader(context.Background(), freeWatchReq(t, dlID))
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusReseedQueued, res.Status)
+	require.NotNil(t, res.Reseed)
+	assert.Equal(t, uint(9), res.Reseed.DownloaderID)
+	assert.NotEmpty(t, res.TorrentHash)
+}
+
 // 同一个种子在别的下载器里：skipped_elsewhere（同「已经有了」）；只改已有记录的原因，不为它新建记录。
 // 在等原种子：reseed_waiting。钩子出错：推送返回错误，不写库。
 func TestPushReseed_OtherActions(t *testing.T) {

@@ -1504,6 +1504,37 @@ func TestApiDownloaderTorrentActions_KeepSharedData(t *testing.T) {
 		act(t, server, "a", "b")
 		assert.Equal(t, []string{"a,b data=true"}, fake.removed)
 	})
+	t.Run("读不到平铺种子的文件列表：只删种子，写明没法确认", func(t *testing.T) {
+		// qBittorrent 不建子文件夹的多文件种子（内容路径就是保存路径）要比对文件列表才知道共不共用
+		flat := []downloader.Torrent{
+			{ID: "f1", InfoHash: "f1f1", Name: "Pack1", SavePath: "/data", ContentPath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "f2", InfoHash: "f2f2", Name: "Pack2", SavePath: "/data", ContentPath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+		}
+		fake := &fakeDownloader{torrents: flat, filesErr: errors.New("读不了")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "f1")
+		assert.Equal(t, 1, resp.SuccessCount)
+		assert.Equal(t, []string{"f1 data=false"}, fake.removed)
+		require.Len(t, resp.Results, 1)
+		assert.Equal(t, unsureDataKeptNote, resp.Results[0].Message)
+	})
+	t.Run("一起删的互相共用、外面只有读不到文件列表的：写没法确认", func(t *testing.T) {
+		// a、b 是同一份数据、一起删；c 是保存在同一目录里的平铺种子，读不到文件列表
+		list := []downloader.Torrent{
+			{ID: "a", InfoHash: "aaaa", Name: "X", SavePath: "/data", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "b", InfoHash: "bbbb", Name: "X", SavePath: "/data", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "c", InfoHash: "cccc", Name: "Pack", SavePath: "/data/X", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+		}
+		fake := &fakeDownloader{torrents: list, filesErr: errors.New("读不了")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "a", "b")
+		assert.Equal(t, 2, resp.SuccessCount)
+		assert.Equal(t, []string{"a,b data=false"}, fake.removed)
+		require.Len(t, resp.Results, 2)
+		for _, r := range resp.Results {
+			assert.Equal(t, unsureDataKeptNote, r.Message, r.TaskID)
+		}
+	})
 	t.Run("读不到种子列表：不删", func(t *testing.T) {
 		fake := &fakeDownloader{torrents: shared, listErr: errors.New("连不上")}
 		server, _ := setupServerWithFakeDownloader(t, fake)

@@ -588,15 +588,22 @@ func (s *Service) deleteOld(ctx context.Context, p *models.MediaSubscriptionTorr
 	if cur == nil {
 		return "旧种子已经不在下载器里了"
 	}
-	if others := downloader.NewDataSharing(all, downloader.FilesOf(dl)).Sharers(*cur); len(others) > 0 {
+	if shared, unsure := downloader.NewDataSharing(all, downloader.FilesOf(dl)).Check(*cur); len(shared)+len(unsure) > 0 {
 		if err := dl.RemoveTorrent(cur.ID, false); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
 			return fmt.Sprintf("删除旧种子失败：%v", err)
 		}
-		etc := ""
-		if len(others) > 1 {
-			etc = "等"
+		etc := func(n int) string {
+			if n > 1 {
+				return "等"
+			}
+			return ""
 		}
-		return fmt.Sprintf("旧种子和下载器里的 %d 个种子（「%s」%s）共用数据：只删了种子，数据留着", len(others), others[0].Name, etc)
+		if len(shared) == 0 {
+			// 读不到文件列表（qBittorrent 不建子文件夹的多文件种子要比对文件）：没法确认，按共用算
+			return fmt.Sprintf("读不到文件列表，没法确认旧种子是不是和下载器里的 %d 个种子（「%s」%s）共用数据：只删了种子，数据留着",
+				len(unsure), unsure[0].Name, etc(len(unsure)))
+		}
+		return fmt.Sprintf("旧种子和下载器里的 %d 个种子（「%s」%s）共用数据：只删了种子，数据留着", len(shared), shared[0].Name, etc(len(shared)))
 	}
 	if err := dl.RemoveTorrent(cur.ID, true); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
 		return fmt.Sprintf("删除旧种子失败：%v", err)

@@ -192,54 +192,7 @@ func TestFreeWatchReseedBeforeLocalChecks(t *testing.T) {
 	assert.Equal(t, []string{"pushed:1"}, e.kinds())
 }
 
-// 推送前辅种建好任务以后推送报错（例如写种子记录失败）：只记下了推送以前的哈希，照样先看辅种的结果。辅种进行中时选的下载器里
-// 校验中的新种子不当成自己推送报错但加进去了的；辅种成了按辅种成了结束（#973 第七轮评审）。
-func TestFreeWatchReseedAfterPushError(t *testing.T) {
-	file := []byte("d4:infod6:lengthi1048576e4:name14:Fake.Movie.mkv12:piece lengthi16384eee")
-	parsed, err := v2.ParseTorrent(file)
-	require.NoError(t, err)
-	hash := strings.ToLower(parsed.InfoHash)
-	e := newEnv(t)
-	e.withKnownTables()
-	e.sites["hdtime"].file = file
-	st := ptinternal.PushReseedState{}
-	asked := withReseedState(e, &st)
-	e.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
-		return map[string]bool{hash: id == e.dlID}, nil
-	}
-	w := e.create("1", nil)
-	e.setSnap("1", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
-	e.pushErr = errors.New("保存种子记录失败: database is locked")
-	e.svc.RunOnce(e.ctx)
-	row := e.row(w.ID)
-	require.Equal(t, models.FreeWatchWatching, row.Status)
-	require.Empty(t, row.InfoHash)
-	require.Equal(t, hash, row.KnownHash)
-	e.pushErr = nil
-
-	st = ptinternal.PushReseedState{Result: "active", Message: "已在下载器 家里的 qB 里辅种（任务 3）"}
-	e.advance(time.Hour + time.Minute)
-	e.svc.RunOnce(e.ctx)
-	row = e.row(w.ID)
-	assert.Equal(t, models.FreeWatchWatching, row.Status, "辅种进行中：不当成推送报错但加进去了")
-	assert.Equal(t, "已在下载器 家里的 qB 里辅种（任务 3）", row.Message)
-	assert.Empty(t, e.kinds())
-	require.NotEmpty(t, *asked)
-	assert.Equal(t, ptinternal.PushReseedKey{Site: "hdtime", Hash: hash, TorrentID: "1"}, (*asked)[len(*asked)-1])
-
-	// 辅种成了：等免费的说明已经是辅种的了，按辅种成了结束（不是自己推送报错）
-	st = ptinternal.PushReseedState{Result: "done", DownloaderName: "家里的 qB"}
-	e.advance(time.Hour)
-	e.svc.RunOnce(e.ctx)
-	row = e.row(w.ID)
-	assert.Equal(t, models.FreeWatchPushed, row.Status)
-	assert.Equal(t, models.FreeWatchEndPushed, row.EndReason)
-	assert.Equal(t, "已在下载器 家里的 qB 里辅种，不用再下", row.Message)
-	assert.Equal(t, hash, row.InfoHash)
-	assert.Equal(t, []string{KindPushed + ":1"}, e.kinds())
-}
-
-// 只有登记时知道的哈希、这一条没有因为推送报错用过它：不按它找辅种（别的入口为同一个种子建的辅种不算这一条推的）。
+// 只有登记时知道的哈希（推送没改为辅种过）：不按它找辅种（别的入口为同一个种子建的辅种不算这一条推的）。
 func TestFreeWatchReseedNotByRegistrationHash(t *testing.T) {
 	e := newEnv(t)
 	e.withKnownTables()
@@ -252,4 +205,52 @@ func TestFreeWatchReseedNotByRegistrationHash(t *testing.T) {
 	assert.Empty(t, *asked, "不问辅种")
 	assert.Equal(t, models.FreeWatchWatching, e.row(w.ID).Status)
 	assert.Empty(t, e.kinds())
+}
+
+// 连续失败到了上限：推送前辅种这时还没有结果（这一轮才有的）就接着等辅种，成了按已推送结束，不按没成结束（#973 第八轮评审）。
+func TestFreeWatchReseedAtFailureLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state ptinternal.PushReseedState
+		check func(t *testing.T, e *env, w models.FreeWatch)
+	}{
+		{
+			"辅种进行中：接着等",
+			ptinternal.PushReseedState{Result: "active", Message: "已在下载器 保种 里辅种（任务 3）"},
+			func(t *testing.T, e *env, w models.FreeWatch) {
+				assert.Equal(t, models.FreeWatchWatching, w.Status)
+				assert.Equal(t, "已在下载器 保种 里辅种（任务 3）", w.Message)
+				assert.Empty(t, e.kinds())
+			},
+		},
+		{
+			"辅种成了：按已推送结束",
+			ptinternal.PushReseedState{Result: "done", DownloaderName: "保种"},
+			func(t *testing.T, e *env, w models.FreeWatch) {
+				assert.Equal(t, models.FreeWatchPushed, w.Status)
+				assert.Equal(t, "已在下载器 保种 里辅种，不用再下", w.Message)
+				assert.Equal(t, []string{KindPushed + ":1"}, e.kinds())
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			w := e.create("1", nil)
+			require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).
+				Updates(map[string]any{"failures": MaxFailures - 1, "info_hash": "abcdef"}).Error)
+			e.setSnap("1", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+			e.pushErr = errors.New("下载器连不上")
+			calls := 0
+			e.svc.cfg.ReseedState = func(context.Context, ptinternal.PushReseedKey) ptinternal.PushReseedState {
+				calls++
+				if calls <= 2 { // 本地判断、检查开头：还没有辅种
+					return ptinternal.PushReseedState{}
+				}
+				return tc.state
+			}
+			e.svc.RunOnce(e.ctx)
+			require.Equal(t, 3, calls, "推送报错、到了上限以后又问了一次")
+			tc.check(t, e, e.row(w.ID))
+		})
+	}
 }

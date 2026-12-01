@@ -135,18 +135,8 @@ func (s *Service) reseedsAtFinish(ctx context.Context, j *models.TorrentTransfer
 	case err != nil:
 		return fmt.Errorf("读取进行中的辅种任务失败，下一轮再收尾: %w", err)
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	// 这些辅种的记录跟着原种子改到转移的目标下载器（同种子记录）：在「记录」里重试时到原种子现在所在的下载器里找它，
-	// 不然重试只会在原来那台找、一直跳过「原种子不在下载器里」（#974 第七轮评审）。在撤掉以前改：撤掉以后任务结束了，
-	// 改失败时下一轮就查不到它们了
-	if err := s.cfg.DB.WithContext(ctx).Model(&models.ReseedRecord{}).Where("job_id IN ?", ids).
-		Update("downloader_id", j.TargetDownloaderID).Error; err != nil && !noReseedTable(err) {
-		return fmt.Errorf("改辅种记录的下载器失败，下一轮再收尾: %w", err)
-	}
 	for _, id := range ids {
-		if wErr := s.withdrawReseed(ctx, id, src); wErr != nil {
+		if wErr := s.withdrawReseed(ctx, id, src, j.TargetDownloaderID); wErr != nil {
 			return fmt.Errorf("%w，下一轮再收尾", wErr)
 		}
 	}
@@ -156,8 +146,9 @@ func (s *Service) reseedsAtFinish(ctx context.Context, j *models.TorrentTransfer
 // withdrawReseed 撤掉一个进行中的辅种任务，按库里现在的状态处理：没加进下载器的（等待加入、已导出）取消；
 // 加入中、校验中、校验完的从下载器里移除它加的种子（数据保留），记为已撤回；下载器里还没有它加的种子时取消
 // （刚加入、下载器还没列出来时下一轮再看）；同一个种子不是它加的时不动那个种子，任务记为失败。已经结束的不管：
-// 读出来以后状态变了（例如用户在页面上取消了它）时再读一次，不当成已经加入。
-func (s *Service) withdrawReseed(ctx context.Context, id uint, dl downloader.Downloader) error {
+// 读出来以后状态变了（例如用户在页面上取消了它）时再读一次，不当成已经加入。取消、撤回了的，记录改到原种子现在所在的
+// 下载器 to（见 retireReseed）；记为失败的不改。
+func (s *Service) withdrawReseed(ctx context.Context, id uint, dl downloader.Downloader, to uint) error {
 	for range 2 {
 		var rj models.TorrentTransferJob
 		err := s.cfg.DB.WithContext(ctx).First(&rj, id).Error
@@ -169,12 +160,12 @@ func (s *Service) withdrawReseed(ctx context.Context, id uint, dl downloader.Dow
 		}
 		switch rj.State {
 		case models.TransferPending, models.TransferExported:
-			ok, cErr := s.cancelWith(ctx, id, reseedCanceledMoved)
-			if cErr != nil || ok {
-				return cErr
+			rErr := s.retireReseed(ctx, &rj, models.TransferCanceled, reseedCanceledMoved, to)
+			if !errors.Is(rErr, errSuperseded) {
+				return rErr
 			}
 		case models.TransferAdding, models.TransferChecking, models.TransferVerified:
-			rErr := s.removeReseed(ctx, &rj, dl)
+			rErr := s.removeReseed(ctx, &rj, dl, to)
 			if !errors.Is(rErr, errSuperseded) {
 				return rErr
 			}
@@ -186,7 +177,7 @@ func (s *Service) withdrawReseed(ctx context.Context, id uint, dl downloader.Dow
 }
 
 // removeReseed 是 withdrawReseed 里已经开始加入下载器的那几种。
-func (s *Service) removeReseed(ctx context.Context, rj *models.TorrentTransferJob, dl downloader.Downloader) error {
+func (s *Service) removeReseed(ctx context.Context, rj *models.TorrentTransferJob, dl downloader.Downloader, to uint) error {
 	t, found, err := findTorrent(dl, rj.InfoHash)
 	if err != nil {
 		return fmt.Errorf("读取辅种任务的下载器失败: %w", err)
@@ -198,11 +189,42 @@ func (s *Service) removeReseed(ctx context.Context, rj *models.TorrentTransferJo
 		if rErr := dl.RemoveTorrent(t.ID, false); rErr != nil && !errors.Is(rErr, downloader.ErrTorrentNotFound) {
 			return fmt.Errorf("从下载器移除辅种的种子失败: %w", rErr)
 		}
-		return s.moveTo(ctx, rj, models.TransferRolledBack, reseedWithdrawnMoved)
+		return s.retireReseed(ctx, rj, models.TransferRolledBack, reseedWithdrawnMoved, to)
 	case rj.State == models.TransferChecking && rj.CheckStartedAt != nil && s.cfg.Now().Sub(*rj.CheckStartedAt) < s.cfg.CheckGrace:
 		return errors.New("辅种的种子刚加入，下载器里还没列出来")
 	}
-	return s.moveTo(ctx, rj, models.TransferCanceled, reseedCanceledMoved)
+	return s.retireReseed(ctx, rj, models.TransferCanceled, reseedCanceledMoved, to)
+}
+
+// retireReseed 把撤掉的辅种任务改成 state（取消或撤回），在同一个事务里把它的辅种记录改到原种子现在所在的下载器 to：
+// 在「记录」里重试时到那台找原种子，不然重试只会在原来那台找、一直跳过「原种子不在下载器里」（#974 第七轮评审）。
+// 改记录失败时任务也不改，下一轮还查得到它；不改记录的更新时间（记录页按最后一次尝试排）。任务已经不是读出来的状态
+// （期间被改了）时返回 errSuperseded，什么都不改。
+func (s *Service) retireReseed(ctx context.Context, rj *models.TorrentTransferJob, state, msg string, to uint) error {
+	from, now := rj.State, s.cfg.Now()
+	err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&models.TorrentTransferJob{}).Where("id = ? AND state = ?", rj.ID, from).
+			Updates(map[string]any{"state": state, "message": msg, "finished_at": now, "torrent_data": nil})
+		switch {
+		case res.Error != nil:
+			return fmt.Errorf("保存任务状态失败: %w", res.Error)
+		case res.RowsAffected == 0:
+			return errSuperseded
+		}
+		uErr := tx.Model(&models.ReseedRecord{}).Where("job_id = ?", rj.ID).UpdateColumn("downloader_id", to).Error
+		if uErr != nil && !noReseedTable(uErr) {
+			return fmt.Errorf("改辅种记录的下载器失败: %w", uErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	rj.State, rj.Message, rj.FinishedAt, rj.TorrentData = state, msg, &now, nil
+	if rj.OwnerTag != "" {
+		s.dropOwnerTag(ctx, rj)
+	}
+	return nil
 }
 
 // 一个种子能不能单独转的判断结果。
