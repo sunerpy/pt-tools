@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -391,18 +392,12 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 	if task.RemoveRatio > 0 && t.Ratio >= task.RemoveRatio {
 		return true, fmt.Sprintf("分享率 %.2f，达到 %.2f", t.Ratio, task.RemoveRatio)
 	}
-	if task.RemoveLowSpeedKBs > 0 && completed && task.RemoveLowSpeedWindowMin > 0 && len(samples) > 0 {
+	if task.RemoveLowSpeedKBs > 0 && completed && task.RemoveLowSpeedWindowMin > 0 {
 		window := time.Duration(task.RemoveLowSpeedWindowMin) * time.Minute
-		start := samples[0]
-		// 整个窗口都在做种、而且采样覆盖了整个窗口才判：刚下完或刚开始采样的种子不算。
-		// 累计上传比窗口起点还小，是下载器重启或种子重新加入后计数清零了：这一轮不判，等新的完整窗口
-		if t.SeedingTime >= int64(window.Seconds()) && !start.At.After(now.Add(-window)) && t.TotalUploaded >= start.Uploaded {
-			elapsed := now.Sub(start.At).Seconds()
-			if elapsed > 0 {
-				speed := float64(t.TotalUploaded-start.Uploaded) / elapsed / 1024
-				if speed < task.RemoveLowSpeedKBs {
-					return true, fmt.Sprintf("最近 %d 分钟平均上传 %.1f KB/s，低于 %.1f KB/s", task.RemoveLowSpeedWindowMin, max(speed, 0), task.RemoveLowSpeedKBs)
-				}
+		// 整个窗口都在做种才判：刚下完的种子不算（采样覆盖与计数清零的判断见 brushWindowUpload）
+		if t.SeedingTime >= int64(window.Seconds()) {
+			if speed, ok := brushWindowUpload(samples, t, now, window); ok && speed < task.RemoveLowSpeedKBs {
+				return true, fmt.Sprintf("最近 %d 分钟平均上传 %.1f KB/s，低于 %.1f KB/s", task.RemoveLowSpeedWindowMin, max(speed, 0), task.RemoveLowSpeedKBs)
 			}
 		}
 	}
@@ -414,7 +409,160 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 			}
 		}
 	}
+	for i, rule := range task.LowYieldRules {
+		if ok, why := brushLowYield(rule, i, bt, t, samples, now); ok {
+			return true, why
+		}
+	}
 	return false, ""
+}
+
+// brushWindowStart 是一个窗口（now 往前 window）的起点采样：窗口起点之前最近的一条，没有时是窗口里最早的一条。
+// samples 按时间升序（见 BrushRepository.SamplesSince），可以比这个窗口长：几条规则的窗口不一样时一起读、各取各的。
+func brushWindowStart(samples []models.BrushTorrentSample, now time.Time, window time.Duration) (models.BrushTorrentSample, bool) {
+	from := now.Add(-window)
+	var start models.BrushTorrentSample
+	found := false
+	for _, s := range samples {
+		if s.At.Before(from) {
+			start, found = s, true
+			continue
+		}
+		if !found {
+			return s, true
+		}
+		break
+	}
+	return start, found
+}
+
+// brushWindowUpload 是最近 window 的平均上传速度（KB/s）：从窗口起点那条采样到现在（下载器这一刻的累计上传）。
+// 采样要覆盖整个窗口（起点不晚于窗口开始）才算：刚开始采样的种子不算。累计上传比起点还小，是下载器重启
+// 或种子重新加入后计数清零了：不算，等新的完整窗口。
+func brushWindowUpload(samples []models.BrushTorrentSample, t downloader.Torrent, now time.Time, window time.Duration) (float64, bool) {
+	start, ok := brushWindowStart(samples, now, window)
+	if !ok || start.At.After(now.Add(-window)) || t.TotalUploaded < start.Uploaded {
+		return 0, false
+	}
+	elapsed := now.Sub(start.At).Seconds()
+	if elapsed <= 0 {
+		return 0, false
+	}
+	return float64(t.TotalUploaded-start.Uploaded) / elapsed / 1024, true
+}
+
+// brushWindowSeeds 是最近 window 里采样到的做种人数的最大值；窗口里一次都没读到时 ok 为假。
+func brushWindowSeeds(samples []models.BrushTorrentSample, now time.Time, window time.Duration) (int, bool) {
+	from := now.Add(-window)
+	best, ok := 0, false
+	for _, s := range samples {
+		if s.Seeds == nil || s.At.Before(from) || s.At.After(now) {
+			continue
+		}
+		if !ok || *s.Seeds > best {
+			best, ok = *s.Seeds, true
+		}
+	}
+	return best, ok
+}
+
+// brushLowYield 判断一个种子是否满足第 i 组低收益规则（#934），满足时给出写进运行记录的原因（组名与实际数字）。
+// 只判正在下载或做种的种子：暂停、停止、排队、校验、出错的不判。窗口平均要有前提：已下完的种子做种满一个窗口；
+// 下载中的种子做种时长还是 0，改看加入下载器满一个窗口。做种人数取窗口里的最大值，一次都没读到时不算满足。
+// H&R 保护在 brushRemoval 前面，这里不再判。
+func brushLowYield(rule models.BrushLowYieldRule, i int, bt models.BrushTorrent, t downloader.Torrent, samples []models.BrushTorrentSample, now time.Time) (bool, string) {
+	if rule.WindowMin <= 0 || rule.MaxUploadKBs <= 0 {
+		return false, "" // 保存时已经拒绝；库里的旧值不对时不删
+	}
+	switch t.State {
+	case downloader.TorrentDownloading, downloader.TorrentSeeding:
+	default:
+		return false, ""
+	}
+	completed := brushCompleted(t)
+	switch rule.Progress {
+	case models.BrushProgressDownloading:
+		if completed {
+			return false, ""
+		}
+	case models.BrushProgressCompleted:
+		if !completed {
+			return false, ""
+		}
+	}
+	size := bt.SizeBytes
+	if size <= 0 {
+		size = t.TotalSize
+	}
+	sized := rule.MinSizeGB > 0 || rule.MaxSizeGB > 0
+	if sized && size <= 0 {
+		return false, "" // 体积未知时不按体积判
+	}
+	if rule.MinSizeGB > 0 && float64(size) < rule.MinSizeGB*gib {
+		return false, ""
+	}
+	if rule.MaxSizeGB > 0 && float64(size) > rule.MaxSizeGB*gib {
+		return false, ""
+	}
+	window := time.Duration(rule.WindowMin) * time.Minute
+	if completed {
+		if t.SeedingTime < int64(window.Seconds()) {
+			return false, ""
+		}
+	} else if now.Sub(bt.AddedAt) < window {
+		return false, ""
+	}
+	speed, ok := brushWindowUpload(samples, t, now, window)
+	if !ok || speed >= rule.MaxUploadKBs {
+		return false, ""
+	}
+	name := rule.Name
+	if name == "" {
+		name = fmt.Sprintf("第 %d 组", i+1)
+	}
+	why := fmt.Sprintf("低收益「%s」：最近 %d 分钟平均上传 %.1f KB/s，低于 %g KB/s", name, rule.WindowMin, max(speed, 0), rule.MaxUploadKBs)
+	if rule.MinSeeds > 0 {
+		seeds, ok := brushWindowSeeds(samples, now, window)
+		if !ok || seeds < rule.MinSeeds {
+			return false, ""
+		}
+		why += fmt.Sprintf("；做种人数最多 %d，不少于 %d", seeds, rule.MinSeeds)
+	}
+	if sized {
+		why += fmt.Sprintf("；体积 %.1f GB", float64(size)/gib)
+	}
+	return true, why
+}
+
+// brushSampleWindow 是删种规则要用的最长采样窗口（平均上传低速与各组低收益规则里最长的）；都不用时为 0，这一轮不读采样。
+func brushSampleWindow(task models.BrushTask) time.Duration {
+	var minutes int
+	if task.RemoveLowSpeedKBs > 0 && task.RemoveLowSpeedWindowMin > 0 {
+		minutes = task.RemoveLowSpeedWindowMin
+	}
+	for _, r := range task.LowYieldRules {
+		minutes = max(minutes, r.WindowMin)
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+// brushNeedsSeeds 报告有没有低收益规则组按做种人数判断：有时每轮采样顺带读做种人数，没有时不读（Transmission 要读 tracker）。
+func brushNeedsSeeds(task models.BrushTask) bool {
+	return slices.ContainsFunc(task.LowYieldRules, func(r models.BrushLowYieldRule) bool { return r.MinSeeds > 0 })
+}
+
+// brushSwarmSeeds 是种子群现在的做种人数：qBittorrent 的列表里有种子群的（SwarmSeeds，tracker 报的）和连上的（NumSeeds），
+// 取大的；Transmission 的 NumSeeds 不是做种人数，读 tracker（见 swarmReader）。读不到时 ok 为假。
+func brushSwarmSeeds(r *swarmReader, t downloader.Torrent) (int, bool) {
+	if r.dl.GetType() == downloader.DownloaderQBittorrent {
+		n := max(t.SwarmSeeds, t.NumSeeds)
+		return n, n >= 0
+	}
+	sc, err := r.counts(t)
+	if err != nil {
+		return 0, false
+	}
+	return sc.seeds, true
 }
 
 // brushLastActivity 是种子最后一次上传或下载数据的时间：先看下载器记的（qB 的 last_activity、Transmission 的 activityDate，
