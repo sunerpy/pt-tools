@@ -303,13 +303,13 @@ func TestTransferFinishSourceGone(t *testing.T) {
 	}
 	t.Run("改不了辅种记录：下一轮再收尾", func(t *testing.T) {
 		e, x, id := setup(t)
-		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferExported)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
 		require.NoError(t, e.db.Migrator().DropColumn(&models.ReseedRecord{}, "downloader_id"))
 		e.svc.RunOnce(ctx)
 		got := e.job(id)
 		assert.Equal(t, models.TransferVerified, got.State)
 		assert.Contains(t, got.Message, "改辅种记录的下载器失败，下一轮再收尾")
-		assert.Equal(t, models.TransferCanceled, e.job(rj.ID).State)
+		assert.Equal(t, models.TransferChecking, e.job(rj.ID).State, "记录改不了时先不撤，下一轮一起")
 		assert.Empty(t, e.dst.resumed)
 	})
 	t.Run("下载器里同一个种子不是辅种任务加的：不动它，辅种任务记为失败，转移照常收尾", func(t *testing.T) {
