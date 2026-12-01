@@ -335,7 +335,9 @@ type roundState struct {
 	st      Settings
 	usage   *roundUsage
 	present map[uint]map[string]bool
-	notice  *Round
+	// unreachable 是这一轮查不了的下载器（本地判断不再问它）
+	unreachable map[uint]bool
+	notice      *Round
 }
 
 // RunOnce 做一轮（#935 P2）：先把到期的记成过期，再按站点取到点的记录，各站点轮流检查，每个站点读详情的次数不超过
@@ -502,6 +504,9 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		req.Media = &ptinternal.PushMedia{Type: w.MediaType, TMDBID: w.TMDBID, Season: w.Season}
 	}
 	res, err := s.cfg.Push(ctx, req)
+	// 推送已经发生了：之后记结果、发通知不随这一轮超时或停机取消。不然种子进了下载器、记录还是「在等」，
+	// 下一轮的本地判断会把它记成从别处下载，也不发「已推送」的通知
+	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
 		s.failed(ctx, w, "免费了，但推送失败："+err.Error(), r)

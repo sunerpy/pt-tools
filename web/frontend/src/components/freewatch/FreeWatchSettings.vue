@@ -78,6 +78,8 @@ async function save() {
   try {
     const st = await freeWatchApi.saveSettings(changed.value);
     fill(st);
+    // 表单已经是服务端刚回的设置：「刷新失败，下面是上次读到的」不再成立
+    error.value = "";
     emit("saved", st);
     ElMessage.success("设置已保存");
   } catch (e) {

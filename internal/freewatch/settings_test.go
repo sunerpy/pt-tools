@@ -478,3 +478,71 @@ func TestStats(t *testing.T) {
 
 // ptinternalPushDuplicate 是推送时下载器里已有的结果。
 var ptinternalPushDuplicate = ptinternal.PushTorrentResult{Status: ptinternal.PushStatusDuplicate, TorrentHash: "ABC"}
+
+// 本地判断的「从别处推送过」（#935 P2 评审）：刷流推的、自动删种删掉的不算；记录里有下载器时现查一次，不在了不算；
+// 查不了时不算（照常读详情），这一轮同一台下载器只问一次。
+func TestPrecheckPushedStillThere(t *testing.T) {
+	e := newEnv(t)
+	e.withKnownTables()
+	yes := true
+	later := e.Now().Add(time.Minute)
+	dl5, dl6 := uint(5), uint(6)
+	rec := func(id, source string, dl *uint, expired bool) string {
+		h := strings.Repeat(id[:1], 40)
+		require.NoError(t, e.db.Create(&models.TorrentInfo{
+			SiteName: "hdtime", TorrentID: id, IsPushed: &yes, TorrentHash: &h, DownloadSource: source, DownloaderID: dl,
+			DownloaderName: "qb", DownloaderTaskID: h, PushTime: &later, IsExpired: expired,
+		}).Error)
+		return h
+	}
+	rec("brush", models.DownloadSourceBrush, nil, false)
+	rec("expired", "rss", nil, true)
+	there := rec("there", "rss", &dl5, false)
+	rec("gone", "rss", &dl5, false)
+	rec("1-unreachable", "rss", &dl6, false)
+	rec("2-unreachable", "rss", &dl6, false)
+	asked := map[uint]int{}
+	e.svc.cfg.Present = func(_ context.Context, id uint, hashes []string) (map[string]bool, error) {
+		asked[id]++
+		if id == dl6 {
+			return nil, errors.New("连不上")
+		}
+		require.Len(t, hashes, 1)
+		return map[string]bool{strings.ToUpper(there): true}, nil
+	}
+	ids := map[string]uint{}
+	for _, id := range []string{"brush", "expired", "there", "gone", "1-unreachable", "2-unreachable"} {
+		ids[id] = e.seed("hdtime", id, 1, func(_ int, w *models.FreeWatch) { w.TorrentID = id })[0].ID
+	}
+	e.svc.RunOnce(e.ctx)
+	got := e.row(ids["there"])
+	assert.Equal(t, models.FreeWatchEndElsewhere, got.EndReason)
+	assert.Equal(t, there, got.InfoHash)
+	for _, id := range []string{"brush", "expired", "gone", "1-unreachable", "2-unreachable"} {
+		assert.Equal(t, models.FreeWatchWatching, e.row(ids[id]).Status, id)
+	}
+	assert.ElementsMatch(t, []string{"hdtime/brush", "hdtime/expired", "hdtime/gone", "hdtime/1-unreachable", "hdtime/2-unreachable"}, e.order,
+		"不算的照常读详情")
+	assert.Equal(t, 2, asked[dl5])
+	assert.Equal(t, 1, asked[dl6], "查不了的下载器这一轮只问一次")
+}
+
+// 推送返回以后这一轮被取消（超时、停机）：照样按已推送结束、发通知，下一轮不会记成从别处下载。
+func TestPushRecordedAfterCancel(t *testing.T) {
+	e := newEnv(t)
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	push := e.svc.cfg.Push
+	e.svc.cfg.Push = func(c context.Context, req ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+		res, err := push(c, req)
+		cancel()
+		return res, err
+	}
+	e.svc.RunOnce(ctx)
+	row := e.row(w.ID)
+	assert.Equal(t, models.FreeWatchPushed, row.Status)
+	assert.Equal(t, models.FreeWatchEndPushed, row.EndReason)
+	assert.Equal(t, []string{"pushed:1"}, e.kinds())
+}

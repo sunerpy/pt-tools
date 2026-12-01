@@ -18,7 +18,7 @@ func (s *Service) precheck(ctx context.Context, w models.FreeWatch, r *roundStat
 	if msg, ok := s.blockedText(ctx, w); ok {
 		return s.endLocal(ctx, w, models.FreeWatchCanceled, models.FreeWatchEndBlocked, msg, "")
 	}
-	if msg, hash, ok := s.pushedElsewhere(ctx, w); ok {
+	if msg, hash, ok := s.pushedElsewhere(ctx, w, r); ok {
 		return s.endLocal(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, msg, hash)
 	}
 	if w.KnownHash != "" && r.present[w.DownloaderID][w.KnownHash] {
@@ -64,20 +64,23 @@ func (s *Service) blockedText(ctx context.Context, w models.FreeWatch) (string, 
 }
 
 // pushedElsewhere 报告这个种子是不是登记以后从别处推送了、现在还在下载器里（种子记录里同站同编号，或者登记时的哈希），
-// 以及推送时记下的哈希。推送过但后来删掉了的（免费期结束自动删除、用户删掉以后任务编号清空，归档了的）不算：
-// 删掉以后再等免费、免费了再推是支持的用法。登记以前就推送过的也不算，照常读详情，推送时再按下载器里有没有判断。
-func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch) (string, string, bool) {
+// 以及推送时记下的哈希。不算的：登记以前推送的（照常读详情，推送时再按下载器里有没有判断）、刷流推的（按刷流规则随时会删，
+// 同订阅）、自动删种删掉的（is_expired）、免费期结束删掉的（任务编号清空）、归档了的。删掉以后再等免费、免费了再推是支持的用法。
+// 记录里有下载器与哈希时再到那台下载器现查一次（在下载器页面删掉的种子记录里看不出来）：不在了不算，查不了时也不算、照常读详情。
+func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *roundState) (string, string, bool) {
 	db := s.cfg.DB.WithContext(ctx)
 	type pushed struct {
 		TorrentHash    *string
 		DownloadSource string
 		DownloaderName string
+		DownloaderID   *uint
 	}
 	if !db.Migrator().HasTable("torrent_infos") {
 		return "", "", false
 	}
-	q := db.Table("torrent_infos").Select("torrent_hash, download_source, downloader_name").
-		Where("is_pushed = ? AND downloader_task_id <> '' AND push_time IS NOT NULL AND julianday(push_time) >= julianday(?)", true, w.CreatedAt)
+	q := db.Table("torrent_infos").Select("torrent_hash, download_source, downloader_name, downloader_id").
+		Where("is_pushed = ? AND downloader_task_id <> '' AND push_time IS NOT NULL AND julianday(push_time) >= julianday(?)", true, w.CreatedAt).
+		Where("COALESCE(download_source, '') <> ? AND (is_expired IS NULL OR is_expired = ?)", models.DownloadSourceBrush, false)
 	site := strings.ToLower(w.SiteName)
 	if w.KnownHash != "" {
 		q = q.Where("(lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)) OR lower(torrent_hash) = ?", site, w.TorrentID, w.TorrentID, w.KnownHash)
@@ -85,15 +88,17 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch) (stri
 		q = q.Where("lower(site_name) = ? AND (torrent_id = ? OR detail_id = ?)", site, w.TorrentID, w.TorrentID)
 	}
 	var rows []pushed
-	if err := q.Limit(1).Scan(&rows).Error; err != nil {
+	if err := q.Order("id").Limit(3).Scan(&rows).Error; err != nil {
 		s.cfg.Logger.Warnf("[等免费] 读取种子记录失败，照常检查: %v", err)
 		return "", "", false
 	}
-	if len(rows) > 0 {
-		p := rows[0]
+	for _, p := range rows {
 		hash := ""
 		if p.TorrentHash != nil {
 			hash = strings.ToLower(*p.TorrentHash)
+		}
+		if hash != "" && p.DownloaderID != nil && *p.DownloaderID != 0 && !s.stillPresent(ctx, r, *p.DownloaderID, hash) {
+			continue
 		}
 		msg := "已经从别处推送过"
 		var parts []string
@@ -109,6 +114,34 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch) (stri
 		return msg + "，不用再等", hash, true
 	}
 	return "", "", false
+}
+
+// stillPresent 报告种子记录里推到的那台下载器现在还有这个种子（没接上 Present 时按记录算）。查不了时按没有算，
+// 这一轮同一台下载器不再问（连不上的下载器每问一次都要等到时限）。
+func (s *Service) stillPresent(ctx context.Context, r *roundState, dlID uint, hash string) bool {
+	if s.cfg.Present == nil {
+		return true
+	}
+	if r.unreachable[dlID] {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, presentTimeout)
+	got, err := s.cfg.Present(pctx, dlID, []string{hash})
+	cancel()
+	if err != nil {
+		s.cfg.Logger.Warnf("[等免费] 查下载器 %d 里还有没有推送过的种子失败，照常检查: %v", dlID, err)
+		if r.unreachable == nil {
+			r.unreachable = map[uint]bool{}
+		}
+		r.unreachable[dlID] = true
+		return false
+	}
+	for h, ok := range got {
+		if ok && strings.EqualFold(h, hash) {
+			return true
+		}
+	}
+	return false
 }
 
 // presentTimeout 是本地判断时问一个下载器最多等多久；超时按这个下载器里都没有算，照常读详情。
