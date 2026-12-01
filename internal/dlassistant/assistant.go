@@ -493,14 +493,14 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 	forEachLimited(ctx, picked, func(t downloader.Torrent) {
 		fctx, cancel := context.WithTimeout(ctx, trackerFetchTimeout)
 		defer cancel()
-		trs, err := getTrackers(fctx, dl, t.ID)
+		trs, tErr := getTrackers(fctx, dl, t.ID)
 		mu.Lock()
-		checks[hashKey(t)] = recheck{trs: trs, err: err}
+		checks[hashKey(t)] = recheck{trs: trs, err: tErr}
 		mu.Unlock()
 	})
 	// 按整批算共用数据：没复查完（取消、超时）时一个也不删
-	if err := ctx.Err(); err != nil {
-		return res, err
+	if cErr := ctx.Err(); cErr != nil {
+		return res, cErr
 	}
 	var dead []downloader.Torrent
 	for _, t := range picked {
@@ -516,8 +516,8 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 	}
 	if !removeData {
 		for _, t := range dead {
-			if err := dl.RemoveTorrent(t.ID, false); err != nil {
-				res.fail(hashKey(t), t.Name, err)
+			if rErr := dl.RemoveTorrent(t.ID, false); rErr != nil {
+				res.fail(hashKey(t), t.Name, rErr)
 				continue
 			}
 			res.Done++
@@ -550,8 +550,8 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 	sharing := downloader.NewDataSharing(now, downloader.FilesOf(dl))
 	withData, keep := sharing.KeepSharedData(current)
 	for _, t := range keep {
-		if err := dl.RemoveTorrent(t.ID, false); err != nil {
-			res.fail(hashKey(t), t.Name, err)
+		if rErr := dl.RemoveTorrent(t.ID, false); rErr != nil {
+			res.fail(hashKey(t), t.Name, rErr)
 			continue
 		}
 		res.Done++
@@ -563,8 +563,8 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 		}
 	}
 	for _, t := range withData {
-		if err := dl.RemoveTorrent(t.ID, true); err != nil {
-			res.fail(hashKey(t), t.Name, err)
+		if rErr := dl.RemoveTorrent(t.ID, true); rErr != nil {
+			res.fail(hashKey(t), t.Name, rErr)
 			continue
 		}
 		res.Done++
