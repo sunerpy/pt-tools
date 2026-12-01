@@ -372,8 +372,8 @@ type transferKey struct {
 
 // transferring 是进行中的转移任务涉及的种子（源下载器与目标下载器里的都算）：转移途中不拿它们当原种子辅种。
 // 目标里那份在收尾以前一直暂停，转移回滚时会被移除；源里那份收尾时会被移除；拿它们辅种，新种子会和转走或撤回的那份
-// 跨下载器共用数据（#933）。转移结束以后的轮次照常用它们。源或目标下载器已经删掉了的任务推进不了，不算（不然这些种子
-// 永远不辅种）。
+// 跨下载器共用数据（#933）。转移结束以后的轮次照常用它们。源或目标下载器已经删掉了的任务收不了尾，不算（不然这些种子
+// 永远不辅种）。一轮途中才建的转移任务，建辅种任务时在同一个事务里再查一次（transferringTx）。
 func (s *Service) transferring(ctx context.Context) (map[transferKey]bool, error) {
 	var jobs []models.TorrentTransferJob
 	if err := s.cfg.DB.WithContext(ctx).Select("source_downloader_id", "target_downloader_id", "info_hash").
@@ -688,8 +688,12 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		SiteName: site, TorrentID: c.TorrentID, SourceSavePath: src.torrent.SavePath, TargetSavePath: src.torrent.SavePath,
 		Category: src.torrent.Category, Tags: site, TorrentData: data, ContentLayout: layout,
 	}
-	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」
+	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」。
+	// 这一轮读完下载器以后原种子才开始转移的，在这里再挡一次（建转移任务时也在事务里查排队的辅种任务）
 	err = s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {
+		if terr := transfer.CheckSourceNotTransferring(tx, src.dlID, src.torrent.InfoHash); terr != nil {
+			return terr
+		}
 		created := rec
 		created.State, created.JobID = models.ReseedQueued, &job.ID
 		if uerr := upsertRecord(tx, &created, s.cfg.Now()); uerr != nil {
@@ -705,6 +709,11 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 			// 种子已经下载、核对过了：名额照占，统计里算跳过，不算失败
 			res.skip(SkipActive)
 			finish(models.ReseedAttemptActive, SkipActive)
+		case errors.Is(err, transfer.ErrSourceTransferring):
+			// 同上，不写记录：转移结束以后的轮次再试
+			res.skip(SkipTransferring)
+			finish(models.ReseedAttemptActive, SkipTransferring)
+			res.log.add(stepSkip, "%s：%s", label, SkipTransferring)
 		case errors.Is(err, transfer.ErrInvalid):
 			fail(err.Error())
 		default:

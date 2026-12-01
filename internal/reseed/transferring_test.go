@@ -91,3 +91,42 @@ func TestRetrySkipsTransferringSource(t *testing.T) {
 	assert.Equal(t, 1, res.Skipped[SkipTransferring])
 	assert.Zero(t, res.Skipped[SkipNoSource])
 }
+
+// 一轮读完下载器以后原种子才开始转移：建辅种任务的事务里再查一次，跳过（不写记录，转移结束以后的轮次再试；
+// 名额照占：种子已经下载了）（#974 第五轮评审）。
+func TestRunSkipsSourceTransferStartedMidRound(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	require.NoError(t, e.db.Create(&models.DownloaderSetting{ID: 9, Name: "nas", Type: "transmission", URL: "http://n", Enabled: true}).Error)
+	e.enable(nil)
+	good := e.candidate("11", map[string]int64{"a.mkv": 100, "sub/b.srt": 1})
+	e.setResults(map[string]any{"sid": 1, "torrent_id": 11, "info_hash": good})
+	job := models.TorrentTransferJob{InfoHash: strings.ToLower(e.srcHash), State: models.TransferPending, SourceDownloaderID: 1, TargetDownloaderID: 9}
+	e.site.onDownload = func(context.Context) error {
+		if job.ID == 0 {
+			require.NoError(t, e.db.Create(&job).Error)
+		}
+		return nil
+	}
+	res, err := e.svc.Run(ctx, RunOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Hashes)
+	assert.Zero(t, res.Created)
+	assert.Contains(t, stepsOf(res), "Movie（hdsky 11）："+SkipTransferring)
+	var recs int64
+	require.NoError(t, e.db.Model(&models.ReseedRecord{}).Count(&recs).Error)
+	assert.Zero(t, recs, "不写记录")
+	var att models.ReseedAttempt
+	require.NoError(t, e.db.Order("id DESC").First(&att).Error)
+	assert.Equal(t, models.ReseedAttemptActive, att.Outcome)
+	assert.Equal(t, SkipTransferring, att.Message)
+	var reseedJobs int64
+	require.NoError(t, e.db.Model(&models.TorrentTransferJob{}).Where("kind = ?", models.JobKindReseed).Count(&reseedJobs).Error)
+	assert.Zero(t, reseedJobs, "没建辅种任务")
+
+	e.site.onDownload = nil
+	require.NoError(t, e.db.Model(&job).Update("state", models.TransferDone).Error)
+	res, err = e.svc.Run(ctx, RunOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created, "转移结束以后照常辅种")
+}

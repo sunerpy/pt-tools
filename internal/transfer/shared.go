@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 
+	"gorm.io/gorm"
+
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -89,6 +91,71 @@ func (s *Service) pendingReseeds(ctx context.Context, dlID uint) (map[string]str
 	return out, nil
 }
 
+// pendingReseedFor 是 pendingReseeds 只看一个种子、可以在事务里用的版本：有进行中的辅种任务要用它的数据时返回辅种的名字
+// 与 true。没有辅种记录表（只在测试库里）时按没有算。
+func pendingReseedFor(db *gorm.DB, dlID uint, hash string) (string, bool, error) {
+	var rows []struct{ Name string }
+	err := db.Table("reseed_records AS r").Select("r.name").
+		Joins("JOIN torrent_transfer_jobs AS j ON j.id = r.job_id").
+		Where("j.kind = ? AND j.target_downloader_id = ? AND j.state IN ? AND LOWER(r.source_hash) = ?",
+			models.JobKindReseed, dlID, models.TransferActiveStates, strings.ToLower(hash)).
+		Limit(1).Scan(&rows).Error
+	switch {
+	case err != nil && strings.Contains(err.Error(), "no such table"):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("读取进行中的辅种任务失败: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", false, nil
+	}
+	return rows[0].Name, true, nil
+}
+
+// sharedTail 是不能单独转时原因的后半句。
+const sharedTail = "：单独转走以后两台下载器用同一份文件，一边删种会删掉另一边的数据，没有转"
+
+// pendingReason 是有进行中的辅种任务要用它的数据时的原因。
+func pendingReason(name string) string {
+	return fmt.Sprintf("这台下载器里有进行中的辅种任务（「%s」）要用它的数据", name) + sharedTail
+}
+
+// reseedsAtFinish 是源里已经没有这个种子时的收尾检查：一般直接收尾。还有辅种任务要用它的数据时（升级以前留下的；
+// 现在建辅种任务、建转移任务时互相在事务里查，不会再有），没加进下载器的取消（写明原因），已经加进去的回滚，
+// 免得辅种的种子和转走的那份跨下载器共用数据。
+func (s *Service) reseedsAtFinish(ctx context.Context, j *models.TorrentTransferJob) (string, error) {
+	var rows []struct {
+		ID    uint
+		State string
+		Name  string
+	}
+	err := s.cfg.DB.WithContext(ctx).Table("reseed_records AS r").Select("j.id, j.state, r.name").
+		Joins("JOIN torrent_transfer_jobs AS j ON j.id = r.job_id").
+		Where("j.kind = ? AND j.target_downloader_id = ? AND j.state IN ? AND LOWER(r.source_hash) = ?",
+			models.JobKindReseed, j.SourceDownloaderID, models.TransferActiveStates, strings.ToLower(j.InfoHash)).
+		Scan(&rows).Error
+	switch {
+	case err != nil && strings.Contains(err.Error(), "no such table"):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("读取进行中的辅种任务失败，下一轮再收尾: %w", err)
+	}
+	added := ""
+	for _, r := range rows {
+		ok, cErr := s.cancelWith(ctx, r.ID, "原种子已经转移到别的下载器，取消了这次辅种")
+		if cErr != nil {
+			return "", fmt.Errorf("%w，下一轮再收尾", cErr)
+		}
+		if !ok && added == "" {
+			added = r.Name
+		}
+	}
+	if added != "" {
+		return fmt.Sprintf("收尾前发现源下载器里有已经加入的辅种任务（「%s」）要用它的数据，不转了", added), nil
+	}
+	return "", nil
+}
+
 // 一个种子能不能单独转的判断结果。
 const (
 	shareNone = iota
@@ -101,12 +168,11 @@ const (
 // sharedReason 是 t 不能单独转的原因与种类，能转时为 shareNone、原因为空。
 func sharedReason(ds *downloader.DataSharing, pending map[string]string, t downloader.Torrent) (string, int) {
 	shared, unsure := ds.Check(t)
-	const tail = "：单独转走以后两台下载器用同一份文件，一边删种会删掉另一边的数据，没有转"
 	switch {
 	case len(shared) > 0:
-		return fmt.Sprintf("和这台下载器里的 %d 个种子（「%s」%s）共用数据", len(shared), shared[0].Name, etc(len(shared))) + tail, shareYes
+		return fmt.Sprintf("和这台下载器里的 %d 个种子（「%s」%s）共用数据", len(shared), shared[0].Name, etc(len(shared))) + sharedTail, shareYes
 	case hasPending(pending, t.InfoHash):
-		return fmt.Sprintf("这台下载器里有进行中的辅种任务（「%s」）要用它的数据", pending[strings.ToLower(t.InfoHash)]) + tail, shareYes
+		return pendingReason(pending[strings.ToLower(t.InfoHash)]), shareYes
 	case len(unsure) > 0:
 		return fmt.Sprintf("读不到文件列表，没法确认是不是和同目录的 %d 个种子（「%s」%s）共用数据，这次没有转，稍后再试",
 			len(unsure), unsure[0].Name, etc(len(unsure))), shareUnsure
@@ -129,8 +195,10 @@ func etc(n int) string {
 
 // sharedAtFinish 在收尾（从源移除）以前再看一次源下载器：建任务以后才加进来、和它共用数据的种子，或者要用它的数据、
 // 还在排队的辅种任务。有的话返回原因（不收尾，回滚）。源下载器读不了、读不到文件列表时返回错误，下一轮再收尾。
-// 源里已经没有这个种子时（上一轮移除了、只是没记下，或者被别处移除了）不用看，直接收尾：转移途中 pt-tools 的辅种
-// 不拿转移中的种子当原种子（internal/reseed），不会在源里新加用它数据的辅种。
+// 源里已经没有这个种子时（上一轮移除了、只是没记下，或者被别处移除了）不看同目录的种子，一般直接收尾（回滚会让两台
+// 下载器里都没有它），只看还要用它数据的辅种任务（reseedsAtFinish）。pt-tools 自己的辅种不会和转移重叠：建辅种任务时
+// 在同一个事务里查进行中的转移任务（CheckSourceNotTransferring），建转移任务时也在同一个事务里查排队的辅种任务
+// （create），两边的事务一个接一个提交。
 func (s *Service) sharedAtFinish(ctx context.Context, j *models.TorrentTransferJob) (string, error) {
 	src, _, err := s.cfg.Downloaders.TransferDownloader(ctx, j.SourceDownloaderID)
 	if err != nil {
@@ -148,7 +216,7 @@ func (s *Service) sharedAtFinish(ctx context.Context, j *models.TorrentTransferJ
 		}
 	}
 	if st == nil {
-		return "", nil
+		return s.reseedsAtFinish(ctx, j)
 	}
 	pending, err := s.pendingReseeds(ctx, j.SourceDownloaderID)
 	if err != nil {
