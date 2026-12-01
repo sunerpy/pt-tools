@@ -301,7 +301,7 @@ export function calendarNote(years: readonly number[]): string {
   const span = years.length
     ? `${years[0]}${years.length > 1 ? `–${years[years.length - 1]}` : ""} 年，`
     : "";
-  return `工作日、周末、工作日里的法定假日按内置的放假安排（${span}国务院办公厅每年的通知）算，没有数据的年份按周一到周五是工作日；上面的预览按没有节假日的一周画`;
+  return `工作日、周末、工作日里的法定假日按内置的放假安排（${span}国务院办公厅每年的通知）算，没有数据的年份按周一到周五是工作日、没有工作日里的法定假日；上面的预览按没有节假日的一周画`;
 }
 
 /** 运行时段的模式；空值（老任务）按「时段内加种」 */

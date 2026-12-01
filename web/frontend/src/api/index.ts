@@ -2538,13 +2538,14 @@ export const maintenanceApi = {
 /** 运行时段的模式（#932）：inside 列出的时段内加种，outside 列出的时段内不加种 */
 export type BrushWindowMode = "inside" | "outside";
 
-/**
- * 运行时段的一段（#932，按服务器时区）：days 是星期几（0 是星期日），空数组表示每天；
- * start、end 是 HH:MM，end 不晚于 start 表示到次日的 end，相等是整整 24 小时。
- */
 /** 运行时段按节假日日历选日子（#932 P2）：工作日（含调休上班）、周末、工作日里的法定假日 */
 export type BrushDayType = "workday" | "weekend" | "holiday";
 
+/**
+ * 运行时段的一段（#932，按服务器时区）：days 是星期几（0 是星期日），空数组表示每天；day_type 不为空时
+ * 按节假日日历选日子，这时 days 留空，不表示每天。start、end 是 HH:MM，end 不晚于 start 表示到次日的 end，
+ * 相等是整整 24 小时。
+ */
 export interface BrushRunWindow {
   days: number[];
   /** 不为空时按节假日日历选日子，这时 days 留空 */

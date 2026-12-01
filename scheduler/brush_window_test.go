@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/schedule"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -47,6 +49,30 @@ func TestBrushAddGate(t *testing.T) {
 			assert.Equal(t, tc.reason, reason)
 		})
 	}
+}
+
+// 按节假日日历选日子的段（#932 P2）：跨年的恢复时间带上年份；内置数据用完以后，只在工作日里的法定假日加种的任务写明数据只到哪一年。
+func TestBrushAddGate_HolidayCalendar(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	holiday := models.BrushRunWindows{{DayType: "holiday", Start: "00:00", End: "00:00"}}
+	// 2026-12-30 是星期三；2027-01-01（星期五）是元旦放假
+	ok, reason, next := BrushAddGate(models.BrushTask{RunWindows: holiday}, time.Date(2026, 12, 30, 10, 0, 0, 0, cst), cst)
+	assert.False(t, ok)
+	assert.Equal(t, "暂停加种，2027-01-01 00:00 起恢复", reason)
+	assert.True(t, next.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, cst)))
+
+	years := schedule.CalendarYears()
+	require.NotEmpty(t, years)
+	last := years[len(years)-1]
+	ok, reason, next = BrushAddGate(models.BrushTask{RunWindows: holiday}, time.Date(last, 12, 1, 10, 0, 0, 0, cst), cst)
+	assert.False(t, ok)
+	assert.Equal(t, fmt.Sprintf("暂停加种：内置的节假日数据只到 %d 年，之后的年份没有工作日里的法定假日", last), reason)
+	assert.True(t, next.IsZero())
+
+	// 「时段内不加种」的法定假日段不会让任务找不到能加种的时间；占满全天的段照旧写没有能加种的时间
+	full := models.BrushRunWindows{{Start: "00:00", End: "00:00"}, {DayType: "holiday", Start: "00:00", End: "00:00"}}
+	_, reason, _ = BrushAddGate(models.BrushTask{RunWindows: full, RunWindowMode: models.BrushWindowOutside}, time.Date(last, 12, 1, 10, 0, 0, 0, cst), cst)
+	assert.Equal(t, "暂停加种：运行时段里没有能加种的时间", reason)
 }
 
 // 不加种的时段里：不读列表、不推送，采样与「免费即将到期、尚未下完」的删种照常；任务开关不被改动。

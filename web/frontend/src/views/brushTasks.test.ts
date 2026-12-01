@@ -1170,6 +1170,45 @@ describe("运行时段（#932）", () => {
     ]);
   });
 
+  it("先选日子类型再切回「按星期」（#932 P2）：还是原来选的星期，保存原样", async () => {
+    await mountPage([task({ run_windows: WEEKDAY_WINDOWS })]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...task(), ...(body as object) }),
+    );
+    await openEditOf("HDSky 刷流");
+    await vi.waitFor(() => expect(windowRowsEl()).toHaveLength(1));
+    const sel = windowRowsEl()[0]!.querySelector<HTMLElement>(
+      "[data-testid=brush-window-daytype]",
+    )!;
+    const listId = () => sel.querySelector("input")?.getAttribute("aria-controls") ?? "";
+    const pick = async (label: string) => {
+      (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
+      await vi.waitFor(() =>
+        expect(
+          document.getElementById(listId())?.querySelectorAll(".el-select-dropdown__item").length,
+        ).toBe(4),
+      );
+      const hit = [
+        ...(document
+          .getElementById(listId())
+          ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+      ].find((o) => (o.textContent ?? "").trim() === label);
+      hit!.click();
+      await flush();
+    };
+    await pick("周末");
+    await vi.waitFor(() =>
+      expect(windowRowsEl()[0]!.querySelector(".el-checkbox-group")).toBeNull(),
+    );
+    await pick("按星期");
+    await vi.waitFor(() =>
+      expect(checkedDays(windowRowsEl()[0]!)).toEqual(["一", "二", "三", "四", "五"]),
+    );
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].run_windows).toEqual(WEEKDAY_WINDOWS);
+  });
+
   it("从别的任务复制运行时段：只列别的、有时段的任务，复制时段和模式", async () => {
     await mountPage([
       task({ run_windows: WEEKDAY_WINDOWS, run_window_mode: "outside" }),

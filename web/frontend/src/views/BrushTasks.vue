@@ -534,9 +534,9 @@ function dayTypeChoice(w: BrushRunWindow): string {
   return w.day_type ?? "weekday";
 }
 function setDayType(w: BrushRunWindow, v: string) {
+  // 选了日子类型时星期留在表单里（保存时不带），切回「按星期」还是原来选的；从服务器读来的按类型的段没有星期，补成每天
   if (v === "workday" || v === "weekend" || v === "holiday") {
     w.day_type = v;
-    w.days = [];
     return;
   }
   delete w.day_type;
