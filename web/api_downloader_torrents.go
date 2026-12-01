@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -612,18 +613,21 @@ func (s *Server) apiDownloaderTorrentActions(w http.ResponseWriter, r *http.Requ
 
 var errUnsupportedAction = errors.New("不支持的 action")
 
-// sharedDataKeptNote 是连数据删时只删了种子的说明。
-const sharedDataKeptNote = "数据还被这台下载器里别的种子用着（例如辅种），只删了种子、留下数据"
+// 连数据删时只删了种子的说明：确实共用数据，或者读不到文件列表、没法确认（qBittorrent 不建子文件夹的多文件种子）。
+const (
+	sharedDataKeptNote = "数据还被这台下载器里别的种子用着（例如辅种），只删了种子、留下数据"
+	unsureDataKeptNote = "读不到文件列表，没法确认数据有没有被这台下载器里别的种子用着，只删了种子、留下数据"
+)
 
-// splitSharedTargets 把要连数据删的种子分成两组：数据还被这一批以外的种子用着的（keep，只删种子）和可以连数据删的（rest）。
-// 下载器里找不到的放进 rest（照常删，删不到时照常报错）。
-func splitSharedTargets(dl downloader.Downloader, targets []TorrentActionTarget) (keep, rest []TorrentActionTarget, err error) {
+// splitSharedTargets 把连数据删的一批分成三组：数据确实还被这一批以外的种子用着的（shared）、读不到文件列表没法确认的
+// （unsure），这两组只删种子；以及可以连数据删的（rest，含下载器里已经没有的）。读不到种子列表时返回错误（不删）。
+func splitSharedTargets(dl downloader.Downloader, targets []TorrentActionTarget) (shared, unsure, rest []TorrentActionTarget, err error) {
 	if len(targets) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	all, err := dl.GetAllTorrents()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	byID := make(map[string]downloader.Torrent, len(all))
 	for _, t := range all {
@@ -632,6 +636,7 @@ func splitSharedTargets(dl downloader.Downloader, targets []TorrentActionTarget)
 	}
 	var sel []downloader.Torrent
 	targetOf := map[string]TorrentActionTarget{}
+	deleting := map[string]bool{}
 	for _, tg := range targets {
 		t, ok := byID[tg.TaskID]
 		if !ok {
@@ -643,15 +648,22 @@ func splitSharedTargets(dl downloader.Downloader, targets []TorrentActionTarget)
 		}
 		sel = append(sel, t)
 		targetOf[downloader.TorrentKey(t)] = tg
+		deleting[downloader.TorrentKey(t)] = true
 	}
-	withData, keepData := downloader.NewDataSharing(all, downloader.FilesOf(dl)).KeepSharedData(sel)
+	ds := downloader.NewDataSharing(all, downloader.FilesOf(dl))
+	withData, keepData := ds.KeepSharedData(sel)
 	for _, t := range keepData {
-		keep = append(keep, targetOf[downloader.TorrentKey(t)])
+		sure, _ := ds.Check(t)
+		if slices.ContainsFunc(sure, func(o downloader.Torrent) bool { return !deleting[downloader.TorrentKey(o)] }) {
+			shared = append(shared, targetOf[downloader.TorrentKey(t)])
+		} else {
+			unsure = append(unsure, targetOf[downloader.TorrentKey(t)])
+		}
 	}
 	for _, t := range withData {
 		rest = append(rest, targetOf[downloader.TorrentKey(t)])
 	}
-	return keep, rest, nil
+	return shared, unsure, rest, nil
 }
 
 // removeTargets 删一批种子（withData 时连数据），整批失败时逐个再删；成功的结果带上 note。
@@ -763,12 +775,13 @@ func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRe
 		case "delete_with_files":
 			// 数据还被这台下载器里这一批以外的种子用着（辅种和原种子共用一份数据）：只删种子、留下数据，否则另一个种子就坏了。
 			// 读不到种子列表时不删（没法确认）
-			keep, rest, err := splitSharedTargets(dl, targets)
+			shared, unsure, rest, err := splitSharedTargets(dl, targets)
 			if err != nil {
 				failTargets(rec, targets, "读不到下载器里的种子，没法确认数据有没有别的种子用着，没有删除: "+err.Error(), &resp)
 				continue
 			}
-			removeTargets(dl, rec, keep, false, sharedDataKeptNote, &resp)
+			removeTargets(dl, rec, shared, false, sharedDataKeptNote, &resp)
+			removeTargets(dl, rec, unsure, false, unsureDataKeptNote, &resp)
 			removeTargets(dl, rec, rest, true, "", &resp)
 		case "pause", "resume", "delete":
 			var batchErr error

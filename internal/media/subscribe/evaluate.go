@@ -914,6 +914,12 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		if res.Status == ptinternal.PushStatusSkippedElsewhere {
 			row.Message = res.Message
 		}
+		// 认领的是别的入口（或 IYUU）推送前辅种成了的种子：辅种收尾不发下载完成的事件，整理入库也认不出它，
+		// 照改为辅种的行让订阅自己整理一次（见 organizeRepushed，#933 订阅第二轮评审）
+		key := ptinternal.PushReseedKey{Site: o.c.Site, Hash: hash, TorrentID: o.c.Item.ID}
+		if st := ptinternal.PushReseedStateOf(ctx, key); st.Result == "done" && st.DownloaderID == dlID {
+			row.Reseeded = true
+		}
 	}
 	switch {
 	case len(kept) > 0:

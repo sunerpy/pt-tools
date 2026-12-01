@@ -29,6 +29,7 @@ import PtToolbar from "@/components/ui/PtToolbar.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
 import { hasKeepTag, KEEP_TIP } from "@/utils/keepTag";
+import { keptDataSummary } from "@/utils/keptData";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
@@ -1449,8 +1450,7 @@ async function confirmDelete(
  */
 /** 连数据删时数据还被别的种子用着、只删了种子的个数写进提示（后端在这些结果的说明里写明） */
 function keptDataNote(resp: { results?: { success: boolean; message?: string }[] }): string {
-  const n = (resp.results ?? []).filter((r) => r.success && r.message?.includes("留下数据")).length;
-  return n > 0 ? `；${n} 个的数据还被别的种子用着，只删了种子、留下数据` : "";
+  return keptDataSummary(resp.results ?? []);
 }
 
 function reportKeepResult(

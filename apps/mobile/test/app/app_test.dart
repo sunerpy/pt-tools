@@ -522,6 +522,9 @@ class _World {
   /// 查找结果写着有下载器读不到（这次做不了）
   bool purgeBlocked = false;
 
+  /// 不为空时 POST /torrents/actions 的成功结果带这句说明（例如连数据删时只删了种子）
+  String? actionsNote;
+
   /// 主机提供媒体库的内容（features 里有 media_library）
   final bool mediaLibrary;
 
@@ -773,7 +776,15 @@ class _World {
       '/api/app/v1/torrents/actions' => {
         'succeeded': 1,
         'failed': 0,
-        'results': [],
+        'results': [
+          if (actionsNote != null)
+            {
+              'downloader_id': 1,
+              'task_id': 'h1',
+              'success': true,
+              'message': actionsNote,
+            },
+        ],
       },
       '/api/app/v1/torrents/purge/scan' => _purgeScan('running'),
       '/api/app/v1/torrents/purge/scans/s1' => _purgeScan(
@@ -1375,6 +1386,18 @@ void main() {
     await _settle(tester);
     final sent = bodiesOf(w, 'POST', '/api/app/v1/torrents/actions');
     expect(sent.single['action'], 'delete_with_files');
+  });
+
+  testWidgets('种子：下载器删除时数据还被别的种子用着、只删了种子，提示里写明', (tester) async {
+    final w = await _pumpApp(tester, purge: true);
+    w.actionsNote = '数据还被这台下载器里别的种子用着（例如辅种），只删了种子、留下数据';
+    await _settle(tester);
+    await openDelete(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-how-withData')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await _settle(tester);
+    expect(find.textContaining('只删了种子、留下数据'), findsOneWidget);
   });
 
   testWidgets('种子：彻底删除先查找（每 2 秒看一次进度），找完才能删；受保护的辅种要勾「仍然删除」，删完写每一步与没腾出来的', (
