@@ -53,15 +53,27 @@ func TestSharedDataSkips(t *testing.T) {
 	})
 }
 
+// reseedJob 建一个辅种任务（state 是任务的状态），返回编号：辅种记录 queued 时和任务在同一个事务里写。
+func reseedJob(t *testing.T, hash, state string) *uint {
+	t.Helper()
+	j := models.TorrentTransferJob{Kind: models.JobKindReseed, InfoHash: hash, State: state, SourceDownloaderID: 1, TargetDownloaderID: 1}
+	require.NoError(t, global.GlobalDB.DB.Create(&j).Error)
+	return &j.ID
+}
+
 func TestSiteSeedingUsage_ReseedSharesData(t *testing.T) {
 	db := setupDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })
+	missingJob := uint(999)
 	for _, r := range []models.ReseedRecord{
-		{InfoHash: "bbb", SiteName: "siteb", SourceHash: "AAA", State: models.ReseedQueued},
+		{InfoHash: "bbb", SiteName: "siteb", SourceHash: "AAA", State: models.ReseedQueued, JobID: reseedJob(t, "bbb", models.TransferChecking)},
 		{InfoHash: "ccc", SiteName: "siteb", SourceHash: "gone", State: models.ReseedDone},
 		{InfoHash: "ddd", SiteName: "siteb", SourceHash: "aaa", State: models.ReseedFailed},
-		{InfoHash: "fff", SiteName: "siteb", SourceHash: "aaa", State: models.ReseedQueued},
-		{InfoHash: "ggg", SiteName: "siteb", SourceHash: "gone", State: models.ReseedQueued},
+		{InfoHash: "fff", SiteName: "siteb", SourceHash: "aaa", State: models.ReseedQueued, JobID: reseedJob(t, "fff", models.TransferPending)},
+		{InfoHash: "ggg", SiteName: "siteb", SourceHash: "gone", State: models.ReseedQueued, JobID: reseedJob(t, "ggg", models.TransferPending)},
+		// 辅种撤回了（任务还没清掉，记录还是 queued）、任务不在了：同一个种子后来照常下载的，自己占一份数据
+		{InfoHash: "hhh", SiteName: "siteb", SourceHash: "aaa", State: models.ReseedQueued, JobID: reseedJob(t, "hhh", models.TransferRolledBack)},
+		{InfoHash: "iii", SiteName: "siteb", SourceHash: "aaa", State: models.ReseedQueued, JobID: &missingJob},
 	} {
 		require.NoError(t, db.DB.Create(&r).Error)
 	}
@@ -72,12 +84,18 @@ func TestSiteSeedingUsage_ReseedSharesData(t *testing.T) {
 		{InfoHash: "ccc", TotalSize: 7 * gb, Category: "siteb"},  // 原种子不在了：算
 		{InfoHash: "ddd", TotalSize: 3 * gb, Category: "siteb"},  // 辅种失败的记录：这个种子不是辅种留下的，算
 		{InfoHash: "eee", TotalSize: 5 * gb, Category: "siteb"},
-	}, nil).Times(3)
+		{InfoHash: "hhh", TotalSize: 10 * gb, Category: "siteb"}, // 辅种撤回后照常下载的：算
+		{InfoHash: "iii", TotalSize: 10 * gb, Category: "siteb"}, // 任务不在了，不知道是不是辅种留下的：算
+	}, nil).Times(4)
 
 	u, err := siteSeedingUsage(context.Background(), "siteb", dl, "")
 	require.NoError(t, err)
-	assert.Equal(t, 15*gb, u.used)
+	assert.Equal(t, 35*gb, u.used)
 	assert.Empty(t, u.sharedSource)
+
+	u, err = siteSeedingUsage(context.Background(), "siteb", dl, "hhh")
+	require.NoError(t, err)
+	assert.Empty(t, u.sharedSource, "撤回了的辅种不算共用数据")
 
 	u, err = siteSeedingUsage(context.Background(), "siteb", dl, "FFF")
 	require.NoError(t, err)
@@ -108,6 +126,7 @@ func reseedRecord(t *testing.T, data []byte, source string) {
 	require.NoError(t, err)
 	require.NoError(t, global.GlobalDB.DB.Create(&models.ReseedRecord{
 		InfoHash: hash, SiteName: "siteb", TorrentID: "r1", SourceHash: source, State: models.ReseedQueued,
+		JobID: reseedJob(t, hash, models.TransferAdding),
 	}).Error)
 }
 
