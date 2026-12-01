@@ -319,6 +319,13 @@ func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
 	assert.Equal(t, dlID, res.Reseed.DownloaderID)
 	assert.Empty(t, f.calls, "不用再查")
 
+	// 网页上选了改为辅种（Force）也一样
+	force := freeWatchReq(t, dlID)
+	force.Policy.SourceKind, force.Source, force.ReseedCheck = SourceKindManual, "", ReseedCheckForce
+	res, err = PushTorrentToDownloader(context.Background(), force)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusReseedQueued, res.Status)
+
 	for name, mod := range map[string]func(r *PushTorrentRequest){
 		"任务在别的下载器": func(*PushTorrentRequest) { f.state.DownloaderID = dlID + 100 },
 		"任务结束了":    func(*PushTorrentRequest) { f.state = PushReseedState{Result: "failed", DownloaderID: dlID} },
@@ -327,6 +334,7 @@ func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
 		"刷流只查不辅种": func(r *PushTorrentRequest) {
 			r.Policy.SourceKind, r.Source, r.ReseedCheck = SourceKindBrush, SourceKindBrush, ReseedCheckSkip
 		},
+		"推送请求里只看等于不查": func(r *PushTorrentRequest) { r.ReseedCheck = ReseedCheckAsk },
 	} {
 		f.state = PushReseedState{Result: "active", DownloaderID: dlID}
 		req := freeWatchReq(t, dlID)
