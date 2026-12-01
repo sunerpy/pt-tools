@@ -29,16 +29,20 @@ type pushDLFake struct {
 	kind     downloader.DownloaderType
 	lists    int
 	listErr  error
-	// block 不为空时读全部种子要等它关上（测等下载器超时）
-	block chan struct{}
+	// block 不为空时读全部种子要等它关上（测等下载器超时）；entered 不为空时开始读就报一声
+	block   chan struct{}
+	entered chan<- *pushDLFake
 	// onFiles 在读文件列表时调用一次（测查完候选以后才有的变化）
 	onFiles func()
 }
 
 func (f *pushDLFake) GetAllTorrents() ([]downloader.Torrent, error) {
 	f.mu.Lock()
-	block := f.block
+	block, entered := f.block, f.entered
 	f.mu.Unlock()
+	if entered != nil {
+		entered <- f
+	}
 	if block != nil {
 		<-block
 	}
@@ -536,6 +540,77 @@ func TestPushReseedWaitKeptWhenIncomplete(t *testing.T) {
 		}
 		stillWaiting(t, p, p.ctx)
 	})
+}
+
+// 查找范围里有一台下载器卡住（读种子列表不回）：各台同时读，那台只等 pushListTimeout，别的下载器里的同一份数据照样找得到；
+// 卡住的那台按读失败缓存，下一次检查不再等它（刷流、订阅每推一个种子都要查，#933 评审）。
+func TestPushReseedStuckDownloader(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	p := newPushEnv(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	p.dls[1].mu.Lock()
+	p.dls[1].block = release
+	p.dls[1].mu.Unlock()
+	p.dls[3].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+
+	// 这次检查自己的时限给足，看是不是等满
+	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	res, err := p.svc.CheckPushReseed(ctx, p.query(2))
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 2*time.Second, "不等满整次检查的时限")
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Equal(t, uint(3), res.DownloaderID, "排在卡住那台后面的下载器照样读")
+
+	// 卡住的那台按读失败缓存：下一次检查不再等它
+	q := p.query(2)
+	q.TorrentID, q.DetailID = "guid-2", "78"
+	q.InfoHash, q.TorrentData = "", nil
+	q.TorrentData, q.InfoHash = torrentWith(t, "Other", map[string]int64{"z.mkv": 5}, "z")
+	start = time.Now()
+	res, err = p.svc.CheckPushReseed(ctx, q)
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), pushListTimeout/2, "卡住的那台不再等")
+	assert.Equal(t, ptinternal.PushReseedNone, res.Action)
+}
+
+// 各台下载器同时读：两台都卡住时同时在等，不是一台等完再读下一台（一台卡住会把整次检查的时限用完）。
+func TestPushReseedReadsDownloadersConcurrently(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 3 * time.Second
+	t.Cleanup(func() { pushListTimeout = old })
+	p := newPushEnv(t)
+	release := make(chan struct{})
+	entered := make(chan *pushDLFake, 3)
+	for _, id := range []uint{1, 2} {
+		d := p.dls[id]
+		d.mu.Lock()
+		d.block, d.entered = release, entered
+		d.mu.Unlock()
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = p.svc.CheckPushReseed(p.ctx, p.query(2))
+		close(done)
+	}()
+	got := map[*pushDLFake]bool{}
+	deadline := time.After(time.Second)
+	for len(got) < 2 {
+		select {
+		case d := <-entered:
+			got[d] = true
+		case <-deadline:
+			close(release)
+			<-done
+			t.Fatalf("两台下载器没有同时读：只有 %d 台开始了", len(got))
+		}
+	}
+	close(release)
+	<-done
 }
 
 // 目标下载器里有相同数据时优先它；一台下载器读不到时照样在别的下载器里找；列表缓存 90 秒，建了任务以后那台重读。

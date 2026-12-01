@@ -604,25 +604,10 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 
 // reseedState 是推送改为辅种以后辅种现在的情况：还没改为辅种（没记下哈希）时是零值。
 func (s *Service) reseedState(ctx context.Context, w models.FreeWatch) ptinternal.PushReseedState {
-	hash := reseedHash(w)
-	if hash == "" {
+	if w.InfoHash == "" {
 		return ptinternal.PushReseedState{}
 	}
-	st := s.cfg.ReseedState(ctx, ptinternal.PushReseedKey{Site: w.SiteName, Hash: hash, TorrentID: w.TorrentID})
-	if st.Result != "" && w.InfoHash == "" {
-		// 按推送以前的哈希找到了辅种：记下它，之后说明换成辅种的了也按辅种的结果结束
-		s.setInfoHash(ctx, w.ID, hash)
-	}
-	return st
-}
-
-// reseedHash 是看推送前辅种结果用的哈希：推送改为辅种时记下的（InfoHash）。推送前辅种建好任务以后推送仍可能报错
-// （例如写种子记录失败），这时只有推送以前记下的哈希（KnownHash），上一次是自己推送报错、被打断时用它（#973 第七轮评审）。
-func reseedHash(w models.FreeWatch) string {
-	if w.InfoHash == "" && ownPushPending(w) {
-		return w.KnownHash
-	}
-	return w.InfoHash
+	return s.cfg.ReseedState(ctx, ptinternal.PushReseedKey{Site: w.SiteName, Hash: w.InfoHash, TorrentID: w.TorrentID})
 }
 
 // reseedDone 是辅种成了：按已推送结束，照常发「等到免费了，已推送」的通知（下载器写辅种所在的那台）。
@@ -732,6 +717,14 @@ func (s *Service) failed(ctx context.Context, w models.FreeWatch, why string, r 
 	now := s.cfg.Now()
 	fails := w.Failures + 1
 	if fails >= MaxFailures {
+		// 推送前辅种（#933）还没有结果或者成了：按辅种的结果算，不按没成结束（同 precheck、expire，#973 第八轮评审）
+		if st := s.reseedState(ctx, w); st.Result == "done" {
+			s.reseedDone(ctx, w, st)
+			return
+		} else if st.Pending() {
+			s.later(ctx, w, cmp.Or(st.Message, "在等辅种的结果"), r)
+			return
+		}
 		// 最后这一次是自己推送报错（或被打断）：先看种子其实加进去了没有，加进去了就不按没成结束（#973 第七轮评审）
 		last := w
 		last.Message = why

@@ -161,10 +161,12 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	case PushReseedElsewhere:
 		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedElsewhere
 	case PushReseedQueued:
-		// 等免费、订阅这类入口的 H&R、体积、条目要记下来：辅种成了以后按这条记录认种子
+		// 等免费、订阅这类入口的 H&R、体积、条目要记下来：辅种成了以后按这条记录认种子。写不进去时只记日志、照常回改为辅种：
+		// 任务已经建好（或认领了进行中的），报错的话入口会当成推送失败、再去推送（#973 第八轮评审）；辅种收尾时记录不在
+		// 会照 IYUU 辅种新建一条
 		if !req.KeepRecord {
 			if err := upsertPushRecord(req, hash); err != nil {
-				return nil, true, err
+				sLogger().Warnf("[推送前辅种] 改为辅种以后写种子记录失败: site=%s torrent_id=%s: %v", req.SiteID, req.TorrentID, err)
 			}
 		}
 		mergeTorrentExternalIDs(req.SiteID, req.TorrentID, req.IMDbID, req.DoubanID, req.Media)
