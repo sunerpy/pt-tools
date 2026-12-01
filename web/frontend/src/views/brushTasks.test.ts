@@ -1372,7 +1372,7 @@ describe("低收益规则组（#934）", () => {
     document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
     await flush();
     await setNumber("第 1 组的时间窗", 60);
-    expect(t.low_yield_rules[0]!.window_min).toBe(20, "编辑框里改的是复制出来的");
+    expect(t.low_yield_rules[0]!.window_min, "编辑框里改的是复制出来的").toBe(20);
     document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
     expect(api.update.mock.calls[0][1].low_yield_rules[0].window_min).toBe(60);
