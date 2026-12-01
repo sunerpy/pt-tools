@@ -602,7 +602,7 @@ The `features` returned by `GET /meta` include `mobile_editors`, `brush_manage` 
 
 Run records use `limit` (default 20, maximum 100) and `offset`, returning `items` and `total`.
 
-Brush create and update bodies use the web brush configuration fields, including the run windows `run_windows` and `run_window_mode` (see the brush [API](../guide/brush.md#api)); leaving them out of an update keeps the current values. These endpoints do not grant general `app:config` access, site credential management or device administration. Writes use the existing App API audit chain. Subscription creation, editing and details also support `include_keywords` and `exclude_keywords`, with the same title matching semantics as the web UI.
+Brush create and update bodies use the web brush configuration fields, including the run windows `run_windows` and `run_window_mode` and the low-yield rule groups `low_yield_rules` (see the brush [API](../guide/brush.md#api)); leaving them out of an update keeps the current values. These endpoints do not grant general `app:config` access, site credential management or device administration. Writes use the existing App API audit chain. Subscription creation, editing and details also support `include_keywords` and `exclude_keywords`, with the same title matching semantics as the web UI.
 
 ### Follow assistant
 

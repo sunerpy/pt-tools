@@ -643,3 +643,16 @@ func TestBrushSamples_UpgradeAddsSeedsAndIndex(t *testing.T) {
 	assert.Nil(t, rows[0].Seeds, "升级前的采样没有做种人数")
 	assert.Equal(t, int64(5), rows[0].Uploaded)
 }
+
+// 库里的 low_yield_rules 读不出来：整张表照样读得出来，这一行当作没有规则组（只少删、不多删）
+func TestBrushTask_LowYieldRulesCorruptedRow(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "x", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	require.NoError(t, db.Exec("UPDATE brush_tasks SET low_yield_rules = ? WHERE id = ?", `{"name":1}`, task.ID).Error)
+	tasks, err := repo.ListTasks()
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	assert.Empty(t, tasks[0].LowYieldRules)
+}

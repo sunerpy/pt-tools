@@ -87,6 +87,16 @@ A torrent is removed as soon as any rule matches. By default its data is deleted
 - **No activity for N hours**: measured from the last time the downloader recorded an upload or download of data for the torrent (qBittorrent and Transmission both record it), the same time auto-delete uses for inactivity. When the downloader does not report that time, brushing uses its own samples and removes the torrent when neither upload nor download grew in that time.
 - **Free period ending before download completes**: on by default. If the discount ends before the next check, the torrent is removed in this round, so nothing is downloaded after the free period at the normal rate.
 
+### Low-yield rule groups
+
+**Low-yield rule groups (advanced)** (低收益规则组（高级）), collapsed by default in the editor, combine several conditions into a group: a torrent is removed when every condition of a group matches, and any matching group or single rule above is enough. There are none by default, and up to 5 groups. Each group has:
+
+- **Window** (5–1440 minutes) and **average upload below** (KB/s): required; the average speed is worked out from the upload during that time. A group judged only by size or seeders would remove a whole class of torrents, so these two cannot be left out.
+- **Seeders at least**: the highest swarm seeder count sampled in the window (qBittorrent uses the larger of the swarm count and the connected seeds, Transmission reads the trackers); 0 ignores seeders. When a group uses seeders, each round's sampling also reads them.
+- **Minimum and maximum size** (GB, both inclusive, 0 means no limit) and **progress** (any, downloading, finished).
+
+Only torrents that are downloading or seeding are judged; paused, stopped, queued, checking and errored ones are not. A finished torrent is judged once it has seeded for a full window; a downloading torrent once it has been in the downloader for a full window. Removing a downloading torrent wastes what it has downloaded, and when the task allows non-free discounts that download still counts against your account. The run history names the group and the actual average upload, seeders and size, for example 低收益「大包慢种」：最近 20 分钟平均上传 312.5 KB/s，低于 1024 KB/s；体积 45.2 GB. Sampling happens only when a round runs, so the effective window is at least one check interval.
+
 H&R torrents are never removed before they reach the site's required seeding time, including when the free period ends before they finish downloading. With H&R upload target (H&R 上传量达标) filled in the site's settings, a finished torrent that has uploaded enough also counts as met, and the removal rules apply to it as usual; unfinished torrents are not judged by upload.
 
 A download counts as complete when it is at 100% and not in a checking or error state; torrents being checked or with missing files are not complete.
@@ -167,6 +177,8 @@ pt-tools does not support Vertex's custom script rules. For more complex conditi
 All of these require a logged-in session.
 
 A task's run windows are `run_windows` and `run_window_mode`. `run_windows` is an array of windows written as `{"days": [1, 2, 3, 4, 5], "start": "17:30", "end": "02:00"}`: `days` are days of the week (0 is Sunday) and an empty array means every day; `start` and `end` are `HH:MM`. `run_window_mode` is `inside` (add during the windows; an empty value means the same) or `outside` (pause during the windows). When updating a task, leaving out these two keeps the current values; only an empty `run_windows` array clears the windows. In the task list, a task with windows has a read-only `run_window_state`: `can_add` (whether it may add now), `reason` (the note when it may not) and `next_change` (when the allowed state next changes, in UTC).
+
+A task's low-yield rule groups are `low_yield_rules`, an array of groups written as `{"name": "大包慢种", "window_min": 20, "max_upload_kbs": 1024, "min_seeds": 0, "min_size_gb": 40, "max_size_gb": 0, "progress": "downloading"}`: `progress` is empty for any, `downloading` or `completed`. When updating a task, leaving it out keeps the current groups; only an empty array clears them. Up to 5 groups, each with a `window_min` and a `max_upload_kbs` above 0.
 
 When deleting a task, `torrents` says what happens to the torrents it leaves behind: `handover` (the default, hand them over to auto-delete) or `keep` (keep them with `pt-tools-keep`); any other value returns 400. With `keep`, success returns `{"success": true, "kept": <torrents kept>, "missing": <torrents no longer in the downloader>}`. When some torrents could not be kept, the task is not deleted and the response is 502, with `failed` listing the `title`, `info_hash`, `downloader_id`, `downloader_name`, and `message` of each one.
 

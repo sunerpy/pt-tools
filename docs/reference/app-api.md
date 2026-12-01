@@ -602,7 +602,7 @@ TMDB 的图片：`file` 是 `poster_path` 去掉开头的 `/`，`size` 是海报
 
 运行记录接口使用 `limit`（默认 20，上限 100）和 `offset` 分页，返回 `items` 与 `total`。
 
-刷流新建、修改的请求字段与网页刷流配置一致，仅公开任务配置，包括运行时段 `run_windows` 与 `run_window_mode`（写法见[刷流任务的接口](../guide/brush.md#接口)）；修改时不带这两项就保留原来的。这些入口不会授予设备通用的 `app:config` 权限，也不能更改站点凭据或设备权限。写入沿用 App API 的审计。订阅的新建、修改和详情增加 `include_keywords`、`exclude_keywords`，语义与网页的标题包含、标题排除一致。
+刷流新建、修改的请求字段与网页刷流配置一致，仅公开任务配置，包括运行时段 `run_windows`、`run_window_mode` 与低收益规则组 `low_yield_rules`（写法见[刷流任务的接口](../guide/brush.md#接口)）；修改时不带这几项就保留原来的。这些入口不会授予设备通用的 `app:config` 权限，也不能更改站点凭据或设备权限。写入沿用 App API 的审计。订阅的新建、修改和详情增加 `include_keywords`、`exclude_keywords`，语义与网页的标题包含、标题排除一致。
 
 ### 追剧助手
 

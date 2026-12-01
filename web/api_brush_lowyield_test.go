@@ -118,3 +118,17 @@ func TestAppBrushLowYieldRules(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &nulled))
 	assert.Len(t, nulled["low_yield_rules"], 2, "null 不清掉规则组")
 }
+
+// 网关里 null 是清空（预览、结果、保存的都是清空）
+func TestConfigBrushNullClearsLowYieldRules(t *testing.T) {
+	srv, _, ds := newBrushServer(t)
+	srv.buildHandler()
+	task := configRoundTrip(t, srv, "brush_tasks", ConfigChange{Op: "add", Values: map[string]any{
+		"name": "低收益", "site_name": "hdsky", "downloader_id": ds.ID, "enabled": false, "interval_min": 30, "max_downloading": 2,
+		"low_yield_rules": []any{map[string]any{"window_min": 30, "max_upload_kbs": 50}},
+	}})
+	task = configRoundTrip(t, srv, "brush_tasks", ConfigChange{Op: "update", ID: task.ID, Values: map[string]any{"low_yield_rules": nil}})
+	b, err := json.Marshal(task.Item["low_yield_rules"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[]`, string(b))
+}

@@ -211,7 +211,9 @@ func (r *BrushLowYieldRules) Scan(src any) error {
 	}
 	var out []BrushLowYieldRule
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return fmt.Errorf("低收益规则组读不出来: %w", err)
+		// 读不出来（手改过库等）时不让整张任务表都读不出来：当作没有规则组，只少删、不多删
+		*r = nil
+		return nil
 	}
 	*r = out
 	return nil

@@ -293,10 +293,10 @@ func (s *Server) configResources() []*configResource {
 				"设了运行时段时，不加种的时段里只停加种：没下完的种子继续下载，采样与删种照常，任务开关不变",
 				"低收益规则组会删下载中的种子（加入下载器满一个窗口以后）：已下载的量白费，任务允许非免费优惠时这部分下载照样计费；H&R 没做满的不删",
 			},
-			// 接口里这两项没带（null）是保留原值；网关里 null 一律是清空（预览、结果都这样写），这里换成清空的写法，
+			// 接口里这几项没带（null）是保留原值；网关里 null 一律是清空（预览、结果都这样写），这里换成清空的写法，
 			// 免得预览写着清空、保存时却保留了
 			before: func(_ string, _, values map[string]any) error {
-				for k, empty := range map[string]any{"run_windows": []any{}, "run_window_mode": ""} {
+				for k, empty := range map[string]any{"run_windows": []any{}, "run_window_mode": "", "low_yield_rules": []any{}} {
 					if v, ok := values[k]; ok && v == nil {
 						values[k] = empty
 					}
