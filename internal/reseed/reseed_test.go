@@ -107,9 +107,18 @@ type fakeDL struct {
 	downloader.Downloader
 	torrents []downloader.Torrent
 	files    map[string][]downloader.TorrentFile
+	// kind 是下载器类型，空着按 qBittorrent
+	kind downloader.DownloaderType
 }
 
 func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) { return f.torrents, nil }
+
+func (f *fakeDL) GetType() downloader.DownloaderType {
+	if f.kind == "" {
+		return downloader.DownloaderQBittorrent
+	}
+	return f.kind
+}
 
 func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
 	if fs, ok := f.files[id]; ok {

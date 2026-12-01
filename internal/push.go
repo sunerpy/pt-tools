@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,7 @@ type PushTorrentRequest struct {
 	Category    string // 分类
 	Tags        string // 标签
 	SavePath    string // 保存路径（可选）
-	// ForceSavePath 要下载器照 SavePath 放（qBittorrent 另外传 autoTMM=false）：订阅与按条目推送「按条目建子目录」时用
+	// ForceSavePath 要下载器照 SavePath 放（qBittorrent 另外传 autoTMM=false）：订阅与按条目推送「按条目建子目录」、转移与辅种时用
 	ForceSavePath bool
 	DownloaderID  uint // 下载器ID
 	// Source 写入 TorrentInfo.DownloadSource（如 brush）；为空时是 manual_push。
@@ -57,6 +58,9 @@ type PushTorrentRequest struct {
 	AddPaused bool
 	// Rename 是加进下载器以后显示的名字（qB 的 rename；Transmission 没有这个选项，忽略）。
 	Rename string
+	// ContentLayout 是 qBittorrent 加入时用的内容布局（downloader.ContentLayout*）；空的不传，按 qB 设置里的「Torrent 内容布局」。
+	// 辅种用：照原种子在下载器里的放法放，文件路径才和原种子一样、能校验到 100%（#933）。Transmission 没有这个选项，一律按原样放
+	ContentLayout string
 	// UpLimitKBs、DlLimitKBs 是调用方要的限速（KB/s，0 表示不限），和站点设置的限速取更严的。
 	UpLimitKBs int
 	DlLimitKBs int
@@ -264,7 +268,12 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	}
 	startAfter := decision.Monitor && target.AutoStart && !req.AddPaused && !req.ReuseExistingData
 	if name := strings.TrimSpace(req.Rename); name != "" {
-		opts.AdvanceOptions = map[string]any{"rename": name}
+		setAdvanceOption(&opts, "rename", name)
+	}
+	if layout := req.ContentLayout; layout != "" {
+		setAdvanceOption(&opts, "contentLayout", layout)
+		// qBittorrent 4.3.2 以前只认 root_folder（建不建顶层文件夹）；之后的版本不读它
+		setAdvanceOption(&opts, "root_folder", strconv.FormatBool(layout != downloader.ContentLayoutNoSubfolder))
 	}
 
 	// 按站点应用速度限制（从 SiteSetting 读取），调用方另给了限速时取更严的
@@ -762,6 +771,14 @@ func truncateUTF8(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// setAdvanceOption 往加入选项的高级选项里加一项，不覆盖已有的别的项。
+func setAdvanceOption(opts *downloader.AddTorrentOptions, key string, value any) {
+	if opts.AdvanceOptions == nil {
+		opts.AdvanceOptions = map[string]any{}
+	}
+	opts.AdvanceOptions[key] = value
 }
 
 // snapshotFromMeta 把调用方给的优惠信息整理成记录用的快照；没有取得时间，不能当作要求免费的凭据。

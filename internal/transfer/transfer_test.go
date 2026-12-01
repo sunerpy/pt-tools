@@ -38,12 +38,21 @@ type fakeDL struct {
 	listErr  error
 	// 下面几个不为空时对应的调用失败
 	removeErr, resumeErr, recheckErr, existsErr error
+	// kind 是下载器类型（默认 qBittorrent）
+	kind downloader.DownloaderType
 	// afterRecheck 决定校验后的进度与状态（默认 1.0、暂停）
 	afterRecheck func(t *downloader.Torrent)
 }
 
 func newFakeDL() *fakeDL {
 	return &fakeDL{torrents: map[string]*downloader.Torrent{}, files: map[string][]byte{}}
+}
+
+func (f *fakeDL) GetType() downloader.DownloaderType {
+	if f.kind == "" {
+		return downloader.DownloaderQBittorrent
+	}
+	return f.kind
 }
 
 func (f *fakeDL) put(t downloader.Torrent) {
@@ -426,6 +435,9 @@ func TestTransferHappyPath(t *testing.T) {
 	p := e.pushes[0]
 	assert.True(t, p.ReuseExistingData)
 	assert.Equal(t, "/data/movies", p.SavePath)
+	// #933 P0：照保存路径放（qB 4.5 及以前默认自动管理时会按分类路径放），转移不设内容布局（按目标的设置，和以前一样）
+	assert.True(t, p.ForceSavePath)
+	assert.Empty(t, p.ContentLayout)
 	assert.Equal(t, TransferSource, p.Source)
 	assert.Equal(t, "hdsky", p.SiteID)
 	assert.Equal(t, "movies", p.Category)
@@ -590,6 +602,20 @@ func TestTransferSiteFallback(t *testing.T) {
 	id := e.create(Item{srcTRID, h})[0].ID
 	e.svc.RunOnce(ctx)
 	assert.Equal(t, models.TransferExported, e.job(id).State, e.job(id).Message)
+	assert.Empty(t, e.job(id).ContentLayout, "源是 qBittorrent 时不设内容布局，按目标的设置")
+
+	// 源是 Transmission：它一律按原样放文件，加入目标时按原始布局（#933）
+	et := newEnv(t)
+	et.srcTR.kind = downloader.DownloaderTransmission
+	ht := et.seed(et.srcTR, "Show.T", 1<<30, true)
+	require.NoError(t, et.db.Create(&models.TorrentInfo{SiteName: "hdsky", TorrentID: "79", TorrentHash: &ht}).Error)
+	et.site.data["79"] = torrentFile(t, "Show.T")
+	idt := et.create(Item{srcTRID, ht})[0].ID
+	et.svc.RunOnce(ctx)
+	require.Equal(t, models.TransferExported, et.job(idt).State, et.job(idt).Message)
+	et.svc.RunOnce(ctx)
+	require.Len(t, et.pushes, 1)
+	assert.Equal(t, downloader.ContentLayoutOriginal, et.pushes[0].ContentLayout)
 
 	e2 := newEnv(t)
 	h2 := e2.seed(e2.srcTR, "Show.F", 1<<30, true)
@@ -1044,6 +1070,9 @@ func TestReseedJob(t *testing.T) {
 	p := e.pushes[0]
 	assert.True(t, p.ReuseExistingData)
 	assert.Equal(t, "/data/movies", p.SavePath)
+	// #933 P0：辅种照原种子的保存路径放；任务没记布局（这一列以前建的）时按原始布局
+	assert.True(t, p.ForceSavePath)
+	assert.Equal(t, downloader.ContentLayoutOriginal, p.ContentLayout)
 	assert.Equal(t, "hdsky,"+models.ReseedTag+","+models.JobTag(models.JobKindReseed, j.ID), p.Tags)
 	assert.Equal(t, ReseedSource, p.Source)
 	e.svc.RunOnce(ctx) // 校验
@@ -1078,6 +1107,28 @@ func TestReseedJob(t *testing.T) {
 	got2 := e2.job(j2.ID)
 	assert.Equal(t, models.TransferFailed, got2.State)
 	assert.Contains(t, got2.Message, "不是这个辅种任务加的")
+}
+
+// #933 P0：辅种任务记下的内容布局原样传给推送（qB 照它放文件），也照保存路径放
+func TestReseedJobPassesStoredLayout(t *testing.T) {
+	ctx := context.Background()
+	for _, layout := range []string{downloader.ContentLayoutSubfolder, downloader.ContentLayoutNoSubfolder} {
+		t.Run(layout, func(t *testing.T) {
+			e := newEnv(t)
+			data := torrentFile(t, "Movie.Layout."+layout)
+			h, err := qbit.ComputeTorrentHash(data)
+			require.NoError(t, err)
+			j := models.TorrentTransferJob{
+				TargetDownloaderID: dstID, InfoHash: h, Name: "Movie.Layout", TotalSize: 1 << 30, SiteName: "hdsky", TorrentID: "77",
+				TargetSavePath: "/data/movies", SourceSavePath: "/data/movies", TorrentData: data, ContentLayout: layout,
+			}
+			require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
+			e.svc.RunOnce(ctx) // 加入
+			require.Len(t, e.pushes, 1)
+			assert.Equal(t, layout, e.pushes[0].ContentLayout)
+			assert.True(t, e.pushes[0].ForceSavePath)
+		})
+	}
 }
 
 // 辅种开始做种后写种子记录失败：任务留在 verified，下一轮再写，写成了才算完成。
