@@ -500,7 +500,7 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	withData, keep := dead, []downloader.Torrent(nil)
+	var withData, keep []downloader.Torrent
 	sharing := downloader.NewDataSharing(torrents, downloader.FilesOf(dl))
 	deleting := map[string]bool{}
 	if removeData {
@@ -509,7 +509,7 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 			deleting[downloader.TorrentKey(t)] = true
 		}
 	} else {
-		withData, keep = nil, dead
+		keep = dead
 	}
 	for _, t := range keep {
 		if err := dl.RemoveTorrent(t.ID, false); err != nil {
