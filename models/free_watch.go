@@ -100,6 +100,8 @@ type FreeWatchSetting struct {
 	MaxWatching int `gorm:"not null;default:0" json:"max_watching"`
 	// MaxDays 是一条最多等几天
 	MaxDays int `gorm:"not null;default:0" json:"max_days"`
+	// DefaultDays 是登记时不填天数用几天（0 是默认的 7 天；不超过 MaxDays）
+	DefaultDays int `gorm:"not null;default:0" json:"default_days"`
 	// SiteHourlyRequests 是等免费每个站点每小时最多发几次读详情（下种子不算在里面）
 	SiteHourlyRequests int `gorm:"not null;default:0" json:"site_hourly_requests"`
 	// RecheckMinutes 是还没免费时隔多久再看（实际在 80%–120% 之间随机）

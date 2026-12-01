@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /*
- * 等免费的设置（#935 P2）：最多同时在等几条、最长等几天、每个站点每小时最多请求几次（读详情与搜索订阅的搜索）、
- * 还没免费时隔多久再看。
+ * 等免费的设置（#935 P2）：最多同时在等几条、最长等几天、登记时默认等几天、每个站点每小时最多请求几次（读详情与
+ * 搜索订阅的搜索）、还没免费时隔多久再看。
  * 只发改过的项；范围来自接口的 limits。
  */
 import { freeWatchApi, type FreeWatchSettings, type FreeWatchSettingsUpdate } from "@/api";
@@ -9,18 +9,30 @@ import PtIcon from "@/components/PtIcon";
 import PtDataState from "@/components/ui/PtDataState.vue";
 import PtPanel from "@/components/ui/PtPanel.vue";
 import { ElMessage } from "element-plus";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 
 const emit = defineEmits<{ (e: "saved", v: FreeWatchSettings): void }>();
 
-type Key = "max_watching" | "max_days" | "site_hourly_requests" | "recheck_minutes";
-const KEYS: Key[] = ["max_watching", "max_days", "site_hourly_requests", "recheck_minutes"];
+type Key =
+  | "max_watching"
+  | "max_days"
+  | "default_days"
+  | "site_hourly_requests"
+  | "recheck_minutes";
+const KEYS: Key[] = [
+  "max_watching",
+  "max_days",
+  "default_days",
+  "site_hourly_requests",
+  "recheck_minutes",
+];
 
 const current = ref<FreeWatchSettings | null>(null);
 /** 清空一个数字框时 el-input-number 给 null */
 const form = ref<Record<Key, number | null>>({
   max_watching: 200,
   max_days: 30,
+  default_days: 7,
   site_hourly_requests: 120,
   recheck_minutes: 30,
 });
@@ -33,6 +45,7 @@ function fill(st: FreeWatchSettings) {
   form.value = {
     max_watching: st.max_watching,
     max_days: st.max_days,
+    default_days: st.default_days,
     site_hourly_requests: st.site_hourly_requests,
     recheck_minutes: st.recheck_minutes,
   };
@@ -51,6 +64,21 @@ async function reload() {
 }
 
 const limit = (k: Key): [number, number] => current.value?.limits?.[k] ?? [1, 100000];
+
+/** 默认等待天数不超过最长等待天数（服务端同样不收）：最长天数改小了，默认天数跟着改小 */
+const defaultDaysMax = computed(() => {
+  const hi = limit("default_days")[1];
+  const most = form.value.max_days;
+  return most !== null && Number.isFinite(most) ? Math.min(hi, most) : hi;
+});
+watch(
+  () => form.value.max_days,
+  (most) => {
+    const d = form.value.default_days;
+    if (most !== null && Number.isFinite(most) && d !== null && d > most)
+      form.value.default_days = most;
+  },
+);
 
 /** 清空了的数字框（el-input-number 清空以后是 null）：不能保存，不然发出去的 null 服务端当作没带 */
 const blank = computed(() =>
@@ -139,7 +167,23 @@ onMounted(reload);
           <span>天</span>
         </span>
         <div class="field-tip">
-          新建时默认等 7 天（最长天数小于 7 时用最长天数）。改小不缩短已有记录的到期时间。
+          一条最多等多久（最多一年）：馒头这类站点的站免可能一个月都凑不够。改小不缩短已有记录的到期时间。
+        </div>
+      </el-form-item>
+      <el-form-item label="默认等待天数">
+        <span class="fw-num">
+          <el-input-number
+            v-model="form.default_days"
+            :min="limit('default_days')[0]"
+            :max="defaultDaysMax"
+            :precision="0"
+            controls-position="right"
+            aria-label="默认等待天数"
+            data-testid="fw-set-default-days" />
+          <span>天</span>
+        </span>
+        <div class="field-tip">
+          登记时不另外选天数就等这么久，不超过最长等待天数。等免费存在数据库里，重启、升级以后照常接着等。
         </div>
       </el-form-item>
       <el-form-item label="每个站点每小时最多请求几次">

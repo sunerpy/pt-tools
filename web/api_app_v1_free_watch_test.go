@@ -129,6 +129,17 @@ func TestAppFreeWatchBatch(t *testing.T) {
 	_, code, _ = e.batch(t, full, `{"downloader_id":999,"items":[{"site":"hdtime","torrent_id":"1"}]}`)
 	assert.Equal(t, http.StatusBadRequest, code)
 
+	// 等很久（馒头这类站点的站免）：最长天数改到一年以后，等 200 天能登记；超过设置、超过一年的回 400
+	_, code, _ = e.batch(t, full, `{"dry_run":true,"days":200,"items":[{"site":"hdtime","torrent_id":"930001"}]}`)
+	assert.Equal(t, http.StatusBadRequest, code, "超过设置里的最长天数")
+	_, err := e.svc.SaveSettings(context.Background(), freewatch.SettingsUpdate{MaxDays: intPtr(365)})
+	require.NoError(t, err)
+	long, code, raw := e.batch(t, full, `{"dry_run":true,"days":200,"items":[{"site":"hdtime","torrent_id":"930001"}]}`)
+	require.Equal(t, http.StatusOK, code, raw)
+	assert.Equal(t, 1, long.Created)
+	_, code, _ = e.batch(t, full, `{"dry_run":true,"days":366,"items":[{"site":"hdtime","torrent_id":"930001"}]}`)
+	assert.Equal(t, http.StatusBadRequest, code, "超过一年")
+
 	var results []string
 	for _, a := range e.audit.all() {
 		if a.Command == "POST /api/app/v1/free-watches/batch" {

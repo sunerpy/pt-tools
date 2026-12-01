@@ -127,12 +127,11 @@ func freeWatchPaging(pageText, sizeText string) (page, size int, ok bool) {
 	return page, size, true
 }
 
-// FreeWatchSettingsView 是等免费的设置（#935 P2）：现在的值、新建时的默认天数、在等的条数与各项能填的范围。
+// FreeWatchSettingsView 是等免费的设置（#935 P2）：现在的值（含新建时的默认天数 default_days）、在等的条数与各项能填的范围。
 type FreeWatchSettingsView struct {
 	freewatch.Settings
-	DefaultDays int   `json:"default_days"`
-	Watching    int64 `json:"watching"`
-	Limits      any   `json:"limits"`
+	Watching int64 `json:"watching"`
+	Limits   any   `json:"limits"`
 }
 
 func (s *Server) freeWatchSettingsView(r *http.Request, svc *freewatch.Service, st freewatch.Settings) (FreeWatchSettingsView, error) {
@@ -140,7 +139,7 @@ func (s *Server) freeWatchSettingsView(r *http.Request, svc *freewatch.Service, 
 	if err != nil {
 		return FreeWatchSettingsView{}, err
 	}
-	return FreeWatchSettingsView{Settings: st, DefaultDays: st.DefaultDays(), Watching: counts[models.FreeWatchWatching], Limits: freewatch.SettingLimits}, nil
+	return FreeWatchSettingsView{Settings: st, Watching: counts[models.FreeWatchWatching], Limits: freewatch.SettingLimits}, nil
 }
 
 // apiFreeWatchSettings handles GET /api/free-watches/settings。
