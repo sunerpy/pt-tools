@@ -373,7 +373,7 @@ type transferKey struct {
 // transferring 是进行中的转移任务涉及的种子（源下载器与目标下载器里的都算）：转移途中不拿它们当原种子辅种。
 // 目标里那份在收尾以前一直暂停，转移回滚时会被移除；源里那份收尾时会被移除；拿它们辅种，新种子会和转走或撤回的那份
 // 跨下载器共用数据（#933）。转移结束以后的轮次照常用它们。源或目标下载器已经删掉了的任务收不了尾，不算（不然这些种子
-// 永远不辅种）。一轮途中才建的转移任务，建辅种任务时在同一个事务里再查一次（transferringTx）。
+// 永远不辅种）。一轮途中才建的转移任务，建辅种任务时在同一个事务里再查一次（transfer.CheckSourceNotTransferring）。
 func (s *Service) transferring(ctx context.Context) (map[transferKey]bool, error) {
 	var jobs []models.TorrentTransferJob
 	if err := s.cfg.DB.WithContext(ctx).Select("source_downloader_id", "target_downloader_id", "info_hash").
