@@ -64,13 +64,14 @@ func (s *Service) ownHit(ctx context.Context, w models.FreeWatch, name, hash str
 	}
 }
 
-// ownLanded 是到期时的判断（到期以前由 precheck、check 判断）：这一条自己推送报错、被打断的那一次其实加进了选的下载器
-// （见 ownPushPending）：种子记录补记成了已推送，或者选的下载器里现在有它（下好种子文件时记下了哈希）。
-func (s *Service) ownLanded(ctx context.Context, w models.FreeWatch, r *roundState) (pushHit, bool) {
+// landedAfterOwnError 是到期、连续失败到了上限这两种最后的结果以前的判断（别的时候由 precheck、check 判断），只看上一次是
+// 自己推送报错、被打断的（见 ownPushPending）：种子记录里登记以后的推送还在（来源是等免费、在选的下载器里的是自己推的，别的
+// 照 precheck 记成从别处下载，#973 第七轮评审），或者选的下载器里现在有它（下好种子文件时记下了哈希，算自己推的）。
+func (s *Service) landedAfterOwnError(ctx context.Context, w models.FreeWatch, r *roundState) (pushHit, bool) {
 	if !ownPushPending(w) {
 		return pushHit{}, false
 	}
-	if hit, ok := s.pushedElsewhere(ctx, w, r); ok && hit.own {
+	if hit, ok := s.pushedElsewhere(ctx, w, r); ok {
 		return hit, true
 	}
 	if w.KnownHash != "" && s.cfg.Present != nil && s.stillPresent(ctx, r, w.DownloaderID, w.KnownHash) &&
@@ -78,6 +79,16 @@ func (s *Service) ownLanded(ctx context.Context, w models.FreeWatch, r *roundSta
 		return s.ownHit(ctx, w, "", w.KnownHash), true
 	}
 	return pushHit{}, false
+}
+
+// endLanded 按 landedAfterOwnError 的结果结束（调用方持有 s.mu）：自己推的按已推送结束、发通知；别处推送的记成从别处下载、
+// 不发通知（同 precheck）。checked 为真时是检查的结果。
+func (s *Service) endLanded(ctx context.Context, w models.FreeWatch, hit pushHit, checked bool) {
+	if hit.own {
+		s.ownPushed(ctx, w, hit, checked)
+		return
+	}
+	_, _ = s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, hit.msg, hit.hash, checked)
 }
 
 // brushHeldText 是选的下载器里的这个种子是刷流加的时的说明。
