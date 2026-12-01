@@ -6,7 +6,7 @@ Torrent transfer (转移做种), under Download (下载), moves finished torrent
 
 Tick torrents in the Downloader web UI (下载器 Web UI), from one or more downloaders, or tick records already pushed to a downloader in the Task list (任务列表). Click Transfer to… (转移到…), pick the target downloader and click Preview (预览). For each torrent the preview shows:
 
-- Whether it can be transferred. Otherwise the reason: not finished, already in the target downloader, already being transferred, no torrent file available, and so on.
+- Whether it can be transferred. Otherwise the reason: not finished, already in the target downloader, already being transferred, shares its data with another torrent in this downloader, no torrent file available, and so on. Torrents that share data (a reseeded torrent and its original, for example) are not transferred, even when both are selected: once one of them moves, two downloaders use the same files, and deleting one of them with its data breaks the other.
 - The source path and the path in the target downloader (see [Path mappings](#path-mappings)).
 - Where the torrent file comes from: qBittorrent 4.5 and later export it directly; for older qBittorrent and for Transmission, pt-tools downloads it again from the site using its push record and checks the info hash. A torrent without a push record can only leave qBittorrent 4.5 or later.
 
@@ -56,7 +56,7 @@ Scheduled rules (定时规则) create transfer jobs for matching torrents in the
 - site: the site in the pt-tools push record, or the site recognised from the tracker when there is no record, as a site ID such as `hdsky`;
 - seeding time of at least so many hours.
 
-Each run takes the oldest torrents first and creates at most Max per run (每轮最多) jobs (10 by default, up to 100); the interval is 60 minutes by default and at least 10. Torrents already in the target downloader, torrents with a job in progress and brush torrents (tagged `pt-tools-brush`) are skipped. Run now (立即运行) runs the rule once; the outcome shows under Last run (上次运行).
+Each run takes the oldest torrents first and creates at most Max per run (每轮最多) jobs (10 by default, up to 100); the interval is 60 minutes by default and at least 10. Torrents already in the target downloader, torrents with a job in progress and brush torrents (tagged `pt-tools-brush`) are skipped. Torrents that share data with another torrent are skipped too; they are listed under Last run (上次运行) and do not count against Max per run. Run now (立即运行) runs the rule once; the outcome shows under Last run (上次运行).
 
 ## API
 

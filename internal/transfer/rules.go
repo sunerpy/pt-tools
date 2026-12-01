@@ -76,7 +76,7 @@ func (r RuleResult) Summary() string {
 }
 
 // RunRule 按规则在源下载器里挑种子建转移任务：已下完、不是刷流的种子，分类、标签、站点、做种时长都符合，
-// 目标里还没有、也没有进行中的任务；按添加时间从早到晚，最多 MaxPerRun 个。
+// 目标里还没有、也没有进行中的任务，也不和别的种子共用数据；按添加时间从早到晚，最多 MaxPerRun 个。
 func (s *Service) RunRule(ctx context.Context, r models.TransferRule) (RuleResult, error) {
 	res := RuleResult{}
 	if r.SourceDownloaderID == r.TargetDownloaderID {
@@ -142,10 +142,16 @@ func (s *Service) RunRule(ctx context.Context, r models.TransferRule) (RuleResul
 	if limit <= 0 {
 		limit = models.TransferRuleDefaultMaxPerRun
 	}
+	// 和别的种子共用数据的不单独转（#933，见 sharedReason），不占名额
+	ds := downloader.NewDataSharing(all, downloader.FilesOf(src))
 	items := make([]Item, 0, limit)
 	for _, t := range matched {
 		h := strings.ToLower(t.InfoHash)
 		if inTarget[h] || active[h] {
+			continue
+		}
+		if others := ds.Sharers(t); len(others) > 0 {
+			res.Skipped = append(res.Skipped, fmt.Sprintf("%s：和 %d 个种子共用数据，不单独转", t.Name, len(others)))
 			continue
 		}
 		items = append(items, Item{SourceID: r.SourceDownloaderID, Hash: h})

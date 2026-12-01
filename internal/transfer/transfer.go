@@ -186,11 +186,9 @@ func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, ta
 	out []PreviewItem, active map[string]bool, records map[string]models.TorrentInfo,
 ) {
 	rows := make([]*PreviewItem, 0)
-	hashes := make([]string, 0)
 	for i := range out {
 		if out[i].SourceID == sourceID {
 			rows = append(rows, &out[i])
-			hashes = append(hashes, out[i].Hash)
 		}
 	}
 	setReason := func(reason string) {
@@ -207,15 +205,17 @@ func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, ta
 		setReason("源下载器不可用: " + err.Error())
 		return
 	}
-	torrents, err := src.GetTorrentsBy(downloader.TorrentFilter{Hashes: hashes})
+	// 读全部种子（qBittorrent 的 GetTorrentsBy 本来也是读全部再过滤）：要看选中的种子和别的种子是不是共用数据
+	all, err := src.GetAllTorrents()
 	if err != nil {
 		setReason("读取源下载器的种子失败: " + err.Error())
 		return
 	}
-	byHash := make(map[string]downloader.Torrent, len(torrents))
-	for _, t := range torrents {
+	byHash := make(map[string]downloader.Torrent, len(rows))
+	for _, t := range all {
 		byHash[strings.ToLower(t.InfoHash)] = t
 	}
+	ds := downloader.NewDataSharing(all, downloader.FilesOf(src))
 	maps, err := s.pathMaps(ctx, sourceID, targetID)
 	if err != nil {
 		setReason(err.Error())
@@ -245,6 +245,8 @@ func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, ta
 			r.Reason = "还没下载完"
 		case active[r.Hash]:
 			r.Reason = "已经有进行中的转移任务"
+		case sharedReason(ds, t) != "":
+			r.Reason = sharedReason(ds, t)
 		case canExport:
 			r.Source = SourceExport
 		case hasRec && rec.TorrentID != "" && s.siteAvailable(rec.SiteName):
@@ -266,6 +268,22 @@ func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, ta
 	for _, r := range rows {
 		r.OK = r.Reason == ""
 	}
+}
+
+// sharedReason 是 t 和这台下载器里别的种子共用数据时不转的原因，不共用时为空（#933）。
+// 单独转走以后两台下载器用同一份文件，而共用数据的保护只看一台下载器：一边删种连数据删，另一边的种子就坏了。
+// 一起选中的也不转。
+func sharedReason(ds *downloader.DataSharing, t downloader.Torrent) string {
+	others := ds.Sharers(t)
+	if len(others) == 0 {
+		return ""
+	}
+	etc := ""
+	if len(others) > 1 {
+		etc = "等"
+	}
+	return fmt.Sprintf("和这台下载器里的 %d 个种子（「%s」%s）共用数据：单独转走以后两台下载器用同一份文件，"+
+		"一边删种会删掉另一边的数据，没有转", len(others), others[0].Name, etc)
 }
 
 // Create 按预览的结果为能转的种子建任务，返回建好的任务与跳过的种子（带原因）。
