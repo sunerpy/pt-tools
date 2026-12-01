@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -71,6 +72,33 @@ func TestDataSharingFlat(t *testing.T) {
 	s2 := NewDataSharing([]Torrent{pack, ghost}, lister)
 	assert.True(t, s2.Shares(pack, nil))
 	assert.True(t, NewDataSharing([]Torrent{pack, unrelated}, nil).Shares(pack, nil), "没有 files 时也当作共用")
+
+	// Check 把读不到文件列表的分开：确认共用的、按共用算的；Sharers 两种都有，按下载器列出的顺序
+	s3 := NewDataSharing([]Torrent{ghost, pack, unrelated, packReseed}, lister)
+	shared, unsure := s3.Check(pack)
+	assert.Equal(t, []Torrent{packReseed}, shared)
+	assert.Equal(t, []Torrent{ghost}, unsure)
+	assert.Equal(t, []Torrent{ghost, packReseed}, s3.Sharers(pack))
+	shared, unsure = s3.Check(single)
+	assert.Empty(t, shared)
+	assert.Empty(t, unsure)
+}
+
+// 按数据路径建索引：每次只比同一路径的种子，路径不同的不读文件列表（#974 评审：全部种子两两比较太慢）。
+func TestDataSharingIndex(t *testing.T) {
+	var all []Torrent
+	for i := range 2000 {
+		all = append(all, Torrent{InfoHash: fmt.Sprintf("%040d", i), Name: "M", ContentPath: fmt.Sprintf("/d/M%d", i/2)})
+	}
+	calls := 0
+	s := NewDataSharing(all, func(Torrent) ([]TorrentFile, error) { calls++; return nil, nil })
+	for _, tt := range all {
+		got := s.Sharers(tt)
+		if assert.Len(t, got, 1) {
+			assert.Equal(t, DataPath(tt), DataPath(got[0]))
+		}
+	}
+	assert.Zero(t, calls, "都有自己的文件夹：不读文件列表")
 }
 
 func TestKeepSharedData(t *testing.T) {

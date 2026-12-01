@@ -420,10 +420,15 @@ func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDown
 		res.addError(fmt.Sprintf("读取 %s 的种子失败: %v", set.Name, err))
 		return nil
 	}
+	moving, err := s.transferring(ctx)
+	if err != nil {
+		res.addError(err.Error())
+		return nil
+	}
 	d := &retryDownloader{sources: map[string]source{}, present: map[string]bool{}}
-	done := addTorrents(id, dl, torrents, d.sources, d.present)
+	done, busy := addTorrents(id, dl, torrents, d.sources, d.present, moving)
 	res.Downloaders++
-	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完", set.Name, len(torrents), done)
+	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done, movingNote(busy))
 	cache[id] = d
 	return d
 }

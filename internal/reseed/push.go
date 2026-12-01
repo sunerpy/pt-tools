@@ -102,13 +102,14 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	for _, id := range q.TargetDownloaderIDs {
 		targets[id] = true
 	}
-	// 同一个种子已经在别的下载器里：不推（不记成已推送：那台下载器里的不一定是 pt-tools 加的）
+	// 同一个种子已经在别的下载器里：不推（不记成已推送：那台下载器里的不一定是 pt-tools 加的）。刷流加的不算：
+	// 刷流按自己的规则随时会删（同订阅不认领刷流的种子）
 	for _, d := range dls {
 		if targets[d.id] {
 			continue
 		}
 		for _, t := range d.torrents {
-			if strings.EqualFold(t.InfoHash, hash) {
+			if strings.EqualFold(t.InfoHash, hash) && !brushTagged(t.Tags) {
 				return ptinternal.PushReseedResult{
 					Action: ptinternal.PushReseedElsewhere, DownloaderID: d.id, DownloaderName: d.name, SourceName: t.Name,
 					Message: fmt.Sprintf("同一个种子已经在下载器 %s 里，没有再推", d.name),
@@ -129,6 +130,16 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 		s.endPushWait(ctx, rec.ID, "文件相同的原种子不在了或者不再下载，照常推送")
 	}
 	return none, nil
+}
+
+// brushTagged 报告种子带刷流的标签（pt-tools-brush）。
+func brushTagged(tags string) bool {
+	for _, t := range strings.Split(tags, ",") {
+		if strings.EqualFold(strings.TrimSpace(t), models.BrushTagAll) {
+			return true
+		}
+	}
+	return false
 }
 
 // pushRecord 读这个站点这个种子的辅种记录与它现在的结果；没有时 rec.ID 为 0。

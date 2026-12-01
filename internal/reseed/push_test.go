@@ -549,3 +549,14 @@ func TestPushReseedRetry(t *testing.T) {
 	require.NoError(t, e.db.First(&after, rec.ID).Error)
 	assert.Equal(t, ptinternal.SourceKindFreeWatch, after.Origin, "IYUU 的写法不改来源")
 }
+
+// 别的下载器里同一个种子是刷流加的（带 pt-tools-brush 标签）：不算已经有了，刷流按自己的规则随时会删（#933 评审）。
+func TestPushReseedElsewhereIgnoresBrush(t *testing.T) {
+	p := newPushEnv(t)
+	p.dls[2].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.dls[2].set(p.hash, func(t *downloader.Torrent, _ []downloader.TorrentFile) { t.Tags = "hdsky, PT-TOOLS-BRUSH ,pt-brush-3" })
+	res := p.check(p.query())
+	assert.NotEqual(t, ptinternal.PushReseedElsewhere, res.Action)
+	assert.True(t, brushTagged("x,pt-tools-brush"))
+	assert.False(t, brushTagged("pt-tools-brushy"))
+}
