@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
@@ -19,21 +21,17 @@ import (
 )
 
 const (
-	// MaxWatching 是同时在等的最多几条
+	// MaxWatching 是最多同时在等几条的默认值（设置里可以改，见 Settings）
 	MaxWatching = 200
-	// DefaultDays、MaxDays 是等多久（天）的默认值与上限
+	// DefaultDays 是等多久的默认天数；MaxDays 是最长天数的默认值（设置里可以改）
 	DefaultDays = 7
 	MaxDays     = 30
-	// PerSiteRound 是每一轮每个站点最多读几个种子（不给站点添负担）
+	// PerSiteRound 是默认设置下每一轮每个站点最多读几个种子：每小时 120 次摊到每 5 分钟一轮（见 Settings.RoundSlice）
 	PerSiteRound = 10
-	// NotFreeRetry 是还没免费（或者免费剩得太少、闸门没放行）时隔多久再看
+	// NotFreeRetry 是还没免费（或者免费剩得太少、闸门没放行）时隔多久再看的默认值（设置里可以改，实际在 80%–120% 之间随机）
 	NotFreeRetry = 30 * time.Minute
 	// MaxFailures 是连续读不到几次以后不再等
 	MaxFailures = 5
-	// maxDue 是一轮最多处理几条到点的
-	maxDue = 500
-	// ListLimit 是列表最多列几条（新建的在前）；各状态的条数照实数
-	ListLimit = 500
 )
 
 // failBackoff 是第 1、2、3、4 次读不到以后隔多久再看。
@@ -49,9 +47,11 @@ const (
 	KindPushed  = "pushed"
 	KindExpired = "expired"
 	KindFailed  = "failed"
+	// KindRound 是一轮里批量、接口登记的到期与不再等合成的一条（#935 P2）
+	KindRound = "round"
 )
 
-// Message 是要发的一条通知：推送了、到期了、读不到不再等。Event 由 NoticeEvent 生成。
+// Message 是要发的一条通知：推送了、到期了、读不到不再等，或者一轮的汇总。Event 由 Notice 生成。
 type Message struct {
 	Kind  string
 	Watch models.FreeWatch
@@ -59,9 +59,30 @@ type Message struct {
 	Downloader string
 	// Snapshot 是推送时读到的优惠（推送了时）
 	Snapshot *v2.PromotionSnapshot
+	// PushError 是推送时下载器报了错、种子其实加进去了（推送了时，见 ownPushPending）：种子可能还暂停着
+	PushError bool
 	// Error 是最近一次读不到的原因（不再等时）
 	Error string
+	// Round 是一轮的汇总（KindRound 时）
+	Round *Round
 }
+
+// Round 是一轮里批量、接口登记的种子的到期与不再等（手动登记的仍然逐条通知）。
+type Round struct {
+	// Start 是这一轮开始的时间（通知去重用，同一秒里可能有两轮）
+	Start   time.Time
+	Expired []models.FreeWatch
+	Failed  []RoundFailure
+}
+
+// RoundFailure 是一轮里不再等的一条与最近一次的原因。
+type RoundFailure struct {
+	Watch models.FreeWatch
+	Error string
+}
+
+// empty 报告这一轮有没有要汇总的。
+func (r *Round) empty() bool { return r == nil || len(r.Expired)+len(r.Failed) == 0 }
 
 // Config 是等免费的依赖，测试里都换成假的。
 type Config struct {
@@ -77,9 +98,15 @@ type Config struct {
 	// SafetyMargin 是免费剩余时间至少要有多少（为空时用 internal.DefaultSafetyMargin）
 	SafetyMargin func() time.Duration
 	// HR 是批量登记时站点级的 H&R（为空时按站点定义与站点设置算，同 App 推送）
-	HR     HRFunc
-	Now    func() time.Time
-	Logger *zap.SugaredLogger
+	HR HRFunc
+	// Tick 是后台多久跑一轮（为空时是 DefaultTick），每轮每站的读取配额按它摊开每小时上限
+	Tick time.Duration
+	// Jitter 返回 [0, limit) 里的一个时长，复查间隔加抖动用（为空时随机）
+	Jitter func(limit time.Duration) time.Duration
+	// Present 报告这些哈希（小写）里哪些已经在下载器里（检查前的本地判断用，为空时不查）
+	Present func(ctx context.Context, downloaderID uint, hashes []string) (map[string]bool, error)
+	Now     func() time.Time
+	Logger  *zap.SugaredLogger
 }
 
 // Service 管理等免费的记录并做定时检查。
@@ -111,8 +138,22 @@ func New(cfg Config) *Service {
 	if cfg.Push == nil {
 		cfg.Push = ptinternal.PushTorrentToDownloader
 	}
+	if cfg.Tick <= 0 {
+		cfg.Tick = DefaultTick
+	}
+	if cfg.Jitter == nil {
+		cfg.Jitter = func(limit time.Duration) time.Duration {
+			if limit <= 0 {
+				return 0
+			}
+			return rand.N(limit)
+		}
+	}
 	return &Service{cfg: cfg}
 }
+
+// Tick 是后台多久跑一轮。
+func (s *Service) Tick() time.Duration { return s.cfg.Tick }
 
 // Supports 报告这个站点能不能等免费：注册了、启用着，而且能读种子详情（读优惠要用）。
 func (s *Service) Supports(name string) bool {
@@ -147,7 +188,7 @@ type CreateInput struct {
 	MediaType string `json:"media_type"`
 	TMDBID    int    `json:"tmdb_id"`
 	Season    int    `json:"season"`
-	// Days 是等多久（1–30 天，0 是 7 天）
+	// Days 是等多久（1 到设置里的最长天数，默认 30；0 是 7 天，最长天数小于 7 时是最长天数）
 	Days int `json:"days"`
 }
 
@@ -162,7 +203,7 @@ func clip(s string, n int) string {
 	return s[:n]
 }
 
-func (in *CreateInput) normalize() error {
+func (in *CreateInput) normalize(st Settings) error {
 	in.Site, in.TorrentID = strings.TrimSpace(in.Site), strings.TrimSpace(in.TorrentID)
 	if in.Site == "" || in.TorrentID == "" || len(in.Site) > 64 || len(in.TorrentID) > 128 {
 		return fmt.Errorf("%w: 种子的站点或编号不对", ErrInvalid)
@@ -173,10 +214,10 @@ func (in *CreateInput) normalize() error {
 		return fmt.Errorf("%w: 要选下载器", ErrInvalid)
 	}
 	if in.Days == 0 {
-		in.Days = DefaultDays
+		in.Days = st.DefaultDays()
 	}
-	if in.Days < 1 || in.Days > MaxDays {
-		return fmt.Errorf("%w: 等多久要在 1 到 %d 天之间", ErrInvalid, MaxDays)
+	if in.Days < 1 || in.Days > st.MaxDays {
+		return fmt.Errorf("%w: 等多久要在 1 到 %d 天之间", ErrInvalid, st.MaxDays)
 	}
 	in.SizeBytes, in.HRSeedTimeH = max(in.SizeBytes, 0), max(in.HRSeedTimeH, 0)
 	switch {
@@ -193,9 +234,10 @@ func (in *CreateInput) normalize() error {
 }
 
 // Create 新建一条等免费，建好以后马上可以检查（NextCheckAt 是现在）。站点要能读种子详情，下载器要存在并启用；
-// 同一个种子已经在等时报错；在等的最多 MaxWatching 条。
+// 同一个种子已经在等时报错；在等的最多是设置里的条数（见 Settings）。
 func (s *Service) Create(ctx context.Context, in CreateInput) (*models.FreeWatch, error) {
-	if err := in.normalize(); err != nil {
+	st := s.Settings(ctx)
+	if err := in.normalize(st); err != nil {
 		return nil, err
 	}
 	if !s.Supports(in.Site) {
@@ -218,8 +260,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*models.FreeWatch
 	if err := db.Model(&models.FreeWatch{}).Where("status = ?", models.FreeWatchWatching).Count(&n).Error; err != nil {
 		return nil, fmt.Errorf("读取等免费失败: %w", err)
 	}
-	if n >= MaxWatching {
-		return nil, fmt.Errorf("%w: 在等的已经有 %d 条了，先取消一些", ErrInvalid, MaxWatching)
+	if n >= int64(st.MaxWatching) {
+		return nil, fmt.Errorf("%w: 在等的已经有 %d 条了，先取消一些", ErrInvalid, n)
 	}
 	var dup int64
 	if err := db.Model(&models.FreeWatch{}).Where("status = ? AND lower(site_name) = ? AND torrent_id = ?",
@@ -246,27 +288,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*models.FreeWatch
 // Counts 是各状态的条数。
 type Counts map[string]int64
 
-// List 列出等免费的记录（status 为空时全部），新建的在前，并给出各状态的条数。
-func (s *Service) List(ctx context.Context, status string) ([]models.FreeWatch, Counts, error) {
-	db := s.cfg.DB.WithContext(ctx)
-	q := db.Model(&models.FreeWatch{})
-	if status != "" {
-		q = q.Where("status = ?", status)
-	}
-	var rows []models.FreeWatch
-	if err := q.Order("created_at DESC, id DESC").Limit(ListLimit).Find(&rows).Error; err != nil {
-		return nil, nil, fmt.Errorf("读取等免费失败: %w", err)
-	}
-	counts, err := s.counts(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if rows == nil {
-		rows = []models.FreeWatch{}
-	}
-	return rows, counts, nil
-}
-
 // watching 读一条在等的记录。
 func (s *Service) watching(ctx context.Context, id uint) (models.FreeWatch, error) {
 	var row models.FreeWatch
@@ -287,15 +308,15 @@ func (s *Service) Cancel(ctx context.Context, id uint) (*models.FreeWatch, error
 	return s.CancelWithReason(ctx, id, "")
 }
 
-// SetExpiry 改一条在等的到期时间：要晚于现在，最多是现在起 MaxDays 天。
+// SetExpiry 改一条在等的到期时间：要晚于现在，最多是现在起设置里的最长天数。
 func (s *Service) SetExpiry(ctx context.Context, id uint, at time.Time) (*models.FreeWatch, error) {
 	now := s.cfg.Now()
 	at = ptinternal.DBTime(at)
 	if !at.After(now) {
 		return nil, fmt.Errorf("%w: 到期时间要晚于现在", ErrInvalid)
 	}
-	if at.After(now.Add(MaxDays * 24 * time.Hour)) {
-		return nil, fmt.Errorf("%w: 最多等到 %d 天以后", ErrInvalid, MaxDays)
+	if maxDays := s.Settings(ctx).MaxDays; at.After(now.Add(time.Duration(maxDays) * 24 * time.Hour)) {
+		return nil, fmt.Errorf("%w: 最多等到 %d 天以后", ErrInvalid, maxDays)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -311,9 +332,26 @@ func (s *Service) SetExpiry(ctx context.Context, id uint, at time.Time) (*models
 	return &row, nil
 }
 
-// RunOnce 做一轮检查：先把到期的记成过期，再按下次检查时间取到点的，每个站点最多 PerSiteRound 个。返回读了几个种子。
+// roundState 是一轮里共用的东西：设置、各站点这一整点的用量、下载器里已有的种子、要合成一条通知的到期与不再等。
+type roundState struct {
+	st      Settings
+	usage   *roundUsage
+	present map[uint]map[string]bool
+	// unreachable 是这一轮查不了的下载器（本地判断不再问它）
+	unreachable map[uint]bool
+	notice      *Round
+}
+
+// RunOnce 做一轮（#935 P2）：先把到期的记成过期，再按站点取到点的记录，各站点轮流检查，每个站点读详情的次数不超过
+// 这一轮的配额：每小时上限按轮次摊开的切片（默认每轮 10 次），和这一整点还剩的取小。站点里先查搜索结果看到免费的，
+// 再查 24 小时内到期的（到期早的先），其余按下次检查时间。读详情以前先用本地记录判断（拉黑、推送过、下载器里已有），
+// 这些不花配额。批量、接口登记的到期与不再等这一轮合成一条通知。返回读了几次详情。
 func (s *Service) RunOnce(ctx context.Context) int {
 	now := s.cfg.Now()
+	r := &roundState{st: s.Settings(ctx), notice: &Round{Start: now}}
+	// 汇总通知在这一轮结束时发：这一轮超时或停机时 ctx 已经失效，而记录早在轮首就结束了，所以用不会被取消的 ctx 发，
+	// 不然这一轮到期、不再等的记录就再也没有通知
+	defer s.sendRound(context.WithoutCancel(ctx), r.notice)
 	db := s.cfg.DB.WithContext(ctx)
 	var expired []models.FreeWatch
 	if err := db.Where("status = ? AND julianday(expires_at) <= julianday(?)", models.FreeWatchWatching, now).Order("id").Find(&expired).Error; err != nil {
@@ -321,51 +359,115 @@ func (s *Service) RunOnce(ctx context.Context) int {
 		return 0
 	}
 	for _, w := range expired {
-		s.expire(ctx, w.ID)
+		s.expire(ctx, w.ID, r)
 	}
-	var due []models.FreeWatch
-	if err := db.Where("status = ? AND julianday(next_check_at) <= julianday(?) AND julianday(expires_at) > julianday(?)", models.FreeWatchWatching, now, now).
-		Order("julianday(next_check_at), id").Limit(maxDue).Find(&due).Error; err != nil {
+	due := db.Model(&models.FreeWatch{}).Where("status = ? AND julianday(next_check_at) <= julianday(?) AND julianday(expires_at) > julianday(?)",
+		models.FreeWatchWatching, now, now)
+	var sites []string
+	if err := due.Session(&gorm.Session{}).Distinct("lower(site_name)").Order("lower(site_name)").Pluck("lower(site_name)", &sites).Error; err != nil {
 		s.cfg.Logger.Warnf("[等免费] 读取记录失败: %v", err)
 		return 0
 	}
-	perSite := map[string]int{}
-	checked := 0
-	for _, w := range due {
-		if ctx.Err() != nil {
-			break
-		}
-		k := strings.ToLower(w.SiteName)
-		if perSite[k] >= PerSiteRound {
+	if len(sites) == 0 {
+		return 0
+	}
+	r.usage = s.loadUsage(ctx, now)
+	defer s.saveUsage(ctx, r.usage, now)
+	slice := r.st.RoundSlice(s.cfg.Tick)
+	soon := now.Add(24 * time.Hour)
+	order := clause.OrderBy{Expression: clause.Expr{
+		SQL: `CASE WHEN free_hint_at IS NOT NULL AND (last_check_at IS NULL OR julianday(free_hint_at) > julianday(last_check_at)) THEN 0
+		WHEN julianday(expires_at) <= julianday(?) THEN 1 ELSE 2 END,
+		CASE WHEN julianday(expires_at) <= julianday(?) THEN julianday(expires_at) ELSE 0 END, julianday(next_check_at), id`,
+		Vars: []any{soon, soon}, WithoutParentheses: true,
+	}}
+	type queue struct {
+		site  string
+		quota int
+		rows  []models.FreeWatch
+		next  int
+	}
+	var queues []*queue
+	var all []models.FreeWatch
+	for _, site := range sites {
+		quota := min(slice, r.st.SiteHourlyRequests-r.usage.limited(site))
+		if quota <= 0 {
+			s.cfg.Logger.Infof("[等免费] %s 这一小时的请求用完了（每小时 %d 次），下一小时再看", site, r.st.SiteHourlyRequests)
 			continue
 		}
-		perSite[k]++
-		checked++
-		s.check(ctx, w.ID)
+		var rows []models.FreeWatch
+		// 多取一些：本地判断处理掉的不花配额
+		if err := due.Session(&gorm.Session{}).Where("lower(site_name) = ?", site).Order(order).Limit(quota*2 + 10).Find(&rows).Error; err != nil {
+			s.cfg.Logger.Warnf("[等免费] 读取 %s 的记录失败: %v", site, err)
+			continue
+		}
+		queues = append(queues, &queue{site: site, quota: quota, rows: rows})
+		all = append(all, rows...)
+	}
+	r.present = s.presentIn(ctx, all)
+	checked := 0
+	// 各站点轮流：每次给一个站点读一次详情，对单个站点的请求也分散开
+	for busy := true; busy && ctx.Err() == nil; {
+		busy = false
+		for _, q := range queues {
+			for q.quota > 0 && q.next < len(q.rows) && ctx.Err() == nil {
+				w := q.rows[q.next]
+				q.next++
+				if s.precheck(ctx, w, r) {
+					continue
+				}
+				if s.check(ctx, w.ID, r) {
+					q.quota--
+					checked++
+					busy = true
+					break
+				}
+			}
+		}
 	}
 	return checked
 }
 
-// expire 把到期的记成过期并通知。
-func (s *Service) expire(ctx context.Context, id uint) {
+// expire 把到期的记成过期并通知（批量、接口登记的收进这一轮的汇总）。
+func (s *Service) expire(ctx context.Context, id uint, r *roundState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, err := s.watching(ctx, id)
 	if err != nil || w.ExpiresAt.After(s.cfg.Now()) {
 		return
 	}
-	if row, ferr := s.finish(ctx, w, models.FreeWatchExpired, "等到期了还没免费", "", false); ferr == nil {
-		s.notify(ctx, Message{Kind: KindExpired, Watch: *row})
+	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）；
+	// 是别处推送加进去的记成从别处下载（#973 第七轮评审）
+	if hit, ok := s.landedAfterOwnError(ctx, w, r); ok {
+		s.endLanded(ctx, w, hit, false)
+		return
 	}
+	msg := "等到期了还没免费"
+	if w.FirstFreeAt != nil {
+		// 读到过免费、一直没推成（刷流一直在管、闸门一直不放行）：不写「还没免费」
+		msg = "等到期了：读到过免费，但一直没推成（最近一次：" + w.Message + "）"
+	}
+	row, ferr := s.finish(ctx, w, models.FreeWatchExpired, models.FreeWatchEndExpired, msg, "", false)
+	if ferr != nil {
+		return
+	}
+	if SourceOf(*row) != SourceManual {
+		r.notice.Expired = append(r.notice.Expired, *row)
+		return
+	}
+	s.notify(ctx, Message{Kind: KindExpired, Watch: *row})
 }
 
-// check 检查一条：读优惠，免费了就推送。
-func (s *Service) check(ctx context.Context, id uint) {
+// check 检查一条：读优惠，免费了就推送。返回这次有没有读详情（花了这个站点的配额）。
+func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w, err := s.watching(ctx, id)
 	if err != nil {
-		return
+		return false
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < pushBudget {
+		return false
 	}
 	attempt := s.cfg.Now()
 	var site v2.Site
@@ -373,31 +475,41 @@ func (s *Service) check(ctx context.Context, id uint) {
 		site = s.cfg.Site(w.SiteName)
 	}
 	if site == nil {
-		s.failed(ctx, w, "站点没有启用或者不存在")
-		return
+		s.failed(ctx, w, "站点没有启用或者不存在", r)
+		return false
 	}
+	r.usage.add(w.SiteName, 1, 0, 0)
 	snap := s.cfg.Fresh(ctx, site, w.SiteName, w.TorrentID, attempt)
 	if snap == nil {
-		s.failed(ctx, w, "读不到种子现在的优惠")
-		return
+		s.failed(ctx, w, "读不到种子现在的优惠", r)
+		return true
 	}
+	s.recordDiscount(ctx, w, snap)
 	policy := ptinternal.AdmissionPolicy{
 		RequireFree: true, PauseOnFreeEnd: true, SafetyMargin: s.cfg.SafetyMargin(),
 		SourceKind: ptinternal.SourceKindFreeWatch, AttemptStart: attempt, Clock: s.cfg.Now,
 	}
 	if d := ptinternal.CheckAdmission(policy, snap, s.cfg.Now()); !d.Allow {
-		s.later(ctx, w, notFreeText(snap, d))
-		return
+		s.later(ctx, w, notFreeText(snap, d), r)
+		return true
 	}
+	r.usage.add(w.SiteName, 0, 1, 0)
 	data, err := site.Download(ctx, w.TorrentID)
 	if err != nil {
-		s.failed(ctx, w, "免费了，但下载种子文件失败："+err.Error())
-		return
+		s.failed(ctx, w, "免费了，但下载种子文件失败："+err.Error(), r)
+		return true
+	}
+	parsed, perr := v2.ParseTorrent(data)
+	if perr == nil && w.KnownHash == "" {
+		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）；
+		// 这一次连续失败到了上限时也要用（见 failed）
+		s.rememberHash(ctx, w.ID, parsed.InfoHash)
+		w.KnownHash = strings.ToLower(strings.TrimSpace(parsed.InfoHash))
 	}
 	if w.Title == "" {
 		// 登记时没有标题（App 只带了站点与编号，搜索结果也补不上）：用种子文件里的名字，同 App 推送，
 		// 任务列表与通知里不留没有标题的记录
-		if parsed, perr := v2.ParseTorrent(data); perr == nil && strings.TrimSpace(parsed.Name) != "" {
+		if perr == nil && strings.TrimSpace(parsed.Name) != "" {
 			w.Title = clip(parsed.Name, 512)
 			if uerr := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ? AND title = ''", w.ID).
 				Update("title", w.Title).Error; uerr != nil {
@@ -415,25 +527,84 @@ func (s *Service) check(ctx context.Context, id uint) {
 		req.Media = &ptinternal.PushMedia{Type: w.MediaType, TMDBID: w.TMDBID, Season: w.Season}
 	}
 	res, err := s.cfg.Push(ctx, req)
+	done := err == nil && res != nil && (res.Success || res.Skipped || res.Status == ptinternal.PushStatusDuplicate)
+	if !done && ctx.Err() != nil {
+		// 这一轮超时或停机打断了推送（推送出错、闸门读不到磁盘多半就是因为这个）：第一次只写说明、不推迟，下一轮马上再试；
+		// 连着两次被打断按失败退避（不然推送总跑不完时每一轮都重读详情、重下种子文件）
+		s.cfg.Logger.Infof("[等免费] 推送「%s」时这一轮被打断: err=%v, ctx=%v", w.Title, err, ctx.Err())
+		s.interrupted(context.WithoutCancel(ctx), w, err, r)
+		return true
+	}
+	// 推送已经发生了（加进了下载器，或者下载器里本来就有）：之后记结果、发通知不随这一轮超时或停机取消。不然种子进了下载器、
+	// 记录还是「在等」，下一轮的本地判断会把它记成从别处下载，也不发「已推送」的通知
+	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
-		s.failed(ctx, w, "免费了，但推送失败："+err.Error())
+		s.failed(ctx, w, pushFailedText+err.Error(), r)
 	case res == nil:
-		s.failed(ctx, w, "免费了，但推送没有结果")
+		s.failed(ctx, w, pushNoResultText, r)
+	case (res.Status == ptinternal.PushStatusDuplicate || res.Skipped) && s.brushHeld(ctx, w.DownloaderID, res.TorrentHash):
+		// 选的下载器里那份是刷流加的：刷流按自己的规则会删，照常等；记下哈希，之后不用读详情就能看它还在不在
+		s.later(ctx, w, "免费了，但"+brushHeldText, r)
+		s.rememberHash(ctx, w.ID, res.TorrentHash)
+	case res.Status == ptinternal.PushStatusDuplicate && ownPushPending(w):
+		// 上一次自己推送报错（或被打断）、种子其实加进去了：按已推送结束，照常发通知（#973 第六轮评审）
+		s.ownPushed(ctx, w, s.ownHit(ctx, w, "", res.TorrentHash), true)
 	case res.Status == ptinternal.PushStatusDuplicate || res.Skipped:
-		_, _ = s.finish(ctx, w, models.FreeWatchPushed, "下载器里已经有这个种子，不用再推", res.TorrentHash, true)
+		_, _ = s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndDuplicate, "下载器里已经有这个种子，不用再推", res.TorrentHash, true)
 	case res.Success:
 		msg := "免费了，已推送"
 		if res.Status == ptinternal.PushStatusMonitorDegraded {
 			msg += "（免费结束监控没登记上：" + res.Message + "）"
 		}
-		row, ferr := s.finish(ctx, w, models.FreeWatchPushed, msg, res.TorrentHash, true)
+		row, ferr := s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndPushed, msg, res.TorrentHash, true)
 		if ferr == nil {
 			s.notify(ctx, Message{Kind: KindPushed, Watch: *row, Downloader: s.downloaderName(ctx, w.DownloaderID), Snapshot: snap})
 		}
 	default:
 		// 门禁或闸门没放行（免费剩得太少、磁盘不够、站点做种上限）：过一会儿再看
-		s.later(ctx, w, "免费了，但这次没推送："+res.Message)
+		s.later(ctx, w, "免费了，但这次没推送："+res.Message, r)
+	}
+	return true
+}
+
+// interruptedText 是推送被这一轮打断时的说明。
+const interruptedText = "推送时这一轮被打断，下一轮再试"
+
+// interrupted 记下推送被这一轮打断：第一次只写说明与检查时间（不加失败次数、不推迟）；上一次也是被打断的按失败退避。
+func (s *Service) interrupted(ctx context.Context, w models.FreeWatch, err error, r *roundState) {
+	if w.Message == interruptedText {
+		why := pushTwiceText
+		if err != nil {
+			why += "：" + err.Error()
+		}
+		s.failed(ctx, w, why, r)
+		return
+	}
+	now := s.cfg.Now()
+	if uerr := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ? AND status = ?", w.ID, models.FreeWatchWatching).
+		Updates(map[string]any{"message": interruptedText, "last_check_at": now, "check_count": w.CheckCount + 1, "updated_at": now}).
+		Error; uerr != nil {
+		s.cfg.Logger.Warnf("[等免费] 保存「%s」的检查结果失败: %v", w.Title, uerr)
+	}
+}
+
+// pushBudget 是读详情、下种子、推送至少要留的时间：这一轮剩下的不够时这一条不开始，留到下一轮（还排在前面），
+// 免得读了详情、下了种子文件，推送却被这一轮的时限打断。
+const pushBudget = 45 * time.Second
+
+// recordDiscount 记下这次读到的优惠与结束时间（没有优惠、长期免费时结束时间为空）；读到免费时记下第一次免费的时间，之后不改
+// （免费但结束时间未知也算变免费，只是门禁不放行）。出错只记日志。
+func (s *Service) recordDiscount(ctx context.Context, w models.FreeWatch, snap *v2.PromotionSnapshot) {
+	fields := map[string]any{"last_discount": string(snap.Level), "last_discount_end_at": nil}
+	if snap.EndsAt != nil && snap.Level != v2.DiscountNone && snap.Level != "" {
+		fields["last_discount_end_at"] = ptinternal.DBTime(*snap.EndsAt)
+	}
+	if v2.IsFreeTorrent(snap.Level) && snap.Validity != v2.FreeNotFree {
+		fields["first_free_at"] = gorm.Expr("COALESCE(first_free_at, ?)", s.cfg.Now())
+	}
+	if err := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ?", w.ID).Updates(fields).Error; err != nil {
+		s.cfg.Logger.Warnf("[等免费] 记下「%s」的优惠失败: %v", w.Title, err)
 	}
 }
 
@@ -465,10 +636,11 @@ func levelText(l v2.DiscountLevel) string {
 	return ""
 }
 
-// later 是还没免费：NotFreeRetry 以后再看，连续失败清零。
-func (s *Service) later(ctx context.Context, w models.FreeWatch, msg string) {
+// later 是还没免费：按设置里的复查间隔再看（在 80%–120% 之间随机，免得一批种子总在同一时刻读站点），连续失败清零。
+func (s *Service) later(ctx context.Context, w models.FreeWatch, msg string, r *roundState) {
 	now := s.cfg.Now()
-	next := now.Add(NotFreeRetry)
+	gap := r.st.Recheck()
+	next := now.Add(gap*4/5 + s.cfg.Jitter(gap*2/5))
 	if err := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ?", w.ID).Updates(map[string]any{
 		"next_check_at": next, "last_check_at": now, "check_count": w.CheckCount + 1, "failures": 0,
 		"message": clip(msg, 1024), "updated_at": now,
@@ -477,16 +649,29 @@ func (s *Service) later(ctx context.Context, w models.FreeWatch, msg string) {
 	}
 }
 
-// failed 是读不到（站点、详情、下种子、推送出错）：按 failBackoff 退避，连续 MaxFailures 次以后不再等并通知。
-func (s *Service) failed(ctx context.Context, w models.FreeWatch, why string) {
+// failed 是读不到（站点、详情、下种子、推送出错）：按 failBackoff 退避，连续 MaxFailures 次以后不再等并通知
+// （批量、接口登记的收进这一轮的汇总）。
+func (s *Service) failed(ctx context.Context, w models.FreeWatch, why string, r *roundState) {
 	now := s.cfg.Now()
 	fails := w.Failures + 1
 	if fails >= MaxFailures {
-		w.Failures = fails
-		row, err := s.finish(ctx, w, models.FreeWatchFailed, fmt.Sprintf("%s（连续 %d 次，不再等）", why, fails), "", true)
-		if err == nil {
-			s.notify(ctx, Message{Kind: KindFailed, Watch: *row, Error: why})
+		// 最后这一次是自己推送报错（或被打断）：先看种子其实加进去了没有，加进去了就不按没成结束（#973 第七轮评审）
+		last := w
+		last.Message = why
+		if hit, ok := s.landedAfterOwnError(ctx, last, r); ok {
+			s.endLanded(ctx, w, hit, true)
+			return
 		}
+		w.Failures = fails
+		row, err := s.finish(ctx, w, models.FreeWatchFailed, models.FreeWatchEndFailed, fmt.Sprintf("%s（连续 %d 次，不再等）", why, fails), "", true)
+		if err != nil {
+			return
+		}
+		if SourceOf(*row) != SourceManual {
+			r.notice.Failed = append(r.notice.Failed, RoundFailure{Watch: *row, Error: why})
+			return
+		}
+		s.notify(ctx, Message{Kind: KindFailed, Watch: *row, Error: why})
 		return
 	}
 	wait := failBackoff[min(fails, len(failBackoff))-1]
@@ -499,11 +684,11 @@ func (s *Service) failed(ctx context.Context, w models.FreeWatch, why string) {
 	}
 }
 
-// finish 把一条记成不再等的状态（推送了、过期、取消、失败），返回写好的样子。checked 为真时这次是检查的结果
-// （记下检查时间、次数与连续失败次数）。
-func (s *Service) finish(ctx context.Context, w models.FreeWatch, status, msg, hash string, checked bool) (*models.FreeWatch, error) {
+// finish 把一条记成不再等的状态（推送了、过期、取消、失败），endReason 是原因（models.FreeWatchEnd*），返回写好的样子。
+// checked 为真时这次是检查的结果（记下检查时间、次数与连续失败次数）。
+func (s *Service) finish(ctx context.Context, w models.FreeWatch, status, endReason, msg, hash string, checked bool) (*models.FreeWatch, error) {
 	now := s.cfg.Now()
-	fields := map[string]any{"status": status, "next_check_at": nil, "message": clip(msg, 1024), "updated_at": now}
+	fields := map[string]any{"status": status, "end_reason": endReason, "next_check_at": nil, "message": clip(msg, 1024), "updated_at": now}
 	if checked {
 		fields["last_check_at"], fields["check_count"], fields["failures"] = now, w.CheckCount+1, w.Failures
 	}
@@ -523,6 +708,32 @@ func (s *Service) finish(ctx context.Context, w models.FreeWatch, status, msg, h
 		return nil, fmt.Errorf("读取等免费失败: %w", err)
 	}
 	return &row, nil
+}
+
+// sendRound 发这一轮的汇总（没有要汇总的不发）。
+func (s *Service) sendRound(ctx context.Context, r *Round) {
+	if r.empty() {
+		return
+	}
+	s.notify(ctx, Message{Kind: KindRound, Round: r})
+}
+
+// EndReasonOf 是一条记录不再等的原因：以前的记录没有写，按状态推断（推送了算等到免费，取消算用户取消）；在等的为空。
+func EndReasonOf(w models.FreeWatch) string {
+	if w.EndReason != "" {
+		return w.EndReason
+	}
+	switch w.Status {
+	case models.FreeWatchPushed:
+		return models.FreeWatchEndPushed
+	case models.FreeWatchExpired:
+		return models.FreeWatchEndExpired
+	case models.FreeWatchCanceled:
+		return models.FreeWatchEndUser
+	case models.FreeWatchFailed:
+		return models.FreeWatchEndFailed
+	}
+	return ""
 }
 
 func (s *Service) downloaderName(ctx context.Context, id uint) string {

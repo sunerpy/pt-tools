@@ -276,19 +276,19 @@ These endpoints exist when `features` in `/meta` contains `free_watch`. Register
 
 ### GET /free-watches
 
-Wait-for-free records, newest first. Query parameters: `status` (`watching`, `pushed`, `expired`, `canceled`, `failed`), `source` (`manual` single web registration, `batch` web multi-select, `app` App API; `manual` also covers older records without a source), `site` (case-insensitive), `torrent_id`, `q` (searches titles, up to 100 characters), `page`, `page_size` (at most 100). The response has `items`, `total`, `page`, `page_size` and `counts` (records per status, not affected by the filters). Each record has `id`, `site`, `torrent_id`, `title`, `size`, `has_hr`, `downloader_id`, `downloader`, `status`, `source`, `message` (the last check's result), `check_count`, `failures`, `next_check_at`, `last_check_at`, `expires_at`, `info_hash` (the hash after the push) and more; times are Unix seconds.
+Wait-for-free records, newest first. Query parameters: `status` (`watching`, `pushed`, `expired`, `canceled`, `failed`), `source` (`manual` single web registration, `batch` web multi-select, `app` App API; `manual` also covers older records without a source), `site` (case-insensitive), `torrent_id`, `q` (searches titles, up to 100 characters), `page`, `page_size` (at most 100). The response has `items`, `total`, `page`, `page_size` and `counts` (records per status, not affected by the filters). Each record has `id`, `site`, `torrent_id`, `title`, `size`, `has_hr`, `downloader_id`, `downloader`, `status`, `source`, `message` (the last check's result), `check_count`, `failures`, `next_check_at`, `last_check_at`, `expires_at`, `info_hash` (the hash after the push) and more; times are Unix seconds. An ended record has `end_reason` (`pushed` pushed once free, `duplicate` already in the downloader at push time, `elsewhere` downloaded elsewhere, `expired` ended, `failed` could not be read repeatedly, `user` cancelled, `blocked` blocked); a record whose discount was read has `last_discount` (`NONE`, `FREE`, `2XFREE`, `PERCENT_50` and so on) and `last_discount_end_at`, and one that was seen free has `first_free_at`.
 
 ### POST /free-watches/batch
 
 Registers up to 200 torrents at once. With `dry_run` set to `true` nothing is saved, and the response is the same as for a real registration.
 
-| Field                           | Description                                                                                               |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `items`                         | Required; each has `site` and `torrent_id`, optionally `title`, `subtitle`, `size`, `has_hr`, `info_hash` |
-| `downloader_id`                 | The downloader to push to; empty means the default downloader (as for `POST /push`)                       |
-| `save_path`, `category`, `tags` | Save directory, category and tags used for the push                                                       |
-| `days`                          | How long to wait, 1–30 days, 7 by default                                                                 |
-| `dry_run`                       | Only compute, save nothing                                                                                |
+| Field                           | Description                                                                                                                         |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `items`                         | Required; each has `site` and `torrent_id`, optionally `title`, `subtitle`, `size`, `has_hr`, `info_hash`                           |
+| `downloader_id`                 | The downloader to push to; empty means the default downloader (as for `POST /push`)                                                 |
+| `save_path`, `category`, `tags` | Save directory, category and tags used for the push                                                                                 |
+| `days`                          | How long to wait, 1 up to the longest wait in the settings (30 by default), 7 by default (or the longest wait when that is shorter) |
+| `dry_run`                       | Only compute, save nothing                                                                                                          |
 
 For torrents found by a recent search, the title, size and H&R are filled in from the search results; when no title can be filled in, the name in the torrent file is used when it is pushed. The response has `created` (how many were registered; for a dry run, how many would be), `skipped` (counts per reason), `total_size`, `unknown_size`, `watching`, `limit`, `downloader_id`, `downloader`, and per-torrent `items`: `result` is `created`, `would_create` or `skipped`; a skipped one has one of the `reason` values below and a `message` with details, and for `exists` the `id` of the existing record.
 

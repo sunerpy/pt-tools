@@ -1,7 +1,14 @@
 /*
  * 等免费（媒体中心 M2b）页面共用的文字与小函数：状态、筛选、到期时间能改到哪天。
  */
-import type { FreeWatch, FreeWatchBatchResult, FreeWatchSkipReason, FreeWatchStatus } from "@/api";
+import type {
+  FreeWatch,
+  FreeWatchBatchResult,
+  FreeWatchEndReason,
+  FreeWatchSkipReason,
+  FreeWatchSource,
+  FreeWatchStatus,
+} from "@/api";
 
 type Tone = "ok" | "warn" | "dang" | "info" | "primary" | "neutral";
 
@@ -37,22 +44,96 @@ export function filterLabel(
   return n > 0 ? `${f.label} ${n}` : f.label;
 }
 
-/** 到期时间最晚能改到哪天（同服务端：不晚于现在加 30 天） */
+/** 最长等待天数的默认值（#935 P2 起在「设置」里可以改，以接口给的为准） */
 export const MAX_DAYS = 30;
 
-/** 日期选择器里哪些天不能选：今天以前、30 天以后 */
-export function expiryDisabled(d: Date, now = new Date()): boolean {
+/** 日期选择器里哪些天不能选：今天以前、最长天数以后 */
+export function expiryDisabled(d: Date, now = new Date(), maxDays = MAX_DAYS): boolean {
   const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const last = day + MAX_DAYS * 86400_000;
+  const last = day + maxDays * 86400_000;
   return d.getTime() < day || d.getTime() > last;
 }
 
-/** 改到期时间时选的时刻：要晚于现在、不晚于现在加 30 天，不行时说明原因 */
-export function expiryProblem(at: Date | null, now = new Date()): string {
+/** 改到期时间时选的时刻：要晚于现在、不晚于现在加最长天数，不行时说明原因 */
+export function expiryProblem(at: Date | null, now = new Date(), maxDays = MAX_DAYS): string {
   if (!at || Number.isNaN(at.getTime())) return "选一个到期时间";
   if (at.getTime() <= now.getTime()) return "到期时间要晚于现在";
-  if (at.getTime() > now.getTime() + MAX_DAYS * 86400_000) return "最多再等 30 天";
+  if (at.getTime() > now.getTime() + maxDays * 86400_000) return `最多再等 ${maxDays} 天`;
   return "";
+}
+
+/* ------------------------------------------------------------------ 优惠、结束原因、来源（#935 P2） */
+
+const DISCOUNTS: Record<string, string> = {
+  FREE: "免费",
+  "2XFREE": "2X 免费",
+  PERCENT_50: "50%",
+  PERCENT_30: "30%",
+  PERCENT_70: "70%",
+  "2XUP": "2X 上传",
+  "2X50": "2X 50%",
+  NONE: "无优惠",
+};
+
+/** 最近一次读到的优惠的写法；没读过时是「—」 */
+export function discountText(level: string | undefined): string {
+  if (!level) return "—";
+  return DISCOUNTS[level] ?? level;
+}
+
+/** 优惠还剩多久（「剩 3 小时 20 分」）；没有结束时间或已经过了时为空 */
+export function remainingText(endAt: string | undefined, now = new Date()): string {
+  if (!endAt) return "";
+  const ms = new Date(endAt).getTime() - now.getTime();
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const minutes = Math.floor(ms / 60_000);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const mins = minutes % 60;
+  if (days > 0) return `剩 ${days} 天 ${hours} 小时`;
+  if (hours > 0) return `剩 ${hours} 小时 ${mins} 分`;
+  return `剩 ${Math.max(mins, 1)} 分`;
+}
+
+const END_REASONS: Record<FreeWatchEndReason, string> = {
+  pushed: "等到免费，已推送",
+  duplicate: "下载器里已有",
+  elsewhere: "已从别处下载",
+  expired: "到期了",
+  failed: "不再等",
+  user: "取消了",
+  blocked: "已拉黑",
+};
+
+/** 不再等的原因的写法；在等的为空 */
+export function endReasonLabel(reason: string | undefined): string {
+  if (!reason) return "";
+  return END_REASONS[reason as FreeWatchEndReason] ?? reason;
+}
+
+const SOURCES: Record<FreeWatchSource, string> = {
+  manual: "网页单条",
+  batch: "网页批量",
+  app: "App 接口",
+};
+
+/** 登记来源的写法（以前没有来源的按网页单条） */
+export function sourceLabel(source: string | undefined): string {
+  return SOURCES[(source || "manual") as FreeWatchSource] ?? source ?? "";
+}
+
+export const FREE_WATCH_SOURCES: readonly { value: "" | FreeWatchSource; label: string }[] = [
+  { value: "", label: "全部来源" },
+  { value: "manual", label: "网页单条" },
+  { value: "batch", label: "网页批量" },
+  { value: "app", label: "App 接口" },
+];
+
+/** 页头那一句：按设置里的复查间隔写 */
+export function freeWatchHeadText(recheckMinutes: number | undefined): string {
+  const m = recheckMinutes && recheckMinutes > 0 ? recheckMinutes : 30;
+  const gap = m % 60 === 0 ? `${m / 60} 小时` : `${m} 分钟`;
+  return `免费了才推送：没免费时约每 ${gap}看一次，到期还没免费就不再等`;
 }
 
 /** 看过几次优惠 */

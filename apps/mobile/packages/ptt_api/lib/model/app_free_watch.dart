@@ -31,6 +31,10 @@ class AppFreeWatch {
     this.season,
     required this.status,
     required this.source_,
+    this.endReason,
+    this.lastDiscount,
+    this.lastDiscountEndAt,
+    this.firstFreeAt,
     this.message,
     required this.checkCount,
     required this.failures,
@@ -128,6 +132,36 @@ class AppFreeWatch {
   /// 登记来源；以前没有来源的记录写 manual
   AppFreeWatchSource_Enum source_;
 
+  /// 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+  AppFreeWatchEndReasonEnum? endReason;
+
+  /// 最近一次读到的优惠（NONE、FREE、2XFREE、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、2X50）；没读过时没有
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? lastDiscount;
+
+  /// Unix 秒；优惠的结束时间，没有时没有
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  int? lastDiscountEndAt;
+
+  /// Unix 秒；第一次读到免费的时间
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  int? firstFreeAt;
+
   /// 最近一次检查的结果说明
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
@@ -194,6 +228,10 @@ class AppFreeWatch {
     other.season == season &&
     other.status == status &&
     other.source_ == source_ &&
+    other.endReason == endReason &&
+    other.lastDiscount == lastDiscount &&
+    other.lastDiscountEndAt == lastDiscountEndAt &&
+    other.firstFreeAt == firstFreeAt &&
     other.message == message &&
     other.checkCount == checkCount &&
     other.failures == failures &&
@@ -225,6 +263,10 @@ class AppFreeWatch {
     (season == null ? 0 : season!.hashCode) +
     (status.hashCode) +
     (source_.hashCode) +
+    (endReason == null ? 0 : endReason!.hashCode) +
+    (lastDiscount == null ? 0 : lastDiscount!.hashCode) +
+    (lastDiscountEndAt == null ? 0 : lastDiscountEndAt!.hashCode) +
+    (firstFreeAt == null ? 0 : firstFreeAt!.hashCode) +
     (message == null ? 0 : message!.hashCode) +
     (checkCount.hashCode) +
     (failures.hashCode) +
@@ -236,7 +278,7 @@ class AppFreeWatch {
     (updatedAt.hashCode);
 
   @override
-  String toString() => 'AppFreeWatch[id=$id, site=$site, torrentId=$torrentId, title=$title, subtitle=$subtitle, size=$size, hasHr=$hasHr, hrSeedTimeH=$hrSeedTimeH, downloaderId=$downloaderId, downloader=$downloader, savePath=$savePath, category=$category, tags=$tags, mediaType=$mediaType, tmdbId=$tmdbId, season=$season, status=$status, source_=$source_, message=$message, checkCount=$checkCount, failures=$failures, nextCheckAt=$nextCheckAt, lastCheckAt=$lastCheckAt, expiresAt=$expiresAt, infoHash=$infoHash, createdAt=$createdAt, updatedAt=$updatedAt]';
+  String toString() => 'AppFreeWatch[id=$id, site=$site, torrentId=$torrentId, title=$title, subtitle=$subtitle, size=$size, hasHr=$hasHr, hrSeedTimeH=$hrSeedTimeH, downloaderId=$downloaderId, downloader=$downloader, savePath=$savePath, category=$category, tags=$tags, mediaType=$mediaType, tmdbId=$tmdbId, season=$season, status=$status, source_=$source_, endReason=$endReason, lastDiscount=$lastDiscount, lastDiscountEndAt=$lastDiscountEndAt, firstFreeAt=$firstFreeAt, message=$message, checkCount=$checkCount, failures=$failures, nextCheckAt=$nextCheckAt, lastCheckAt=$lastCheckAt, expiresAt=$expiresAt, infoHash=$infoHash, createdAt=$createdAt, updatedAt=$updatedAt]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -290,6 +332,26 @@ class AppFreeWatch {
     }
       json[r'status'] = this.status;
       json[r'source'] = this.source_;
+    if (this.endReason != null) {
+      json[r'end_reason'] = this.endReason;
+    } else {
+      json[r'end_reason'] = null;
+    }
+    if (this.lastDiscount != null) {
+      json[r'last_discount'] = this.lastDiscount;
+    } else {
+      json[r'last_discount'] = null;
+    }
+    if (this.lastDiscountEndAt != null) {
+      json[r'last_discount_end_at'] = this.lastDiscountEndAt;
+    } else {
+      json[r'last_discount_end_at'] = null;
+    }
+    if (this.firstFreeAt != null) {
+      json[r'first_free_at'] = this.firstFreeAt;
+    } else {
+      json[r'first_free_at'] = null;
+    }
     if (this.message != null) {
       json[r'message'] = this.message;
     } else {
@@ -381,6 +443,10 @@ class AppFreeWatch {
         season: mapValueOfType<int>(json, r'season'),
         status: AppFreeWatchStatusEnum.fromJson(json[r'status'])!,
         source_: AppFreeWatchSource_Enum.fromJson(json[r'source'])!,
+        endReason: AppFreeWatchEndReasonEnum.fromJson(json[r'end_reason']),
+        lastDiscount: mapValueOfType<String>(json, r'last_discount'),
+        lastDiscountEndAt: mapValueOfType<int>(json, r'last_discount_end_at'),
+        firstFreeAt: mapValueOfType<int>(json, r'first_free_at'),
         message: mapValueOfType<String>(json, r'message'),
         checkCount: mapValueOfType<int>(json, r'check_count')!,
         failures: mapValueOfType<int>(json, r'failures')!,
@@ -616,6 +682,94 @@ class AppFreeWatchSource_EnumTypeTransformer {
 
   /// The singleton instance of this transformer.
   static AppFreeWatchSource_EnumTypeTransformer? _instance;
+}
+
+
+/// 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+enum AppFreeWatchEndReasonEnum {
+  pushed._(r'pushed'),
+  duplicate._(r'duplicate'),
+  elsewhere._(r'elsewhere'),
+  expired._(r'expired'),
+  failed._(r'failed'),
+  user._(r'user'),
+  blocked._(r'blocked'),
+  ;
+
+  /// Instantiate a new enum with the provided value.
+  const AppFreeWatchEndReasonEnum._(this._value);
+
+  /// The underlying value of this enum member.
+  final String _value;
+
+  @override
+  String toString() => _value;
+
+  /// Encodes this enum as a value suitable for JSON.
+  String toJson() => _value;
+
+  /// Returns the instance of [AppFreeWatchEndReasonEnum] that was successfully decoded
+  /// from the passed [value] on success, null otherwise.
+  static AppFreeWatchEndReasonEnum? fromJson(dynamic value) => AppFreeWatchEndReasonEnumTypeTransformer().decode(value);
+
+  /// Returns a [List] containing instances of [AppFreeWatchEndReasonEnum]
+  /// that were successfully decoded from the passed [JSON][json].
+  static List<AppFreeWatchEndReasonEnum> listFromJson(dynamic json, {bool growable = false,}) {
+    final result = <AppFreeWatchEndReasonEnum>[];
+    if (json is List && json.isNotEmpty) {
+      for (final row in json) {
+        final value = AppFreeWatchEndReasonEnum.fromJson(row);
+        if (value != null) {
+          result.add(value);
+        }
+      }
+    }
+    return result.toList(growable: growable);
+  }
+}
+
+/// Transformation class that can [encode] an instance of [AppFreeWatchEndReasonEnum] to String,
+/// and [decode] dynamic data back to [AppFreeWatchEndReasonEnum].
+class AppFreeWatchEndReasonEnumTypeTransformer {
+  factory AppFreeWatchEndReasonEnumTypeTransformer() => _instance ??= const AppFreeWatchEndReasonEnumTypeTransformer._();
+
+  const AppFreeWatchEndReasonEnumTypeTransformer._();
+
+  String encode(AppFreeWatchEndReasonEnum data) => data._value;
+
+  /// Returns the instance of [AppFreeWatchEndReasonEnum] that was successfully decoded
+  /// from the passed [data] value on success, null otherwise.
+  ///
+  /// If [allowNull] is true and the [dynamic value][data] cannot be decoded successfully,
+  /// then null is returned. However, if [allowNull] is false and the [dynamic value][data]
+  /// cannot be decoded successfully, then an [UnimplementedError] is thrown.
+  ///
+  /// The [allowNull] is very handy when an API changes and a new enum value is added or removed,
+  /// and users are still using an old app with the old code.
+  AppFreeWatchEndReasonEnum? decode(dynamic data, {bool allowNull = true}) {
+    if (data is AppFreeWatchEndReasonEnum) {
+      return data;
+    }
+    if (data != null) {
+      switch (data) {
+        case r'pushed': return AppFreeWatchEndReasonEnum.pushed;
+        case r'duplicate': return AppFreeWatchEndReasonEnum.duplicate;
+        case r'elsewhere': return AppFreeWatchEndReasonEnum.elsewhere;
+        case r'expired': return AppFreeWatchEndReasonEnum.expired;
+        case r'failed': return AppFreeWatchEndReasonEnum.failed;
+        case r'user': return AppFreeWatchEndReasonEnum.user;
+        case r'blocked': return AppFreeWatchEndReasonEnum.blocked;
+        default:
+          if (!allowNull) {
+            throw ArgumentError('Unknown enum value to decode: $data');
+          }
+      }
+    }
+    return null;
+  }
+
+  /// The singleton instance of this transformer.
+  static AppFreeWatchEndReasonEnumTypeTransformer? _instance;
 }
 
 

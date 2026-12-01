@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sunerpy/pt-tools/internal/freewatch"
@@ -19,6 +21,9 @@ func (s *Server) registerFreeWatchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/free-watches", s.auth(s.apiFreeWatchCreate))
 	mux.HandleFunc("POST /api/free-watches/batch", s.auth(s.apiFreeWatchBatch))
 	mux.HandleFunc("GET /api/free-watches/sites", s.auth(s.apiFreeWatchSites))
+	mux.HandleFunc("GET /api/free-watches/settings", s.auth(s.apiFreeWatchSettings))
+	mux.HandleFunc("PUT /api/free-watches/settings", s.auth(s.apiFreeWatchSaveSettings))
+	mux.HandleFunc("GET /api/free-watches/stats", s.auth(s.apiFreeWatchStats))
 	mux.HandleFunc("PATCH /api/free-watches/{id}", s.auth(s.apiFreeWatchUpdate))
 	mux.HandleFunc("POST /api/free-watches/{id}/cancel", s.auth(s.apiFreeWatchCancel))
 }
@@ -52,23 +57,141 @@ var freeWatchStatuses = []string{
 	models.FreeWatchWatching, models.FreeWatchPushed, models.FreeWatchExpired, models.FreeWatchCanceled, models.FreeWatchFailed,
 }
 
-// apiFreeWatches handles GET /api/free-watches?status=：记录（新建的在前）与各状态的条数。
+// freeWatchSources 是列表能筛的登记来源。
+var freeWatchSources = []string{freewatch.SourceManual, freewatch.SourceBatch, freewatch.SourceApp}
+
+// apiFreeWatches handles GET /api/free-watches?page=&page_size=&status=&source=&site=&q=（#935 P2 起真分页）：
+// 一页记录（新建的在前，page 从 1 开始，page_size 默认 50、最多 200）、合计条数与各状态的条数（不受筛选影响）。
+// 以前的记录没写来源与不再等的原因，回应里按状态补上。
 func (s *Server) apiFreeWatches(w http.ResponseWriter, r *http.Request) {
 	_, svc, ok := s.freeWatchService(w)
 	if !ok {
 		return
 	}
-	status := r.URL.Query().Get("status")
+	q := r.URL.Query()
+	page, size, ok := freeWatchPaging(q.Get("page"), q.Get("page_size"))
+	if !ok {
+		http.Error(w, "page 与 page_size 要是正整数，page_size 最多 200", http.StatusBadRequest)
+		return
+	}
+	status, source := q.Get("status"), q.Get("source")
 	if status != "" && !slices.Contains(freeWatchStatuses, status) {
 		http.Error(w, "状态不对", http.StatusBadRequest)
 		return
 	}
-	rows, counts, err := svc.List(r.Context(), status)
+	if source != "" && !slices.Contains(freeWatchSources, source) {
+		http.Error(w, "来源不对", http.StatusBadRequest)
+		return
+	}
+	res, err := svc.Page(r.Context(), freewatch.Query{
+		Status: status, Source: source, Site: strings.TrimSpace(q.Get("site")), Keyword: q.Get("q"),
+		Limit: size, Offset: (page - 1) * size,
+	})
 	if err != nil {
 		writeFreeWatchError(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"items": rows, "counts": counts})
+	for i := range res.Items {
+		res.Items[i].Source = freewatch.SourceOf(res.Items[i])
+		res.Items[i].EndReason = freewatch.EndReasonOf(res.Items[i])
+	}
+	writeJSON(w, map[string]any{"items": res.Items, "total": res.Total, "page": page, "page_size": size, "counts": res.Counts})
+}
+
+// freeWatchPaging 读分页参数：都可以不带（第 1 页、每页 50 条），带了要是正整数，每页最多 200 条。
+func freeWatchPaging(pageText, sizeText string) (page, size int, ok bool) {
+	page, size = 1, 50
+	if pageText != "" {
+		n, err := strconv.Atoi(pageText)
+		if err != nil || n < 1 {
+			return 0, 0, false
+		}
+		page = n
+	}
+	if sizeText != "" {
+		n, err := strconv.Atoi(sizeText)
+		if err != nil || n < 1 || n > 200 {
+			return 0, 0, false
+		}
+		size = n
+	}
+	return page, size, true
+}
+
+// FreeWatchSettingsView 是等免费的设置（#935 P2）：现在的值、新建时的默认天数、在等的条数与各项能填的范围。
+type FreeWatchSettingsView struct {
+	freewatch.Settings
+	DefaultDays int   `json:"default_days"`
+	Watching    int64 `json:"watching"`
+	Limits      any   `json:"limits"`
+}
+
+func (s *Server) freeWatchSettingsView(r *http.Request, svc *freewatch.Service, st freewatch.Settings) (FreeWatchSettingsView, error) {
+	counts, err := svc.StatusCounts(r.Context())
+	if err != nil {
+		return FreeWatchSettingsView{}, err
+	}
+	return FreeWatchSettingsView{Settings: st, DefaultDays: st.DefaultDays(), Watching: counts[models.FreeWatchWatching], Limits: freewatch.SettingLimits}, nil
+}
+
+// apiFreeWatchSettings handles GET /api/free-watches/settings。
+func (s *Server) apiFreeWatchSettings(w http.ResponseWriter, r *http.Request) {
+	_, svc, ok := s.freeWatchService(w)
+	if !ok {
+		return
+	}
+	v, err := s.freeWatchSettingsView(r, svc, svc.Settings(r.Context()))
+	if err != nil {
+		writeFreeWatchError(w, err)
+		return
+	}
+	writeJSON(w, v)
+}
+
+// apiFreeWatchSaveSettings handles PUT /api/free-watches/settings：只带要改的项（见 freewatch.SettingsUpdate），越界回 400。
+func (s *Server) apiFreeWatchSaveSettings(w http.ResponseWriter, r *http.Request) {
+	_, svc, ok := s.freeWatchService(w)
+	if !ok {
+		return
+	}
+	var up freewatch.SettingsUpdate
+	if !decodeStrictBody(w, r, &up) {
+		return
+	}
+	st, err := svc.SaveSettings(r.Context(), up)
+	if err != nil {
+		writeFreeWatchError(w, err)
+		return
+	}
+	v, err := s.freeWatchSettingsView(r, svc, st)
+	if err != nil {
+		writeFreeWatchError(w, err)
+		return
+	}
+	writeJSON(w, v)
+}
+
+// apiFreeWatchStats handles GET /api/free-watches/stats?days=7|30|90（默认 30）：转化统计与各站点的请求用量。
+func (s *Server) apiFreeWatchStats(w http.ResponseWriter, r *http.Request) {
+	_, svc, ok := s.freeWatchService(w)
+	if !ok {
+		return
+	}
+	days := 30
+	if t := r.URL.Query().Get("days"); t != "" {
+		n, err := strconv.Atoi(t)
+		if err != nil {
+			http.Error(w, "天数只能是 7、30 或 90", http.StatusBadRequest)
+			return
+		}
+		days = n
+	}
+	st, err := svc.Stats(r.Context(), days)
+	if err != nil {
+		writeFreeWatchError(w, err)
+		return
+	}
+	writeJSON(w, st)
 }
 
 // apiFreeWatchCreate handles POST /api/free-watches：新建一条（见 freewatch.CreateInput），建好马上检查一次。
@@ -114,9 +237,9 @@ func (s *Server) apiFreeWatchBatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, res)
 }
 
-// enrichFreeWatchItems 用最近的搜索结果补全批量登记的条目：空的标题、副标题、体积、哈希用缓存里的，H&R 取两者的「或」。
+// enrichFreeWatchItems 用最近的搜索结果补全批量登记的条目：空的标题、副标题、体积、哈希用缓存里的，H&R 与免费取两者的「或」。
 // hit 是 App 搜索记下的命中（为 nil 时不查）。缓存里没有时用请求里的。
-func enrichFreeWatchItems(items []freewatch.BatchItem, hit func(site, id string) (size int64, hasHR, ok bool)) []freewatch.BatchItem {
+func enrichFreeWatchItems(items []freewatch.BatchItem, hit func(site, id string) (freeWatchHit, bool)) []freewatch.BatchItem {
 	out := make([]freewatch.BatchItem, len(items))
 	for i, it := range items {
 		if searchOrchestrator != nil {
@@ -134,19 +257,27 @@ func enrichFreeWatchItems(items []freewatch.BatchItem, hit func(site, id string)
 					it.InfoHash = c.InfoHash
 				}
 				it.HasHR = it.HasHR || c.HasHR
+				it.Free = it.Free || c.IsFree()
 			}
 		}
 		if hit != nil {
-			if size, hasHR, ok := hit(it.Site, it.TorrentID); ok {
+			if h, ok := hit(it.Site, it.TorrentID); ok {
 				if it.SizeBytes <= 0 {
-					it.SizeBytes = size
+					it.SizeBytes = h.size
 				}
-				it.HasHR = it.HasHR || hasHR
+				it.HasHR = it.HasHR || h.hasHR
+				it.Free = it.Free || h.free
 			}
 		}
 		out[i] = it
 	}
 	return out
+}
+
+// freeWatchHit 是 App 搜索记下的一条结果里批量登记用得上的：体积、H&R、免费。
+type freeWatchHit struct {
+	size        int64
+	hasHR, free bool
 }
 
 // apiFreeWatchSites handles GET /api/free-watches/sites：能等免费的站点（启用着、能读种子详情）。
@@ -165,7 +296,8 @@ func (s *Server) apiFreeWatchSites(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slices.Sort(out)
-	writeJSON(w, map[string]any{"sites": out})
+	st := svc.Settings(r.Context())
+	writeJSON(w, map[string]any{"sites": out, "max_days": st.MaxDays, "default_days": st.DefaultDays()})
 }
 
 // freeWatchUpdate 是改一条在等的：现在只能改到期时间。

@@ -190,6 +190,9 @@ const pushMode = ref<"push" | "watch">("push");
 const watchForm = ref({ downloaderId: undefined as number | undefined, days: 7, hrHours: 0 });
 /** 能等免费的站点（小写）：启用着、读得了种子详情；读不到时都当作不能 */
 const watchSites = ref(new Set<string>());
+/** 等免费最长能等几天、默认几天（#935 P2 起按设置） */
+const watchMaxDays = ref(30);
+const watchDefaultDays = ref(7);
 const pushTargetIds = computed(() =>
   pushMode.value === "watch"
     ? watchForm.value.downloaderId
@@ -1199,7 +1202,11 @@ function openPushDialog(torrent: SearchTorrentItem, mode: "push" | "watch" = "pu
     itemSubdir: false,
   };
   subdirTouched.value = false;
-  watchForm.value = { downloaderId: defaultDownloader.value?.id, days: 7, hrHours: 0 };
+  watchForm.value = {
+    downloaderId: defaultDownloader.value?.id,
+    days: Math.min(watchDefaultDays.value, watchMaxDays.value),
+    hrHours: 0,
+  };
   pushDialogVisible.value = true;
 }
 
@@ -1221,9 +1228,10 @@ async function applySubdirDefault() {
 
 async function loadWatchSites() {
   try {
-    watchSites.value = new Set(
-      ((await freeWatchApi.sites()).sites ?? []).map((s) => s.toLowerCase()),
-    );
+    const got = await freeWatchApi.sites();
+    watchSites.value = new Set((got.sites ?? []).map((s) => s.toLowerCase()));
+    if (got.max_days) watchMaxDays.value = got.max_days;
+    if (got.default_days) watchDefaultDays.value = got.default_days;
   } catch {
     watchSites.value = new Set();
   }
@@ -2911,14 +2919,17 @@ onUnmounted(() => {
             <el-input-number
               v-model="watchForm.days"
               :min="1"
-              :max="30"
+              :max="watchMaxDays"
               :step="1"
               step-strictly
               controls-position="right"
               data-testid="watch-days" />
             <span>天</span>
           </span>
-          <div class="field-tip">1–30 天；在「等免费」页可以改到期时间或取消</div>
+          <div class="field-tip">
+            1–{{ watchMaxDays }}
+            天；在「等免费」页可以改到期时间或取消，最长天数在那里的「设置」里改
+          </div>
         </el-form-item>
         <el-form-item v-else label="添加后立即开始">
           <span class="sw"><el-switch v-model="pushForm.autoStart" /></span>
@@ -2953,6 +2964,8 @@ onUnmounted(() => {
       :torrents="selectedTorrents"
       :downloaders="downloaders"
       :watch-sites="watchSites"
+      :max-days="watchMaxDays"
+      :default-days="watchDefaultDays"
       @done="clearSelection" />
 
     <!-- 批量推送对话框 -->

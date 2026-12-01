@@ -35,7 +35,16 @@ type AppFreeWatch struct {
 	Season       int    `json:"season,omitempty"`
 	Status       string `json:"status"`
 	// Source 是登记来源：manual 网页单条、batch 网页多选、app App API
-	Source      string `json:"source"`
+	Source string `json:"source"`
+	// EndReason 是不再等的原因（在等的为空）：pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、
+	// expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+	EndReason string `json:"end_reason,omitempty"`
+	// LastDiscount 是最近一次读到的优惠（NONE、FREE、2XFREE、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、2X50；没读过时为空），
+	// LastDiscountEndAt 是它的结束时间（没有时不带）
+	LastDiscount      string `json:"last_discount,omitempty"`
+	LastDiscountEndAt *int64 `json:"last_discount_end_at,omitempty"`
+	// FirstFreeAt 是第一次读到免费的时间
+	FirstFreeAt *int64 `json:"first_free_at,omitempty"`
 	Message     string `json:"message,omitempty"`
 	CheckCount  int    `json:"check_count"`
 	Failures    int    `json:"failures"`
@@ -141,7 +150,8 @@ func appFreeWatchView(w models.FreeWatch, names map[uint]string) AppFreeWatch {
 		ID: w.ID, Site: w.SiteName, TorrentID: w.TorrentID, Title: w.Title, Subtitle: w.Subtitle, Size: w.SizeBytes,
 		HasHR: w.HasHR, HRSeedTimeH: w.HRSeedTimeH, DownloaderID: w.DownloaderID, Downloader: names[w.DownloaderID],
 		SavePath: w.SavePath, Category: w.Category, Tags: w.Tags, MediaType: w.MediaType, TMDBID: w.TMDBID, Season: w.Season,
-		Status: w.Status, Source: freewatch.SourceOf(w), Message: appRedactAddr(w.Message), CheckCount: w.CheckCount,
+		Status: w.Status, Source: freewatch.SourceOf(w), EndReason: freewatch.EndReasonOf(w), LastDiscount: w.LastDiscount,
+		Message: appRedactAddr(w.Message), CheckCount: w.CheckCount,
 		Failures: w.Failures, ExpiresAt: w.ExpiresAt.Unix(), InfoHash: w.InfoHash,
 		CreatedAt: w.CreatedAt.Unix(), UpdatedAt: w.UpdatedAt.Unix(),
 	}
@@ -152,6 +162,14 @@ func appFreeWatchView(w models.FreeWatch, names map[uint]string) AppFreeWatch {
 	if w.LastCheckAt != nil {
 		t := w.LastCheckAt.Unix()
 		v.LastCheckAt = &t
+	}
+	if w.LastDiscountEndAt != nil {
+		t := w.LastDiscountEndAt.Unix()
+		v.LastDiscountEndAt = &t
+	}
+	if w.FirstFreeAt != nil {
+		t := w.FirstFreeAt.Unix()
+		v.FirstFreeAt = &t
 	}
 	return v
 }
@@ -226,9 +244,9 @@ func (s *Server) appFreeWatchBatch(w http.ResponseWriter, r *http.Request) {
 			Site: it.Site, TorrentID: it.TorrentID, Title: it.Title, Subtitle: it.Subtitle, SizeBytes: it.Size, HasHR: it.HasHR, InfoHash: it.InfoHash,
 		})
 	}
-	in.Items = enrichFreeWatchItems(in.Items, func(site, id string) (int64, bool, bool) {
+	in.Items = enrichFreeWatchItems(in.Items, func(site, id string) (freeWatchHit, bool) {
 		h, ok := lookupHit(site, id)
-		return h.size, h.hasHR, ok
+		return freeWatchHit{size: h.size, hasHR: h.hasHR, free: h.free}, ok
 	})
 	res, err := svc.CreateBatch(r.Context(), in)
 	switch {

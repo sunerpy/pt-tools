@@ -276,7 +276,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 
 ### GET /free-watches
 
-等免费的记录，新建的在前。查询参数：`status`（`watching`、`pushed`、`expired`、`canceled`、`failed`）、`source`（`manual` 网页单条、`batch` 网页多选、`app` App API；`manual` 也包括以前没有来源的记录）、`site`（不分大小写）、`torrent_id`、`q`（在标题里找，最多 100 个字）、`page`、`page_size`（最多 100）。回应有 `items`、`total`、`page`、`page_size` 和 `counts`（各状态的条数，不受筛选影响）。每条有 `id`、`site`、`torrent_id`、`title`、`size`、`has_hr`、`downloader_id`、`downloader`、`status`、`source`、`message`（最近一次检查的结果）、`check_count`、`failures`、`next_check_at`、`last_check_at`、`expires_at`、`info_hash`（推送以后的哈希）等，时间是 Unix 秒。
+等免费的记录，新建的在前。查询参数：`status`（`watching`、`pushed`、`expired`、`canceled`、`failed`）、`source`（`manual` 网页单条、`batch` 网页多选、`app` App API；`manual` 也包括以前没有来源的记录）、`site`（不分大小写）、`torrent_id`、`q`（在标题里找，最多 100 个字）、`page`、`page_size`（最多 100）。回应有 `items`、`total`、`page`、`page_size` 和 `counts`（各状态的条数，不受筛选影响）。每条有 `id`、`site`、`torrent_id`、`title`、`size`、`has_hr`、`downloader_id`、`downloader`、`status`、`source`、`message`（最近一次检查的结果）、`check_count`、`failures`、`next_check_at`、`last_check_at`、`expires_at`、`info_hash`（推送以后的哈希）等，时间是 Unix 秒。结束了的有 `end_reason`（`pushed` 等到免费推送了、`duplicate` 推送时下载器里已有、`elsewhere` 已经从别处下载、`expired` 到期、`failed` 连续读不到、`user` 用户取消、`blocked` 拉黑了）；读过优惠的有 `last_discount`（`NONE`、`FREE`、`2XFREE`、`PERCENT_50` 等）与 `last_discount_end_at`，读到过免费的有 `first_free_at`。
 
 ### POST /free-watches/batch
 
@@ -287,7 +287,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | `items`                         | 必填，每条 `site`、`torrent_id`，可选 `title`、`subtitle`、`size`、`has_hr`、`info_hash` |
 | `downloader_id`                 | 推到哪台下载器；不填时用默认下载器（同 `POST /push`）                                    |
 | `save_path`、`category`、`tags` | 推送时用的保存目录、分类与标签                                                           |
-| `days`                          | 等多久，1–30 天，不填是 7 天                                                             |
+| `days`                          | 等多久，1 到设置里的最长天数（默认 30），不填是 7 天（最长天数小于 7 时用最长天数）      |
 | `dry_run`                       | 只算不写                                                                                 |
 
 最近搜索过的种子，标题、体积、H&R 按搜索结果补全；补不上标题的，推送时用种子文件里的名字。回应有 `created`（登记了几条，试算时是会登记几条）、`skipped`（按原因数）、`total_size`、`unknown_size`、`watching`、`limit`、`downloader_id`、`downloader`，以及逐条的 `items`：`result` 是 `created`、`would_create` 或 `skipped`，跳过时 `reason` 是下面之一，`message` 写明详情，`exists` 时 `id` 是已有那条。

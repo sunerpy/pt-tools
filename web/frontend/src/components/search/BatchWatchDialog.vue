@@ -25,6 +25,9 @@ const props = defineProps<{
   downloaders: readonly DownloaderSetting[];
   /** 能等免费的站点（小写） */
   watchSites: ReadonlySet<string>;
+  /** 最长能等几天、不填时等几天（#935 P2 起按设置，取自 /api/free-watches/sites） */
+  maxDays?: number;
+  defaultDays?: number;
 }>();
 
 const emit = defineEmits<{
@@ -45,6 +48,8 @@ const usable = computed(() =>
 );
 const unusable = computed(() => props.torrents.length - usable.value.length);
 const enabledDownloaders = computed(() => props.downloaders.filter((d) => d.enabled));
+const daysMax = computed(() => props.maxDays || MAX_DAYS);
+const daysDefault = computed(() => Math.min(props.defaultDays || 7, daysMax.value));
 
 const form = ref({ downloaderId: 0, savePath: "", category: "", tags: "", days: 7 });
 const preview = ref<FreeWatchBatchResult | null>(null);
@@ -70,6 +75,8 @@ function body(dryRun: boolean): FreeWatchBatchInput {
       has_hr: t.hasHR || undefined,
       // 带上哈希：推送过的记录按哈希也认得出来（搜索结果没进缓存时服务端补不上）
       info_hash: t.infoHash || undefined,
+      // 列表里看到免费的先查（只决定顺序，推送前照样重读详情）
+      free: t.isFree || undefined,
     })),
   };
 }
@@ -100,7 +107,13 @@ async function runPreview() {
 watch(open, (v) => {
   if (!v) return;
   const def = enabledDownloaders.value.find((d) => d.is_default) ?? enabledDownloaders.value[0];
-  form.value = { downloaderId: def?.id ?? 0, savePath: "", category: "", tags: "", days: 7 };
+  form.value = {
+    downloaderId: def?.id ?? 0,
+    savePath: "",
+    category: "",
+    tags: "",
+    days: daysDefault.value,
+  };
   preview.value = null;
   showSkipped.value = false;
 });
@@ -175,7 +188,7 @@ async function submit() {
         <el-input-number
           v-model="form.days"
           :min="1"
-          :max="MAX_DAYS"
+          :max="daysMax"
           :precision="0"
           aria-label="最多等几天" />
       </el-form-item>

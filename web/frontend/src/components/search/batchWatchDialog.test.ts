@@ -45,7 +45,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function mountDialog(torrents: SearchTorrentItem[]) {
+async function mountDialog(
+  torrents: SearchTorrentItem[],
+  days: { maxDays?: number; defaultDays?: number } = {},
+) {
   const done = vi.fn();
   const open = ref(false);
   const Dialog = (await import("./BatchWatchDialog.vue")).default;
@@ -58,6 +61,7 @@ async function mountDialog(torrents: SearchTorrentItem[]) {
           torrents,
           downloaders,
           watchSites: new Set(["hdtime"]),
+          ...days,
           onDone: done,
         });
     },
@@ -100,7 +104,7 @@ describe("批量等免费的弹窗（#935）", () => {
       }),
     );
     const { done, open } = await mountDialog([
-      { ...torrent("1", "hdtime"), infoHash: "AB".repeat(20) },
+      { ...torrent("1", "hdtime"), infoHash: "AB".repeat(20), isFree: true },
       torrent("2", "HDTime"),
       torrent("3", "unit3d"),
     ]);
@@ -110,6 +114,11 @@ describe("批量等免费的弹窗（#935）", () => {
     expect(first.downloader_id).toBe(2);
     expect(first.items.map((i) => i.torrent_id)).toEqual(["1", "2"]);
     expect(first.items.map((i) => i.info_hash)).toEqual(["AB".repeat(20), undefined]);
+    expect(
+      first.items.map((i) => i.free),
+      "列表里看到免费的带上，先查",
+    ).toEqual([true, undefined]);
+    expect(first.days).toBe(7);
     expect(document.querySelector("[data-testid=batch-watch-unusable]")?.textContent).toContain(
       "1 个种子",
     );
@@ -154,5 +163,26 @@ describe("批量等免费的弹窗（#935）", () => {
     await flush();
     const submit = document.querySelector<HTMLButtonElement>("[data-testid=batch-watch-submit]")!;
     await vi.waitFor(() => expect(submit.disabled).toBe(true));
+  });
+
+  it("天数按设置（#935 P2）：默认天数与上限来自 /sites", async () => {
+    api.batch.mockResolvedValue({
+      dry_run: true,
+      total: 1,
+      created: 1,
+      skipped: {},
+      total_size_bytes: 0,
+      unknown_size: 1,
+      watching: 0,
+      limit: 200,
+      items: [
+        { site: "hdtime", torrent_id: "1", title: "T-1", size_bytes: 0, result: "would_create" },
+      ],
+    });
+    await mountDialog([torrent("1", "hdtime")], { maxDays: 5, defaultDays: 5 });
+    await vi.waitFor(() => expect(api.batch).toHaveBeenCalledTimes(1));
+    expect((api.batch.mock.calls[0][0] as FreeWatchBatchInput).days).toBe(5);
+    const days = document.querySelector<HTMLInputElement>("input[aria-label='最多等几天']")!;
+    expect(days.getAttribute("aria-valuemax") ?? days.getAttribute("max")).toBe("5");
   });
 });

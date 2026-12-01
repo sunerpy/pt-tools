@@ -62,8 +62,10 @@ type env struct {
 	mu    sync.Mutex
 	now   time.Time
 	// snap 是每个种子编号读到的优惠（没有时读不到）
-	snap    map[string]*v2.PromotionSnapshot
-	reads   int
+	snap  map[string]*v2.PromotionSnapshot
+	reads int
+	// order 是读详情的顺序（站点/编号）
+	order   []string
 	pushes  []ptinternal.PushTorrentRequest
 	pushRes *ptinternal.PushTorrentResult
 	pushErr error
@@ -94,7 +96,7 @@ func newEnv(t *testing.T) *env {
 	db, err := gorm.Open(sqlite.Open("file:"+filepath.Join(t.TempDir(), "t.db")+"?_pragma=journal_mode(MEMORY)&_pragma=synchronous(OFF)"), &gorm.Config{})
 	require.NoError(t, err)
 	t.Cleanup(func() { closeTestGorm(db) })
-	require.NoError(t, db.AutoMigrate(&models.FreeWatch{}, &models.DownloaderSetting{}))
+	require.NoError(t, db.AutoMigrate(&models.FreeWatch{}, &models.DownloaderSetting{}, &models.FreeWatchSetting{}, &models.FreeWatchUsage{}))
 	dl := models.DownloaderSetting{Name: "家里的 qB", Type: "qbittorrent", URL: "http://qb", Enabled: true}
 	require.NoError(t, db.Create(&dl).Error)
 	e := &env{
@@ -110,10 +112,11 @@ func newEnv(t *testing.T) *env {
 			}
 			return nil
 		},
-		Fresh: func(_ context.Context, _ v2.Site, _, id string, attempt time.Time) *v2.PromotionSnapshot {
+		Fresh: func(_ context.Context, _ v2.Site, site, id string, attempt time.Time) *v2.PromotionSnapshot {
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			e.reads++
+			e.order = append(e.order, site+"/"+id)
 			s := e.snap[id]
 			if s == nil {
 				return nil
@@ -140,7 +143,9 @@ func newEnv(t *testing.T) *env {
 			e.mu.Unlock()
 		},
 		SafetyMargin: func() time.Duration { return 10 * time.Minute },
-		Now:          e.Now,
+		// 抖动取中间：复查间隔正好是设置的间隔（30 分钟）
+		Jitter: func(l time.Duration) time.Duration { return l / 2 },
+		Now:    e.Now,
 	})
 	return e
 }
@@ -463,26 +468,28 @@ func TestCancelAndSetExpiry(t *testing.T) {
 
 	again := e.create("1", nil)
 	assert.NotEqual(t, w.ID, again.ID, "取消以后同一个种子可以再等")
-	rows, counts, err := e.svc.List(e.ctx, "")
+	page, err := e.svc.Page(e.ctx, Query{Limit: 50})
 	require.NoError(t, err)
-	require.Len(t, rows, 2)
-	assert.Equal(t, again.ID, rows[0].ID, "新建的在前")
-	assert.Equal(t, Counts{models.FreeWatchWatching: 1, models.FreeWatchCanceled: 1}, counts)
-	rows, _, err = e.svc.List(e.ctx, models.FreeWatchCanceled)
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, again.ID, page.Items[0].ID, "新建的在前")
+	assert.Equal(t, Counts{models.FreeWatchWatching: 1, models.FreeWatchCanceled: 1}, page.Counts)
+	page, err = e.svc.Page(e.ctx, Query{Status: models.FreeWatchCanceled, Limit: 50})
 	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	assert.Equal(t, w.ID, rows[0].ID)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, w.ID, page.Items[0].ID)
+	assert.Equal(t, models.FreeWatchEndUser, page.Items[0].EndReason)
 
-	// 列表最多列 ListLimit 条，条数照实数
-	old := make([]models.FreeWatch, ListLimit)
+	// 分页：一页的条数有上限，合计与各状态的条数照实数（#935 P2 起不再只列最近 500 条）
+	old := make([]models.FreeWatch, 600)
 	for i := range old {
 		old[i] = models.FreeWatch{SiteName: "hdtime", TorrentID: fmt.Sprintf("old-%d", i), Status: models.FreeWatchExpired, ExpiresAt: e.Now()}
 	}
 	require.NoError(t, e.db.CreateInBatches(old, 100).Error)
-	rows, counts, err = e.svc.List(e.ctx, "")
+	page, err = e.svc.Page(e.ctx, Query{Limit: 200, Offset: 400})
 	require.NoError(t, err)
-	assert.Len(t, rows, ListLimit)
-	assert.Equal(t, int64(ListLimit), counts[models.FreeWatchExpired])
+	assert.Len(t, page.Items, 200)
+	assert.EqualValues(t, 602, page.Total)
+	assert.Equal(t, int64(600), page.Counts[models.FreeWatchExpired])
 }
 
 func TestNoticeTexts(t *testing.T) {
@@ -545,16 +552,17 @@ func TestDBErrors(t *testing.T) {
 	closeTestGorm(e.db)
 	_, err := e.svc.Create(e.ctx, CreateInput{Site: "hdtime", TorrentID: "2", DownloaderID: e.dlID})
 	require.Error(t, err)
-	_, _, err = e.svc.List(e.ctx, "")
+	_, err = e.svc.Page(e.ctx, Query{Limit: 10})
 	require.Error(t, err)
 	_, err = e.svc.Cancel(e.ctx, w.ID)
 	require.Error(t, err)
 	_, err = e.svc.SetExpiry(e.ctx, w.ID, e.Now().Add(time.Hour))
 	require.Error(t, err)
 	assert.Zero(t, e.svc.RunOnce(e.ctx))
-	e.svc.later(e.ctx, *w, "x")
-	e.svc.failed(e.ctx, *w, "x")
-	_, err = e.svc.finish(e.ctx, *w, models.FreeWatchCanceled, "x", "", false)
+	r := &roundState{st: DefaultSettings(), usage: &roundUsage{used: map[string]usageCount{}, added: map[string]usageCount{}}, notice: &Round{}}
+	e.svc.later(e.ctx, *w, "x", r)
+	e.svc.failed(e.ctx, *w, "x", r)
+	_, err = e.svc.finish(e.ctx, *w, models.FreeWatchCanceled, models.FreeWatchEndUser, "x", "", false)
 	require.Error(t, err)
 	assert.Equal(t, "下载器 7", e.svc.downloaderName(e.ctx, 7))
 }
