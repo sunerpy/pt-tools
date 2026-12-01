@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,10 +32,16 @@ func (e *env) flatIn(dl *fakeDL, h, dir string, files ...string) {
 // pendingReseed 在源下载器上建一个进行中的辅种任务（在校验、新种子还没列出来：后台每一轮都留着不动），要用 sourceHash 的数据；返回任务。
 func (e *env) pendingReseed(sourceHash, name string) models.TorrentTransferJob {
 	e.t.Helper()
+	return e.pendingReseedIn(sourceHash, name, models.TransferChecking)
+}
+
+// pendingReseedIn 同 pendingReseed，任务在 state（exported 是还没加入下载器）。
+func (e *env) pendingReseedIn(sourceHash, name, state string) models.TorrentTransferJob {
+	e.t.Helper()
 	require.NoError(e.t, e.db.AutoMigrate(&models.ReseedRecord{}))
 	j := models.TorrentTransferJob{
-		Kind: models.JobKindReseed, SourceDownloaderID: srcID, TargetDownloaderID: srcID, InfoHash: "re" + sourceHash[:10], Name: name,
-		State: models.TransferChecking,
+		Kind: models.JobKindReseed, SourceDownloaderID: srcID, TargetDownloaderID: srcID, InfoHash: "re" + sourceHash[:10] + state, Name: name,
+		State: state,
 	}
 	require.NoError(e.t, e.db.Create(&j).Error)
 	require.NoError(e.t, e.db.Create(&models.ReseedRecord{
@@ -221,32 +228,154 @@ func TestFileListsReader(t *testing.T) {
 	assert.Equal(t, 3, dl.fileCalls, "取消了不再读")
 }
 
-// 源里已经没有这个种子（被别处移除了、数据还在）时收尾照样看：源下载器里按任务记下的位置有共用数据的种子，
-// 或者排队要用它数据的辅种任务，都不收尾、回滚；都没有时照常完成（#974 第三轮评审）。
+// 源里已经没有这个种子（上一轮移除了、只是没记下，或者被别处移除了）时不看同目录的种子（#974 第四轮评审：按「保存路径/名称」
+// 拼的位置会认错，平铺的种子还会一直读不到文件列表），直接收尾；还要用它数据的辅种任务没加进下载器的取消、写明原因，
+// 已经加进去的回滚（数据保留），不留下跨下载器共用数据的辅种（#974 第五轮评审）。
 func TestTransferFinishSourceGone(t *testing.T) {
 	ctx := context.Background()
+	setup := func(t *testing.T) (*env, string, uint) {
+		t.Helper()
+		e := newEnv(t)
+		x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+		id := e.toVerified(x)
+		require.NoError(t, e.src.RemoveTorrent(x, false))
+		e.src.removed = nil
+		w := e.seed(e.src.fakeDL, "Movie.W", 1<<30, true)
+		e.src.set(w, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+		return e, x, id
+	}
+	t.Run("没有辅种任务：直接收尾", func(t *testing.T) {
+		e, x, id := setup(t)
+		e.svc.RunOnce(ctx)
+		got := e.job(id)
+		assert.Equal(t, models.TransferDone, got.State, got.Message)
+		assert.Equal(t, []string{x}, e.dst.resumed)
+	})
+	t.Run("没加进下载器的辅种任务：取消，照常收尾", func(t *testing.T) {
+		e, x, id := setup(t)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferExported)
+		e.svc.RunOnce(ctx)
+		got := e.job(id)
+		assert.Equal(t, models.TransferDone, got.State, got.Message)
+		r := e.job(rj.ID)
+		assert.Equal(t, models.TransferCanceled, r.State)
+		assert.Equal(t, "原种子已经转移到别的下载器，取消了这次辅种", r.Message)
+		assert.Nil(t, r.TorrentData)
+	})
+	t.Run("已经加进下载器的辅种任务：回滚，数据保留", func(t *testing.T) {
+		e, x, id := setup(t)
+		e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
+		e.svc.RunOnce(ctx)
+		got := e.job(id)
+		assert.Equal(t, models.TransferRolledBack, got.State)
+		assert.Contains(t, got.Message, "已经加入的辅种任务（「Movie.X.other」）")
+		assert.Equal(t, []string{x + ":keep"}, e.dst.removed)
+		assert.Empty(t, e.dst.resumed)
+	})
+	t.Run("读不了辅种任务：下一轮再收尾", func(t *testing.T) {
+		e, x, id := setup(t)
+		e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
+		require.NoError(t, e.db.Migrator().DropColumn(&models.ReseedRecord{}, "source_hash"))
+		e.svc.RunOnce(ctx)
+		got := e.job(id)
+		assert.Equal(t, models.TransferVerified, got.State)
+		assert.Contains(t, got.Message, "读取进行中的辅种任务失败，下一轮再收尾")
+		assert.Empty(t, e.dst.resumed)
+	})
+}
+
+// 收尾前的共用数据检查不看目标里那份的状态（#974 第五轮评审）：用户手动开始了它、排队、出错，或者上一轮已经恢复了
+// （之后从源移除失败），源里出现了和它共用数据的种子都回滚：只移除目标、源不动，不留下跨下载器共用的数据。
+func TestTransferFinishSharedWhateverTargetState(t *testing.T) {
+	ctx := context.Background()
+	for _, st := range []downloader.TorrentState{downloader.TorrentQueued, downloader.TorrentSeeding, downloader.TorrentError} {
+		t.Run(string(st), func(t *testing.T) {
+			e := newEnv(t)
+			x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+			e.src.set(x, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+			id := e.toVerified(x)
+			e.dst.set(x, func(t *downloader.Torrent) { t.State = st })
+			y := e.seed(e.src.fakeDL, "Movie.Y", 1<<30, true)
+			e.src.set(y, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+			e.svc.RunOnce(ctx)
+			got := e.job(id)
+			assert.Equal(t, models.TransferRolledBack, got.State, got.Message)
+			assert.Equal(t, []string{x + ":keep"}, e.dst.removed)
+			assert.Empty(t, e.src.removed, "源不动")
+		})
+	}
+
+	// 上一轮已经恢复了目标（从源移除失败）：照样回滚，源里两个都在，不跨下载器共用
 	e := newEnv(t)
 	x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+	e.src.set(x, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
 	id := e.toVerified(x)
-	require.NoError(t, e.src.RemoveTorrent(x, false))
-	e.src.removed = nil
-	w := e.seed(e.src.fakeDL, "Movie.W", 1<<30, true)
-	e.src.set(w, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+	e.src.removeErr = errors.New("timeout")
+	e.svc.RunOnce(ctx)
+	require.Equal(t, models.TransferVerified, e.job(id).State)
+	require.Equal(t, []string{x}, e.dst.resumed, "上一轮恢复了目标")
+	e.dst.set(x, func(t *downloader.Torrent) { t.State = downloader.TorrentSeeding })
+	e.src.removeErr = nil
+	y := e.seed(e.src.fakeDL, "Movie.Y", 1<<30, true)
+	e.src.set(y, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
 	e.svc.RunOnce(ctx)
 	got := e.job(id)
-	assert.Equal(t, models.TransferRolledBack, got.State)
-	assert.Contains(t, got.Message, "收尾前发现和这台下载器里的 1 个种子（「Movie.W」）共用数据")
-	assert.Empty(t, e.dst.resumed)
+	assert.Equal(t, models.TransferRolledBack, got.State, got.Message)
+	assert.Equal(t, []string{x + ":keep"}, e.dst.removed)
+	assert.Empty(t, e.src.removed)
+}
 
-	e2 := newEnv(t)
-	x2 := e2.seed(e2.src.fakeDL, "Movie.X", 1<<30, true)
-	id2 := e2.toVerified(x2)
-	e2.pendingReseed(x2, "")
-	require.NoError(t, e2.src.RemoveTorrent(x2, false))
-	e2.svc.RunOnce(ctx)
-	got = e2.job(id2)
-	assert.Equal(t, models.TransferRolledBack, got.State, "排队的辅种任务要用它的数据（辅种的名字为空也算）")
-	assert.Contains(t, got.Message, "进行中的辅种任务")
+// 预览之后、建任务以前排进了要用它数据的辅种任务：建任务的事务里再查一次，不建（#974 第五轮评审）。
+func TestCreateRechecksPendingReseed(t *testing.T) {
+	e := newEnv(t)
+	x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+	require.NoError(t, e.db.AutoMigrate(&models.ReseedRecord{}))
+	once := false
+	e.dst.onExists = func() {
+		if !once {
+			once = true
+			e.pendingReseedIn(x, "Movie.X.other", models.TransferExported)
+		}
+	}
+	jobs, skipped, err := e.svc.Create(context.Background(), dstID, []Item{{srcID, x}}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
+	require.Len(t, skipped, 1)
+	assert.Contains(t, skipped[0].Reason, "这台下载器里有进行中的辅种任务（「Movie.X.other」）要用它的数据")
+
+	// 没有辅种记录表（测试库）时按没有算；读不了时整次报错
+	f := newEnv(t)
+	fx := f.seed(f.src.fakeDL, "Movie.X", 1<<30, true)
+	jobs, _, err = f.svc.Create(context.Background(), dstID, []Item{{srcID, fx}}, nil)
+	require.NoError(t, err)
+	assert.Len(t, jobs, 1)
+	g := newEnv(t)
+	gx := g.seed(g.src.fakeDL, "Movie.X", 1<<30, true)
+	require.NoError(t, g.db.AutoMigrate(&models.ReseedRecord{}))
+	g.dst.onExists = func() { _ = g.db.Migrator().DropColumn(&models.ReseedRecord{}, "source_hash") }
+	_, _, err = g.svc.Create(context.Background(), dstID, []Item{{srcID, gx}}, nil)
+	assert.ErrorContains(t, err, "读取进行中的辅种任务失败")
+}
+
+// 建辅种任务的事务里查原种子是不是正在转移（源或目标是这台下载器；下载器删掉了的不算）。
+func TestCheckSourceNotTransferring(t *testing.T) {
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.DownloaderSetting{}))
+	for _, id := range []uint{srcID, dstID} {
+		require.NoError(t, e.db.Create(&models.DownloaderSetting{ID: id, Name: fmt.Sprint(id), Type: "qbittorrent", URL: "http://x", Enabled: true}).Error)
+	}
+	require.NoError(t, CheckSourceNotTransferring(e.db, srcID, "ABC"))
+	require.NoError(t, e.db.Create(&models.TorrentTransferJob{InfoHash: "abc", State: models.TransferPending, SourceDownloaderID: srcID, TargetDownloaderID: dstID}).Error)
+	assert.ErrorIs(t, CheckSourceNotTransferring(e.db, srcID, "ABC"), ErrSourceTransferring, "源")
+	assert.ErrorIs(t, CheckSourceNotTransferring(e.db, dstID, "abc"), ErrSourceTransferring, "目标")
+	assert.NoError(t, CheckSourceNotTransferring(e.db, 77, "abc"), "别的下载器")
+	assert.NoError(t, CheckSourceNotTransferring(e.db, srcID, "def"), "别的种子")
+	require.NoError(t, e.db.Create(&models.TorrentTransferJob{InfoHash: "gone", State: models.TransferPending, SourceDownloaderID: srcID, TargetDownloaderID: 42}).Error)
+	assert.NoError(t, CheckSourceNotTransferring(e.db, srcID, "gone"), "目标下载器删掉了")
+	require.NoError(t, e.db.Create(&models.TorrentTransferJob{Kind: models.JobKindReseed, InfoHash: "re", State: models.TransferPending, SourceDownloaderID: srcID, TargetDownloaderID: srcID}).Error)
+	assert.NoError(t, CheckSourceNotTransferring(e.db, srcID, "re"), "辅种任务不算")
+	require.NoError(t, e.db.Migrator().DropTable(&models.TorrentTransferJob{}))
+	assert.ErrorContains(t, CheckSourceNotTransferring(e.db, srcID, "abc"), "检查进行中的转移任务失败")
 }
 
 // 读进行中的辅种任务失败时报错（调用方按不转处理），不当成没有；没有辅种记录表时按没有算。

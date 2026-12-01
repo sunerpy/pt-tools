@@ -315,6 +315,17 @@ func (s *Service) create(ctx context.Context, targetID uint, items []Item, ruleI
 				skipped = append(skipped, r)
 				continue
 			}
+			// 预览之后可能有辅种任务排进来要用它的数据：在同一个事务里再查（和建辅种任务的事务一个接一个提交，
+			// 见 CheckSourceNotTransferring）
+			name, pending, pErr := pendingReseedFor(tx, r.SourceID, r.Hash)
+			if pErr != nil {
+				return pErr
+			}
+			if pending {
+				r.OK, r.Reason = false, pendingReason(name)
+				skipped = append(skipped, r)
+				continue
+			}
 			job := models.TorrentTransferJob{
 				SourceDownloaderID: r.SourceID,
 				TargetDownloaderID: targetID,
@@ -345,15 +356,9 @@ func (s *Service) create(ctx context.Context, targetID uint, items []Item, ruleI
 
 // Cancel 取消还没加入目标下载器的任务。
 func (s *Service) Cancel(ctx context.Context, id uint) error {
-	now := s.cfg.Now()
-	res := s.cfg.DB.WithContext(ctx).Model(&models.TorrentTransferJob{}).
-		Where("id = ? AND state IN ?", id, []string{models.TransferPending, models.TransferExported}).
-		Updates(map[string]any{"state": models.TransferCanceled, "message": "已取消", "finished_at": now, "torrent_data": nil})
-	if res.Error != nil {
-		return fmt.Errorf("取消任务失败: %w", res.Error)
-	}
-	if res.RowsAffected > 0 {
-		return nil
+	ok, err := s.cancelWith(ctx, id, "已取消")
+	if err != nil || ok {
+		return err
 	}
 	var n int64
 	if err := s.cfg.DB.WithContext(ctx).Model(&models.TorrentTransferJob{}).Where("id = ?", id).Count(&n).Error; err != nil {
@@ -363,6 +368,17 @@ func (s *Service) Cancel(ctx context.Context, id uint) error {
 		return ErrJobNotFound
 	}
 	return ErrNotCancelable
+}
+
+// cancelWith 取消还没加入下载器（等待加入、已导出）的任务，说明写 msg；ok 是取消了没有。
+func (s *Service) cancelWith(ctx context.Context, id uint, msg string) (bool, error) {
+	res := s.cfg.DB.WithContext(ctx).Model(&models.TorrentTransferJob{}).
+		Where("id = ? AND state IN ?", id, []string{models.TransferPending, models.TransferExported}).
+		Updates(map[string]any{"state": models.TransferCanceled, "message": msg, "finished_at": s.cfg.Now(), "torrent_data": nil})
+	if res.Error != nil {
+		return false, fmt.Errorf("取消任务失败: %w", res.Error)
+	}
+	return res.RowsAffected > 0, nil
 }
 
 // ClearFinished 删除这一种已经结束的任务记录，返回删除的条数。
@@ -677,7 +693,9 @@ func (s *Service) finish(ctx context.Context, j *models.TorrentTransferJob) erro
 		return s.moveTo(ctx, j, models.TransferChecking, "目标里的种子不再是 100%，重新等待校验")
 	}
 	if j.Kind != models.JobKindReseed {
-		// 建任务以后源下载器里才有了和它共用数据的种子（辅种加进来了、还在排队）：不收尾，回滚（#933）
+		// 建任务以后源下载器里才有了和它共用数据的种子（别的工具辅种、手动加的）：不收尾，回滚（#933）。
+		// 不看目标里那份是什么状态（用户可能手动开始了它，也可能排队、出错）：源里还有这个种子时回滚只移除目标、源不动，
+		// 不会两边都没了；源里已经没有这个种子时 sharedAtFinish 直接放行
 		why, sErr := s.sharedAtFinish(ctx, j)
 		if sErr != nil {
 			return sErr
