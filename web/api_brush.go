@@ -316,17 +316,20 @@ func (s *Server) brushTaskCRUD(w http.ResponseWriter, r *http.Request, repo *mod
 			if keep {
 				return s.keepBrushTorrentsAndDelete(r.Context(), repo, id, &resp)
 			}
-			return repo.DeleteTask(id)
+			return s.resumePausedAndDelete(r.Context(), repo, id, &resp)
 		})
 		switch {
 		case errors.Is(err, scheduler.ErrBrushBusy):
 			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, models.ErrBrushTaskNotFound):
 			http.Error(w, err.Error(), http.StatusNotFound)
-		case errors.Is(err, errBrushKeepIncomplete):
-			// 下载器连不上或标签加不上：任务没删，回 502，正文列出保留失败的种子
+		case errors.Is(err, errBrushKeepIncomplete), errors.Is(err, errBrushResumeIncomplete):
+			// 下载器连不上、标签加不上或者恢复不了刷流暂停的种子：任务没删，回 502，正文列出是哪几个
 			resp.Success = false
 			resp.Error = fmt.Sprintf("有 %d 个种子保留失败，任务没有删除", len(resp.Failed))
+			if errors.Is(err, errBrushResumeIncomplete) {
+				resp.Error = fmt.Sprintf("有 %d 个刷流暂停的种子没能恢复下载，任务没有删除", len(resp.Failed))
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(resp)
@@ -799,9 +802,9 @@ func validateBrushTask(req *BrushTaskRequest) (int, error) {
 	if req.OffHoursIncomplete != nil {
 		v := strings.ToLower(strings.TrimSpace(*req.OffHoursIncomplete))
 		switch v {
-		case "", models.BrushOffHoursRemove:
+		case "", models.BrushOffHoursRemove, models.BrushOffHoursPause:
 		default:
-			return bad("不认识的处理方式 %s（空是继续下载、remove 是删除）", v)
+			return bad("不认识的处理方式 %s（空是继续下载、remove 是删除、pause 是暂停）", v)
 		}
 		req.OffHoursIncomplete = &v
 	}

@@ -308,7 +308,7 @@ class AppBrushConfig {
   /// 停刷日期（按主机时区，含首尾两天）：这几天整天不加种，优先于运行时段；空数组是没有
   List<AppBrushDateRange> pauseDates;
 
-  /// 不加种的时段（运行时段与停刷日期）里没下完的种子：空继续下载，remove 删除
+  /// 不加种的时段（运行时段与停刷日期）里没下完的种子：空继续下载，remove 删除，pause 暂停、可以加种时恢复
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
   /// does not include a default value (using the "default:" property), however, the generated

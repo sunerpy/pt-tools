@@ -25,6 +25,13 @@ type keepFakeDownloader struct {
 	removeTags [][2]string
 	setErr     error
 	removeErr  error
+	// resumed 记下恢复了哪些种子（出错时也记，返回 resumeErr）
+	resumed []string
+}
+
+func (f *keepFakeDownloader) ResumeTorrent(id string) error {
+	f.resumed = append(f.resumed, id)
+	return f.fakeDownloader.ResumeTorrent(id)
 }
 
 func (f *keepFakeDownloader) SetTorrentTags(id, tags string) error {

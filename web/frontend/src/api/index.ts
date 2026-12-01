@@ -2577,7 +2577,8 @@ export interface BrushPauseRange {
 }
 
 /** 不加种的时段里没下完的种子：空继续下载、remove 删除 */
-export type BrushOffHoursIncomplete = "" | "remove";
+/** 不加种的时段里没下完的种子：空是继续下载，remove 删除，pause 暂停、可以加种时恢复（#932） */
+export type BrushOffHoursIncomplete = "" | "remove" | "pause";
 
 export interface BrushTaskConfig {
   name: string;
@@ -2678,6 +2679,10 @@ export interface BrushTorrent {
   ratio: number;
   seeding_time_sec: number;
   last_activity_at?: string;
+  /** 刷流在不加种的时段里暂停它的时刻（#932 P3）；刷流恢复以后清空，用户自己暂停的不记 */
+  paused_at?: string;
+  /** 刷流最近一次恢复它的时刻：「没有活动」从这时重新算 */
+  resumed_at?: string;
 }
 
 export interface BrushRunResult {
@@ -2688,6 +2693,9 @@ export interface BrushRunResult {
   listed: number;
   eligible: number;
   added: number;
+  /** 不加种的时段里暂停、之后恢复的种子数（#932 P3） */
+  paused?: number;
+  resumed?: number;
   skipped?: string[];
   errors?: string[];
   stopped?: string;
@@ -2696,7 +2704,18 @@ export interface BrushRunResult {
 }
 
 export interface BrushRunStep {
-  kind: "list" | "reject" | "add" | "remove" | "gone" | "skip" | "stop" | "error" | "info";
+  kind:
+    | "list"
+    | "reject"
+    | "add"
+    | "remove"
+    | "gone"
+    | "skip"
+    | "stop"
+    | "error"
+    | "info"
+    | "pause"
+    | "resume";
   text: string;
 }
 

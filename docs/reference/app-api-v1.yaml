@@ -3584,7 +3584,7 @@ components:
           items: { $ref: "#/components/schemas/AppBrushDateRange" }
         off_hours_incomplete:
           type: string
-          description: 不加种的时段（运行时段与停刷日期）里没下完的种子：空继续下载，remove 删除
+          description: 不加种的时段（运行时段与停刷日期）里没下完的种子：空继续下载，remove 删除，pause 暂停、可以加种时恢复
     AppBrushDateRange:
       type: object
       required: [from, to]
@@ -3792,4 +3792,4 @@ components:
         off_hours_incomplete:
           type: string
           nullable: true
-          description: 空继续下载、remove 删除；不给或 null 不变
+          description: 空继续下载、remove 删除、pause 暂停（可以加种时恢复）；不给或 null 不变

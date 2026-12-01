@@ -126,7 +126,10 @@ export function configOf(task: BrushTask): BrushTaskForm {
   out.run_window_mode = windowModeOf(task.run_window_mode);
   out.low_yield_rules = (task.low_yield_rules ?? []).map((r) => ({ ...r }));
   out.pause_dates = (task.pause_dates ?? []).map((d) => ({ ...d }));
-  out.off_hours_incomplete = task.off_hours_incomplete === "remove" ? "remove" : "";
+  out.off_hours_incomplete =
+    task.off_hours_incomplete === "remove" || task.off_hours_incomplete === "pause"
+      ? task.off_hours_incomplete
+      : "";
   return out;
 }
 
@@ -431,6 +434,8 @@ export function runMessage(
   }
   if (r.removed) parts.push(`删除 ${r.removed} 个`);
   if (r.gone) parts.push(`${r.gone} 个已不在下载器里`);
+  if (r.paused) parts.push(`暂停 ${r.paused} 个没下完的`);
+  if (r.resumed) parts.push(`恢复 ${r.resumed} 个`);
   if (r.stopped) parts.push(r.stopped);
   const errs = r.errors ?? [];
   if (errs.length) parts.push(`${errs.length} 个错误：${errs[0]}`);
@@ -513,6 +518,8 @@ const STEP_KIND: Record<BrushRunStep["kind"], string> = {
   stop: "停下",
   error: "出错",
   info: "说明",
+  pause: "暂停",
+  resume: "恢复",
 };
 
 export function brushStepKind(kind: string): string {

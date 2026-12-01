@@ -27,6 +27,9 @@ const brushDeleteKeepReason = "删除刷流任务时选了保留，交还给用�
 // errBrushKeepIncomplete 表示删除任务时选了保留，有种子保留失败：任务没有删。
 var errBrushKeepIncomplete = errors.New("有种子保留失败，任务没有删除")
 
+// errBrushResumeIncomplete 表示删除任务时有刷流暂停着的种子没能恢复下载（#932 P3）：任务没有删。
+var errBrushResumeIncomplete = errors.New("有刷流暂停的种子没能恢复下载，任务没有删除")
+
 // BrushKeepFailure 是删除任务时保留失败的一个种子。
 type BrushKeepFailure struct {
 	Title          string `json:"title"`
@@ -47,11 +50,12 @@ type BrushDeleteResponse struct {
 	Failed  []BrushKeepFailure `json:"failed,omitempty"`
 }
 
-// brushKeepConn 是一台要保留种子的下载器：实例与名字，取不到时是原因。
+// brushKeepConn 是一台要保留种子的下载器：实例与名字，取不到时是原因（missing 为真表示设置里已经没有这台下载器）。
 type brushKeepConn struct {
-	dl   downloader.Downloader
-	name string
-	err  error
+	dl      downloader.Downloader
+	name    string
+	err     error
+	missing bool
 }
 
 // keepBrushTorrentsAndDelete 是删除任务时选了保留：给任务名下进行中的种子逐个加上保留标签并交还刷流记录（与种子列表的
@@ -130,6 +134,77 @@ func (s *Server) keepBrushTorrentsAndDelete(ctx context.Context, repo *models.Br
 	return repo.DeleteTask(id)
 }
 
+// resumePausedAndDelete 是删除任务时交给自动删种（默认）：先恢复刷流在不加种的时段里暂停着的种子（#932 P3），
+// 都恢复了才删任务；交给自动删种以后刷流不再管它们，停着的就一直停着了。没有暂停着的种子时直接删，不连下载器。
+// 种子已经不在下载器里、下载器已经从设置里删掉的不算失败（没有可恢复的）；下载器没启用、连不上、恢复出错时任务不删，
+// 返回 errBrushResumeIncomplete，resp.Failed 写明是哪几个。调用方持着任务锁（WithTaskLock）。
+func (s *Server) resumePausedAndDelete(ctx context.Context, repo *models.BrushRepository, id uint, resp *BrushDeleteResponse) error {
+	task, err := repo.GetTask(id)
+	if err != nil {
+		return err
+	}
+	rows, err := repo.PausedTorrents(id)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return repo.DeleteTask(id)
+	}
+	groups := map[uint][]models.BrushTorrent{}
+	for _, bt := range rows {
+		dlID := bt.DownloaderID
+		if dlID == 0 {
+			dlID = task.DownloaderID
+		}
+		groups[dlID] = append(groups[dlID], bt)
+	}
+	ids := slices.Sorted(maps.Keys(groups))
+	conns, err := s.brushKeepConns(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, dlID := range ids {
+		c := conns[dlID]
+		fail := func(bt models.BrushTorrent, msg string) {
+			title := bt.Title
+			if title == "" {
+				title = bt.TorrentID
+			}
+			resp.Failed = append(resp.Failed, BrushKeepFailure{
+				Title: title, InfoHash: bt.InfoHash, DownloaderID: dlID, DownloaderName: c.name, Message: msg,
+			})
+		}
+		if c.missing {
+			continue
+		}
+		var all []downloader.Torrent
+		if c.err == nil {
+			if all, err = c.dl.GetAllTorrents(); err != nil {
+				c.err = fmt.Errorf("读取种子列表失败: %w", err)
+			}
+		}
+		if c.err != nil {
+			for _, bt := range groups[dlID] {
+				fail(bt, "没能恢复下载："+c.err.Error())
+			}
+			continue
+		}
+		for _, bt := range groups[dlID] {
+			t, ok := findTorrent(all, bt.InfoHash)
+			if !ok || (t.State != downloader.TorrentPaused && t.State != downloader.TorrentStopped) {
+				continue
+			}
+			if err := c.dl.ResumeTorrent(t.ID); err != nil {
+				fail(bt, fmt.Sprintf("恢复下载失败: %v", err))
+			}
+		}
+	}
+	if len(resp.Failed) > 0 {
+		return errBrushResumeIncomplete
+	}
+	return repo.DeleteTask(id)
+}
+
 // brushKeepConns 按设置里的编号取各台下载器的实例；已经删掉、没启用或者连不上的记下原因。读不出下载器设置时返回错误。
 func (s *Server) brushKeepConns(ctx context.Context, ids []uint) (map[uint]brushKeepConn, error) {
 	out := make(map[uint]brushKeepConn, len(ids))
@@ -149,7 +224,7 @@ func (s *Server) brushKeepConns(ctx context.Context, ids []uint) (map[uint]brush
 		ds, ok := byID[id]
 		switch {
 		case !ok:
-			out[id] = brushKeepConn{err: fmt.Errorf("下载器 %d 已经不存在", id)}
+			out[id] = brushKeepConn{err: fmt.Errorf("下载器 %d 已经不存在", id), missing: true}
 		case !ds.Enabled:
 			out[id] = brushKeepConn{name: ds.Name, err: fmt.Errorf("下载器 %s 未启用", ds.Name)}
 		case dm == nil:

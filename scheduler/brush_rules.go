@@ -410,7 +410,8 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 			}
 		}
 	}
-	if task.RemoveInactiveH > 0 {
+	// 刷流暂停着的（#932 P3）不按「没有活动」判：没活动是因为刷流把它停了
+	if task.RemoveInactiveH > 0 && bt.PausedAt == nil {
 		if last, ok := brushLastActivity(bt, t); ok {
 			idle := now.Sub(last)
 			if idle >= time.Duration(task.RemoveInactiveH*float64(time.Hour)) {
@@ -597,14 +598,21 @@ func brushSwarmSeeds(r *swarmReader, t downloader.Torrent) (int, bool) {
 
 // brushLastActivity 是种子最后一次上传或下载数据的时间：先看下载器记的（qB 的 last_activity、Transmission 的 activityDate，
 // 与自动删种的「不活跃」同一个来源），下载器没给时用刷流自己采样记下的（累计上传或下载量涨了的那次采样）。都不知道时 ok 为假。
+// 刷流恢复过的（#932 P3）从恢复的时刻重新起算：停了一夜的种子不会一恢复就被当成不活跃删掉。
 func brushLastActivity(bt models.BrushTorrent, t downloader.Torrent) (time.Time, bool) {
-	if t.LastActivity > 0 {
-		return time.Unix(t.LastActivity, 0), true
+	var last time.Time
+	switch {
+	case t.LastActivity > 0:
+		last = time.Unix(t.LastActivity, 0)
+	case bt.LastActivityAt != nil:
+		last = *bt.LastActivityAt
+	default:
+		return time.Time{}, false
 	}
-	if bt.LastActivityAt != nil {
-		return *bt.LastActivityAt, true
+	if bt.ResumedAt != nil && bt.ResumedAt.After(last) {
+		last = *bt.ResumedAt
 	}
-	return time.Time{}, false
+	return last, true
 }
 
 // brushCompleted 报告种子是否已经下完：进度 100%，并且不在校验、出错这类进度还不可信的状态里

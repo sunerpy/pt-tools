@@ -459,3 +459,37 @@ describe("停刷日期（#932 P1）", () => {
     ).toBe("不加种的时段里没下完");
   });
 });
+
+describe("不加种的时段里暂停（#932 P3）", () => {
+  const brushTask = (over: Partial<BrushTask> = {}) =>
+    ({ ...defaultBrushConfig(), id: 3, name: "x", ...over }) as BrushTask;
+
+  it("取回配置时认 pause，别的值按继续下载", () => {
+    expect(configOf(brushTask({ off_hours_incomplete: "pause" })).off_hours_incomplete).toBe(
+      "pause",
+    );
+    expect(configOf(brushTask({ off_hours_incomplete: "remove" })).off_hours_incomplete).toBe(
+      "remove",
+    );
+    expect(
+      configOf(brushTask({ off_hours_incomplete: "later" as never })).off_hours_incomplete,
+    ).toBe("");
+  });
+
+  it("暂停不算删种规则；运行结果与步骤写出暂停、恢复了几个", () => {
+    const c = configOf(
+      brushTask({
+        run_windows: [{ days: [], start: "01:00", end: "07:00" }],
+        off_hours_incomplete: "pause",
+      }),
+    );
+    expect(removalSummary(c)).not.toContain("不加种的时段");
+    const r = { task_id: 1, sampled: 2, removed: 0, gone: 0, listed: 0, eligible: 0, added: 0 };
+    expect(runMessage({ ...r, paused: 2, stopped: "暂停加种，07:00 起恢复" }).text).toBe(
+      "列表 0 个，符合条件 0 个，加入 0 个；暂停 2 个没下完的；暂停加种，07:00 起恢复",
+    );
+    expect(runMessage({ ...r, resumed: 3 }).text).toContain("恢复 3 个");
+    expect(brushStepKind("pause")).toBe("暂停");
+    expect(brushStepKind("resume")).toBe("恢复");
+  });
+});
