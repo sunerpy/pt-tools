@@ -26,12 +26,15 @@ func Notice(m Message, now time.Time) (title, text string, ev *notify.Event) {
 		if w.SizeBytes > 0 {
 			size = utils.FormatBytes(w.SizeBytes)
 		}
-		base["downloader"], base["size"] = m.Downloader, size
+		base["downloader"], base["size"], base["push_error"] = m.Downloader, size, m.PushError
 		text = fmt.Sprintf("%s免费了，已推送到 %s。", name, m.Downloader)
 		if snap := m.Snapshot; snap != nil && snap.EndsAt != nil && snap.EndsAt.After(now) {
 			end, left := snap.EndsAt.In(time.Local).Format(time.DateTime), remaining(snap.EndsAt.Sub(now))
 			base["free_end"], base["free_remaining"] = end, left
 			text += fmt.Sprintf("\n免费到 %s（还剩 %s），到时候没下完会暂停。", end, left)
+		}
+		if m.PushError {
+			text += "\n推送时下载器报了错，种子可能还暂停着，需要时请到下载器里手动开始。"
 		}
 		return "等到免费了，已推送", text, notify.NewEvent(notify.EventFreeWatchPushed, now, base)
 	case KindExpired:
