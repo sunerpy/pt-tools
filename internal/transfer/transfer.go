@@ -741,7 +741,11 @@ func (s *Service) finish(ctx context.Context, j *models.TorrentTransferJob) erro
 		if recErr := s.recordReseed(ctx, j, targetSet); recErr != nil {
 			return fmt.Errorf("辅种已开始做种，%w，下一轮再试", recErr)
 		}
-		return s.moveTo(ctx, j, models.TransferDone, "")
+		if mErr := s.moveTo(ctx, j, models.TransferDone, ""); mErr != nil {
+			return mErr
+		}
+		s.publishReseedDone(j, targetSet)
+		return nil
 	}
 	src, srcSet, err := s.cfg.Downloaders.TransferDownloader(ctx, j.SourceDownloaderID)
 	if err != nil {
