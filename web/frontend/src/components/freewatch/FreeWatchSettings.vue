@@ -9,7 +9,7 @@ import PtIcon from "@/components/PtIcon";
 import PtDataState from "@/components/ui/PtDataState.vue";
 import PtPanel from "@/components/ui/PtPanel.vue";
 import { ElMessage } from "element-plus";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref } from "vue";
 
 const emit = defineEmits<{ (e: "saved", v: FreeWatchSettings): void }>();
 
@@ -65,20 +65,22 @@ async function reload() {
 
 const limit = (k: Key): [number, number] => current.value?.limits?.[k] ?? [1, 100000];
 
-/** 默认等待天数不超过最长等待天数（服务端同样不收）：最长天数改小了，默认天数跟着改小 */
+/** 默认等待天数不超过最长等待天数（服务端同样不收） */
 const defaultDaysMax = computed(() => {
   const hi = limit("default_days")[1];
   const most = form.value.max_days;
   return most !== null && Number.isFinite(most) ? Math.min(hi, most) : hi;
 });
-watch(
-  () => form.value.max_days,
-  (most) => {
-    const d = form.value.default_days;
-    if (most !== null && Number.isFinite(most) && d !== null && d > most)
-      form.value.default_days = most;
-  },
-);
+/**
+ * 最长天数改完（失焦、回车、点上下箭头）以后，默认天数比它大时跟着改小。不跟着 v-model 改：el-input-number 每敲一个字
+ * 都更新 v-model，把 30 改成 20 时中间的 2 会把默认天数改成 2。
+ */
+function clampDefaultDays() {
+  const most = form.value.max_days;
+  const d = form.value.default_days;
+  if (most !== null && Number.isFinite(most) && d !== null && d > most)
+    form.value.default_days = most;
+}
 
 /** 清空了的数字框（el-input-number 清空以后是 null）：不能保存，不然发出去的 null 服务端当作没带 */
 const blank = computed(() =>
@@ -163,7 +165,8 @@ onMounted(reload);
             :precision="0"
             controls-position="right"
             aria-label="最长等待天数"
-            data-testid="fw-set-max-days" />
+            data-testid="fw-set-max-days"
+            @change="clampDefaultDays" />
           <span>天</span>
         </span>
         <div class="field-tip">

@@ -587,14 +587,36 @@ describe("等免费", () => {
     );
     await vi.waitFor(() => expect(defaults.value).toBe("60"));
 
-    // 最长天数改到 20：默认天数跟着变成 20，一起发
-    setValue("fw-set-max-days", "20");
+    // 一个字一个字地把 365 改成 20：打字的中间值（2）不动默认天数；改完（失焦）以后默认天数跟着变成 20，一起发
+    const maxInput = q("fw-set-max-days")!.querySelector("input")!;
+    for (const v of ["2", "20"]) {
+      maxInput.value = v;
+      maxInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(defaults.value, "还在打字：默认天数不动").toBe("60");
+    maxInput.dispatchEvent(new Event("change", { bubbles: true }));
     await vi.waitFor(() => expect(defaults.value).toBe("20"));
     api.saveSettings.mockResolvedValue({ ...SETTINGS, max_days: 20, default_days: 20 });
     q("fw-settings-save")!.click();
     await vi.waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith({ max_days: 20, default_days: 20 }),
     );
+
+    // 一个字一个字地把 20 改成 365：中间的 3、36 不动默认天数，只发最长天数
+    for (const v of ["3", "36", "365"]) {
+      maxInput.value = v;
+      maxInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    }
+    maxInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(defaults.value).toBe("20");
+    api.saveSettings.mockResolvedValue({ ...SETTINGS, max_days: 365, default_days: 20 });
+    await vi.waitFor(() => expect(q("fw-settings-save")!.hasAttribute("disabled")).toBe(false));
+    q("fw-settings-save")!.click();
+    await vi.waitFor(() => expect(api.saveSettings).toHaveBeenLastCalledWith({ max_days: 365 }));
   });
 
   it("设置（#935 P2）：清空一个数字框不能保存，不发 null；刷新失败写明原因", async () => {
