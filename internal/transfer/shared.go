@@ -135,19 +135,20 @@ func (s *Service) reseedsAtFinish(ctx context.Context, j *models.TorrentTransfer
 	case err != nil:
 		return fmt.Errorf("读取进行中的辅种任务失败，下一轮再收尾: %w", err)
 	}
-	for _, id := range ids {
-		if wErr := s.withdrawReseed(ctx, id, src); wErr != nil {
-			return fmt.Errorf("%w，下一轮再收尾", wErr)
-		}
-	}
 	if len(ids) == 0 {
 		return nil
 	}
 	// 这些辅种的记录跟着原种子改到转移的目标下载器（同种子记录）：在「记录」里重试时到原种子现在所在的下载器里找它，
-	// 不然重试只会在原来那台找、一直跳过「原种子不在下载器里」（#974 第七轮评审）
+	// 不然重试只会在原来那台找、一直跳过「原种子不在下载器里」（#974 第七轮评审）。在撤掉以前改：撤掉以后任务结束了，
+	// 改失败时下一轮就查不到它们了
 	if err := s.cfg.DB.WithContext(ctx).Model(&models.ReseedRecord{}).Where("job_id IN ?", ids).
 		Update("downloader_id", j.TargetDownloaderID).Error; err != nil && !noReseedTable(err) {
 		return fmt.Errorf("改辅种记录的下载器失败，下一轮再收尾: %w", err)
+	}
+	for _, id := range ids {
+		if wErr := s.withdrawReseed(ctx, id, src); wErr != nil {
+			return fmt.Errorf("%w，下一轮再收尾", wErr)
+		}
 	}
 	return nil
 }
