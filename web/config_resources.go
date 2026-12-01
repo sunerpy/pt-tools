@@ -280,7 +280,9 @@ func (s *Server) configResources() []*configResource {
 				"interval_min": "多久挑一轮（分钟）",
 				"section":      "只对 M-Team：normal 综合区、adult 成人区、all 两个都读；空着等于 normal",
 				"run_windows": "运行时段（按服务器时区）：数组，每段 {\"days\": [星期几，0 是星期日，空数组是每天], \"start\": \"17:30\", \"end\": \"02:00\"}；" +
-					"结束不晚于开始表示到次日，开始等于结束是 24 小时；最多 14 段；空数组是全天都能加种",
+					"结束不晚于开始表示到次日，开始等于结束是 24 小时；最多 14 段；空数组是全天都能加种。" +
+					"按中国法定节假日选日子时写 \"day_type\"（days 留空）：workday 工作日（含调休上班）、weekend 周末（落在周末的法定假日也算）、" +
+					"holiday 工作日里的法定假日；" + brushCalendarHint(),
 				"run_window_mode": "inside 时段内加种（默认）、outside 时段内不加种",
 				"pause_dates": "停刷日期（按服务器时区，含首尾两天）：数组，每段 {\"from\": \"2026-12-24\", \"to\": \"2026-12-26\"}，最多 20 段；" +
 					"这几天整天不加种，优先于运行时段；空数组是没有停刷日期",

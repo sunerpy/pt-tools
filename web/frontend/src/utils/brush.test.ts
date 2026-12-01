@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { ApiError, type BrushTask } from "@/api";
 
 import {
+  DAY_TYPES,
   brushDeletedText,
+  calendarNote,
   brushDeleteFailure,
   brushPausedReason,
   brushRunDuration,
@@ -31,6 +33,7 @@ import {
   serializePauseDates,
   serializeWindows,
   taskDiscounts,
+  usesCalendar,
   weekPreview,
   windowEndTag,
   windowModeOf,
@@ -491,5 +494,50 @@ describe("不加种的时段里暂停（#932 P3）", () => {
     expect(runMessage({ ...r, resumed: 3 }).text).toContain("恢复 3 个");
     expect(brushStepKind("pause")).toBe("暂停");
     expect(brushStepKind("resume")).toBe("恢复");
+  });
+});
+
+describe("按节假日日历选日子（#932 P2）", () => {
+  it("取回、保存：按日子类型的段星期留空、写 day_type；按星期的不写；不认识的类型按星期", () => {
+    const ws = [
+      { days: [], day_type: "holiday" as const, start: "00:00", end: "00:00" },
+      { days: [], start: "17:30", end: "02:00" },
+    ];
+    const rows = windowRows(ws);
+    expect(rows[0]).toEqual({ days: [], day_type: "holiday", start: "00:00", end: "00:00" });
+    expect(rows[1]!.days).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(serializeWindows(rows)).toEqual(ws);
+    expect(windowProblem(rows), "按日子类型的段不用选星期").toBe("");
+    expect(
+      serializeWindows([
+        { days: [1], day_type: "festival" as never, start: "08:00", end: "09:00" },
+      ]),
+    ).toEqual([{ days: [1], start: "08:00", end: "09:00" }]);
+    expect(usesCalendar(ws)).toBe(true);
+    expect(usesCalendar([{ days: [1], start: "08:00", end: "09:00" }])).toBe(false);
+    expect(DAY_TYPES.map((o) => o.value)).toEqual(["weekday", "workday", "weekend", "holiday"]);
+  });
+
+  it("预览按没有节假日的一周画：工作日是周一到周五、周末是周六周日，工作日里的法定假日不画", () => {
+    const week = weekPreview(
+      [
+        { days: [], day_type: "workday", start: "18:00", end: "20:00" },
+        { days: [], day_type: "weekend", start: "10:00", end: "12:00" },
+        { days: [], day_type: "holiday", start: "00:00", end: "00:00" },
+      ],
+      "inside",
+    );
+    const byLabel = Object.fromEntries(week.map((d) => [d.label, d.spans]));
+    expect(byLabel["一"]).toEqual([{ from: 18 * 60, to: 20 * 60 }]);
+    expect(byLabel["五"]).toEqual([{ from: 18 * 60, to: 20 * 60 }]);
+    expect(byLabel["六"]).toEqual([{ from: 10 * 60, to: 12 * 60 }]);
+    expect(byLabel["日"]).toEqual([{ from: 10 * 60, to: 12 * 60 }]);
+  });
+
+  it("说明写出内置的年份；还没读到时不写", () => {
+    expect(calendarNote([2025, 2026, 2027])).toContain("（2025–2027 年，国务院办公厅每年的通知）");
+    expect(calendarNote([2026])).toContain("（2026 年，国务院办公厅每年的通知）");
+    expect(calendarNote([])).toContain("（国务院办公厅每年的通知）");
+    expect(calendarNote([])).toContain("没有数据的年份按周一到周五是工作日");
   });
 });

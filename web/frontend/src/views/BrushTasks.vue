@@ -62,6 +62,9 @@ import {
   taskDiscounts,
   WEEKDAY_PRESETS,
   WEEKDAYS,
+  DAY_TYPES,
+  calendarNote,
+  usesCalendar,
   weekPreview,
   windowEndTag,
   windowModeOf,
@@ -524,6 +527,36 @@ function addWindow() {
   if (formWindows.value.length >= MAX_RUN_WINDOWS) return;
   formWindows.value.push({ days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "08:00" });
 }
+
+/* 按什么选日子（#932 P2）：按星期，或者按内置的节假日日历（工作日、周末、工作日里的法定假日）。
+   单选框不认空值：按星期在界面上写成 weekday，存的时候没有 day_type */
+function dayTypeChoice(w: BrushRunWindow): string {
+  return w.day_type ?? "weekday";
+}
+function setDayType(w: BrushRunWindow, v: string) {
+  // 选了日子类型时星期留在表单里（保存时不带），切回「按星期」还是原来选的；从服务器读来的按类型的段没有星期，补成每天
+  if (v === "workday" || v === "weekend" || v === "holiday") {
+    w.day_type = v;
+    return;
+  }
+  delete w.day_type;
+  if (!w.days.length) w.days = [0, 1, 2, 3, 4, 5, 6];
+}
+
+/* 节假日日历内置了哪几年：有段按日子类型选时读一次，读不到时说明里不写年份 */
+const calendarYears = ref<number[]>([]);
+let calendarAsked = false;
+const formUsesCalendar = computed(() => usesCalendar(formWindows.value));
+watch(formUsesCalendar, (on) => {
+  if (!on || calendarAsked) return;
+  calendarAsked = true;
+  brushApi
+    .calendar()
+    .then((c) => (calendarYears.value = c.years ?? []))
+    .catch(() => {
+      calendarAsked = false;
+    });
+});
 
 /* 停刷日期（#932 P1）：直接编辑在 form.pause_dates 上；「复制到其他任务」把这里的日期写进选中的任务（各自保存） */
 function addPauseDate() {
@@ -1349,12 +1382,29 @@ function progressText(t: BrushTorrent): string {
             class="brush-window"
             data-testid="brush-window">
             <div class="brush-window__days">
-              <el-checkbox-group v-model="w.days" size="small" :aria-label="`第 ${i + 1} 段的星期`">
+              <el-select
+                :model-value="dayTypeChoice(w)"
+                size="small"
+                class="brush-window__daytype"
+                :aria-label="`第 ${i + 1} 段按什么选日子`"
+                data-testid="brush-window-daytype"
+                @update:model-value="(v: string) => setDayType(w, v)">
+                <el-option
+                  v-for="o in DAY_TYPES"
+                  :key="o.value"
+                  :label="o.label"
+                  :value="o.value" />
+              </el-select>
+              <el-checkbox-group
+                v-if="!w.day_type"
+                v-model="w.days"
+                size="small"
+                :aria-label="`第 ${i + 1} 段的星期`">
                 <el-checkbox-button v-for="d in WEEKDAYS" :key="d.value" :value="d.value">{{
                   d.label
                 }}</el-checkbox-button>
               </el-checkbox-group>
-              <span class="brush-window__presets">
+              <span v-if="!w.day_type" class="brush-window__presets">
                 <el-button
                   v-for="pre in WEEKDAY_PRESETS"
                   :key="pre.label"
@@ -1446,6 +1496,9 @@ function progressText(t: BrushTorrent): string {
           <div class="brush-week__legend">
             <span><i class="brush-week__key brush-week__key--on" />能加种</span>
             <span><i class="brush-week__key" />暂停加种</span>
+          </div>
+          <div v-if="formUsesCalendar" class="field-tip" data-testid="brush-calendar-note">
+            {{ calendarNote(calendarYears) }}
           </div>
         </div>
         <el-form-item label="停刷日期">
@@ -2042,6 +2095,10 @@ function progressText(t: BrushTorrent): string {
 .brush-window__presets .el-button,
 .brush-windows__acts .el-button {
   margin: 0;
+}
+
+.brush-window__daytype {
+  width: 168px;
 }
 
 .brush-window__clock {
