@@ -2,6 +2,7 @@ import {
   ApiError,
   type BrushDeleteResult,
   type BrushDeleteTorrents,
+  type BrushLowYieldRule,
   type BrushRun,
   type BrushRunResult,
   type BrushRunStep,
@@ -66,7 +67,7 @@ export function taskDiscounts(discounts: string): string[] {
 
 /** 网页编辑用的配置：运行时段总是带上（整份保存时一起提交，没有时段时是空数组） */
 export type BrushTaskForm = BrushTaskConfig &
-  Required<Pick<BrushTaskConfig, "run_windows" | "run_window_mode">>;
+  Required<Pick<BrushTaskConfig, "run_windows" | "run_window_mode" | "low_yield_rules">>;
 
 /** 新建任务的默认值：关闭、10 分钟一轮、同时下载 3 个、只收免费、排除 H&R、免费到期未完成就删、全天都能加种 */
 export function defaultBrushConfig(): BrushTaskForm {
@@ -102,6 +103,7 @@ export function defaultBrushConfig(): BrushTaskForm {
     remove_with_data: true,
     run_windows: [],
     run_window_mode: "inside",
+    low_yield_rules: [],
   };
 }
 
@@ -114,7 +116,65 @@ export function configOf(task: BrushTask): BrushTaskForm {
   }
   out.run_windows = copyWindows(task.run_windows ?? []);
   out.run_window_mode = windowModeOf(task.run_window_mode);
+  out.low_yield_rules = (task.low_yield_rules ?? []).map((r) => ({ ...r }));
   return out;
+}
+
+/* ------------------------------------------------------------------ 低收益规则组（#934） */
+
+/** 低收益规则组最多几组（与 models.MaxBrushLowYieldRules 一致） */
+export const MAX_LOW_YIELD_RULES = 5;
+
+/** 低收益规则组的进度选项 */
+export const LOW_YIELD_PROGRESS: readonly {
+  value: BrushLowYieldRule["progress"];
+  label: string;
+}[] = [
+  { value: "", label: "不限" },
+  { value: "downloading", label: "下载中" },
+  { value: "completed", label: "已下完" },
+];
+
+/** 新加的一组：最近 30 分钟平均上传低于 50 KB/s，不看人数、体积，不限进度 */
+export function defaultLowYieldRule(): BrushLowYieldRule {
+  return {
+    name: "",
+    window_min: 30,
+    max_upload_kbs: 50,
+    min_seeds: 0,
+    min_size_gb: 0,
+    max_size_gb: 0,
+    progress: "",
+  };
+}
+
+/** 规则组有没有写对（与后端 models.NormalizeLowYieldRules 一致）；对时为空串 */
+export function lowYieldProblem(rules: readonly BrushLowYieldRule[]): string {
+  if (rules.length > MAX_LOW_YIELD_RULES) return `低收益规则组最多 ${MAX_LOW_YIELD_RULES} 组`;
+  for (const [i, r] of rules.entries()) {
+    const n = `低收益规则组第 ${i + 1} 组`;
+    if ([...r.name.trim()].length > 20) return `${n}的名称不能超过 20 个字`;
+    if (!(Number.isInteger(r.window_min) && r.window_min >= 5 && r.window_min <= 1440))
+      return `${n}的时间窗应为 5–1440 的整数分钟`;
+    if (!(r.max_upload_kbs > 0)) return `${n}要填平均上传低于多少 KB/s`;
+    if (!Number.isInteger(r.min_seeds)) return `${n}的做种人数要是整数`;
+    if (r.min_seeds < 0 || r.min_size_gb < 0 || r.max_size_gb < 0)
+      return `${n}的体积和做种人数不能是负数`;
+    if (r.max_size_gb > 0 && r.min_size_gb > r.max_size_gb) return `${n}的最小体积不能大于最大体积`;
+  }
+  return "";
+}
+
+/** 一组规则的一句话说明（列表与摘要用）：「最近 30 分钟平均上传低于 50 KB/s，做种人数不少于 10，40 GB 以上，下载中」 */
+export function lowYieldSummary(r: BrushLowYieldRule): string {
+  const parts = [`最近 ${r.window_min} 分钟平均上传低于 ${r.max_upload_kbs} KB/s`];
+  if (r.min_seeds > 0) parts.push(`做种人数不少于 ${r.min_seeds}`);
+  if (r.min_size_gb > 0 && r.max_size_gb > 0) parts.push(`${r.min_size_gb}–${r.max_size_gb} GB`);
+  else if (r.min_size_gb > 0) parts.push(`${r.min_size_gb} GB 以上`);
+  else if (r.max_size_gb > 0) parts.push(`${r.max_size_gb} GB 以下`);
+  const progress = LOW_YIELD_PROGRESS.find((p) => p.value === r.progress);
+  if (r.progress && progress) parts.push(progress.label);
+  return parts.join("，");
 }
 
 /* ------------------------------------------------------------------ 运行时段（#932） */
@@ -277,6 +337,8 @@ export function removalSummary(c: BrushTaskConfig): string {
     parts.push(`${c.remove_low_speed_window_min} 分钟平均上传低于 ${c.remove_low_speed_kbs} KB/s`);
   if (c.remove_inactive_h > 0) parts.push(`${c.remove_inactive_h} 小时没有活动`);
   if (c.remove_free_expired_incomplete) parts.push("免费到期时尚未下完");
+  const groups = c.low_yield_rules?.length ?? 0;
+  if (groups) parts.push(`${groups} 组低收益规则`);
   if (!parts.length) return "不会自动删种";
   return parts.join("、");
 }

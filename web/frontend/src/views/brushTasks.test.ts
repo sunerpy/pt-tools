@@ -1215,6 +1215,208 @@ describe("运行时段（#932）", () => {
   });
 });
 
+describe("低收益规则组（#934）", () => {
+  async function openDialog(open: () => void) {
+    open();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-save]")).not.toBeNull(),
+    );
+    await flush();
+  }
+
+  /** 改一个数字框（el-input-number 按 aria-label 找内层的 input） */
+  async function setNumber(label: string, value: number) {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label='${label}']`);
+    if (!input) throw new Error(`找不到数字框「${label}」`);
+    input.value = String(value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+  }
+
+  const rulesEl = () => [...document.querySelectorAll<HTMLElement>("[data-testid=brush-ly-rule]")];
+  const RULE = {
+    name: "大包慢种",
+    window_min: 20,
+    max_upload_kbs: 1024,
+    min_seeds: 0,
+    min_size_gb: 40,
+    max_size_gb: 0,
+    progress: "downloading" as const,
+  };
+
+  it("默认收起；展开后加一组、改名称与数字，保存时写进请求；最多 5 组", async () => {
+    await mountPage([]);
+    api.create.mockResolvedValue(task({ id: 9, enabled: false }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    const toggle = document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("没有设");
+    expect(document.querySelector("[data-testid=brush-ly-add]")).toBeNull();
+
+    toggle.click();
+    await flush();
+    const add = document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-add]")!;
+    add.click();
+    await flush();
+    expect(rulesEl()).toHaveLength(1);
+    const name = document.querySelector<HTMLInputElement>("input[aria-label='第 1 组的名称']")!;
+    name.value = "慢种";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await setNumber("第 1 组：时间窗（分钟）", 45);
+    await setNumber("第 1 组：做种人数不少于", 10);
+    // 进度：「不限」存成空串，下拉框照样显示「不限」；选「已下完」存 completed
+    const progress = rulesEl()[0]!.querySelectorAll<HTMLElement>(".el-select")[0]!;
+    expect(progress.textContent).toContain("不限");
+    const listId = progress.querySelector("input")?.getAttribute("aria-controls");
+    const options = () => [
+      ...(document
+        .getElementById(listId ?? "")
+        ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+    ];
+    const pick = async (label: string) => {
+      (progress.querySelector<HTMLElement>(".el-select__wrapper") ?? progress).click();
+      await vi.waitFor(() => expect(options().length).toBe(3));
+      options()
+        .find((o) => o.textContent?.trim() === label)!
+        .click();
+      await flush();
+    };
+    await pick("已下完");
+    expect(progress.textContent).toContain("已下完");
+    // 收起时的说明按存下的值写：已下完
+    toggle.click();
+    await flush();
+    expect(document.querySelector("[data-testid=brush-ly-list]")?.textContent).toContain("已下完");
+    toggle.click();
+    await flush();
+    // 换回「不限」：存回空串，不是 any（请求里看）
+    const progress2 = rulesEl()[0]!.querySelectorAll<HTMLElement>(".el-select")[0]!;
+    (progress2.querySelector<HTMLElement>(".el-select__wrapper") ?? progress2).click();
+    const listId2 = progress2.querySelector("input")?.getAttribute("aria-controls");
+    await vi.waitFor(() => expect(document.getElementById(listId2 ?? "")).not.toBeNull());
+    [
+      ...document
+        .getElementById(listId2 ?? "")!
+        .querySelectorAll<HTMLElement>(".el-select-dropdown__item"),
+    ]
+      .find((o) => o.textContent?.trim() === "不限")!
+      .click();
+    await flush();
+    expect(toggle.textContent).toContain("已设 1 组");
+    expect(document.querySelector(".brush-summary")?.textContent).toContain("1 组低收益规则");
+
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    expect(api.create.mock.calls[0][0].low_yield_rules).toEqual([
+      {
+        name: "慢种",
+        window_min: 45,
+        max_upload_kbs: 50,
+        min_seeds: 10,
+        min_size_gb: 0,
+        max_size_gb: 0,
+        progress: "",
+      },
+    ]);
+
+    // 收起再展开过，按钮是新的一个
+    const add2 = document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-add]")!;
+    for (let i = 0; i < 10; i++) add2.click();
+    await flush();
+    expect(rulesEl()).toHaveLength(5);
+    expect(add2.disabled).toBe(true);
+  });
+
+  it("最小体积大于最大体积：不保存，展开并说明第几组", async () => {
+    await mountPage([task({ low_yield_rules: [RULE] })]);
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='编辑 HDSky 刷流']")).not.toBeNull(),
+    );
+    await openDialog(() =>
+      document.querySelector<HTMLButtonElement>("[aria-label='编辑 HDSky 刷流']")!.click(),
+    );
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
+    await flush();
+    await setNumber("第 1 组：最大体积（GB）", 20);
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
+    await flush();
+    expect(rulesEl()).toHaveLength(0);
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() =>
+      expect(ui.warning).toHaveBeenCalledWith("低收益规则组第 1 组的最小体积不能大于最大体积"),
+    );
+    expect(api.update).not.toHaveBeenCalled();
+    expect(rulesEl()).toHaveLength(1);
+  });
+
+  it("编辑：收起时列出每组的说明；保存与开关都把规则组原样带回，改编辑框不动列表里的任务", async () => {
+    const t = task({
+      low_yield_rules: [RULE, { ...RULE, name: "", min_size_gb: 0, progress: "" }],
+    });
+    await mountPage([t]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...t, ...(body as object) }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='编辑 HDSky 刷流']")).not.toBeNull(),
+    );
+    await openDialog(() =>
+      document.querySelector<HTMLButtonElement>("[aria-label='编辑 HDSky 刷流']")!.click(),
+    );
+    const list = document.querySelector("[data-testid=brush-ly-list]")?.textContent ?? "";
+    expect(list).toContain("大包慢种：最近 20 分钟平均上传低于 1024 KB/s，40 GB 以上，下载中");
+    expect(list).toContain("第 2 组：最近 20 分钟平均上传低于 1024 KB/s");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
+    await flush();
+    await setNumber("第 1 组：时间窗（分钟）", 60);
+    expect(t.low_yield_rules[0]!.window_min, "编辑框里改的是复制出来的").toBe(20);
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].low_yield_rules[0].window_min).toBe(60);
+    expect(api.update.mock.calls[0][1].low_yield_rules).toHaveLength(2);
+    await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已保存"));
+  });
+
+  it("别的入口存的小数阈值：展开编辑框不改它，保存原样带回", async () => {
+    // 接口只要求平均上传大于 0；输入框以前写着 min 1、取整，一展开就把 0.3 改成 1（删得更多）
+    const t = task({ low_yield_rules: [{ ...RULE, max_upload_kbs: 0.3 }] });
+    await mountPage([t]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...t, ...(body as object) }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='编辑 HDSky 刷流']")).not.toBeNull(),
+    );
+    await openDialog(() =>
+      document.querySelector<HTMLButtonElement>("[aria-label='编辑 HDSky 刷流']")!.click(),
+    );
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
+    await flush();
+    const box = document.querySelector<HTMLInputElement>(
+      "input[aria-label='第 1 组：平均上传低于（KB/s）']",
+    );
+    expect(box?.value).toBe("0.3");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].low_yield_rules[0].max_upload_kbs).toBe(0.3);
+  });
+
+  it("开关只翻 enabled：规则组原样带回", async () => {
+    const t = task({ low_yield_rules: [RULE] });
+    await mountPage([t]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...t, ...(body as object) }),
+    );
+    await vi.waitFor(() => expect(document.querySelector(".el-switch")).not.toBeNull());
+    document.querySelector<HTMLElement>(".el-switch")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].low_yield_rules).toEqual([RULE]);
+  });
+});
+
 /*
  * 删除任务时选留下的种子怎么办（2026-11-01 用户决定）：交给自动删种（默认），或者保留（加 pt-tools-keep）。
  * 保留时有种子保留失败，接口回 502 和保留失败的种子：对话框不关，列出是哪几个。

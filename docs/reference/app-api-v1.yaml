@@ -3574,6 +3574,28 @@ components:
         run_window_mode:
           type: string
           description: inside 时段内加种（空值同）、outside 时段内不加种
+        low_yield_rules:
+          type: array
+          description: 低收益规则组（最多 5 组）：组内条件都满足才删，组与组之间、和单条删种规则之间任一满足即删；空数组是不按组删
+          items: { $ref: "#/components/schemas/AppBrushLowYieldRule" }
+    AppBrushLowYieldRule:
+      type: object
+      required: [window_min, max_upload_kbs]
+      properties:
+        name: { type: string, description: "组名，最多 20 个字；空的时候运行记录里写「第几组」" }
+        window_min: { type: integer, minimum: 5, maximum: 1440, description: "看最近多少分钟" }
+        max_upload_kbs:
+          type: number
+          description: "这段时间的平均上传低于多少 KB/s（必填，大于 0）"
+        min_seeds:
+          type: integer
+          minimum: 0
+          description: "窗口里种子群做种人数的最大值不少于它，0 不看人数"
+        min_size_gb: { type: number, minimum: 0, description: "体积下限（GB），0 不限" }
+        max_size_gb: { type: number, minimum: 0, description: "体积上限（GB），0 不限" }
+        progress:
+          type: string
+          description: "只看哪些种子：空不限、downloading 下载中、completed 已下完"
     AppBrushWindow:
       type: object
       required: [days, start, end]
@@ -3742,3 +3764,9 @@ components:
           type: string
           nullable: true
           description: inside 时段内加种、outside 时段内不加种；不给或 null 不变
+        low_yield_rules:
+          type: array
+          nullable: true
+          maxItems: 5
+          description: 低收益规则组；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
+          items: { $ref: "#/components/schemas/AppBrushLowYieldRule" }

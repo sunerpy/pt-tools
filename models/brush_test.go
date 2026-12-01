@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -523,4 +524,135 @@ func TestBrushTask_RunWindowsCorruptedRow(t *testing.T) {
 	got, err := repo.GetTask(bad.ID)
 	require.NoError(t, err, "读得出来才改得回去")
 	assert.Len(t, got.RunWindows, 1)
+}
+
+// #934：低收益规则组随任务存成 JSON 文本，读回原样；没有时存空串、接口里是 []
+func TestBrushTask_LowYieldRulesRoundTrip(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "l", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	var raw string
+	require.NoError(t, db.Raw("SELECT low_yield_rules FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "没有规则组时存空串")
+	got, err := repo.GetTask(task.ID)
+	require.NoError(t, err)
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"low_yield_rules":[]`)
+
+	task.LowYieldRules = BrushLowYieldRules{
+		{Name: "大包慢种", WindowMin: 20, MaxUploadKBs: 1024, MinSizeGB: 40},
+		{Name: "人多", WindowMin: 30, MaxUploadKBs: 50, MinSeeds: 10, Progress: BrushProgressDownloading},
+	}
+	require.NoError(t, repo.SaveTask(task))
+	got, err = repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, task.LowYieldRules, got.LowYieldRules)
+
+	task.LowYieldRules = nil
+	require.NoError(t, repo.SaveTask(task))
+	require.NoError(t, db.Raw("SELECT low_yield_rules FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "清空写回空串")
+}
+
+func TestNormalizeLowYieldRules(t *testing.T) {
+	ok := BrushLowYieldRule{Name: " 慢种 ", WindowMin: 30, MaxUploadKBs: 50, Progress: " Completed "}
+	got, err := NormalizeLowYieldRules([]BrushLowYieldRule{ok})
+	require.NoError(t, err)
+	assert.Equal(t, "慢种", got[0].Name)
+	assert.Equal(t, BrushProgressCompleted, got[0].Progress)
+
+	for name, tc := range map[string]struct {
+		rule BrushLowYieldRule
+		want string
+	}{
+		"没有平均上传": {BrushLowYieldRule{WindowMin: 30, MinSizeGB: 40}, "要填平均上传"},
+		"时间窗太短":  {BrushLowYieldRule{WindowMin: 4, MaxUploadKBs: 1}, "5–1440"},
+		"时间窗太长":  {BrushLowYieldRule{WindowMin: 1441, MaxUploadKBs: 1}, "5–1440"},
+		"负数人数":   {BrushLowYieldRule{WindowMin: 30, MaxUploadKBs: 1, MinSeeds: -1}, "负数"},
+		"体积反了":   {BrushLowYieldRule{WindowMin: 30, MaxUploadKBs: 1, MinSizeGB: 50, MaxSizeGB: 40}, "最小体积"},
+		"不认识的进度": {BrushLowYieldRule{WindowMin: 30, MaxUploadKBs: 1, Progress: "paused"}, "不认识的进度"},
+		"名称太长":   {BrushLowYieldRule{Name: strings.Repeat("长", 21), WindowMin: 30, MaxUploadKBs: 1}, "名称不能超过"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, verr := NormalizeLowYieldRules([]BrushLowYieldRule{ok, tc.rule})
+			require.Error(t, verr)
+			assert.Contains(t, verr.Error(), "第 2 组")
+			assert.Contains(t, verr.Error(), tc.want)
+		})
+	}
+	six := make([]BrushLowYieldRule, MaxBrushLowYieldRules+1)
+	for i := range six {
+		six[i] = ok
+	}
+	_, err = NormalizeLowYieldRules(six)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "最多 5 组")
+}
+
+// 采样的做种人数：读到 0 存 0（不被默认值顶掉），没读时为空；按 julianday 查采样走表达式索引
+func TestBrushRepository_SampleSeedsAndIndex(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	bt := &BrushTorrent{TaskID: 1, InfoHash: "h1", SiteName: "hdsky", TorrentID: "1", DownloaderID: 1, State: BrushTorrentActive, AddedAt: time.Now()}
+	require.NoError(t, db.Create(bt).Error)
+	zero, nine := 0, 9
+	now := time.Now()
+	require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: now.Add(-20 * time.Minute), Seeds: &zero}, 0, 0, 0, time.UTC))
+	require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: now.Add(-10 * time.Minute)}, 0, 0, 0, time.UTC))
+	require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: now, Seeds: &nine}, 0, 0, 0, time.UTC))
+	rows, err := repo.SamplesSince(bt.ID, now.Add(-30*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	require.NotNil(t, rows[0].Seeds)
+	assert.Equal(t, 0, *rows[0].Seeds)
+	assert.Nil(t, rows[1].Seeds)
+	assert.Equal(t, 9, *rows[2].Seeds)
+
+	var plan []struct{ Detail string }
+	require.NoError(t, db.Raw("EXPLAIN QUERY PLAN SELECT * FROM brush_torrent_samples WHERE brush_torrent_id = ? AND julianday(at) >= julianday(?) ORDER BY julianday(at) ASC", bt.ID, now.UTC()).Scan(&plan).Error)
+	var details []string
+	for _, p := range plan {
+		details = append(details, p.Detail)
+	}
+	assert.Contains(t, strings.Join(details, "\n"), "idx_brush_sample_torrent_jd")
+}
+
+// 升级：AutoMigrate 给已有的采样表加上 seeds 列（旧行为空）和 julianday 表达式索引，任务表加上 low_yield_rules 列
+func TestBrushSamples_UpgradeAddsSeedsAndIndex(t *testing.T) {
+	db := newMemDB(t)
+	type oldSample struct {
+		ID             uint      `gorm:"primaryKey"`
+		BrushTorrentID uint      `gorm:"not null;index:idx_brush_sample_torrent_at,priority:1"`
+		At             time.Time `gorm:"not null;index:idx_brush_sample_torrent_at,priority:2;index"`
+		Uploaded       int64     `gorm:"not null"`
+		Downloaded     int64     `gorm:"not null"`
+	}
+	require.NoError(t, db.Table("brush_torrent_samples").AutoMigrate(&oldSample{}))
+	require.NoError(t, db.Table("brush_torrent_samples").Create(&oldSample{BrushTorrentID: 1, At: time.Now().UTC(), Uploaded: 5}).Error)
+	require.False(t, db.Migrator().HasIndex(&BrushTorrentSample{}, "idx_brush_sample_torrent_jd"))
+
+	require.NoError(t, db.AutoMigrate(&BrushTorrentSample{}, &BrushTask{}))
+	assert.True(t, db.Migrator().HasColumn(&BrushTorrentSample{}, "seeds"))
+	assert.True(t, db.Migrator().HasIndex(&BrushTorrentSample{}, "idx_brush_sample_torrent_jd"))
+	assert.True(t, db.Migrator().HasColumn(&BrushTask{}, "low_yield_rules"))
+	var rows []BrushTorrentSample
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Nil(t, rows[0].Seeds, "升级前的采样没有做种人数")
+	assert.Equal(t, int64(5), rows[0].Uploaded)
+}
+
+// 库里的 low_yield_rules 读不出来：整张表照样读得出来，这一行当作没有规则组（只少删、不多删）
+func TestBrushTask_LowYieldRulesCorruptedRow(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "x", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	require.NoError(t, db.Exec("UPDATE brush_tasks SET low_yield_rules = ? WHERE id = ?", `{"name":1}`, task.ID).Error)
+	tasks, err := repo.ListTasks()
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	assert.Empty(t, tasks[0].LowYieldRules)
 }

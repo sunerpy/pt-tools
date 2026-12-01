@@ -2555,6 +2555,20 @@ export interface BrushWindowState {
   next_change?: string;
 }
 
+/**
+ * 低收益规则组的一组（#934）：组内条件都满足才删。平均上传必填；做种人数取窗口里的最大值（0 不看）；
+ * 体积 GB（按 1024³ 算，含两头，0 不限）；progress 空是不限、downloading 下载中、completed 已下完。
+ */
+export interface BrushLowYieldRule {
+  name: string;
+  window_min: number;
+  max_upload_kbs: number;
+  min_seeds: number;
+  min_size_gb: number;
+  max_size_gb: number;
+  progress: "" | "downloading" | "completed";
+}
+
 /** 刷流任务的配置（与 models.BrushTask 同名字段；体积单位 GB，时长单位见字段名） */
 export interface BrushTaskConfig {
   name: string;
@@ -2593,6 +2607,8 @@ export interface BrushTaskConfig {
   run_windows?: BrushRunWindow[];
   /** 运行时段的模式；空值同 inside */
   run_window_mode?: BrushWindowMode | "";
+  /** 低收益规则组（#934），最多 5 组；不带时服务器保留原来的，带空数组才清空 */
+  low_yield_rules?: BrushLowYieldRule[];
 }
 
 export interface BrushStat {
@@ -2621,6 +2637,7 @@ export interface BrushTask extends BrushTaskConfig {
   run_window_mode: BrushWindowMode | "";
   /** 运行时段的当前状态；没有时段时不给 */
   run_window_state?: BrushWindowState;
+  low_yield_rules: BrushLowYieldRule[];
 }
 
 export type BrushTorrentState = "active" | "removed" | "gone";

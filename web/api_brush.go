@@ -68,6 +68,8 @@ type BrushTaskRequest struct {
 	// 旧页面、旧 App 整份保存时不会把时段清掉，带了空数组才清空。模式 inside 时段内加种（空值同）、outside 时段内不加种
 	RunWindows    *[]schedule.Window `json:"run_windows,omitempty"`
 	RunWindowMode *string            `json:"run_window_mode,omitempty"`
+	// LowYieldRules 是低收益规则组（#934）；和运行时段一样没带（nil）时保留原来的，带了空数组才清空
+	LowYieldRules *[]models.BrushLowYieldRule `json:"low_yield_rules,omitempty"`
 }
 
 // BrushWindowState 是运行时段的当前状态（只读）：现在能不能加种、不能时的原因、下次能否加种的状态变化的时刻。
@@ -631,6 +633,12 @@ func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask
 	if req.RunWindowMode != nil {
 		t.RunWindowMode = *req.RunWindowMode
 	}
+	if req.LowYieldRules != nil {
+		t.LowYieldRules = models.BrushLowYieldRules(*req.LowYieldRules)
+		if len(t.LowYieldRules) == 0 {
+			t.LowYieldRules = nil
+		}
+	}
 	return t, 0, nil
 }
 
@@ -765,6 +773,13 @@ func validateBrushTask(req *BrushTaskRequest) (int, error) {
 			return bad("不认识的运行时段模式 %s（inside 时段内加种、outside 时段内不加种）", mode)
 		}
 		req.RunWindowMode = &mode
+	}
+	if req.LowYieldRules != nil {
+		rules, err := models.NormalizeLowYieldRules(*req.LowYieldRules)
+		if err != nil {
+			return bad("%v", err)
+		}
+		req.LowYieldRules = &rules
 	}
 	return 0, nil
 }
