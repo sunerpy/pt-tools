@@ -2648,7 +2648,7 @@ export interface BrushTask extends BrushTaskConfig {
   total: BrushStat;
   run_windows: BrushRunWindow[];
   run_window_mode: BrushWindowMode | "";
-  /** 运行时段的当前状态；没有时段时不给 */
+  /** 运行时段与停刷日期决定的当前状态；两样都没有时不给 */
   run_window_state?: BrushWindowState;
   low_yield_rules: BrushLowYieldRule[];
   pause_dates: BrushPauseRange[];

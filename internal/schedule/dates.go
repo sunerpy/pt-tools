@@ -22,7 +22,10 @@ var ErrInvalidDateRange = errors.New("停刷日期不对")
 
 const dateLayout = "2006-01-02"
 
-// ValidateDateRanges 检查一组日期段：最多 MaxDateRanges 段，日期是 YYYY-MM-DD，结束不早于开始。
+// lastDate 是能写的最后一天：再往后一天是五位数的年份，算不出结束后那天的零点。
+var lastDate = time.Date(9999, 12, 30, 0, 0, 0, 0, time.UTC)
+
+// ValidateDateRanges 检查一组日期段：最多 MaxDateRanges 段，日期是 YYYY-MM-DD，结束不早于开始，不晚于 9999-12-30。
 func ValidateDateRanges(rs []DateRange) error {
 	if len(rs) > MaxDateRanges {
 		return fmt.Errorf("%w: 停刷日期最多 %d 段", ErrInvalidDateRange, MaxDateRanges)
@@ -35,6 +38,9 @@ func ValidateDateRanges(rs []DateRange) error {
 		}
 		if to.Before(from) {
 			return fmt.Errorf("%w: 第 %d 段的结束日期早于开始日期", ErrInvalidDateRange, i+1)
+		}
+		if to.After(lastDate) {
+			return fmt.Errorf("%w: 第 %d 段的日期不能晚于 9999-12-30", ErrInvalidDateRange, i+1)
 		}
 	}
 	return nil
@@ -103,7 +109,7 @@ func NextDateRangeStart(rs []DateRange, t time.Time, loc *time.Location) time.Ti
 func validRange(r DateRange) bool {
 	from, err1 := time.Parse(dateLayout, r.From)
 	to, err2 := time.Parse(dateLayout, r.To)
-	return err1 == nil && err2 == nil && !to.Before(from)
+	return err1 == nil && err2 == nil && !to.Before(from) && !to.After(lastDate)
 }
 
 // nextDay 是 YYYY-MM-DD 的后一天（按 UTC 推日子，与时区无关）。
@@ -112,8 +118,13 @@ func nextDay(day string) string {
 	return d.AddDate(0, 0, 1).Format(dateLayout)
 }
 
-// midnight 是这一天按 loc 的 00:00；在零点拨钟的时区落到拨钟以后的时刻。
+// midnight 是这一天按 loc 开始的时刻（00:00）。在零点拨快的时区这一天没有 00:00：time.Date 在负偏移的时区会落到
+// 前一天 23:00，这时改用拨钟的那一刻（当天 01:00），不让停刷早开始或早结束一小时。
 func midnight(day string, loc *time.Location) time.Time {
 	d, _ := time.Parse(dateLayout, day)
-	return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc)
+	t := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc)
+	if t.Format(dateLayout) != day {
+		_, t = t.ZoneBounds()
+	}
+	return t
 }

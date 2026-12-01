@@ -151,9 +151,13 @@ export function pauseDatesProblem(rows: readonly BrushPauseRange[]): string {
     )
       return `停刷日期第 ${i + 1} 段要填开始和结束日期`;
     if (to < from) return `停刷日期第 ${i + 1} 段的结束日期早于开始日期`;
+    if (to > LAST_PAUSE_DATE) return `停刷日期第 ${i + 1} 段的日期不能晚于 ${LAST_PAUSE_DATE}`;
   }
   return "";
 }
+
+/** 停刷日期能写的最后一天（与后端一致：再往后一天是五位数的年份） */
+const LAST_PAUSE_DATE = "9999-12-30";
 
 /** 保存用的停刷日期：去空白、按开始日期排（与后端规整的结果一致） */
 export function serializePauseDates(rows: readonly BrushPauseRange[]): BrushPauseRange[] {

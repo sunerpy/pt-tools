@@ -421,6 +421,10 @@ describe("停刷日期（#932 P1）", () => {
       to: "2026-12-24",
     }));
     expect(pauseDatesProblem(many)).toBe("停刷日期最多 20 段");
+    expect(pauseDatesProblem([{ from: "2026-12-24", to: "9999-12-31" }])).toBe(
+      "停刷日期第 1 段的日期不能晚于 9999-12-30",
+    );
+    expect(pauseDatesProblem([{ from: "2026-12-24", to: "9999-12-30" }])).toBe("");
   });
 
   it("保存时去空白、按开始日期排；说明里今年的不写年份", () => {

@@ -390,8 +390,8 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 		}
 	}
 	// 不加种的时段里没下完的种子：任务选了删除时删（H&R 保护在上面，保留与保护标签在调用方先判）。
-	// 按进度判断：进度 100% 正在校验的种子不算没下完，不能删
-	if offHoursRemove && t.Progress < 1 {
+	// 校验、出错的种子进度不可信（qBittorrent 校验时报的是校验进度，重启后校验续传数据时接近 0）：不按没下完删
+	if offHoursRemove && t.Progress < 1 && t.State != downloader.TorrentChecking && t.State != downloader.TorrentError {
 		return true, "不加种的时段，删除没下完的种子"
 	}
 	if task.RemoveSeedTimeH > 0 && completed && float64(t.SeedingTime) >= task.RemoveSeedTimeH*3600 {

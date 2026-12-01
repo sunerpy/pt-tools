@@ -420,7 +420,8 @@ func (m *BrushMonitor) runTask(ctx context.Context, taskID uint, trigger string)
 	if err != nil {
 		return res, err
 	}
-	run := m.startRun(task, trigger, m.cfg.Clock.Now())
+	start := m.cfg.Clock.Now()
+	run := m.startRun(task, trigger, start)
 	res.log = &brushRunLog{}
 	ctx, cancel := context.WithTimeout(ctx, brushRunTimeout)
 	defer cancel()
@@ -437,7 +438,15 @@ func (m *BrushMonitor) runTask(ctx context.Context, taskID uint, trigger string)
 		errText = strings.Join(res.Errors, "；")
 	}
 	m.finishRun(task, run, &res, runErr, errText, now)
-	if err := m.repo.MarkRun(task.ID, now, res.Summary(), errText); err != nil {
+	// 这一轮跑过了运行时段或停刷日期的边界（一轮读列表可能要几分钟）：上次运行记成开始的时刻，下一分钟的检查按它
+	// 找到这个边界、马上再跑一轮，边界以后该删、该停的不用等满一个间隔
+	markAt := now
+	if len(task.RunWindows) > 0 || len(task.PauseDates) > 0 {
+		if g := BrushGateAt(*task, start, m.cfg.Location); !g.Next.IsZero() && !now.Before(g.Next) {
+			markAt = start
+		}
+	}
+	if err := m.repo.MarkRun(task.ID, markAt, res.Summary(), errText); err != nil {
 		m.cfg.Logger.Warnf("[刷流] 记录任务 %s 的运行结果失败: %v", task.Name, err)
 	}
 	if runErr != nil {

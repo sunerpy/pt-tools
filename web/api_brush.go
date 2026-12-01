@@ -101,7 +101,7 @@ type BrushTaskView struct {
 	ActiveSizeBytes  int64         `json:"active_size_bytes"`
 	Today            BrushStatView `json:"today"`
 	Total            BrushStatView `json:"total"`
-	// RunWindowState 是运行时段的当前状态，没有时段时不给
+	// RunWindowState 是运行时段与停刷日期决定的当前状态，两样都没有时不给
 	RunWindowState *BrushWindowState `json:"run_window_state,omitempty"`
 }
 

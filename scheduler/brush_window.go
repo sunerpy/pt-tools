@@ -37,10 +37,8 @@ func BrushGateAt(task models.BrushTask, now time.Time, loc *time.Location) Brush
 		loc = time.Local
 	}
 	if paused, until := schedule.InDateRanges(task.PauseDates, now, loc); paused {
-		next := until
-		if ok, n := brushWindowsOpen(task, until, loc); !ok {
-			next = n // 停刷日期过了还在不加种的时段：到时段放开为止
-		}
+		// 停刷日期过了还在不加种的时段、或者时段放开时又落进后面一段停刷日期：到两样都允许为止
+		next := brushResumeAt(task, until, loc)
 		reason := "暂停加种（停刷日期）"
 		if !next.IsZero() {
 			reason += "，" + brushClockText(now, next, loc) + " 起恢复"
@@ -58,7 +56,33 @@ func BrushGateAt(task models.BrushTask, now time.Time, loc *time.Location) Brush
 	if next.IsZero() {
 		return BrushGate{Reason: "暂停加种：运行时段里没有能加种的时间", OffHours: true}
 	}
-	return BrushGate{Reason: "暂停加种，" + brushClockText(now, next, loc) + " 起恢复", Next: next, OffHours: true}
+	resume := brushResumeAt(task, next, loc)
+	if resume.IsZero() {
+		// 时段放开的时候都落在停刷日期里，找不到能加种的时刻：不写恢复时间
+		return BrushGate{Reason: "暂停加种", OffHours: true}
+	}
+	return BrushGate{Reason: "暂停加种，" + brushClockText(now, resume, loc) + " 起恢复", Next: resume, OffHours: true}
+}
+
+// brushResumeAt 是从 from 起第一个能加种的时刻：既不在停刷日期里，运行时段也放开。落在停刷日期里就跳到那一段结束，
+// 时段关着就跳到时段放开，交替着找；时段再也不放开时是零值。每一段停刷日期最多跳过一次，循环有上限。
+func brushResumeAt(task models.BrushTask, from time.Time, loc *time.Location) time.Time {
+	at := from
+	for range 2*schedule.MaxDateRanges + 2 {
+		if paused, until := schedule.InDateRanges(task.PauseDates, at, loc); paused {
+			at = until
+			continue
+		}
+		ok, n := brushWindowsOpen(task, at, loc)
+		if ok {
+			return at
+		}
+		if n.IsZero() {
+			return time.Time{}
+		}
+		at = n
+	}
+	return time.Time{}
 }
 
 // brushWindowsOpen 是只看运行时段时 at 能不能加种，以及之后第一次进出时段的时刻：没有时段时总能；

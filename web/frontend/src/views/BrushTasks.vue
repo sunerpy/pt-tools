@@ -542,12 +542,32 @@ async function copyPauseDatesTo() {
   const dates = serializePauseDates(form.value.pause_dates);
   const targets = pauseCopyTargets.value.filter((t) => pauseCopyTo.value.includes(t.id));
   if (!targets.length || pauseCopying.value) return;
+  /* 选了「删除」的任务：停刷日期一生效就会删掉它没下完的种子，先确认（选项可能因为没有时段一直藏着） */
+  const removing = dates.length ? targets.filter((t) => t.off_hours_incomplete === "remove") : [];
+  if (removing.length) {
+    const names = removing
+      .map((t) =>
+        t.downloading_count ? `${t.name}（现在有 ${t.downloading_count} 个在下载）` : t.name,
+      )
+      .join("、");
+    try {
+      await ElMessageBox.confirm(
+        `${names} 选了在不加种的时段里删除没下完的种子：复制以后，停刷日期里会删掉它们没下完的种子，已经下载的量白费。`,
+        "复制停刷日期",
+        { type: "warning", confirmButtonText: "确定复制", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
+  }
   pauseCopying.value = true;
   const failed: string[] = [];
   try {
     for (const t of targets) {
       try {
-        await brushApi.update(t.id, { ...configOf(t), pause_dates: dates });
+        // 按最新的配置写：列表是打开页面时读的，别处（手机、AI 助手）改过的不能被它盖回去
+        const fresh = await brushApi.get(t.id);
+        await brushApi.update(t.id, { ...configOf(fresh), pause_dates: dates });
       } catch (e: unknown) {
         failed.push(`${t.name}：${(e as Error).message || "保存失败"}`);
       }
@@ -704,7 +724,10 @@ async function saveTask() {
   }
 }
 
-const formRemoval = computed(() => removalSummary({ ...form.value }));
+/* 编辑中的运行时段在 formWindows 里（保存时才合进请求）：删种摘要按它判断有没有不加种的时段 */
+const formRemoval = computed(() =>
+  removalSummary({ ...form.value, run_windows: serializeWindows(formWindows.value) }),
+);
 
 /* ------------------------------------------------------------------ 种子抽屉 */
 

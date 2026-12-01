@@ -49,7 +49,7 @@ class AppBrushTask {
 
   AppBrushStat total;
 
-  /// 运行时段让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、没有时段或任务关着时不给
+  /// 运行时段或停刷日期让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、两样都没有或任务关着时不给
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
   /// does not include a default value (using the "default:" property), however, the generated

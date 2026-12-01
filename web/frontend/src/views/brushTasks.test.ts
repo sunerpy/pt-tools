@@ -13,6 +13,7 @@ import { defaultBrushConfig } from "@/utils/brush";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(),
+  get: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
@@ -200,6 +201,7 @@ afterEach(() => {
 
 async function mountPage(tasks: BrushTask[]) {
   api.list.mockResolvedValue(tasks);
+  api.get.mockImplementation((id: number) => Promise.resolve(tasks.find((t) => t.id === id)));
   api.stats.mockResolvedValue(STATS);
   const Page = (await import("./BrushTasks.vue")).default;
   view = mountView(Page);
@@ -1318,6 +1320,10 @@ describe("运行时段（#932）", () => {
     api.update.mockImplementation((id: number, body: unknown) =>
       Promise.resolve({ ...(id === 1 ? a : b), ...(body as object) }),
     );
+    // 打开页面以后，B 在手机上被关掉、间隔改成了 45：复制按最新的写，不拿列表里的旧值盖回去
+    api.get.mockImplementation((id: number) =>
+      Promise.resolve(id === 2 ? { ...b, enabled: false, interval_min: 45 } : a),
+    );
     await openEditOf("HDSky 刷流");
     document.querySelector<HTMLButtonElement>("[data-testid=brush-pause-copy]")!.click();
     await vi.waitFor(() =>
@@ -1337,8 +1343,57 @@ describe("运行时段（#932）", () => {
     expect(id).toBe(2);
     expect(body.pause_dates).toEqual([{ from: "2026-12-24", to: "2026-12-26" }]);
     expect(body.name).toBe("M-Team 刷流");
-    expect(body.interval_min).toBe(30);
+    expect(body.interval_min).toBe(45);
+    expect(body.enabled).toBe(false);
+    expect(api.get).toHaveBeenCalledWith(2);
+    expect(ui.confirm, "目标没选删除：不用确认").not.toHaveBeenCalled();
     await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已把停刷日期复制到 1 个任务"));
+  });
+
+  it("复制到选了「删除」的任务：先确认（写出在下载的个数），取消不写", async () => {
+    const a = task({ pause_dates: [{ from: "2026-12-24", to: "2026-12-26" }] });
+    const b = task({
+      id: 2,
+      name: "M-Team 刷流",
+      site_name: "mteam",
+      off_hours_incomplete: "remove",
+      downloading_count: 2,
+    });
+    await mountPage([a, b]);
+    api.update.mockImplementation((id: number, body: unknown) =>
+      Promise.resolve({ ...(id === 1 ? a : b), ...(body as object) }),
+    );
+    await openEditOf("HDSky 刷流");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-pause-copy]")!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-pause-copy-panel]")).not.toBeNull(),
+    );
+    const panel = document.querySelector<HTMLElement>("[data-testid=brush-pause-copy-panel]")!;
+    panel.querySelector<HTMLInputElement>(".el-checkbox input")!.click();
+    await flush();
+    ui.confirm.mockRejectedValueOnce("cancel");
+    panel.querySelector<HTMLButtonElement>("[data-testid=brush-pause-copy-go]")!.click();
+    await vi.waitFor(() => expect(ui.confirm).toHaveBeenCalledTimes(1));
+    expect(ui.confirm.mock.calls[0][0]).toContain("M-Team 刷流（现在有 2 个在下载）");
+    await flush();
+    expect(api.update).not.toHaveBeenCalled();
+
+    ui.confirm.mockResolvedValueOnce("confirm");
+    panel.querySelector<HTMLButtonElement>("[data-testid=brush-pause-copy-go]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].off_hours_incomplete).toBe("remove");
+  });
+
+  it("编辑中加了时段、选了删除：底部的删种摘要马上写上（不等保存）", async () => {
+    await mountPage([task()]);
+    await openEditOf("HDSky 刷流");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!.click();
+    await flush();
+    const radio = [
+      ...document.querySelectorAll<HTMLElement>("[data-testid=brush-offhours] .el-radio"),
+    ].find((el) => el.textContent?.trim() === "删除")!;
+    radio.querySelector<HTMLInputElement>("input")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("不加种的时段里没下完"));
   });
 });
 
