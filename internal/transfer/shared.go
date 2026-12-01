@@ -122,7 +122,7 @@ const (
 )
 
 // reseedsAtFinish 是源里已经没有这个种子时的收尾检查：还有辅种任务要用它的数据时（升级以前留下的；现在建辅种任务、
-// 建转移任务时互相在事务里查，不会再有），撤掉这些辅种任务，转移照常收尾。不回滚转移：源里已经没有这个种子，
+// 建转移任务时互相在事务里查，不会再有），撤掉这些辅种任务（它们的记录改到转移的目标下载器，可以重试），转移照常收尾。不回滚转移：源里已经没有这个种子，
 // 回滚会让两台下载器里都没有它（#974 第六轮评审）；辅种任务在收尾以前一直暂停，撤掉它代价小得多。
 // src 是源下载器（也是这些辅种任务的下载器）。读不了任务、下载器时返回错误，下一轮再收尾。
 func (s *Service) reseedsAtFinish(ctx context.Context, j *models.TorrentTransferJob, src downloader.Downloader) error {
@@ -139,6 +139,15 @@ func (s *Service) reseedsAtFinish(ctx context.Context, j *models.TorrentTransfer
 		if wErr := s.withdrawReseed(ctx, id, src); wErr != nil {
 			return fmt.Errorf("%w，下一轮再收尾", wErr)
 		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	// 这些辅种的记录跟着原种子改到转移的目标下载器（同种子记录）：在「记录」里重试时到原种子现在所在的下载器里找它，
+	// 不然重试只会在原来那台找、一直跳过「原种子不在下载器里」（#974 第七轮评审）
+	if err := s.cfg.DB.WithContext(ctx).Model(&models.ReseedRecord{}).Where("job_id IN ?", ids).
+		Update("downloader_id", j.TargetDownloaderID).Error; err != nil && !noReseedTable(err) {
+		return fmt.Errorf("改辅种记录的下载器失败，下一轮再收尾: %w", err)
 	}
 	return nil
 }
