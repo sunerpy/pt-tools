@@ -462,6 +462,7 @@ var notifyEvents = []EventSpec{
 			{Key: "torrent_title", Type: VarString, Desc: "种子标题", Sample: "Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE"},
 			{Key: "torrent_id", Type: VarString, Desc: "种子编号", Sample: "300101"},
 			{Key: "days", Type: VarInt, Desc: "等了几天", Sample: int64(7)},
+			{Key: "saw_free", Type: VarBool, Desc: "读到过免费，只是一直没推成（刷流一直在管、磁盘或站点容量一直不放行）", Sample: false},
 		},
 		SampleTitle: "等免费到期了",
 		SampleText:  "「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）等了 7 天还没免费，不再等了。",
@@ -479,7 +480,7 @@ var notifyEvents = []EventSpec{
 		SampleText:  "「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）连续 5 次没成，不再等了。最近一次：读不到种子现在的优惠。",
 	},
 	{
-		Type: EventFreeWatchRound, Name: "等免费这一轮的到期与不再等", Desc: "批量、接口登记的等免费这一轮里到期了、不再等的，合成一条（手动登记的仍然逐条通知）",
+		Type: EventFreeWatchRound, Name: "等免费这一轮的到期与不再等", Desc: "批量、接口或搜索订阅登记的等免费这一轮里到期了、不再等的，合成一条（手动登记的仍然逐条通知）",
 		Vars: []Var{
 			{Key: "expired", Type: VarInt, Desc: "到期了几条", Sample: int64(2)},
 			{Key: "failed", Type: VarInt, Desc: "不再等几条", Sample: int64(1)},
@@ -489,7 +490,7 @@ var notifyEvents = []EventSpec{
 				{Key: "torrent_title", Type: VarString, Desc: "种子标题"},
 				{Key: "torrent_id", Type: VarString, Desc: "种子编号"},
 				{Key: "kind", Type: VarString, Desc: "expired（到期了）或 failed（不再等）"},
-				{Key: "kind_label", Type: VarString, Desc: "到期了、不再等"},
+				{Key: "kind_label", Type: VarString, Desc: "到期了（读到过免费但一直没推成时写明）、不再等"},
 				{Key: "error", Type: VarString, Desc: "不再等时最近一次的原因（到期了时为空）"},
 			}, Sample: []map[string]any{
 				{"site": "hdtime", "torrent_title": "Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE", "torrent_id": "300101", "kind": "expired", "kind_label": "到期了", "error": ""},
@@ -499,7 +500,7 @@ var notifyEvents = []EventSpec{
 			more("省略的条数"),
 		},
 		SampleTitle: "等免费：这一轮 2 条到期、1 条不再等",
-		SampleText:  "这一轮有 3 条批量或接口登记的等免费不再等了（2 条到期、1 条不再等）。\n·「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）到期了\n·「Fake.Show.S01.1080p.WEB-DL-FAKE」（hdtime）到期了\n·「Fake.Docu.2025.1080p.BluRay-FAKE」（mteam）不再等：读不到种子现在的优惠",
+		SampleText:  "这一轮有 3 条批量、接口或搜索订阅登记的等免费不再等了（2 条到期、1 条不再等）。\n·「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）到期了\n·「Fake.Show.S01.1080p.WEB-DL-FAKE」（hdtime）到期了\n·「Fake.Docu.2025.1080p.BluRay-FAKE」（mteam）不再等：读不到种子现在的优惠",
 	},
 	{
 		Type: EventTest, Name: "通道测试", Desc: "在通知通道里点了「发送测试」",

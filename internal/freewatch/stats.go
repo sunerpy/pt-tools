@@ -26,7 +26,9 @@ type FunnelCounts struct {
 	Canceled   int `json:"canceled"`
 	Blocked    int `json:"blocked"`
 	Failed     int `json:"failed"`
-	Watching   int `json:"watching"`
+	// Replaced 是被搜索订阅换成新版本的（#935 P3）
+	Replaced int `json:"replaced"`
+	Watching int `json:"watching"`
 }
 
 // SourceStats 是一种登记来源的转化。
@@ -125,6 +127,8 @@ func (s *Service) Stats(ctx context.Context, days int) (*Stats, error) {
 			t.Blocked++
 		case models.FreeWatchEndFailed:
 			t.Failed++
+		case models.FreeWatchEndReplaced:
+			t.Replaced++
 		default:
 			if w.Status == models.FreeWatchWatching {
 				t.Watching++
