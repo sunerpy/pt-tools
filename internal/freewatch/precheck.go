@@ -41,9 +41,55 @@ func (s *Service) precheck(ctx context.Context, w models.FreeWatch, r *roundStat
 		if s.brushHeld(ctx, w.DownloaderID, w.KnownHash) {
 			return s.deferLocal(ctx, w.ID, brushHeldText, r)
 		}
+		if ownPushPending(w) {
+			return s.endOwnPush(ctx, w, s.ownHit(ctx, w, "", w.KnownHash))
+		}
 		return s.endLocal(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, "下载器里已经有这个种子，不用再等", w.KnownHash)
 	}
 	return false
+}
+
+// 这一条自己推送时出错、被打断时说明的开头（见 check、interrupted）。
+const (
+	pushFailedText   = "免费了，但推送失败："
+	pushNoResultText = "免费了，但推送没有结果"
+	pushTwiceText    = "免费了，但推送连着两次被这一轮打断"
+)
+
+// ownPushPending 报告这一条上一次是自己推送时出错或被打断（说明还是那一次写的）：报错时种子也可能其实加进了选的下载器
+// （例如响应超时），之后在选的下载器里看到它时按自己推的算。之后又有了别的结果的（刷流在管、没放行、读不到优惠）不算：
+// 那时候选的下载器里的种子不是这一条推的，或者说不准（#973 第六轮评审）。
+func ownPushPending(w models.FreeWatch) bool {
+	m := w.Message
+	return m == interruptedText || strings.HasPrefix(m, pushFailedText) || strings.HasPrefix(m, pushNoResultText) ||
+		strings.HasPrefix(m, pushTwiceText)
+}
+
+// ownHit 是这一条自己推送报错、种子其实在选的下载器（名字是 name，为空时按选的下载器查）里时的结果。
+func (s *Service) ownHit(ctx context.Context, w models.FreeWatch, name, hash string) pushHit {
+	if name == "" {
+		name = s.downloaderName(ctx, w.DownloaderID)
+	}
+	return pushHit{
+		msg: "免费了，已推送：推送时下载器报了错，但种子已经在 " + name + " 里了（可能还暂停着，需要时请手动开始）", hash: hash,
+		downloader: name, own: true,
+	}
+}
+
+// ownLanded 是到期时的判断（到期以前由 precheck、check 判断）：这一条自己推送报错、被打断的那一次其实加进了选的下载器
+// （见 ownPushPending）：种子记录补记成了已推送，或者选的下载器里现在有它（下好种子文件时记下了哈希）。
+func (s *Service) ownLanded(ctx context.Context, w models.FreeWatch, r *roundState) (pushHit, bool) {
+	if !ownPushPending(w) {
+		return pushHit{}, false
+	}
+	if hit, ok := s.pushedElsewhere(ctx, w, r); ok && hit.own {
+		return hit, true
+	}
+	if w.KnownHash != "" && s.cfg.Present != nil && s.stillPresent(ctx, r, w.DownloaderID, w.KnownHash) &&
+		!s.brushHeld(ctx, w.DownloaderID, w.KnownHash) {
+		return s.ownHit(ctx, w, "", w.KnownHash), true
+	}
+	return pushHit{}, false
 }
 
 // brushHeldText 是选的下载器里的这个种子是刷流加的时的说明。
@@ -100,16 +146,21 @@ func (s *Service) endLocal(ctx context.Context, w models.FreeWatch, status, reas
 	return true
 }
 
-// endOwnPush 按已推送结束等免费自己推的那一次（推送时下载器报了错、种子其实加进去了，见 pushHit.own），
-// 照常发「已推送」的通知。这期间被取消、已经结束时也算处理掉了。
+// endOwnPush 按已推送结束等免费自己推的那一次（推送时下载器报了错、种子其实加进去了，见 ownPushPending），
+// 照常发「已推送」的通知，写明种子可能还暂停着。这期间被取消、已经结束时也算处理掉了。
 func (s *Service) endOwnPush(ctx context.Context, w models.FreeWatch, hit pushHit) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	row, err := s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndPushed, hit.msg, hit.hash, false)
+	return s.ownPushed(ctx, w, hit, false)
+}
+
+// ownPushed 是 endOwnPush 不加锁的版本（调用方持有 s.mu）；checked 为真时是检查的结果。
+func (s *Service) ownPushed(ctx context.Context, w models.FreeWatch, hit pushHit, checked bool) bool {
+	row, err := s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndPushed, hit.msg, hit.hash, checked)
 	if err != nil {
 		return errors.Is(err, ErrNotWatching)
 	}
-	s.notify(ctx, Message{Kind: KindPushed, Watch: *row, Downloader: hit.downloader})
+	s.notify(ctx, Message{Kind: KindPushed, Watch: *row, Downloader: hit.downloader, PushError: true})
 	return true
 }
 
@@ -142,8 +193,9 @@ func (s *Service) blockedText(ctx context.Context, w models.FreeWatch) (string, 
 // pushHit 是本地记录里查到的、登记以后的推送（见 pushedElsewhere）。
 type pushHit struct {
 	msg, hash, downloader string
-	// own 是等免费自己推的：登记以后来源是等免费的推送只会是这一条（同一个种子同时只有一条在等）。推送时下载器报了错、
-	// 种子其实加进去了（免费结束监控过一会儿补记成已推送），按已推送结束，不记成从别处下载
+	// own 是这一条自己推的：推送时下载器报了错、种子其实加进了选的下载器（免费结束监控过一会儿补记成已推送，记录的来源是
+	// 等免费、下载器是选的那台），并且这一条上一次就是推送报错或被打断（ownPushPending）。按已推送结束，不记成从别处下载。
+	// 来源是等免费、却在别的下载器里的不算：被闸门挡下的推送也会把种子记录的来源改成等免费（#973 第六轮评审）
 	own bool
 }
 
@@ -196,15 +248,8 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *ro
 		case p.IsExpired:
 			continue
 		}
-		if p.DownloadSource == ptinternal.SourceKindFreeWatch {
-			name := p.DownloaderName
-			if name == "" {
-				name = s.downloaderName(ctx, w.DownloaderID)
-			}
-			return pushHit{
-				msg: "免费了，已推送：推送时下载器报了错，但种子已经在 " + name + " 里了（可能还暂停着，需要时请手动开始）", hash: hash,
-				downloader: name, own: true,
-			}, true
+		if p.DownloadSource == ptinternal.SourceKindFreeWatch && dlKnown && *p.DownloaderID == w.DownloaderID && ownPushPending(w) {
+			return s.ownHit(ctx, w, p.DownloaderName, hash), true
 		}
 		msg := "已经从别处推送过"
 		var parts []string

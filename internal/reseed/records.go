@@ -25,7 +25,7 @@ const (
 	RecordDone = "done"
 	// RecordFailed 是失败：下载或核对没通过，或者任务失败
 	RecordFailed = "failed"
-	// RecordRolledBack 是已撤回（校验没到 100%，撤掉了加进去的种子）
+	// RecordRolledBack 是已撤回（校验没到 100%，或者原种子转移到了别的下载器，撤掉了加进去的种子）
 	RecordRolledBack = "rolled_back"
 	// RecordCanceled 是任务被取消
 	RecordCanceled = "canceled"
