@@ -92,15 +92,14 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 	dlID := target.ID
 	if j.Origin == models.JobOriginPush {
 		// 推送前辅种（#933）：改入口建的那条记录（RSS 的条目、等免费的种子），标题、来源、分类、标签、H&R、体积照入口写的；
-		// 记录被删掉了时照 IYUU 辅种新建一条。辅种成了算这次下载完成：记下完成时间，任务做完时再发一次下载完成的事件
-		// （见 publishReseedDone），整理入库照下载完成的种子整理，事件丢了有补查兜底。和已经整理过的原种子共用文件的辅种整理完
-		// 也没有自己的整理记录，补查整理它一次以后退避（见 organize 的 idleRetry），不会每一轮都排
+		// 记录被删掉了时照 IYUU 辅种新建一条。不写完成时间：整理入库的补查按它找漏掉的种子，和已经整理过的原种子共用文件的
+		// 辅种永远没有自己的整理记录，会被每轮补查重排（#933 P1b 后续评审）；辅种成了以后发一次下载完成的事件（见 publishReseedDone）
 		res := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Model(&models.TorrentInfo{}).
 			Where("site_name = ? AND torrent_id = ?", j.SiteName, j.TorrentID).
 			Updates(map[string]any{
 				"torrent_hash": hash, "is_downloaded": true, "is_pushed": true, "push_time": now, "last_check_time": now,
 				"downloader_id": dlID, "downloader_name": target.Name, "downloader_task_id": hash,
-				"is_completed": true, "completed_at": now, "progress": 100, "push_pending_at": nil, "last_error": "",
+				"is_completed": true, "progress": 100, "push_pending_at": nil, "last_error": "",
 				"pushed_filter_rule_id": gorm.Expr("filter_rule_id"),
 			})
 		if res.Error != nil {
@@ -130,7 +129,7 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 }
 
 // publishReseedDone 在推送前辅种的任务做完以后发一次下载完成的事件：入口本来要下载这个种子，下完时整理入库会按事件整理，
-// 改为辅种以后照样马上整理（打开了自动整理、种子在范围里时；原种子已经整理过时文件都在库里，什么也不改）。IYUU 辅种不发。
+// 改为辅种以后照样整理一次（打开了自动整理、种子在范围里时；原种子已经整理过时文件都在库里，什么也不改）。IYUU 辅种不发。
 func (s *Service) publishReseedDone(j *models.TorrentTransferJob, target models.DownloaderSetting) {
 	if j.Origin != models.JobOriginPush {
 		return
