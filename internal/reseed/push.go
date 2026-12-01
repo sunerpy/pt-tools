@@ -392,9 +392,23 @@ func (s *Service) findSameFiles(ctx context.Context, q ptinternal.PushReseedQuer
 	for _, f := range files {
 		total += f.Size
 	}
+	// 已经有这个种子的下载器里不挑原种子：辅种加不进去（同一个种子已经在那台里，例如刷流在管的、网页推送选的另一台），
+	// 建了任务也只会失败，还会改写那条辅种记录
+	holds := map[uint]bool{}
+	for _, d := range dls {
+		for _, t := range d.torrents {
+			if strings.EqualFold(t.InfoHash, hash) {
+				holds[d.id] = true
+				break
+			}
+		}
+	}
 	var cands []pushCand
 	var hashes []string
 	for _, d := range dls {
+		if holds[d.id] {
+			continue
+		}
 		for _, t := range d.torrents {
 			h := strings.ToLower(t.InfoHash)
 			if h == "" || h == hash || t.TotalSize != total || t.State == downloader.TorrentError {

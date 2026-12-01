@@ -880,6 +880,26 @@ func TestPushReseedElsewhereIgnoresBrush(t *testing.T) {
 	assert.Equal(t, ptinternal.PushReseedElsewhere, p.check(p.query()).Action, "交还了：算已有")
 }
 
+// 已经有这个种子的下载器里不挑原种子（辅种加不进去，建了任务也只会失败、改写那条辅种记录，#933 后续评审）：
+// 刷流在管的同一个种子所在的那台里有文件相同的种子时，挑别的下载器里的；没有别的就照常推送。
+func TestPushReseedSkipsDownloaderHoldingTorrent(t *testing.T) {
+	p := newPushEnv(t)
+	require.NoError(t, p.db.AutoMigrate(&models.BrushTask{}, &models.BrushTorrent{}))
+	task := models.BrushTask{Name: "刷流", SiteName: "hdsky", DownloaderID: 2, Enabled: true}
+	require.NoError(t, p.db.Create(&task).Error)
+	require.NoError(t, p.db.Create(&models.BrushTorrent{TaskID: task.ID, SiteName: "hdsky", TorrentID: "1", InfoHash: p.hash, State: models.BrushTorrentActive}).Error)
+	p.dls[2].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	res := p.check(p.query())
+	assert.Equal(t, ptinternal.PushReseedNone, res.Action, "只有那台里有文件相同的：照常推送 %+v", res)
+
+	p.dls[3].add("cccc", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.expire()
+	res = p.check(p.query())
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Equal(t, uint(3), res.DownloaderID, "挑没有这个种子的下载器")
+}
+
 // 「没看清接着等」只看在等的那个原种子（#933 第二轮评审）：别的下载器读不了时，原种子暂停、停止、删掉照样结束等待、
 // 照常推送；原种子所在的下载器读不了才接着等。候选再多，在等的那个原种子也最先比对：下完了照样辅种。
 // PushReseedState 的「可以再推」同一个规则：暂停、停止的原种子、删掉或停用的下载器都算可以再推。
