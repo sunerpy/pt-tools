@@ -953,6 +953,52 @@ func TestTransferFinishUpdatesSourceRecordsOnly(t *testing.T) {
 	assert.Equal(t, "tr-dst", rows[2].DownloaderName, "只有名称的旧记录按源下载器名称认")
 }
 
+// 转移收尾时，以这个种子为原种子、记在源下载器上、已经结束的辅种记录改到目标下载器：在「记录」里重试时按记录的下载器
+// 找原种子，转走以后还找得到。别的原种子、别的下载器上的记录、进行中的辅种任务的记录与辅种的种子还在源下载器里的不动，
+// 记录的更新时间不变（#974 第九轮评审）。
+func TestTransferFinishMovesFinishedReseedRecords(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.ReseedRecord{}))
+	h := e.seed(e.src.fakeDL, "Movie.A", 1<<30, true)
+	old := e.now.Add(-48 * time.Hour)
+	active := models.TorrentTransferJob{Kind: models.JobKindReseed, State: models.TransferExported, InfoHash: "eeee", TargetDownloaderID: 77}
+	require.NoError(t, e.db.Create(&active).Error)
+	recs := []models.ReseedRecord{
+		{InfoHash: "aaaa", SiteName: "hdsky", SourceHash: strings.ToUpper(h), DownloaderID: srcID, State: models.ReseedRolledBack},
+		{InfoHash: "bbbb", SiteName: "ourbits", SourceHash: h, DownloaderID: srcID, State: models.ReseedFailed, Retryable: true},
+		{InfoHash: "cccc", SiteName: "hdsky", SourceHash: h, DownloaderID: 77, State: models.ReseedCanceled},
+		{InfoHash: "dddd", SiteName: "hdsky", SourceHash: "ffff", DownloaderID: srcID, State: models.ReseedRolledBack},
+		{InfoHash: "eeee", SiteName: "hdsky", SourceHash: h, DownloaderID: srcID, State: models.ReseedQueued, JobID: &active.ID},
+		// 辅种的种子还在源下载器里（不是辅种任务加的那种）：改到目标的话重试会在目标里再加一份
+		{InfoHash: "gggg", SiteName: "hdsky", SourceHash: h, DownloaderID: srcID, State: models.ReseedFailed},
+	}
+	e.src.put(downloader.Torrent{InfoHash: "gggg", Name: "Other", TotalSize: 1 << 20, SavePath: "/downloads/other", Progress: 1, State: downloader.TorrentSeeding})
+	for i := range recs {
+		recs[i].CreatedAt, recs[i].UpdatedAt = old, old
+		require.NoError(t, e.db.Create(&recs[i]).Error)
+	}
+	require.NoError(t, e.db.Model(&models.ReseedRecord{}).Where("1 = 1").UpdateColumn("updated_at", old).Error)
+
+	id := e.create(Item{srcID, h})[0].ID
+	for range 3 {
+		e.svc.RunOnce(ctx)
+	}
+	e.dst.finishCheck(h)
+	e.svc.RunOnce(ctx)
+	e.svc.RunOnce(ctx)
+	require.Equal(t, models.TransferDone, e.job(id).State, e.job(id).Message)
+
+	dl := map[string]uint{}
+	var rows []models.ReseedRecord
+	require.NoError(t, e.db.Find(&rows).Error)
+	for _, r := range rows {
+		dl[r.InfoHash] = r.DownloaderID
+		assert.WithinDuration(t, old, r.UpdatedAt, time.Second, "不改更新时间：%s", r.InfoHash)
+	}
+	assert.Equal(t, map[string]uint{"aaaa": dstID, "bbbb": dstID, "cccc": 77, "dddd": srcID, "eeee": srcID, "gggg": srcID}, dl)
+}
+
 // 100% 但下载器报告「排队做种」：算校验完成，收尾也认它，不在 checking 与 verified 之间来回。
 // 状态说不清（unknown）时一直等，到时限回滚。
 func TestTransferQueuedOrUnknownAtFull(t *testing.T) {

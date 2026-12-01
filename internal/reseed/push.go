@@ -302,17 +302,7 @@ func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting) (
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			dl, set, err := s.downloader(ctx, row.ID)
-			if err != nil {
-				s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
-				return
-			}
-			torrents, err := s.pushTorrents(ctx, row.ID, dl)
-			if err != nil {
-				s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", set.Name, err)
-				return
-			}
-			got[i] = &pushDL{id: row.ID, name: set.Name, dl: dl, torrents: torrents}
+			got[i] = s.pushDownloader(ctx, row)
 		}()
 	}
 	wg.Wait()
@@ -327,29 +317,86 @@ func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting) (
 	return out, failed
 }
 
-// pushTorrents 是一台下载器的全部种子（缓存 pushListTTL；读失败、读这一台超时也缓存这么久）。读下载器的方法不收 ctx，
-// 放在协程里等，最多等 pushListTimeout；这次检查本身到期了、调用方取消了时不再等它，那次的结果也不缓存。
-func (s *Service) pushTorrents(ctx context.Context, id uint, dl downloader.Downloader) ([]downloader.Torrent, error) {
+// pushDownloader 读一台下载器：取下载器（可能在等重连）和读种子列表一共最多等 pushListTimeout，读不到时返回 nil。
+// 上一次读失败、超时还在缓存期里的不再等它。
+func (s *Service) pushDownloader(ctx context.Context, row models.DownloaderSetting) *pushDL {
+	if l, ok := s.cachedPushList(row.ID); ok && l.err != nil {
+		s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", row.Name, l.err)
+		return nil
+	}
+	dctx, cancel := context.WithTimeout(ctx, pushListTimeout)
+	defer cancel()
+	start := s.cfg.Now()
+	dl, set, err := s.downloader(dctx, row.ID)
+	if err != nil {
+		if dctx.Err() != nil && ctx.Err() == nil {
+			// 等这台下载器（例如在等重连）超时：和读种子列表超时一样缓存，下一次检查不再等它
+			s.storePushList(row.ID, pushList{at: start, err: fmt.Errorf("等下载器超时: %w", err)})
+		}
+		s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
+		return nil
+	}
+	torrents, err := s.pushTorrents(ctx, dctx, row.ID, dl)
+	if err != nil {
+		s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", set.Name, err)
+		return nil
+	}
+	return &pushDL{id: row.ID, name: set.Name, dl: dl, torrents: torrents}
+}
+
+// cachedPushList 是这台下载器还在缓存期里的种子列表（或读失败的结果）。
+func (s *Service) cachedPushList(id uint) (pushList, bool) {
 	now := s.cfg.Now()
 	s.pushMu.Lock()
-	if l, ok := s.pushLists[id]; ok && now.Sub(l.at) < pushListTTL && !now.Before(l.at) {
-		s.pushMu.Unlock()
-		return l.torrents, l.err
+	defer s.pushMu.Unlock()
+	l, ok := s.pushLists[id]
+	if !ok || now.Sub(l.at) >= pushListTTL || now.Before(l.at) {
+		return pushList{}, false
 	}
-	s.pushMu.Unlock()
-	lctx, cancel := context.WithTimeout(ctx, pushListTimeout)
-	torrents, err := withCtx(lctx, dl.GetAllTorrents)
-	cancel()
-	if err != nil && ctx.Err() != nil {
-		return nil, err
-	}
+	return l, true
+}
+
+// storePushList 缓存一次读的结果；已经有更新的结果（at 更晚）时不盖掉它。
+func (s *Service) storePushList(id uint, l pushList) {
 	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
 	if s.pushLists == nil {
 		s.pushLists = map[uint]pushList{}
 	}
-	s.pushLists[id] = pushList{at: now, torrents: torrents, err: err}
-	s.pushMu.Unlock()
-	return torrents, err
+	if old, ok := s.pushLists[id]; ok && old.at.After(l.at) {
+		return
+	}
+	s.pushLists[id] = l
+}
+
+// pushTorrents 是一台下载器的全部种子（缓存 pushListTTL；读失败、读这一台超时也缓存这么久）。读下载器的方法不收 ctx，
+// 放在协程里等，等到 dctx（这一台的时限）到期为止。超时以后那次读照样读完：读完时把结果存进缓存（时间记读完的时候），
+// 种子多、要读十几秒以上的下载器下一次检查就用这份，不会每次都超时。这次检查本身到期了、调用方取消了时不缓存超时。
+func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader.Downloader) ([]downloader.Torrent, error) {
+	if l, ok := s.cachedPushList(id); ok {
+		return l.torrents, l.err
+	}
+	start := s.cfg.Now()
+	type result struct {
+		torrents []downloader.Torrent
+		err      error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		torrents, err := dl.GetAllTorrents()
+		s.storePushList(id, pushList{at: s.cfg.Now(), torrents: torrents, err: err})
+		ch <- result{torrents, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.torrents, r.err
+	case <-dctx.Done():
+		err := fmt.Errorf("等下载器超时: %w", dctx.Err())
+		if ctx.Err() == nil {
+			s.storePushList(id, pushList{at: start, err: err})
+		}
+		return nil, err
+	}
 }
 
 // withCtx 在协程里调用不看 ctx 的 fn，ctx 到期就不再等它（fn 自己跑完后结果丢掉）。
@@ -643,7 +690,9 @@ func (s *Service) waitReady(ctx context.Context, rec models.ReseedRecord) bool {
 	if rec.WaitUntil == nil || !s.cfg.Now().Before(*rec.WaitUntil) {
 		return true
 	}
-	dl, _, err := s.downloader(ctx, rec.DownloaderID)
+	dctx, cancel := context.WithTimeout(ctx, pushListTimeout)
+	defer cancel()
+	dl, _, err := s.downloader(dctx, rec.DownloaderID)
 	if err != nil {
 		var n int64
 		if cerr := s.cfg.DB.WithContext(ctx).Model(&models.DownloaderSetting{}).
@@ -652,7 +701,7 @@ func (s *Service) waitReady(ctx context.Context, rec models.ReseedRecord) bool {
 		}
 		return false // 下载器暂时不可用：接着等
 	}
-	torrents, err := s.pushTorrents(ctx, rec.DownloaderID, dl)
+	torrents, err := s.pushTorrents(ctx, dctx, rec.DownloaderID, dl)
 	if err != nil {
 		return false
 	}
