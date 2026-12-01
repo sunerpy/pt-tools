@@ -475,4 +475,76 @@ describe("等免费", () => {
     await vi.waitFor(() => expect(api.list.mock.lastCall![0].search_id).toBeUndefined());
     await vi.waitFor(() => expect(q("fw-search-filter")).toBeNull());
   });
+
+  it("评审修复（#935 P2）：来源下拉框选着全部时写「全部来源」；工具条的在等条数跟着列表刷新", async () => {
+    await mountPage();
+    expect(q("fw-source")!.textContent, "空串也是一个选项，不是没选").toContain("全部来源");
+    expect(document.body.textContent).toContain("在等 1 / 200 条");
+    api.list.mockResolvedValue({ total: 0, items: [], counts: {} });
+    q("fw-refresh")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("在等 0 / 200 条"));
+  });
+
+  it("统计（#935 P2）：换天数先画加载中、不留上一个窗口的数字；刷新失败写明原因、留着上次的；手机上没有记录时写明", async () => {
+    nav.query = { tab: "stats" };
+    const stats = (days: number, registered: number) => ({
+      days,
+      total: {
+        registered,
+        became_free: 0,
+        pushed: 0,
+        duplicate: 0,
+        elsewhere: 0,
+        expired: 0,
+        canceled: 0,
+        blocked: 0,
+        failed: 0,
+        watching: registered,
+      },
+      sources: [],
+      sites: [],
+      wait_hours_median: 0,
+      site_hourly_requests: 120,
+      usage: [],
+    });
+    api.stats.mockResolvedValueOnce(stats(30, 12));
+    await mountPage({ mobile: true });
+    await vi.waitFor(() => expect(q("fw-stats-funnel")?.textContent).toContain("登记 12"));
+    expect(document.body.textContent, "手机上没有记录时写明").toContain("没有记录");
+
+    let resolve: (v: unknown) => void = () => {};
+    api.stats.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const seven = [
+      ...q("fw-stats-days")!.querySelectorAll<HTMLElement>(".el-segmented__item"),
+    ].find((el) => el.textContent?.includes("7 天"))!;
+    seven.querySelector("input")!.click();
+    await vi.waitFor(() => expect(api.stats).toHaveBeenLastCalledWith(7));
+    await vi.waitFor(() => expect(q("fw-stats-funnel")).toBeNull());
+    resolve(stats(7, 3));
+    await vi.waitFor(() => expect(q("fw-stats-funnel")?.textContent).toContain("登记 3"));
+
+    api.stats.mockRejectedValueOnce(new Error("读取统计失败了"));
+    q("fw-refresh")!.click();
+    await vi.waitFor(() => expect(q("fw-stats-stale")?.textContent).toContain("读取统计失败了"));
+    expect(q("fw-stats-funnel")!.textContent, "留着上次读到的").toContain("登记 3");
+  });
+
+  it("设置（#935 P2）：清空一个数字框不能保存，不发 null；刷新失败写明原因", async () => {
+    nav.query = { tab: "settings" };
+    await mountPage();
+    await vi.waitFor(() => expect(q("fw-settings-save")).not.toBeNull());
+    const input = q("fw-set-max-days")!.querySelector("input")!;
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(q("fw-settings-blank")).not.toBeNull());
+    expect(q("fw-settings-save")!.hasAttribute("disabled")).toBe(true);
+    q("fw-settings-save")!.click();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+
+    api.settings.mockRejectedValueOnce(new Error("读取设置失败了"));
+    q("fw-refresh")!.click();
+    await vi.waitFor(() => expect(q("fw-settings-stale")?.textContent).toContain("读取设置失败了"));
+    expect(q("fw-settings-save"), "留着上次读到的").not.toBeNull();
+  });
 });

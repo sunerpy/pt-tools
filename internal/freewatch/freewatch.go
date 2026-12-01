@@ -347,7 +347,9 @@ type roundState struct {
 func (s *Service) RunOnce(ctx context.Context) int {
 	now := s.cfg.Now()
 	r := &roundState{st: s.Settings(ctx), notice: &Round{Start: now}}
-	defer s.sendRound(ctx, r.notice)
+	// 汇总通知在这一轮结束时发：这一轮超时或停机时 ctx 已经失效，而记录早在轮首就结束了，所以用不会被取消的 ctx 发，
+	// 不然这一轮到期、不再等的记录就再也没有通知
+	defer s.sendRound(context.WithoutCancel(ctx), r.notice)
 	db := s.cfg.DB.WithContext(ctx)
 	var expired []models.FreeWatch
 	if err := db.Where("status = ? AND julianday(expires_at) <= julianday(?)", models.FreeWatchWatching, now).Order("id").Find(&expired).Error; err != nil {

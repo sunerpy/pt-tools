@@ -5,6 +5,7 @@
  * 只发改过的项；范围来自接口的 limits。
  */
 import { freeWatchApi, type FreeWatchSettings, type FreeWatchSettingsUpdate } from "@/api";
+import PtIcon from "@/components/PtIcon";
 import PtDataState from "@/components/ui/PtDataState.vue";
 import PtPanel from "@/components/ui/PtPanel.vue";
 import { ElMessage } from "element-plus";
@@ -16,7 +17,8 @@ type Key = "max_watching" | "max_days" | "site_hourly_requests" | "recheck_minut
 const KEYS: Key[] = ["max_watching", "max_days", "site_hourly_requests", "recheck_minutes"];
 
 const current = ref<FreeWatchSettings | null>(null);
-const form = ref<Record<Key, number>>({
+/** 清空一个数字框时 el-input-number 给 null */
+const form = ref<Record<Key, number | null>>({
   max_watching: 200,
   max_days: 30,
   site_hourly_requests: 120,
@@ -50,19 +52,29 @@ async function reload() {
 
 const limit = (k: Key): [number, number] => current.value?.limits?.[k] ?? [1, 100000];
 
+/** 清空了的数字框（el-input-number 清空以后是 null）：不能保存，不然发出去的 null 服务端当作没带 */
+const blank = computed(() =>
+  KEYS.some((k) => {
+    const v = form.value[k];
+    return v === null || !Number.isFinite(v);
+  }),
+);
+
 /** 改过的项（只发这些） */
 const changed = computed<FreeWatchSettingsUpdate>(() => {
   const out: FreeWatchSettingsUpdate = {};
   if (!current.value) return out;
   for (const k of KEYS) {
-    if (form.value[k] !== current.value[k]) out[k] = form.value[k];
+    const v = form.value[k];
+    if (v === null || !Number.isFinite(v)) continue;
+    if (v !== current.value[k]) out[k] = v;
   }
   return out;
 });
 const dirty = computed(() => Object.keys(changed.value).length > 0);
 
 async function save() {
-  if (!dirty.value || saving.value) return;
+  if (!dirty.value || blank.value || saving.value) return;
   saving.value = true;
   try {
     const st = await freeWatchApi.saveSettings(changed.value);
@@ -87,7 +99,14 @@ onMounted(reload);
       :state="loading ? 'loading' : 'error'"
       :sub="error"
       data-testid="fw-settings-state" />
-    <el-form v-else class="pt-form fw-settings" label-position="top" @submit.prevent>
+    <div
+      v-if="current && error"
+      class="pt-note pt-note--warn fw-note"
+      data-testid="fw-settings-stale">
+      <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
+      <span>刷新失败：{{ error }}。下面是上次读到的。</span>
+    </div>
+    <el-form v-if="current" class="pt-form fw-settings" label-position="top" @submit.prevent>
       <el-form-item label="最多同时在等">
         <span class="fw-num">
           <el-input-number
@@ -154,10 +173,13 @@ onMounted(reload);
           实际间隔在设定值的 80%–120% 之间随机，一批种子不会总在同一时刻读站点。
         </div>
       </el-form-item>
+      <p v-if="blank" class="fw-blank" data-testid="fw-settings-blank">
+        有一项清空了，填上数字才能保存
+      </p>
       <el-button
         type="primary"
         :loading="saving"
-        :disabled="!dirty"
+        :disabled="!dirty || blank"
         data-testid="fw-settings-save"
         @click="save"
         >保存</el-button
@@ -169,6 +191,16 @@ onMounted(reload);
 <style scoped>
 .fw-settings {
   max-width: 560px;
+}
+
+.fw-note {
+  margin-bottom: 12px;
+}
+
+.fw-blank {
+  margin: 0 0 8px;
+  font-size: var(--pt-fz-label);
+  color: var(--pt-warn);
 }
 
 .fw-num {
