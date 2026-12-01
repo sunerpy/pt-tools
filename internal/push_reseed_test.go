@@ -68,6 +68,23 @@ func freeWatchReq(t *testing.T, dlID uint) PushTorrentRequest {
 	}
 }
 
+// ReseedTargets：给了时推送前辅种按这几台下载器挑（网页推送选了几台时是选的全部）；没给时只有这次推送的下载器。
+func TestPushReseed_Targets(t *testing.T) {
+	_, dlID := pushReseedSetup(t, 48)
+	f := &fakeReseeder{res: PushReseedResult{Action: PushReseedQueued, DownloaderID: 9, DownloaderName: "保种", JobID: 3, Message: "已改为辅种"}}
+	withReseeder(t, f)
+	req := freeWatchReq(t, dlID)
+	req.ReseedTargets = []uint{dlID, 9}
+	_, err := PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	req = freeWatchReq(t, dlID)
+	_, err = PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, f.calls, 2)
+	assert.Equal(t, []uint{dlID, 9}, f.calls[0].TargetDownloaderIDs)
+	assert.Equal(t, []uint{dlID}, f.calls[1].TargetDownloaderIDs)
+}
+
 // 改为辅种：不加入、不过磁盘闸门（钩子在 PushMutex 外），结果是 reseed_queued（Success 为假）；
 // 等免费这类自己不维护记录的入口，记下带 H&R 与体积的种子记录，写原因，不加重试次数。
 func TestPushReseed_Queued(t *testing.T) {

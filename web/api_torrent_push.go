@@ -381,14 +381,14 @@ func previewPushReseed(ctx context.Context, req TorrentPushRequest, siteID, torr
 	return out
 }
 
-// pushAsReseed 是用户选了改为辅种：推一次（目标是选的第一台下载器，文件完全相同的种子在它里面时优先它），
-// 辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。
+// pushAsReseed 是用户选了改为辅种：推一次（推送的是选的第一台下载器；挑原种子按选的全部下载器，和先问时一样，
+// 弹窗里说的那台就是加进去的那台），辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。
 func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteID, torrentID string, data []byte) TorrentPushResponse {
 	pushReq := internal.PushTorrentRequest{
 		SiteID: siteID, TorrentID: torrentID, DetailID: torrentID, TorrentData: data, Title: req.TorrentTitle,
 		Category: req.Category, Tags: req.Tags, SavePath: req.SavePath, DownloaderID: req.DownloaderIDs[0],
 		Policy:      internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},
-		ReseedCheck: internal.ReseedCheckForce,
+		ReseedCheck: internal.ReseedCheckForce, ReseedTargets: req.DownloaderIDs,
 	}
 	if req.TMDBID > 0 {
 		pushReq.Media = &internal.PushMedia{Type: req.MediaType, TMDBID: req.TMDBID, Season: req.Season}

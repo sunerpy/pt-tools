@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 )
@@ -146,6 +147,37 @@ func TestTorrentPushReseedChoose(t *testing.T) {
 	assert.Equal(t, "qbmock", resp.Results[0].DownloaderName)
 	assert.Contains(t, resp.Results[0].Message, "没有找到文件完全相同、已经下完的种子")
 	assert.Nil(t, e.added)
+}
+
+// 选了几台下载器：改为辅种时挑原种子用的下载器和先问时一样（选的全部、按选的顺序），弹窗里说的那台就是加进去的那台
+// （以前改为辅种只按第一台挑，数据在几台下载器里时会加进另一台，#933 手动推送第二轮评审）。
+func TestTorrentPushReseedChooseUsesAllSelected(t *testing.T) {
+	e := newReseedPushEnv(t)
+	var first models.DownloaderSetting
+	require.NoError(t, global.GlobalDB.DB.First(&first, e.dlID).Error)
+	other := models.DownloaderSetting{Name: "保种", Type: "qbittorrent", URL: first.URL, Enabled: true}
+	require.NoError(t, global.GlobalDB.DB.Create(&other).Error)
+	// 推送的是选的第一台；数据所在的那台（保种）选在后面
+	selected := []uint{e.dlID, other.ID}
+	push := func(id, mode string) TorrentPushResponse {
+		req := httptest.NewRequest(http.MethodPost, "/api/v2/torrents/push", nil)
+		return e.server.processTorrentPush(req, TorrentPushRequest{
+			DownloadURL: "/api/site/hdsky/torrent/" + id + "/download", DownloaderIDs: selected, TorrentTitle: "Movie." + id,
+			Category: "movies", Tags: "t", Reseed: mode,
+		})
+	}
+	e.f.res = internal.PushReseedResult{Action: internal.PushReseedFound, DownloaderID: other.ID, DownloaderName: "保种", SourceComplete: true, Message: "找到了"}
+	resp := push("1", pushReseedAsk)
+	require.NotNil(t, resp.Reseed)
+	e.f.res = internal.PushReseedResult{Action: internal.PushReseedQueued, DownloaderID: other.ID, DownloaderName: "保种", JobID: 5, Message: "已改为辅种"}
+	resp = push("1", pushReseedChoose)
+	require.True(t, resp.Success, resp.Message)
+	require.Len(t, e.f.calls, 2)
+	assert.Equal(t, internal.ReseedCheckAsk, e.f.calls[0].Mode)
+	assert.Equal(t, selected, e.f.calls[0].TargetDownloaderIDs)
+	assert.Equal(t, internal.ReseedCheckForce, e.f.calls[1].Mode)
+	assert.Equal(t, selected, e.f.calls[1].TargetDownloaderIDs, "改为辅种按选的全部下载器挑，和先问时一样")
+	assert.Equal(t, "已改为辅种", resp.Results[0].Message, "加进的就在选的下载器里")
 }
 
 // 用户选了照常下载、不带 reseed：照常推送，不查。

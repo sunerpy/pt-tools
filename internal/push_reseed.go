@@ -194,10 +194,14 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 		}
 		return nil, false, nil
 	}
+	targets := []uint{target.ID}
+	if len(req.ReseedTargets) > 0 {
+		targets = req.ReseedTargets
+	}
 	res, err := r.CheckPushReseed(ctx, PushReseedQuery{
 		Mode: req.ReseedCheck, Source: req.Policy.SourceKind, SiteID: req.SiteID, TorrentID: req.TorrentID, DetailID: req.DetailID,
 		Title: req.Title, Category: req.Category, Tags: req.Tags, InfoHash: hash, TorrentData: req.TorrentData,
-		TargetDownloaderIDs: []uint{target.ID}, WaitHours: PushReseedWaitHours(),
+		TargetDownloaderIDs: targets, WaitHours: PushReseedWaitHours(),
 	})
 	if err != nil {
 		return nil, true, fmt.Errorf("推送前辅种失败: %w", err)
