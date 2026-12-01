@@ -31,6 +31,8 @@ type pushDLFake struct {
 	listErr  error
 	// block 不为空时读全部种子要等它关上（测等下载器超时）
 	block chan struct{}
+	// onFiles 在读文件列表时调用一次（测查完候选以后才有的变化）
+	onFiles func()
 }
 
 func (f *pushDLFake) GetAllTorrents() ([]downloader.Torrent, error) {
@@ -57,6 +59,13 @@ func (f *pushDLFake) GetType() downloader.DownloaderType {
 }
 
 func (f *pushDLFake) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
+	f.mu.Lock()
+	hook := f.onFiles
+	f.onFiles = nil
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if fs, ok := f.files[id]; ok {
@@ -521,7 +530,7 @@ func TestPushReseedWaitKeptWhenIncomplete(t *testing.T) {
 	})
 	t.Run("候选太多", func(t *testing.T) {
 		p := start(t)
-		// 目标下载器里有 pushMaxCandidates 个总大小一样、文件不同的种子：先读它们，轮不到在等的原种子
+		// 目标下载器里有 pushMaxCandidates 个总大小一样、文件不同的种子：在等的原种子照样最先比对，还在下，接着等
 		for i := range pushMaxCandidates {
 			p.dls[1].add(fmt.Sprintf("d%03d", i), fmt.Sprintf("Other%d", i), map[string]int64{"x.mkv": 101}, 1, downloader.TorrentSeeding)
 		}
@@ -692,13 +701,134 @@ func TestPushReseedRetry(t *testing.T) {
 	assert.Equal(t, ptinternal.SourceKindFreeWatch, after.Origin, "IYUU 的写法不改来源")
 }
 
-// 别的下载器里同一个种子是刷流加的（带 pt-tools-brush 标签）：不算已经有了，刷流按自己的规则随时会删（#933 评审）。
+// 别的下载器里同一个种子是刷流任务正在管的（按刷流记录认，同自动删种）：不算已经有了，刷流按自己的规则随时会删。
+// 交还了的（记录已经不是 active，或者没有记录、只剩标签）算已有，不再下一份（#933 评审）。
 func TestPushReseedElsewhereIgnoresBrush(t *testing.T) {
 	p := newPushEnv(t)
 	p.dls[2].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
-	p.dls[2].set(p.hash, func(t *downloader.Torrent, _ []downloader.TorrentFile) { t.Tags = "hdsky, PT-TOOLS-BRUSH ,pt-brush-3" })
+	p.dls[2].set(p.hash, func(t *downloader.Torrent, _ []downloader.TorrentFile) { t.Tags = "hdsky,pt-tools-brush" })
+	assert.Equal(t, ptinternal.PushReseedElsewhere, p.check(p.query()).Action, "没有刷流记录表：只看标签不算")
+
+	require.NoError(t, p.db.AutoMigrate(&models.BrushTask{}, &models.BrushTorrent{}))
+	p.expire()
+	assert.Equal(t, ptinternal.PushReseedElsewhere, p.check(p.query()).Action, "只有标签、没有刷流记录：算已有")
+	task := models.BrushTask{Name: "刷流", SiteName: "hdsky", DownloaderID: 2, Enabled: true}
+	require.NoError(t, p.db.Create(&task).Error)
+	bt := models.BrushTorrent{TaskID: task.ID, SiteName: "hdsky", TorrentID: "1", InfoHash: strings.ToUpper(p.hash), State: models.BrushTorrentActive}
+	require.NoError(t, p.db.Create(&bt).Error)
+	p.expire()
+	assert.NotEqual(t, ptinternal.PushReseedElsewhere, p.check(p.query()).Action, "刷流正在管：不算已有")
+	require.NoError(t, p.db.Model(&bt).Update("state", models.BrushTorrentGone).Error)
+	p.expire()
+	assert.Equal(t, ptinternal.PushReseedElsewhere, p.check(p.query()).Action, "交还了：算已有")
+}
+
+// 「没看清接着等」只看在等的那个原种子（#933 第二轮评审）：别的下载器读不了时，原种子暂停、停止、删掉照样结束等待、
+// 照常推送；原种子所在的下载器读不了才接着等。候选再多，在等的那个原种子也最先比对：下完了照样辅种。
+// PushReseedState 的「可以再推」同一个规则：暂停、停止的原种子、删掉或停用的下载器都算可以再推。
+func TestPushReseedWaitOnlyForItsSource(t *testing.T) {
+	start := func(t *testing.T) *pushEnv {
+		t.Helper()
+		p := newPushEnv(t)
+		p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+		require.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+		p.dls[3].listErr = errors.New("连不上") // 不相干的下载器
+		p.expire()
+		return p
+	}
+	ready := func(p *pushEnv) bool {
+		return p.svc.PushReseedState(p.ctx, ptinternal.PushReseedKey{Site: "hdsky", Hash: p.hash}).Ready
+	}
+	for name, change := range map[string]func(p *pushEnv){
+		"暂停": func(p *pushEnv) {
+			p.dls[2].set("aaaa", func(t *downloader.Torrent, _ []downloader.TorrentFile) { t.State = downloader.TorrentPaused })
+		},
+		"停止": func(p *pushEnv) {
+			p.dls[2].set("aaaa", func(t *downloader.Torrent, _ []downloader.TorrentFile) { t.State = downloader.TorrentStopped })
+		},
+		"删掉": func(p *pushEnv) {
+			p.dls[2].mu.Lock()
+			p.dls[2].torrents = nil
+			p.dls[2].mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := start(t)
+			change(p)
+			assert.True(t, ready(p), "可以再推")
+			assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action)
+			assert.Equal(t, models.ReseedFailed, p.record().State)
+		})
+	}
+	t.Run("还在下：接着等", func(t *testing.T) {
+		p := start(t)
+		assert.False(t, ready(p))
+		assert.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+	})
+	t.Run("下载器删掉或者停用了：可以再推", func(t *testing.T) {
+		p := start(t)
+		require.NoError(t, p.db.Model(&models.DownloaderSetting{}).Where("id = ?", 2).Update("enabled", false).Error)
+		delete(p.dls, 2)
+		assert.True(t, ready(p))
+		assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action)
+	})
+	t.Run("下载器暂时读不了：接着等", func(t *testing.T) {
+		p := start(t)
+		delete(p.dls, 2) // 设置里还开着，只是连不上
+		assert.False(t, ready(p))
+		assert.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+	})
+	t.Run("候选很多：在等的原种子最先比对，下完了照样辅种", func(t *testing.T) {
+		p := start(t)
+		for i := range pushMaxCandidates + 2 {
+			p.dls[1].add(fmt.Sprintf("d%03d", i), fmt.Sprintf("Other%d", i), map[string]int64{"x.mkv": 101}, 1, downloader.TorrentSeeding)
+		}
+		p.dls[2].set("aaaa", func(t *downloader.Torrent, files []downloader.TorrentFile) {
+			t.Progress, t.IsCompleted, t.State = 1, true, downloader.TorrentSeeding
+			for i := range files {
+				files[i].Progress = 1
+			}
+		})
+		assert.True(t, ready(p))
+		res := p.check(p.query())
+		require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+		assert.Equal(t, uint(2), res.DownloaderID)
+	})
+}
+
+// 查完候选以后原种子才开始转移：建任务的事务里再挡一次，不建、不写记录，照常推送（同 IYUU 辅种，#974 第五轮）。
+func TestPushReseedSourceTransferStartedAfterSearch(t *testing.T) {
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	files := p.dls[2].files["aaaa"]
+	p.dls[2].mu.Lock()
+	p.dls[2].files = nil // 读文件列表时插进一个转移任务
+	p.dls[2].mu.Unlock()
+	p.dls[2].onFiles = func() {
+		require.NoError(t, p.db.Create(&models.TorrentTransferJob{InfoHash: "aaaa", State: models.TransferPending, SourceDownloaderID: 2, TargetDownloaderID: 3}).Error)
+	}
+	p.dls[2].mu.Lock()
+	p.dls[2].files = map[string][]downloader.TorrentFile{"aaaa": files}
+	p.dls[2].mu.Unlock()
 	res := p.check(p.query())
-	assert.NotEqual(t, ptinternal.PushReseedElsewhere, res.Action)
-	assert.True(t, brushTagged("x,pt-tools-brush"))
-	assert.False(t, brushTagged("pt-tools-brushy"))
+	assert.Equal(t, ptinternal.PushReseedNone, res.Action, res.Message)
+	assert.Zero(t, p.record().ID, "不写记录")
+	var n int64
+	require.NoError(t, p.db.Model(&models.TorrentTransferJob{}).Where("kind = ?", models.JobKindReseed).Count(&n).Error)
+	assert.Zero(t, n, "不建辅种任务")
+}
+
+// 辅种没成时 PushReseedState 写的是任务上的原因（校验没到 100% 等），不是建任务时的「已改为辅种……」（#933 订阅评审）。
+func TestPushReseedStateFailureReason(t *testing.T) {
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	res := p.check(p.query())
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action)
+	key := ptinternal.PushReseedKey{Site: "hdsky", Hash: p.hash}
+	assert.Contains(t, p.svc.PushReseedState(p.ctx, key).Message, "已改为辅种")
+	require.NoError(t, p.db.Model(&models.TorrentTransferJob{}).Where("id = ?", res.JobID).
+		Updates(map[string]any{"state": models.TransferRolledBack, "message": "校验只到 93%，撤回了这次加的种子"}).Error)
+	st := p.svc.PushReseedState(p.ctx, key)
+	assert.Equal(t, "failed", st.Result)
+	assert.Equal(t, "校验只到 93%，撤回了这次加的种子", st.Message)
 }

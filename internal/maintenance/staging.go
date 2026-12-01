@@ -10,6 +10,7 @@ package maintenance
 import (
 	"errors"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -44,6 +45,30 @@ func shouldSweepDecision(torrent *models.TorrentInfo, filePath string, retainHou
 	return info.ModTime().Before(cutoff)
 }
 
+// StagedHold 报告一个还没推送的暂存种子文件还有用、不能删（推送前辅种进行中、在等原种子下完，见
+// internal.StagedReseedHold）。启动时由 cmd 接上；没接上时不看。
+type StagedHold func(rec *models.TorrentInfo, hash string, retainHours int) bool
+
+var stagedHold atomic.Pointer[StagedHold]
+
+// SetStagedHold 接上 StagedHold（nil 时去掉）。
+func SetStagedHold(h StagedHold) {
+	if h == nil {
+		stagedHold.Store(nil)
+		return
+	}
+	stagedHold.Store(&h)
+}
+
+// heldStaged 报告这个没推送的暂存种子文件还要留着（见 StagedHold）。
+func heldStaged(rec *models.TorrentInfo, hash string, retainHours int) bool {
+	p := stagedHold.Load()
+	if p == nil || rec == nil || (rec.IsPushed != nil && *rec.IsPushed) {
+		return false
+	}
+	return (*p)(rec, hash, retainHours)
+}
+
 // ShouldSweepRecord 是同一条规则，记录由调用方查好（RSS 暂存清理先按归属过滤）；torrent 为 nil 表示孤立。
 func ShouldSweepRecord(torrent *models.TorrentInfo, filePath string, retainHours, maxRetry int) bool {
 	return shouldSweepDecision(torrent, filePath, retainHours, maxRetry)
@@ -63,7 +88,7 @@ func ShouldSweepStaging(db *models.TorrentDB, filePath string, siteName models.S
 		return false
 	}
 	torrent, err := db.GetTorrentBySiteAndHash(string(siteName), hash)
-	if err != nil {
+	if err != nil || heldStaged(torrent, hash, retainHours) {
 		return false
 	}
 	return shouldSweepDecision(torrent, filePath, retainHours, maxRetry)
@@ -85,7 +110,7 @@ func shouldSweepAnySite(db *models.TorrentDB, filePath string, retainHours, maxR
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return shouldSweepDecision(nil, filePath, retainHours, maxRetry)
 	}
-	if err != nil {
+	if err != nil || heldStaged(&ti, hash, retainHours) {
 		return false
 	}
 	return shouldSweepDecision(&ti, filePath, retainHours, maxRetry)

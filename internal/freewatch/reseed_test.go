@@ -145,3 +145,48 @@ func TestFreeWatchReseedAtExpiry(t *testing.T) {
 	assert.Equal(t, models.FreeWatchExpired, f.row(x.ID).Status)
 	assert.Empty(t, *asked)
 }
+
+// 辅种的结果先于本地判断（#933 第二轮评审）：辅种进行中、选的下载器里已经有校验中的新种子（知道哈希）时不当成已经有了；
+// 辅种成了以后入口的种子记录已经写成推送过（来源等免费，下载器是数据所在的那台），照样按辅种成了结束、发「已推送」。
+func TestFreeWatchReseedBeforeLocalChecks(t *testing.T) {
+	e := newEnv(t)
+	e.withKnownTables()
+	st := ptinternal.PushReseedState{}
+	withReseedState(e, &st)
+	w := e.create("1", nil)
+	e.svc.cfg.Present = func(_ context.Context, _ uint, hashes []string) (map[string]bool, error) {
+		return map[string]bool{hashes[0]: true}, nil // 选的下载器里有它（校验中的新种子）
+	}
+	e.setSnap("1", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+	e.pushRes = &ptinternal.PushTorrentResult{
+		Status: ptinternal.PushStatusReseedQueued, TorrentHash: "abcdef0123abcdef0123abcdef0123abcdef0123", Message: "已改为辅种",
+	}
+	// 推送改为辅种以后记下了哈希；登记时也知道哈希（选的下载器里有它时本地判断会结束）
+	require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).Updates(map[string]any{
+		"info_hash": "abcdef0123abcdef0123abcdef0123abcdef0123", "known_hash": "abcdef0123abcdef0123abcdef0123abcdef0123",
+	}).Error)
+
+	st = ptinternal.PushReseedState{Result: "active", Message: "已在下载器 qb 里辅种（任务 3）"}
+	e.svc.RunOnce(e.ctx)
+	row := e.row(w.ID)
+	assert.Equal(t, models.FreeWatchWatching, row.Status, "辅种进行中：不当成选的下载器里已经有了")
+	assert.Equal(t, "已在下载器 qb 里辅种（任务 3）", row.Message)
+	assert.Empty(t, e.order, "不读详情")
+
+	// 辅种成了：任务收尾把入口的种子记录写成推送过
+	yes := true
+	h, now := "abcdef0123abcdef0123abcdef0123abcdef0123", e.Now().Add(time.Minute)
+	dl := e.dlID
+	require.NoError(t, e.db.Create(&models.TorrentInfo{
+		SiteName: "hdtime", TorrentID: "1", IsPushed: &yes, TorrentHash: &h, DownloadSource: ptinternal.SourceKindFreeWatch,
+		DownloaderID: &dl, DownloaderName: "qb", DownloaderTaskID: h, PushTime: &now,
+	}).Error)
+	st = ptinternal.PushReseedState{Result: "done", DownloaderName: "qb"}
+	e.advance(time.Hour)
+	e.svc.RunOnce(e.ctx)
+	row = e.row(w.ID)
+	assert.Equal(t, models.FreeWatchPushed, row.Status)
+	assert.Equal(t, models.FreeWatchEndPushed, row.EndReason)
+	assert.Equal(t, "已在下载器 qb 里辅种，不用再下", row.Message)
+	assert.Equal(t, []string{"pushed:1"}, e.kinds())
+}

@@ -256,7 +256,7 @@ async function type(id: string, value: string) {
 /* ------------------------------------------------------------------ 列表 */
 
 async function mountList(
-  opts: { mobile?: boolean; items?: FreeWatchSearch[]; fail?: boolean } = {},
+  opts: { mobile?: boolean; items?: FreeWatchSearch[]; fail?: boolean; maxDays?: number } = {},
 ) {
   viewport(Boolean(opts.mobile));
   options();
@@ -264,7 +264,9 @@ async function mountList(
   else search.list.mockResolvedValue({ items: opts.items ?? [row()] });
   const show = vi.fn();
   const List = (await import("./FreeWatchSearchList.vue")).default;
-  const Host = defineComponent({ setup: () => () => h(List, { onShow: show }) });
+  const Host = defineComponent({
+    setup: () => () => h(List, { onShow: show, maxDays: opts.maxDays }),
+  });
   view = mountView(Host);
   await vi.waitFor(() => expect(search.list).toHaveBeenCalled());
   await flush();
@@ -303,6 +305,16 @@ describe("搜索订阅列表（#935 P3）", () => {
       search: expect.objectContaining({ id: 5 }),
       status: "pushed",
     });
+  });
+
+  it("评审修复（#935 P3 第二轮）：设置里的最长天数改小以后，天数更大的订阅写按上限登记", async () => {
+    await mountList({
+      items: [row({ days: 30 }), row({ id: 6, name: "短的", days: 7 })],
+      maxDays: 14,
+    });
+    const text = q("fws-table")!.textContent ?? "";
+    expect(text).toContain("等 14 天（按现在的上限，存的是 30 天） · 每次最多 20 条");
+    expect(text).toContain("等 7 天 · 每次最多 20 条");
   });
 
   it("开关发整份表单；立即运行排上一轮；关着的不能立即运行", async () => {
