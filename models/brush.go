@@ -57,7 +57,9 @@ type BrushTask struct {
 	// PauseDates 是停刷日期（#932 P1）：这几天整天不加种（含首尾两天，按服务器时区），优先于运行时段。
 	PauseDates BrushPauseDates `gorm:"type:text;default:''" json:"pause_dates"`
 	// OffHoursIncomplete 是不加种的时段（运行时段与停刷日期）里没下完的种子怎么办：空是继续下载，
-	// remove 是删除（H&R 没做满的、带保留或保护标签的不删）。只在任务开着、时段设置读得出来时才删。
+	// remove 是删除（H&R 没做满的、带保留或保护标签的不删），pause 是暂停、可以加种时恢复（#932 P3）。
+	// 只在任务开着、时段设置读得出来时才删或暂停；任务关着或改成继续下载时，刷流暂停过的种子会恢复，
+	// 不加种的时段里改成删除时按删除处理（删不了的恢复）。
 	OffHoursIncomplete string `gorm:"size:16;default:''" json:"off_hours_incomplete"`
 
 	// 入场条件
@@ -105,6 +107,8 @@ const (
 	BrushWindowOutside = "outside"
 	// BrushOffHoursRemove 是 OffHoursIncomplete 的「删除」；空值是继续下载
 	BrushOffHoursRemove = "remove"
+	// BrushOffHoursPause 是 OffHoursIncomplete 的「暂停，可以加种时恢复」（#932 P3）
+	BrushOffHoursPause = "pause"
 )
 
 // BrushRunWindows 是刷流任务的运行时段，库里存成 JSON 文本（没有时段时是空串），接口里是数组（没有时是 []）。
@@ -370,6 +374,11 @@ type BrushTorrent struct {
 	SeedingTimeSec int64      `gorm:"not null;default:0" json:"seeding_time_sec"`
 	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
 	LastSampleAt   *time.Time `json:"last_sample_at,omitempty"`
+	// PausedAt 是刷流在不加种的时段里暂停这个种子的时刻（#932 P3），刷流恢复它以后清空；为空表示刷流没暂停它
+	// （用户自己暂停的不算，刷流也不会去恢复）。暂停前先写下来：接口出错时种子也可能已经停了，记录在就不会忘了恢复。
+	PausedAt *time.Time `json:"paused_at,omitempty"`
+	// ResumedAt 是刷流最近一次恢复它的时刻：「没有活动 N 小时」从这时重新起算，停了一夜的种子不会一恢复就被当成不活跃删掉
+	ResumedAt *time.Time `json:"resumed_at,omitempty"`
 }
 
 // BrushTorrentSample 是一次采样：种子在下载器里的累计上传、下载量。只为算「最近 N 分钟的平均上传速度」保留，
@@ -576,6 +585,55 @@ func (r *BrushRepository) ActiveHashesOn(dlID uint) (map[string]bool, error) {
 		out[strings.ToLower(h)] = true
 	}
 	return out, nil
+}
+
+// MarkPaused 记下刷流在 at 暂停了这个种子（#932 P3）：只给仍在做的记录写，记过的保留第一次的时刻。返回记录是不是仍在做：
+// 已经交还、删掉的不写，返回 false，调用方就不暂停（交还以后刷流不再管它，停住了就没人恢复）。
+func (r *BrushRepository) MarkPaused(bt *BrushTorrent, at time.Time) (bool, error) {
+	at = at.UTC()
+	res := r.db.Model(&BrushTorrent{}).Where("id = ? AND state = ?", bt.ID, BrushTorrentActive).
+		Update("paused_at", gorm.Expr("COALESCE(paused_at, ?)", at))
+	if res.Error != nil {
+		return false, fmt.Errorf("记录刷流暂停失败: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return false, nil
+	}
+	if bt.PausedAt == nil {
+		bt.PausedAt = &at
+	}
+	return true, nil
+}
+
+// MarkResumed 记下刷流在 at 恢复了这个种子（或者它已经不是暂停的了）：清掉暂停时刻，「没有活动 N 小时」从 at 重新起算。
+func (r *BrushRepository) MarkResumed(bt *BrushTorrent, at time.Time) error {
+	at = at.UTC()
+	if err := r.db.Model(&BrushTorrent{}).Where("id = ?", bt.ID).
+		Updates(map[string]any{"paused_at": nil, "resumed_at": at}).Error; err != nil {
+		return fmt.Errorf("记录刷流恢复失败: %w", err)
+	}
+	bt.PausedAt, bt.ResumedAt = nil, &at
+	return nil
+}
+
+// PausedTorrents 是任务名下仍在做、被刷流暂停着的种子（删除任务前要先恢复它们）。
+func (r *BrushRepository) PausedTorrents(taskID uint) ([]BrushTorrent, error) {
+	var rows []BrushTorrent
+	if err := r.db.Where("task_id = ? AND state = ? AND paused_at IS NOT NULL", taskID, BrushTorrentActive).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取刷流暂停的种子失败: %w", err)
+	}
+	return rows, nil
+}
+
+// PausedByHash 报告下载器 dlID 上这个种子有没有仍在做、被刷流暂停着的记录（交还给用户前要先恢复它）。
+func (r *BrushRepository) PausedByHash(dlID uint, hash string) (bool, error) {
+	var n int64
+	if err := r.activeOn(dlID).Where("LOWER(brush_torrents.info_hash) = ? AND brush_torrents.paused_at IS NOT NULL", strings.ToLower(hash)).
+		Count(&n).Error; err != nil {
+		return false, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	return n > 0, nil
 }
 
 // IsActive 报告这条刷流记录现在是不是仍在做：刷流删种在删除锁里用它复查，一轮开头读进内存的记录可能已经被交还。

@@ -1,6 +1,7 @@
 import {
   ApiError,
   type BrushDeleteResult,
+  type BrushDayType,
   type BrushDeleteTorrents,
   type BrushLowYieldRule,
   type BrushPauseRange,
@@ -126,7 +127,10 @@ export function configOf(task: BrushTask): BrushTaskForm {
   out.run_window_mode = windowModeOf(task.run_window_mode);
   out.low_yield_rules = (task.low_yield_rules ?? []).map((r) => ({ ...r }));
   out.pause_dates = (task.pause_dates ?? []).map((d) => ({ ...d }));
-  out.off_hours_incomplete = task.off_hours_incomplete === "remove" ? "remove" : "";
+  out.off_hours_incomplete =
+    task.off_hours_incomplete === "remove" || task.off_hours_incomplete === "pause"
+      ? task.off_hours_incomplete
+      : "";
   return out;
 }
 
@@ -253,11 +257,51 @@ export const WEEKDAY_PRESETS: readonly { label: string; days: readonly number[] 
   { label: "周末", days: [0, 6] },
 ];
 
+/**
+ * 一段按什么选日子（#932 P2）：weekday 是按星期（存成没有 day_type），其余按内置的节假日日历。
+ * 落在周末的法定假日算周末，调休上班的周末算工作日。
+ */
+export const DAY_TYPES: readonly { value: "weekday" | BrushDayType; label: string }[] = [
+  { value: "weekday", label: "按星期" },
+  { value: "workday", label: "工作日（含调休上班）" },
+  { value: "weekend", label: "周末" },
+  { value: "holiday", label: "工作日里的法定假日" },
+];
+
+/** 预览按没有节假日的一周画：工作日是周一到周五，周末是周六周日，工作日里的法定假日不画 */
+const TYPICAL_DAYS: Record<BrushDayType, number[]> = {
+  workday: [1, 2, 3, 4, 5],
+  weekend: [0, 6],
+  holiday: [],
+};
+
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 const DAY_MIN = 24 * 60;
 
+function dayTypeOf(w: Pick<BrushRunWindow, "day_type">): BrushDayType | undefined {
+  return w.day_type && w.day_type in TYPICAL_DAYS ? w.day_type : undefined;
+}
+
 export function copyWindows(ws: readonly BrushRunWindow[]): BrushRunWindow[] {
-  return ws.map((w) => ({ days: [...(w.days ?? [])], start: w.start, end: w.end }));
+  return ws.map((w) => {
+    const t = dayTypeOf(w);
+    return t
+      ? { days: [], day_type: t, start: w.start, end: w.end }
+      : { days: [...(w.days ?? [])], start: w.start, end: w.end };
+  });
+}
+
+/** 有没有按节假日日历选日子的段 */
+export function usesCalendar(ws: readonly BrushRunWindow[]): boolean {
+  return ws.some((w) => dayTypeOf(w) !== undefined);
+}
+
+/** 节假日日历的说明：内置了哪几年、没有数据时怎么算、预览怎么画。years 为空（还没读到）时不写年份 */
+export function calendarNote(years: readonly number[]): string {
+  const span = years.length
+    ? `${years[0]}${years.length > 1 ? `–${years[years.length - 1]}` : ""} 年，`
+    : "";
+  return `工作日、周末、工作日里的法定假日按内置的放假安排（${span}国务院办公厅每年的通知）算，没有数据的年份按周一到周五是工作日、没有工作日里的法定假日；上面的预览按没有节假日的一周画`;
 }
 
 /** 运行时段的模式；空值（老任务）按「时段内加种」 */
@@ -265,14 +309,18 @@ export function windowModeOf(mode: string | undefined): BrushWindowMode {
   return mode === "outside" ? "outside" : "inside";
 }
 
-/** 编辑框里的时段：「每天」（空数组）展开成 7 天都选中，星期按周一到周日排 */
+/** 编辑框里的时段：「每天」（空数组）展开成 7 天都选中，星期按周一到周日排；按日子类型的段星期留空 */
 export function windowRows(ws: readonly BrushRunWindow[]): BrushRunWindow[] {
-  return copyWindows(ws).map((w) => ({ ...w, days: w.days.length ? w.days : [...ALL_DAYS] }));
+  return copyWindows(ws).map((w) =>
+    w.day_type ? w : { ...w, days: w.days.length ? w.days : [...ALL_DAYS] },
+  );
 }
 
-/** 保存的时段：星期从小到大，7 天都选了写成空数组（每天） */
+/** 保存的时段：星期从小到大，7 天都选了写成空数组（每天）；按日子类型的段写 day_type、星期留空 */
 export function serializeWindows(rows: readonly BrushRunWindow[]): BrushRunWindow[] {
   return rows.map((w) => {
+    const t = dayTypeOf(w);
+    if (t) return { days: [], day_type: t, start: w.start, end: w.end };
     const days = [...new Set(w.days)].sort((a, b) => a - b);
     return { days: days.length === 7 ? [] : days, start: w.start, end: w.end };
   });
@@ -302,7 +350,7 @@ export function windowEndTag(w: Pick<BrushRunWindow, "start" | "end">): string {
 export function windowProblem(rows: readonly BrushRunWindow[]): string {
   if (rows.length > MAX_RUN_WINDOWS) return `运行时段最多 ${MAX_RUN_WINDOWS} 段`;
   for (const [i, w] of rows.entries()) {
-    if (!w.days.length) return `运行时段第 ${i + 1} 段至少选一天`;
+    if (!dayTypeOf(w) && !w.days.length) return `运行时段第 ${i + 1} 段至少选一天`;
     if (clockMinutes(w.start) === null || clockMinutes(w.end) === null)
       return `运行时段第 ${i + 1} 段要填开始和结束时间`;
   }
@@ -330,6 +378,7 @@ function mergeSpans(spans: DaySpan[]): DaySpan[] {
  * 一周预览：周一到周日每天能加种的时间段（与 schedule.InWindows 同一个算法：
  * 跨零点的部分算在开始那天、落到第二天的日历上；多段取并集；「时段内不加种」取反）。没有时段时全天都能加种。
  * rows 是编辑框里的行：「每天」是 7 天都选中，一天都没选的段不画（保存时会被拦下）。
+ * 按日子类型的段按没有节假日的一周画：工作日画周一到周五，周末画周六周日，工作日里的法定假日不画。
  */
 export function weekPreview(
   rows: readonly BrushRunWindow[],
@@ -340,7 +389,8 @@ export function weekPreview(
     const s = clockMinutes(w.start);
     const e = clockMinutes(w.end);
     if (s === null || e === null) continue;
-    for (const d of w.days) {
+    const t = dayTypeOf(w);
+    for (const d of t ? TYPICAL_DAYS[t] : w.days) {
       if (e > s) {
         covered.get(d)?.push({ from: s, to: e });
         continue;
@@ -431,6 +481,8 @@ export function runMessage(
   }
   if (r.removed) parts.push(`删除 ${r.removed} 个`);
   if (r.gone) parts.push(`${r.gone} 个已不在下载器里`);
+  if (r.paused) parts.push(`暂停 ${r.paused} 个没下完的`);
+  if (r.resumed) parts.push(`恢复 ${r.resumed} 个`);
   if (r.stopped) parts.push(r.stopped);
   const errs = r.errors ?? [];
   if (errs.length) parts.push(`${errs.length} 个错误：${errs[0]}`);
@@ -438,8 +490,9 @@ export function runMessage(
 }
 
 /**
- * 删除任务时选了保留、有种子保留失败：接口回 502，正文是 BrushDeleteResult（带 failed）。
- * 是这种情况时返回它，别的错误（任务正在运行一轮、任务不存在、回的不是 JSON）返回 null。
+ * 删除任务没删成、接口回 502，正文是 BrushDeleteResult（带 failed）：选了保留、有种子保留失败，或者交给自动删种时
+ * 有刷流暂停的种子没能恢复下载（#932 P3）。是这种情况时返回它，别的错误（任务正在运行一轮、任务不存在、回的不是 JSON）
+ * 返回 null。
  */
 export function brushDeleteFailure(e: unknown): BrushDeleteResult | null {
   if (!(e instanceof ApiError) || e.status !== 502) return null;
@@ -513,6 +566,8 @@ const STEP_KIND: Record<BrushRunStep["kind"], string> = {
   stop: "停下",
   error: "出错",
   info: "说明",
+  pause: "暂停",
+  resume: "恢复",
 };
 
 export function brushStepKind(kind: string): string {

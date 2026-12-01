@@ -687,3 +687,55 @@ func TestBrushTask_PauseDatesRoundTrip(t *testing.T) {
 	require.Len(t, tasks, 1)
 	assert.Equal(t, BrushPauseDates{{From: BrokenPauseDate, To: BrokenPauseDate}}, tasks[0].PauseDates)
 }
+
+// 刷流暂停与恢复的记录（#932 P3）：暂停时刻按第一次的算，已经结束的不记；恢复清掉暂停时刻、记下恢复时刻；
+// 删除任务前按任务、交还前按下载器与 hash 找暂停着的。
+func TestBrushRepository_PauseMarks(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "t", SiteName: "s", DownloaderID: 3, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	now := time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
+	a := &BrushTorrent{TaskID: task.ID, InfoHash: "AbC", SiteName: "s", TorrentID: "1", AddedAt: now, State: BrushTorrentActive}
+	ended := &BrushTorrent{TaskID: task.ID, InfoHash: "def", SiteName: "s", TorrentID: "2", AddedAt: now, State: BrushTorrentActive}
+	require.NoError(t, repo.RecordAdded(a, "2026-12-07"))
+	require.NoError(t, repo.RecordAdded(ended, "2026-12-07"))
+	require.NoError(t, repo.MarkEnded(ended, BrushTorrentGone, "交还", now, ""))
+
+	for _, c := range []struct {
+		bt   *BrushTorrent
+		at   time.Time
+		want bool
+	}{{a, now, true}, {a, now.Add(time.Hour), true}, {ended, now, false}} {
+		ok, err := repo.MarkPaused(c.bt, c.at)
+		require.NoError(t, err)
+		assert.Equal(t, c.want, ok, "仍在做的返回 true（记过的也是），已经结束的不记、返回 false")
+	}
+	var endedRow BrushTorrent
+	require.NoError(t, db.First(&endedRow, ended.ID).Error)
+	assert.Nil(t, endedRow.PausedAt)
+	paused, err := repo.PausedTorrents(task.ID)
+	require.NoError(t, err)
+	require.Len(t, paused, 1)
+	require.NotNil(t, paused[0].PausedAt)
+	assert.True(t, paused[0].PausedAt.Equal(now), "按第一次暂停的时刻")
+
+	ok, err := repo.PausedByHash(3, "abc")
+	require.NoError(t, err)
+	assert.True(t, ok, "hash 不分大小写；下载器编号为 0 的记录按任务的下载器")
+	ok, err = repo.PausedByHash(4, "abc")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	later := now.Add(10 * time.Hour)
+	require.NoError(t, repo.MarkResumed(a, later))
+	assert.Nil(t, a.PausedAt)
+	var row BrushTorrent
+	require.NoError(t, db.First(&row, a.ID).Error)
+	assert.Nil(t, row.PausedAt)
+	require.NotNil(t, row.ResumedAt)
+	assert.True(t, row.ResumedAt.Equal(later))
+	paused, err = repo.PausedTorrents(task.ID)
+	require.NoError(t, err)
+	assert.Empty(t, paused)
+}

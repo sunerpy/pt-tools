@@ -14,12 +14,16 @@ class AppBrushWindow {
   /// Returns a new [AppBrushWindow] instance.
   AppBrushWindow({
     this.days = const [],
+    this.dayType,
     required this.start,
     required this.end,
   });
 
-  /// 星期几（0 是星期日）；空数组是每天
+  /// 星期几（0 是星期日）；空数组是每天。按日子类型选日子时留空
   List<int> days;
+
+  /// 按主机内置的节假日日历选日子（不给是按星期）：workday 工作日（含调休上班）、weekend 周末、holiday 工作日里的法定假日
+  AppBrushWindowDayTypeEnum? dayType;
 
   /// 开始，HH:MM
   String start;
@@ -30,6 +34,7 @@ class AppBrushWindow {
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushWindow &&
     _deepEquality.equals(other.days, days) &&
+    other.dayType == dayType &&
     other.start == start &&
     other.end == end;
 
@@ -37,15 +42,21 @@ class AppBrushWindow {
   int get hashCode =>
     // ignore: unnecessary_parenthesis
     (days.hashCode) +
+    (dayType == null ? 0 : dayType!.hashCode) +
     (start.hashCode) +
     (end.hashCode);
 
   @override
-  String toString() => 'AppBrushWindow[days=$days, start=$start, end=$end]';
+  String toString() => 'AppBrushWindow[days=$days, dayType=$dayType, start=$start, end=$end]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
       json[r'days'] = this.days;
+    if (this.dayType != null) {
+      json[r'day_type'] = this.dayType;
+    } else {
+      json[r'day_type'] = null;
+    }
       json[r'start'] = this.start;
       json[r'end'] = this.end;
     return json;
@@ -75,6 +86,7 @@ class AppBrushWindow {
         days: json[r'days'] is Iterable
             ? (json[r'days'] as Iterable).cast<int>().toList(growable: false)
             : const [],
+        dayType: AppBrushWindowDayTypeEnum.fromJson(json[r'day_type']),
         start: mapValueOfType<String>(json, r'start')!,
         end: mapValueOfType<String>(json, r'end')!,
       );
@@ -129,4 +141,84 @@ class AppBrushWindow {
     'end',
   };
 }
+
+/// 按主机内置的节假日日历选日子（不给是按星期）：workday 工作日（含调休上班）、weekend 周末、holiday 工作日里的法定假日
+enum AppBrushWindowDayTypeEnum {
+  workday._(r'workday'),
+  weekend._(r'weekend'),
+  holiday._(r'holiday'),
+  ;
+
+  /// Instantiate a new enum with the provided value.
+  const AppBrushWindowDayTypeEnum._(this._value);
+
+  /// The underlying value of this enum member.
+  final String _value;
+
+  @override
+  String toString() => _value;
+
+  /// Encodes this enum as a value suitable for JSON.
+  String toJson() => _value;
+
+  /// Returns the instance of [AppBrushWindowDayTypeEnum] that was successfully decoded
+  /// from the passed [value] on success, null otherwise.
+  static AppBrushWindowDayTypeEnum? fromJson(dynamic value) => AppBrushWindowDayTypeEnumTypeTransformer().decode(value);
+
+  /// Returns a [List] containing instances of [AppBrushWindowDayTypeEnum]
+  /// that were successfully decoded from the passed [JSON][json].
+  static List<AppBrushWindowDayTypeEnum> listFromJson(dynamic json, {bool growable = false,}) {
+    final result = <AppBrushWindowDayTypeEnum>[];
+    if (json is List && json.isNotEmpty) {
+      for (final row in json) {
+        final value = AppBrushWindowDayTypeEnum.fromJson(row);
+        if (value != null) {
+          result.add(value);
+        }
+      }
+    }
+    return result.toList(growable: growable);
+  }
+}
+
+/// Transformation class that can [encode] an instance of [AppBrushWindowDayTypeEnum] to String,
+/// and [decode] dynamic data back to [AppBrushWindowDayTypeEnum].
+class AppBrushWindowDayTypeEnumTypeTransformer {
+  factory AppBrushWindowDayTypeEnumTypeTransformer() => _instance ??= const AppBrushWindowDayTypeEnumTypeTransformer._();
+
+  const AppBrushWindowDayTypeEnumTypeTransformer._();
+
+  String encode(AppBrushWindowDayTypeEnum data) => data._value;
+
+  /// Returns the instance of [AppBrushWindowDayTypeEnum] that was successfully decoded
+  /// from the passed [data] value on success, null otherwise.
+  ///
+  /// If [allowNull] is true and the [dynamic value][data] cannot be decoded successfully,
+  /// then null is returned. However, if [allowNull] is false and the [dynamic value][data]
+  /// cannot be decoded successfully, then an [UnimplementedError] is thrown.
+  ///
+  /// The [allowNull] is very handy when an API changes and a new enum value is added or removed,
+  /// and users are still using an old app with the old code.
+  AppBrushWindowDayTypeEnum? decode(dynamic data, {bool allowNull = true}) {
+    if (data is AppBrushWindowDayTypeEnum) {
+      return data;
+    }
+    if (data != null) {
+      switch (data) {
+        case r'workday': return AppBrushWindowDayTypeEnum.workday;
+        case r'weekend': return AppBrushWindowDayTypeEnum.weekend;
+        case r'holiday': return AppBrushWindowDayTypeEnum.holiday;
+        default:
+          if (!allowNull) {
+            throw ArgumentError('Unknown enum value to decode: $data');
+          }
+      }
+    }
+    return null;
+  }
+
+  /// The singleton instance of this transformer.
+  static AppBrushWindowDayTypeEnumTypeTransformer? _instance;
+}
+
 

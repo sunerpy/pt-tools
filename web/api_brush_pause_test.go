@@ -126,3 +126,67 @@ func TestAppBrushPauseDates(t *testing.T) {
 	assert.Len(t, after["pause_dates"], 1, "App 的 null 是不改")
 	assert.Equal(t, "remove", after["off_hours_incomplete"])
 }
+
+// 节假日日历（#932 P2）：接口写明内置了哪几年、出自哪份通知；时段可以按日子类型选，选了类型就不能再选星期
+func TestBrushAPI_CalendarAndDayTypes(t *testing.T) {
+	_, mux, ds := newBrushServer(t)
+	w := serveAuthed(mux, http.MethodGet, "/api/brush/calendar", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var cal BrushCalendarView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cal))
+	assert.Equal(t, []int{2025, 2026, 2027}, cal.Years)
+	require.Len(t, cal.Notices, 3)
+	assert.Contains(t, cal.Notices[0].URL, "https://www.gov.cn/")
+
+	w = serveAuthed(mux, http.MethodPost, "/api/brush/tasks", brushBody("节假日刷", ds.ID, func(m map[string]any) {
+		m["run_windows"] = []map[string]any{
+			{"days": []int{}, "day_type": " Workday ", "start": "17:30", "end": "02:00"},
+			{"days": []int{}, "day_type": "holiday", "start": "00:00", "end": "00:00"},
+		}
+	}))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created BrushTaskView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	require.Len(t, created.RunWindows, 2)
+	assert.Equal(t, "workday", created.RunWindows[0].DayType, "规整成小写")
+	assert.Equal(t, "holiday", created.RunWindows[1].DayType)
+
+	for name, win := range map[string]map[string]any{
+		"类型不认识":   {"days": []int{}, "day_type": "festival", "start": "10:00", "end": "11:00"},
+		"类型和星期都选": {"days": []int{6}, "day_type": "weekend", "start": "10:00", "end": "11:00"},
+	} {
+		w = serveAuthed(mux, http.MethodPost, "/api/brush/tasks", brushBody(name, ds.ID, func(m map[string]any) {
+			m["run_windows"] = []map[string]any{win}
+		}))
+		assert.Equal(t, http.StatusBadRequest, w.Code, "%s：%s", name, w.Body.String())
+	}
+}
+
+// App API：按日子类型的时段照合同返回（e.do 按合同校验回应），App 保存时不带时段就不变
+func TestAppBrushDayTypes(t *testing.T) {
+	e := newAppEnv(t)
+	db := global.GlobalDB.DB
+	require.NoError(t, db.AutoMigrate(&models.BrushTask{}, &models.BrushTorrent{}, &models.BrushTorrentSample{}, &models.BrushDailyStat{}, &models.BrushRun{}))
+	require.NoError(t, db.Create(&models.SiteSetting{Name: "hdsky", Enabled: true, AuthMethod: "cookie", Cookie: "c=1", IsBuiltin: true}).Error)
+	dl := models.DownloaderSetting{Name: "qb", Type: "qbittorrent", URL: "http://127.0.0.1:1", Enabled: true}
+	require.NoError(t, db.Create(&dl).Error)
+	full := e.token(apitoken.ScopeAppRead, apitoken.ScopeAppWrite)
+
+	body := brushBody("phone-holiday", dl.ID, func(m map[string]any) {
+		m["run_windows"] = []map[string]any{{"days": []int{}, "day_type": "weekend", "start": "09:00", "end": "18:00"}}
+	})
+	w := e.do(appReq{method: http.MethodPost, path: appPrefix + "/brush/tasks", body: body, bearer: full})
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	id := strconv.Itoa(int(got["id"].(float64)))
+	ws := got["run_windows"].([]any)
+	require.Len(t, ws, 1)
+	assert.Equal(t, "weekend", ws[0].(map[string]any)["day_type"])
+
+	w = e.do(appReq{method: http.MethodPut, path: appPrefix + "/brush/tasks/" + id, body: `{"name":"phone-holiday2","interval_min":20}`, bearer: full})
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var after map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &after))
+	assert.Equal(t, "weekend", after["run_windows"].([]any)[0].(map[string]any)["day_type"])
+}

@@ -62,6 +62,9 @@ import {
   taskDiscounts,
   WEEKDAY_PRESETS,
   WEEKDAYS,
+  DAY_TYPES,
+  calendarNote,
+  usesCalendar,
   weekPreview,
   windowEndTag,
   windowModeOf,
@@ -419,6 +422,8 @@ const deleteOpen = ref(false);
 const deleteTarget = ref<BrushTask | null>(null);
 const deleteChoice = ref<BrushDeleteTorrents>("handover");
 const deleteFailure = ref<BrushDeleteResult | null>(null);
+/** 失败的那次删除选的是哪种：交给自动删种时失败是恢复不了刷流暂停的种子（#932 P3） */
+const deleteFailedChoice = ref<BrushDeleteTorrents>("handover");
 const deleting = ref(false);
 const deleteCount = computed(() => deleteTarget.value?.active_count ?? 0);
 
@@ -448,7 +453,10 @@ async function confirmRemove() {
     const failure = brushDeleteFailure(e);
     if (failure) {
       // 加上了标签的那些已经交还给你：任务名下的在做数变了，刷新列表，对话框里的个数也跟着换
-      if (same()) deleteFailure.value = failure;
+      if (same()) {
+        deleteFailure.value = failure;
+        deleteFailedChoice.value = choice;
+      }
       void loadAll().then(() => {
         const fresh = tasks.value.find((t) => t.id === task.id);
         if (fresh && same()) deleteTarget.value = fresh;
@@ -520,6 +528,36 @@ function addWindow() {
   formWindows.value.push({ days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "08:00" });
 }
 
+/* 按什么选日子（#932 P2）：按星期，或者按内置的节假日日历（工作日、周末、工作日里的法定假日）。
+   单选框不认空值：按星期在界面上写成 weekday，存的时候没有 day_type */
+function dayTypeChoice(w: BrushRunWindow): string {
+  return w.day_type ?? "weekday";
+}
+function setDayType(w: BrushRunWindow, v: string) {
+  // 选了日子类型时星期留在表单里（保存时不带），切回「按星期」还是原来选的；从服务器读来的按类型的段没有星期，补成每天
+  if (v === "workday" || v === "weekend" || v === "holiday") {
+    w.day_type = v;
+    return;
+  }
+  delete w.day_type;
+  if (!w.days.length) w.days = [0, 1, 2, 3, 4, 5, 6];
+}
+
+/* 节假日日历内置了哪几年：有段按日子类型选时读一次，读不到时说明里不写年份 */
+const calendarYears = ref<number[]>([]);
+let calendarAsked = false;
+const formUsesCalendar = computed(() => usesCalendar(formWindows.value));
+watch(formUsesCalendar, (on) => {
+  if (!on || calendarAsked) return;
+  calendarAsked = true;
+  brushApi
+    .calendar()
+    .then((c) => (calendarYears.value = c.years ?? []))
+    .catch(() => {
+      calendarAsked = false;
+    });
+});
+
 /* 停刷日期（#932 P1）：直接编辑在 form.pause_dates 上；「复制到其他任务」把这里的日期写进选中的任务（各自保存） */
 function addPauseDate() {
   if (form.value.pause_dates.length >= MAX_PAUSE_DATES) return;
@@ -583,9 +621,9 @@ async function copyPauseDatesTo() {
 
 /** 「不加种的时段里没下完的种子」的单选：继续下载存成空串，单选框不认空串，换成 keep 显示 */
 const offHoursChoice = computed({
-  get: () => (form.value.off_hours_incomplete === "remove" ? "remove" : "keep"),
+  get: () => form.value.off_hours_incomplete || "keep",
   set: (v: string) => {
-    form.value.off_hours_incomplete = v === "remove" ? "remove" : "";
+    form.value.off_hours_incomplete = v === "remove" || v === "pause" ? v : "";
   },
 });
 
@@ -1344,12 +1382,29 @@ function progressText(t: BrushTorrent): string {
             class="brush-window"
             data-testid="brush-window">
             <div class="brush-window__days">
-              <el-checkbox-group v-model="w.days" size="small" :aria-label="`第 ${i + 1} 段的星期`">
+              <el-select
+                :model-value="dayTypeChoice(w)"
+                size="small"
+                class="brush-window__daytype"
+                :aria-label="`第 ${i + 1} 段按什么选日子`"
+                data-testid="brush-window-daytype"
+                @update:model-value="(v: string) => setDayType(w, v)">
+                <el-option
+                  v-for="o in DAY_TYPES"
+                  :key="o.value"
+                  :label="o.label"
+                  :value="o.value" />
+              </el-select>
+              <el-checkbox-group
+                v-if="!w.day_type"
+                v-model="w.days"
+                size="small"
+                :aria-label="`第 ${i + 1} 段的星期`">
                 <el-checkbox-button v-for="d in WEEKDAYS" :key="d.value" :value="d.value">{{
                   d.label
                 }}</el-checkbox-button>
               </el-checkbox-group>
-              <span class="brush-window__presets">
+              <span v-if="!w.day_type" class="brush-window__presets">
                 <el-button
                   v-for="pre in WEEKDAY_PRESETS"
                   :key="pre.label"
@@ -1442,6 +1497,9 @@ function progressText(t: BrushTorrent): string {
             <span><i class="brush-week__key brush-week__key--on" />能加种</span>
             <span><i class="brush-week__key" />暂停加种</span>
           </div>
+          <div v-if="formUsesCalendar" class="field-tip" data-testid="brush-calendar-note">
+            {{ calendarNote(calendarYears) }}
+          </div>
         </div>
         <el-form-item label="停刷日期">
           <div class="brush-pause" data-testid="brush-pause">
@@ -1523,9 +1581,14 @@ function progressText(t: BrushTorrent): string {
           label="不加种的时段里没下完的种子">
           <el-radio-group v-model="offHoursChoice" data-testid="brush-offhours">
             <el-radio value="keep">继续下载</el-radio>
+            <el-radio value="pause">暂停，可以加种时恢复</el-radio>
             <el-radio value="remove">删除</el-radio>
           </el-radio-group>
-          <div class="field-tip">
+          <div v-if="offHoursChoice === 'pause'" class="field-tip">
+            只暂停这个任务加的、正在下载或排队的种子，做种的不动；可以加种时只恢复刷流暂停过的，你自己暂停的不动。暂停着的仍占同时下载数的名额，「没有活动」从恢复时重新算。手动恢复的下一轮会再停，要它在这段时间下载，在「下载器」页的种子列表里点「保留」交还给自己。停刷日期很长时，暂停的
+            H&amp;R 种子可能拖过站点的考核期
+          </div>
+          <div v-else class="field-tip">
             删除时 H&amp;R
             没做满的、带保留或保护标签的不删，数据被别的种子用着时只删种子；已经下载的量白费，任务允许非免费优惠时这部分下载照样计费
           </div>
@@ -1762,11 +1825,16 @@ function progressText(t: BrushTorrent): string {
         data-testid="brush-delete-failed">
         <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
         <div>
-          <p class="brush-del-failed__lead">
+          <p v-if="deleteFailedChoice === 'handover'" class="brush-del-failed__lead">
+            有
+            {{ deleteFailure.failed?.length ?? 0 }}
+            个刷流暂停的种子没能恢复下载，任务没有删除：交给自动删种以后刷流不再管它们，停着的会一直停着。按每一条的原因处理以后再试：下载器没启用的，启用它，或者在设置里删掉这台下载器；连不上的，等连上以后再试；恢复出错的，稍后再试。
+          </p>
+          <p v-else class="brush-del-failed__lead">
             有 {{ deleteFailure.failed?.length ?? 0 }} 个种子保留失败，任务没有删除。<template
               v-if="deleteFailure.kept"
               >已经加上保留标签的 {{ deleteFailure.kept }} 个保持保留，不再归这个任务管。</template
-            >可以稍后再试，或者改选「交给自动删种」。
+            >可以稍后再试，或者改选「交给自动删种」（刷流暂停着的种子也要先恢复下载，下载器连不上或没启用时同样删不了）。
           </p>
           <ul class="brush-del-failed__list">
             <li v-for="f in deleteFailure.failed" :key="`${f.downloader_id}-${f.info_hash}`">
@@ -1821,6 +1889,12 @@ function progressText(t: BrushTorrent): string {
               <span>分享率 {{ formatRatio(t.ratio) }}</span>
               <span>↑{{ formatBytes(t.uploaded) }}</span>
               <span>加入 {{ formatShortDateTime(t.added_at) }}</span>
+              <span
+                v-if="t.state === 'active' && t.paused_at"
+                class="brush-titem__paused"
+                data-testid="brush-torrent-paused"
+                >刷流暂停于 {{ formatShortDateTime(t.paused_at) }}，可以加种时恢复</span
+              >
               <span v-if="t.state !== 'active'"
                 >{{ formatShortDateTime(t.removed_at) }} · {{ t.remove_reason }}</span
               >
@@ -2021,6 +2095,10 @@ function progressText(t: BrushTorrent): string {
 .brush-window__presets .el-button,
 .brush-windows__acts .el-button {
   margin: 0;
+}
+
+.brush-window__daytype {
+  width: 168px;
 }
 
 .brush-window__clock {
@@ -2333,6 +2411,10 @@ function progressText(t: BrushTorrent): string {
   margin-top: 2px;
   font-size: var(--pt-fz-label);
   color: var(--pt-t3);
+}
+
+.brush-titem__paused {
+  color: var(--pt-warn);
 }
 
 /* 删除任务的对话框：两个选项竖着排，各自的后果写在选项下面 */

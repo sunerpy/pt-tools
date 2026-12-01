@@ -94,6 +94,12 @@ class SEn extends S {
   String get brushStepInfo => 'Info';
 
   @override
+  String get brushStepPause => 'Paused';
+
+  @override
+  String get brushStepResume => 'Resumed';
+
+  @override
   String get mobileEnable => 'Enable';
 
   @override
