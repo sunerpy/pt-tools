@@ -358,7 +358,7 @@ func TestRoundNotice(t *testing.T) {
 
 	title, text, ev := Notice(Message{Kind: KindRound, Round: round}, e.Now())
 	assert.Equal(t, "等免费：这一轮 2 条到期、1 条不再等", title)
-	assert.Contains(t, text, "这一轮有 3 条批量或接口登记的等免费不再等了（2 条到期、1 条不再等）。")
+	assert.Contains(t, text, "这一轮有 3 条批量、接口或搜索订阅登记的等免费不再等了（2 条到期、1 条不再等）。")
 	assert.Contains(t, text, "·「Fake.Movie.b1」（hdtime）到期了")
 	assert.Contains(t, text, "·「Fake.Movie.f1」（hdtime）不再等：读不到种子现在的优惠")
 	assert.EqualValues(t, 2, ev.Fields["expired"])

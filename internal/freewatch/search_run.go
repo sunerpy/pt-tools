@@ -3,6 +3,7 @@ package freewatch
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -82,14 +83,19 @@ type SearchRunItem struct {
 	ID uint `json:"id,omitempty"`
 }
 
-// Summary 是写进 last_result 的一句话。
+// Summary 是写进 last_result 的一句话：「跳过」只数对上了、没登记的，本地没对上的另写。
 func (r *SearchRun) Summary() string {
-	skipped := 0
-	for _, n := range r.Skipped {
-		skipped += n
+	skipped, unmatched := 0, 0
+	for _, it := range r.Items {
+		switch it.Result {
+		case RunSkip:
+			skipped++
+		case RunFiltered:
+			unmatched++
+		}
 	}
-	return fmt.Sprintf("搜到 %d 条，本地对上 %d 条，分成 %d 个作品：新登记 %d 条，替换 %d 条，提前检查 %d 条，跳过 %d 条",
-		r.Found, r.Matched, r.Groups, r.Created, r.Replaced, r.Hinted, skipped)
+	return fmt.Sprintf("搜到 %d 条，本地对上 %d 条（没对上 %d 条），分成 %d 个作品：新登记 %d 条，替换 %d 条，提前检查 %d 条，跳过 %d 条",
+		r.Found, r.Matched, unmatched, r.Groups, r.Created, r.Replaced, r.Hinted, skipped)
 }
 
 // candidate 是一条参与登记的搜索结果。
@@ -106,6 +112,10 @@ func (s *Service) runSearch(ctx context.Context, row models.FreeWatchSearch, dry
 	run := &SearchRun{DryRun: dryRun, Skipped: map[string]int{}, Items: []SearchRunItem{}}
 	if s.cfg.Search == nil {
 		return run, fmt.Errorf("搜索没有接上")
+	}
+	// 站点停用以后搜索编排器里没有它，搜索回空结果、也不报错：按失败记，页面标红
+	if !s.Supports(row.SiteName) {
+		return run, fmt.Errorf("站点 %s 没有启用或读不了种子详情，搜不了", row.SiteName)
 	}
 	q := v2.MultiSiteSearchQuery{
 		SearchQuery:  v2.SearchQuery{Keyword: row.Keyword, Section: row.Section},
@@ -271,8 +281,13 @@ func (s *Service) runSearch(ctx context.Context, row models.FreeWatchSearch, dry
 		batchRun = append(batchRun, c.run)
 	}
 	if len(batch) > 0 {
+		// 设置里的最长天数改小以后，保存时更大的天数按现在的上限算（不然每次都登记不了）
+		days := row.Days
+		if limit := s.Settings(ctx).MaxDays; days > limit {
+			days = limit
+		}
 		in := BatchInput{
-			BatchTarget: BatchTarget{DownloaderID: row.DownloaderID, SavePath: row.SavePath, Category: row.Category, Tags: row.Tags, Days: row.Days},
+			BatchTarget: BatchTarget{DownloaderID: row.DownloaderID, SavePath: row.SavePath, Category: row.Category, Tags: row.Tags, Days: days},
 			Items:       batch, DryRun: dryRun, Source: SourceSearch, maxCreate: row.MaxPerRun,
 		}
 		res, err := s.CreateBatch(ctx, in)
@@ -365,11 +380,16 @@ type workState struct {
 // knownWorks 按这个订阅现在的作品键正则，从所有在等的、所有已推送的和这个订阅里用户取消过的记录的标题重算作品键。
 func (s *Service) knownWorks(ctx context.Context, row models.FreeWatchSearch, re *regexp.Regexp) (map[string]workState, error) {
 	var rows []models.FreeWatch
-	err := s.cfg.DB.WithContext(ctx).
-		Select("id", "site_name", "torrent_id", "title", "subtitle", "status", "end_reason", "source", "search_id", "size_bytes", "published_at").
-		Where("status IN ? OR (search_id = ? AND status = ? AND end_reason = ?)",
-			[]string{models.FreeWatchWatching, models.FreeWatchPushed}, row.ID, models.FreeWatchCanceled, models.FreeWatchEndUser).
-		Order("id").Find(&rows).Error
+	q := s.cfg.DB.WithContext(ctx).
+		Select("id", "site_name", "torrent_id", "title", "subtitle", "status", "end_reason", "source", "search_id", "size_bytes", "published_at")
+	if row.ID != 0 {
+		q = q.Where("status IN ? OR (search_id = ? AND status = ? AND end_reason = ?)",
+			[]string{models.FreeWatchWatching, models.FreeWatchPushed}, row.ID, models.FreeWatchCanceled, models.FreeWatchEndUser)
+	} else {
+		// 新建时的试运行：还没有编号，没有「这个订阅里取消过」（search_id 为 0 的是手动、批量、接口登记的）
+		q = q.Where("status IN ?", []string{models.FreeWatchWatching, models.FreeWatchPushed})
+	}
+	err := q.Order("id").Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("读取等免费失败: %w", err)
 	}
@@ -385,6 +405,9 @@ func (s *Service) knownWorks(ctx context.Context, row models.FreeWatchSearch, re
 		case w.Status == models.FreeWatchPushed:
 			st.pushed = fmt.Sprintf("#%d，%s", w.ID, w.SiteName)
 		case w.Status == models.FreeWatchCanceled:
+			if row.ID == 0 || w.SearchID != row.ID {
+				continue
+			}
 			st.canceled = true
 		case w.SearchID == row.ID && row.ID != 0 && SourceOf(*w) == SourceSearch:
 			st.mine = w
@@ -458,6 +481,16 @@ func (s *Service) runDueSearches(ctx context.Context, r *roundState) {
 		if ctx.Err() != nil {
 			return
 		}
+		// 前面几条搜着的时候可能删掉、关掉或者改了：按现在的样子跑
+		var cur models.FreeWatchSearch
+		if err := s.cfg.DB.WithContext(ctx).Where("id = ? AND enabled = ?", row.ID, true).Limit(1).Find(&cur).Error; err != nil {
+			s.cfg.Logger.Warnf("[等免费] 读取搜索订阅失败: %v", err)
+			continue
+		}
+		if cur.ID == 0 {
+			continue
+		}
+		row = cur
 		if r.usage.limited(row.SiteName) >= r.st.SiteHourlyRequests {
 			next := now.Truncate(time.Hour).Add(time.Hour + s.cfg.Jitter(5*time.Minute))
 			s.saveSearchRun(ctx, row.ID, map[string]any{"next_run_at": next, "last_result": "这一小时的请求用完了，下一小时再搜"})
@@ -465,6 +498,9 @@ func (s *Service) runDueSearches(ctx context.Context, r *roundState) {
 		}
 		r.usage.add(row.SiteName, 0, 0, 1)
 		run, err := s.runSearch(ctx, row, false)
+		if errors.Is(err, errSearchGone) {
+			continue // 搜着的时候删掉或者关掉了：这次的结果不登记，也不记运行结果
+		}
 		at := s.cfg.Now()
 		gap := time.Duration(row.IntervalMinutes) * time.Minute
 		if gap <= 0 {
@@ -499,7 +535,7 @@ func (s *Service) saveSearchRun(ctx context.Context, id uint, fields map[string]
 // 这次搜索计入用量，但不受每小时上限限制（同网页搜索）。
 func (s *Service) PreviewSearch(ctx context.Context, in SearchInput, id uint) (*SearchRun, error) {
 	var row models.FreeWatchSearch
-	if err := s.normalizeSearch(ctx, in, &row); err != nil {
+	if err := s.normalizeSearch(ctx, in, &row, true); err != nil {
 		return nil, err
 	}
 	if id != 0 {

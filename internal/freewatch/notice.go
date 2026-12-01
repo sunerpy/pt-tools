@@ -70,7 +70,7 @@ func roundNotice(r *Round, now time.Time) (title, text string, ev *notify.Event)
 	}
 	total := len(r.Expired) + len(r.Failed)
 	title = "等免费：这一轮 " + strings.Join(parts, "、")
-	lines := []string{fmt.Sprintf("这一轮有 %d 条批量或接口登记的等免费不再等了（%s）。", total, strings.Join(parts, "、"))}
+	lines := []string{fmt.Sprintf("这一轮有 %d 条批量、接口或搜索订阅登记的等免费不再等了（%s）。", total, strings.Join(parts, "、"))}
 	items := make([]map[string]any, 0, total)
 	for _, w := range r.Expired {
 		items = append(items, map[string]any{

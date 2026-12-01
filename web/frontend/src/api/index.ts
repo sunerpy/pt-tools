@@ -5786,6 +5786,8 @@ export interface FreeWatchFunnel {
   canceled: number;
   blocked: number;
   failed: number;
+  /** 被搜索订阅换成新版本的（#935 P3） */
+  replaced: number;
   watching: number;
 }
 

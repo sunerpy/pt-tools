@@ -51,6 +51,7 @@ const funnel = computed(() => {
     ["取消", t.canceled],
     ["拉黑", t.blocked],
     ["不再等", t.failed],
+    ["换成新版本", t.replaced],
     ["还在等", t.watching],
   ]
     .filter(([, n]) => Number(n) > 0)

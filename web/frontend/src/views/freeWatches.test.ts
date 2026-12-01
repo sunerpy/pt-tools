@@ -376,6 +376,7 @@ describe("等免费", () => {
         canceled: 0,
         blocked: 0,
         failed: 0,
+        replaced: 2,
         watching: 4,
       },
       sources: [{ source: "batch", registered: 12, became_free: 5, pushed: 4 }],
@@ -397,7 +398,9 @@ describe("等免费", () => {
     await vi.waitFor(() =>
       expect(q("fw-stats-funnel")?.textContent).toContain("登记 12 → 变免费 5 → 推送 4"),
     );
-    expect(q("fw-stats-funnel")!.textContent).toContain("已从别处下载 1 · 到期 3 · 还在等 4");
+    expect(q("fw-stats-funnel")!.textContent).toContain(
+      "已从别处下载 1 · 到期 3 · 换成新版本 2 · 还在等 4",
+    );
     expect(document.body.textContent).toContain("中位数 31.5 小时");
     expect(q("fw-stats-sources")!.textContent).toContain("网页批量");
     expect(q("fw-stats-sites")!.textContent).toContain("37 / 120 次");

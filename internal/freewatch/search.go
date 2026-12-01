@@ -81,8 +81,10 @@ func invalidf(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))
 }
 
-// normalize 校验并规整一条搜索订阅（见设计 4.2），写进 row（不动编号与运行状态）。
-func (s *Service) normalizeSearch(ctx context.Context, in SearchInput, row *models.FreeWatchSearch) error {
+// normalize 校验并规整一条搜索订阅（见设计 4.2），写进 row（不动编号与运行状态）。strict 为假时不看会随环境变的几项
+// （站点现在能不能等免费、下载器有没有启用、天数有没有超过现在的最长天数）：关掉的订阅不运行，站点或下载器停用、
+// 最长天数改小以后也要能关掉它；再打开时照常全部校验。
+func (s *Service) normalizeSearch(ctx context.Context, in SearchInput, row *models.FreeWatchSearch, strict bool) error {
 	in.Name = strings.TrimSpace(in.Name)
 	if n := utf8.RuneCountInString(in.Name); n < 1 || n > 64 {
 		return invalidf("名字要有 1 到 64 个字")
@@ -91,7 +93,7 @@ func (s *Service) normalizeSearch(ctx context.Context, in SearchInput, row *mode
 	if in.SiteName == "" {
 		return invalidf("要选一个站点")
 	}
-	if !s.Supports(in.SiteName) {
+	if strict && !s.Supports(in.SiteName) {
 		return invalidf("站点 %s 没有启用或读不了种子详情，不能等免费", in.SiteName)
 	}
 	in.Keyword = strings.TrimSpace(in.Keyword)
@@ -174,11 +176,18 @@ func (s *Service) normalizeSearch(ctx context.Context, in SearchInput, row *mode
 	st := s.Settings(ctx)
 	target := BatchTarget{DownloaderID: in.DownloaderID, SavePath: in.SavePath, Category: in.Category, Tags: in.Tags, Days: in.Days}
 	target.normalize(st)
-	if target.Days < 1 || target.Days > st.MaxDays {
+	if target.Days < 1 || (strict && target.Days > st.MaxDays) {
 		return invalidf("等多久要在 1 到 %d 天之间", st.MaxDays)
 	}
-	if _, err := s.enabledDownloader(ctx, target.DownloaderID); err != nil {
-		return err
+	if hi := SettingLimits.MaxDays[1]; target.Days > hi {
+		return invalidf("等多久最多 %d 天", hi)
+	}
+	if strict {
+		if _, err := s.enabledDownloader(ctx, target.DownloaderID); err != nil {
+			return err
+		}
+	} else if target.DownloaderID == 0 {
+		return invalidf("要选下载器")
 	}
 	filters := ""
 	if len(in.SiteFilters) > 0 {
@@ -276,7 +285,7 @@ func (s *Service) GetSearch(ctx context.Context, id uint) (*models.FreeWatchSear
 // CreateSearch 新建一条搜索订阅；启用着的下一轮就跑。最多 MaxSearches 条。
 func (s *Service) CreateSearch(ctx context.Context, in SearchInput) (*models.FreeWatchSearch, error) {
 	var row models.FreeWatchSearch
-	if err := s.normalizeSearch(ctx, in, &row); err != nil {
+	if err := s.normalizeSearch(ctx, in, &row, true); err != nil {
 		return nil, err
 	}
 	s.createMu.Lock()
@@ -307,7 +316,7 @@ func (s *Service) UpdateSearch(ctx context.Context, id uint, in SearchInput) (*m
 		return nil, err
 	}
 	wasEnabled := row.Enabled
-	if err := s.normalizeSearch(ctx, in, row); err != nil {
+	if err := s.normalizeSearch(ctx, in, row, in.Enabled); err != nil {
 		return nil, err
 	}
 	now := s.cfg.Now()
