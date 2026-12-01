@@ -48,6 +48,7 @@ part 'model/app_assistant_tool_call.dart';
 part 'model/app_assistant_usage.dart';
 part 'model/app_brush_config.dart';
 part 'model/app_brush_input.dart';
+part 'model/app_brush_low_yield_rule.dart';
 part 'model/app_brush_period.dart';
 part 'model/app_brush_run.dart';
 part 'model/app_brush_run_page.dart';

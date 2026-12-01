@@ -575,10 +575,10 @@ func TestNormalizeLowYieldRules(t *testing.T) {
 		"名称太长":   {BrushLowYieldRule{Name: strings.Repeat("长", 21), WindowMin: 30, MaxUploadKBs: 1}, "名称不能超过"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := NormalizeLowYieldRules([]BrushLowYieldRule{ok, tc.rule})
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "第 2 组")
-			assert.Contains(t, err.Error(), tc.want)
+			_, verr := NormalizeLowYieldRules([]BrushLowYieldRule{ok, tc.rule})
+			require.Error(t, verr)
+			assert.Contains(t, verr.Error(), "第 2 组")
+			assert.Contains(t, verr.Error(), tc.want)
 		})
 	}
 	six := make([]BrushLowYieldRule, MaxBrushLowYieldRules+1)
