@@ -21,12 +21,15 @@ type fakeDL struct {
 	trackerErr map[string]error
 	tagsSet    map[string]string
 	removed    map[string]bool
+	filesErr   error
 	edits      [][3]string
 	editErr    error
 	setTagsErr error
 }
 
 func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) { return f.torrents, nil }
+
+func (f *fakeDL) GetTorrentFiles(string) ([]downloader.TorrentFile, error) { return nil, f.filesErr }
 
 func (f *fakeDL) GetTorrentTrackers(id string) ([]downloader.TorrentTracker, error) {
 	if err := f.trackerErr[id]; err != nil {
@@ -297,12 +300,50 @@ func TestDeleteDeadTorrentsKeepsSharedData(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, res.Done)
 	assert.Equal(t, 2, res.KeptData)
+	assert.Zero(t, res.KeptUnsure, "确实共用")
 	assert.Equal(t, map[string]bool{"d1": false, "d2": false, "d3": true}, f.removed)
 
 	f.removed = map[string]bool{}
 	res, err = DeleteDeadTorrents(context.Background(), f, []string{"d1"}, false)
 	require.NoError(t, err)
 	assert.Zero(t, res.KeptData, "本来就不删数据")
+}
+
+// 平铺的多文件种子（内容路径就是保存路径）读不到文件列表：没法确认共不共用，照样只删种子，单独计数（#933 第三轮评审）。
+func TestDeleteDeadTorrentsUnsureSharing(t *testing.T) {
+	f := newFake()
+	f.filesErr = errors.New("读不了")
+	f.torrents = []downloader.Torrent{
+		{ID: "d4", InfoHash: "d4", Name: "dead pack", SavePath: "/d/Pack", ContentPath: "/d/Pack"},
+		{ID: "other", InfoHash: "other", Name: "pack", SavePath: "/d/Pack", ContentPath: "/d/Pack"},
+		{ID: "d1", InfoHash: "d1", Name: "dead shared", ContentPath: "/d/Movie"},
+		{ID: "live", InfoHash: "live", Name: "reseed", ContentPath: "/d/Movie"},
+	}
+	for _, id := range []string{"d4", "d1"} {
+		f.trackers[id] = []downloader.TorrentTracker{{URL: "https://tracker.hdsky.me/announce.php", Status: 4, Message: "Unregistered torrent"}}
+	}
+	res, err := DeleteDeadTorrents(context.Background(), f, []string{"d4", "d1"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.Done)
+	assert.Equal(t, 2, res.KeptData)
+	assert.Equal(t, 1, res.KeptUnsure, "d4 只是没法确认，d1 确实共用")
+	assert.Equal(t, map[string]bool{"d4": false, "d1": false}, f.removed)
+
+	// 一起删的两个确实共用，外面只剩读不到文件列表的：后删的那个确实共用的已经删了，算没法确认
+	g := newFake()
+	g.filesErr = errors.New("读不了")
+	g.torrents = []downloader.Torrent{
+		{ID: "dx", InfoHash: "dx", Name: "dead x", SavePath: "/d", ContentPath: "/d/Show2"},
+		{ID: "dy", InfoHash: "dy", Name: "dead y", SavePath: "/d", ContentPath: "/d/Show2"},
+		{ID: "z", InfoHash: "z", Name: "flat pack", SavePath: "/d/Show2", ContentPath: "/d/Show2"},
+	}
+	for _, id := range []string{"dx", "dy"} {
+		g.trackers[id] = []downloader.TorrentTracker{{URL: "https://tracker.hdsky.me/announce.php", Status: 4, Message: "Unregistered torrent"}}
+	}
+	res, err = DeleteDeadTorrents(context.Background(), g, []string{"dx", "dy"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.KeptData)
+	assert.Equal(t, 1, res.KeptUnsure, "dx 删的时候 dy 还在（确实共用），dy 删的时候只剩没法确认的 z")
 }
 
 func TestRedactTrackerMessage(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ type ApplyResult struct {
 	Failed  []ItemError `json:"failed"`
 	// KeptData 是删除时要求删数据、但数据还被别的种子用着（如辅种），所以只删了种子的个数（算在 Done 里）。
 	KeptData int `json:"kept_data,omitempty"`
+	// KeptUnsure 是 KeptData 里读不到文件列表、没法确认有没有别的种子用着的个数（qBittorrent 不建子文件夹的多文件种子要
+	// 比对文件）：照样只删种子，提示里单独写明没法确认。
+	KeptUnsure int `json:"kept_unsure,omitempty"`
 }
 
 func (r *ApplyResult) skip(hash, name, why string) {
@@ -492,6 +496,12 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 			continue
 		}
 		withData := removeData && !sharing.Shares(t, removed)
+		// 只删种子时看是确实共用，还是只有读不到文件列表、没法确认的
+		unsure := false
+		if removeData && !withData {
+			sure, _ := sharing.Check(t)
+			unsure = !slices.ContainsFunc(sure, func(o downloader.Torrent) bool { return !removed[downloader.TorrentKey(o)] })
+		}
 		if err := dl.RemoveTorrent(t.ID, withData); err != nil {
 			res.fail(hash, t.Name, err)
 			continue
@@ -499,6 +509,9 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 		removed[downloader.TorrentKey(t)] = true
 		if removeData && !withData {
 			res.KeptData++
+			if unsure {
+				res.KeptUnsure++
+			}
 		}
 		res.Done++
 	}

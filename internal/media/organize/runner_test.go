@@ -138,6 +138,94 @@ func TestSweepCompletedPushedTorrents(t *testing.T) {
 	assert.Equal(t, 1, e.drain(), "退避过了再试")
 }
 
+// 和已经整理过的种子共用文件的种子（辅种）整理完也没有自己的整理记录（记录按文件记）：补查与扫描整理它一次以后退避
+// idleRetry，不再每一轮都排它空跑一次（#933 评审）。先整理的是辅种、原种子后到时，原种子同样退避。
+func TestSweepAndScanPauseSharedFileTorrents(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	set := e.settings(SettingsInput{AutoEnabled: true, MinVideoMB: 1})
+	opp := e.oppenheimer()
+	shared := "9999999999999999999999999999999999999999"
+	files := map[string]int{}
+	for _, f := range e.dl.files[oppHash] {
+		files[f.Name] = int(f.Size >> 20)
+	}
+	e.addTorrent(shared, opp.Name, files, nil)
+	pushed := true
+	dlID := uint(1)
+	first, second := set.AutoSince.Add(time.Minute), set.AutoSince.Add(2*time.Minute)
+	oh, sh := oppHash, shared
+	require.NoError(t, e.db.Create(&[]models.TorrentInfo{
+		{SiteName: "s", TorrentID: "1", TorrentHash: &oh, IsPushed: &pushed, IsCompleted: true, CompletedAt: &first, DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: oppHash},
+		{SiteName: "t", TorrentID: "2", TorrentHash: &sh, IsPushed: &pushed, IsCompleted: true, CompletedAt: &second, DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: shared},
+	}).Error)
+
+	e.svc.sweep(e.ctx, set)
+	assert.Equal(t, 2, e.drain())
+	assert.Positive(t, e.historyCount(oppHash))
+	assert.Zero(t, e.historyCount(shared), "共用文件的记录在原种子名下")
+	e.svc.sweep(e.ctx, set)
+	assert.Zero(t, e.drain(), "整理过一次、还是没有自己的记录：退避，不再每一轮都排")
+	e.advance(idleRetry + time.Minute)
+	e.svc.sweep(e.ctx, set)
+	assert.Equal(t, 1, e.drain(), "退避过了再看一次")
+
+	// 定期扫描同样退避
+	scan := e.settings(SettingsInput{ScanEnabled: true, MinVideoMB: 1})
+	e.svc.scan(e.ctx, scan)
+	assert.Equal(t, 1, e.drain(), "改了设置以后马上重新看")
+	e.svc.scan(e.ctx, scan)
+	assert.Zero(t, e.drain(), "扫描也不再每一轮都排")
+}
+
+// 不在自动整理范围里的推送种子：补查排过一次以后退避 retryOutOfScope；改了设置马上重新看。
+func TestSweepPausesOutOfScope(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	set := e.settings(SettingsInput{AutoEnabled: true, MinVideoMB: 1, Categories: []string{"tv"}})
+	e.oppenheimer()
+	pushed := true
+	dlID := uint(1)
+	after := set.AutoSince.Add(time.Minute)
+	oh := oppHash
+	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "s", TorrentID: "1", TorrentHash: &oh, IsPushed: &pushed, IsCompleted: true, CompletedAt: &after, DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: oppHash}).Error)
+	e.svc.sweep(e.ctx, set)
+	assert.Equal(t, 1, e.drain())
+	assert.Zero(t, e.historyCount(oppHash), "分类不在范围里")
+	e.svc.sweep(e.ctx, set)
+	assert.Zero(t, e.drain(), "不在范围里的退避，不再每一轮都排")
+	set = e.settings(SettingsInput{AutoEnabled: true, MinVideoMB: 1, Categories: []string{"tv", "movies"}})
+	e.svc.sweep(e.ctx, set)
+	assert.Equal(t, 1, e.drain(), "改了范围马上重新看")
+	assert.Positive(t, e.historyCount(oppHash))
+}
+
+// 补查跳过退避中的种子以后再数名额：前面排着 maxPerRound 个以上整理不了（退避中）的种子时，后面完成的照样排得上。
+func TestSweepBackedOffDoNotFillRound(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	set := e.settings(SettingsInput{AutoEnabled: true, MinVideoMB: 1})
+	pushed := true
+	dlID := uint(1)
+	var infos []models.TorrentInfo
+	for i := range maxPerRound + 5 {
+		h := fmt.Sprintf("%040x", i+1)
+		at := set.AutoSince.Add(time.Duration(i+1) * time.Second)
+		infos = append(infos, models.TorrentInfo{SiteName: "s", TorrentID: fmt.Sprint(i), TorrentHash: &h, IsPushed: &pushed, IsCompleted: true, CompletedAt: &at, DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: h})
+	}
+	require.NoError(t, e.db.Create(&infos).Error)
+	e.oppenheimer()
+	late := set.AutoSince.Add(time.Hour)
+	oh := oppHash
+	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "s", TorrentID: "opp", TorrentHash: &oh, IsPushed: &pushed, IsCompleted: true, CompletedAt: &late, DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: oppHash}).Error)
+
+	e.svc.sweep(e.ctx, set)
+	assert.Equal(t, maxPerRound, e.drain(), "一轮最多排 maxPerRound 个（这些在下载器里找不到，进退避）")
+	e.svc.sweep(e.ctx, set)
+	assert.Equal(t, 6, e.drain(), "退避中的跳过、不占名额：剩下的 5 个和后完成的那个")
+	assert.Positive(t, e.historyCount(oppHash))
+}
+
 func TestScanDownloaders(t *testing.T) {
 	e := newEnv(t)
 	e.defaultLibraries()
