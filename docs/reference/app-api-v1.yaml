@@ -3583,7 +3583,9 @@ components:
           description: 星期几（0 是星期日）；空数组是每天
           items: { type: integer, minimum: 0, maximum: 6 }
         start: { type: string, description: "开始，HH:MM" }
-        end: { type: string, description: "结束，HH:MM；不晚于开始时表示到次日，等于开始是 24 小时" }
+        end:
+          type: string
+          description: "结束，HH:MM；不晚于开始时表示到次日，等于开始是 24 小时"
     AppBrushStatus:
       type: object
       required: [enabled]
