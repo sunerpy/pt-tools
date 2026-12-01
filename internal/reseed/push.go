@@ -542,7 +542,7 @@ func (s *Service) PushReseedState(ctx context.Context, k ptinternal.PushReseedKe
 	}
 	st := ptinternal.PushReseedState{
 		DownloaderID: rec.DownloaderID, DownloaderName: s.downloaderName(ctx, rec.DownloaderID), Message: rec.Message,
-		Origin: rec.Origin,
+		Origin:    rec.Origin,
 		WaitUntil: rec.WaitUntil,
 	}
 	switch result {
