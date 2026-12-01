@@ -1,0 +1,514 @@
+package reseed
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/transfer"
+	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
+)
+
+// 推送前辅种（#933）：RSS、等免费推送新种子以前，在下载器里找同一个种子，或者文件完全相同、已经下完的种子 A。
+// 找到 A 就在 A 所在的下载器里建一个辅种任务（复用 IYUU 辅种的状态机：暂停加入、校验到 100% 才开始做种），
+// 这次不推送；记录复用辅种记录，来源写入口。不下载额外的种子文件，不占 IYUU「每站每天」的名额，也不进统计。
+
+const (
+	// pushListTTL 是下载器种子列表的缓存时间：一批推送不用每个都读一遍全部种子
+	pushListTTL = 90 * time.Second
+	// pushCheckTimeout 是一次检查最多花多久；超时、读不到的下载器跳过，最坏和以前一样照常推送
+	pushCheckTimeout = 30 * time.Second
+	// pushMaxCandidates 是最多读几个候选的文件列表
+	pushMaxCandidates = 5
+)
+
+// pushList 是一台下载器缓存的种子列表。
+type pushList struct {
+	at       time.Time
+	torrents []downloader.Torrent
+}
+
+// pushDL 是查找范围里的一台下载器。
+type pushDL struct {
+	id       uint
+	name     string
+	dl       downloader.Downloader
+	torrents []downloader.Torrent
+}
+
+// pushCand 是一个文件可能相同的候选。
+type pushCand struct {
+	d        *pushDL
+	t        downloader.Torrent
+	inTarget bool
+}
+
+var _ ptinternal.PushReseeder = (*Service)(nil)
+
+// CheckPushReseed 查这个种子能不能改为辅种（见 ptinternal.PushReseedQuery）。没开、入口没选、没找到时返回 PushReseedNone。
+func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQuery) (ptinternal.PushReseedResult, error) {
+	none := ptinternal.PushReseedResult{}
+	if q.Mode == ptinternal.ReseedCheckOff {
+		return none, nil
+	}
+	r, err := s.row(ctx)
+	if err != nil {
+		return none, err
+	}
+	if !r.PushEnabled || !slices.Contains(pushSourcesOf(r), q.Source) {
+		return none, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, pushCheckTimeout)
+	defer cancel()
+	hash := strings.ToLower(strings.TrimSpace(q.InfoHash))
+	site := strings.ToLower(strings.TrimSpace(q.SiteID))
+	if hash == "" || site == "" {
+		return none, nil
+	}
+
+	// 已有的记录：任务进行中就不重复建；撤回、取消、核对没过的那个原种子不再用
+	rec, result, err := s.pushRecord(ctx, hash, site)
+	if err != nil {
+		return none, err
+	}
+	blocked := ""
+	switch result {
+	case RecordActive:
+		name := s.downloaderName(ctx, rec.DownloaderID)
+		return ptinternal.PushReseedResult{
+			Action: ptinternal.PushReseedQueued, DownloaderID: rec.DownloaderID, DownloaderName: name, JobID: derefUint(rec.JobID),
+			Message: fmt.Sprintf("已在下载器 %s 里辅种（任务 %d），这次没有推送", name, derefUint(rec.JobID)),
+		}, nil
+	case RecordRolledBack, RecordCanceled:
+		blocked = strings.ToLower(rec.SourceHash)
+	case RecordFailed:
+		if !rec.Retryable {
+			blocked = strings.ToLower(rec.SourceHash)
+		}
+	}
+
+	dls := s.pushDownloaders(ctx, r)
+	targets := map[uint]bool{}
+	for _, id := range q.TargetDownloaderIDs {
+		targets[id] = true
+	}
+	// 同一个种子已经在别的下载器里：不推（不记成已推送：那台下载器里的不一定是 pt-tools 加的）
+	for _, d := range dls {
+		if targets[d.id] {
+			continue
+		}
+		for _, t := range d.torrents {
+			if strings.EqualFold(t.InfoHash, hash) {
+				return ptinternal.PushReseedResult{
+					Action: ptinternal.PushReseedElsewhere, DownloaderID: d.id, DownloaderName: d.name, SourceName: t.Name,
+					Message: fmt.Sprintf("同一个种子已经在下载器 %s 里，没有再推", d.name),
+				}, nil
+			}
+		}
+	}
+
+	full, partial, layout := s.findSameFiles(ctx, q, hash, blocked, dls, targets)
+	now := s.cfg.Now()
+	switch {
+	case full != nil:
+		return s.enqueuePushReseed(ctx, q, hash, site, full, layout, now)
+	case partial != nil && pushIncompleteOf(r) == models.ReseedPushWait:
+		return s.waitForSource(ctx, q, hash, site, rec, partial, now)
+	}
+	if rec.ID != 0 && rec.State == models.ReseedWaiting {
+		s.endPushWait(ctx, rec.ID, "文件相同的原种子不在了或者不再下载，照常推送")
+	}
+	return none, nil
+}
+
+// pushRecord 读这个站点这个种子的辅种记录与它现在的结果；没有时 rec.ID 为 0。
+func (s *Service) pushRecord(ctx context.Context, hash, site string) (models.ReseedRecord, string, error) {
+	var rec models.ReseedRecord
+	if err := s.cfg.DB.WithContext(ctx).Where("info_hash = ? AND site_name = ?", hash, site).Limit(1).Find(&rec).Error; err != nil {
+		return rec, "", fmt.Errorf("读取辅种记录失败: %w", err)
+	}
+	if rec.ID == 0 {
+		return rec, "", nil
+	}
+	result, err := s.resultOf(ctx, rec)
+	return rec, result, err
+}
+
+// resultOf 是一条记录的结果（看任务现在的状态，规则同 recordResult）。
+func (s *Service) resultOf(ctx context.Context, rec models.ReseedRecord) (string, error) {
+	var job models.TorrentTransferJob
+	exists := false
+	if rec.JobID != nil {
+		if err := s.cfg.DB.WithContext(ctx).Select("id", "state").Where("id = ?", *rec.JobID).Limit(1).Find(&job).Error; err != nil {
+			return "", fmt.Errorf("读取辅种任务失败: %w", err)
+		}
+		exists = job.ID != 0
+	}
+	return recordResult(rec.State, exists, job.State), nil
+}
+
+// pushDownloaders 是查找范围里的下载器（设置里选的，空是全部启用的；按 id），带缓存的种子列表。读不到的跳过。
+func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting) []*pushDL {
+	db := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true)
+	if ids := decodeUints(r.PushDownloaderIDs); len(ids) > 0 {
+		db = db.Where("id IN ?", ids)
+	}
+	var rows []models.DownloaderSetting
+	if err := db.Order("id").Find(&rows).Error; err != nil {
+		s.cfg.Logger.Warnf("[推送前辅种] 读取下载器失败: %v", err)
+		return nil
+	}
+	out := make([]*pushDL, 0, len(rows))
+	for _, row := range rows {
+		dl, set, err := s.downloader(ctx, row.ID)
+		if err != nil {
+			s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
+			continue
+		}
+		torrents, err := s.pushTorrents(row.ID, dl)
+		if err != nil {
+			s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", set.Name, err)
+			continue
+		}
+		out = append(out, &pushDL{id: row.ID, name: set.Name, dl: dl, torrents: torrents})
+	}
+	return out
+}
+
+// pushTorrents 是一台下载器的全部种子（缓存 pushListTTL）。
+func (s *Service) pushTorrents(id uint, dl downloader.Downloader) ([]downloader.Torrent, error) {
+	now := s.cfg.Now()
+	s.pushMu.Lock()
+	if l, ok := s.pushLists[id]; ok && now.Sub(l.at) < pushListTTL && !now.Before(l.at) {
+		s.pushMu.Unlock()
+		return l.torrents, nil
+	}
+	s.pushMu.Unlock()
+	torrents, err := dl.GetAllTorrents()
+	if err != nil {
+		return nil, err
+	}
+	s.pushMu.Lock()
+	if s.pushLists == nil {
+		s.pushLists = map[uint]pushList{}
+	}
+	s.pushLists[id] = pushList{at: now, torrents: torrents}
+	s.pushMu.Unlock()
+	return torrents, nil
+}
+
+// dropPushList 让这台下载器下一次重读种子列表（建了任务以后）。
+func (s *Service) dropPushList(id uint) {
+	s.pushMu.Lock()
+	delete(s.pushLists, id)
+	s.pushMu.Unlock()
+}
+
+// findSameFiles 在范围里找文件和新种子完全相同的种子：返回已经下完的（full，带内容布局），没有时返回第一个还在下的（partial）。
+// 候选是总大小相同、不出错、没有进行中的任务的种子，目标下载器里的优先，最多读 pushMaxCandidates 个候选的文件列表。
+func (s *Service) findSameFiles(ctx context.Context, q ptinternal.PushReseedQuery, hash, blocked string, dls []*pushDL,
+	targets map[uint]bool,
+) (full, partial *pushCand, layout string) {
+	files, err := TorrentFiles(q.TorrentData)
+	if err != nil || len(files) == 0 {
+		return nil, nil, ""
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	var cands []pushCand
+	var hashes []string
+	for _, d := range dls {
+		for _, t := range d.torrents {
+			h := strings.ToLower(t.InfoHash)
+			if h == "" || h == hash || h == blocked || t.TotalSize != total || t.State == downloader.TorrentError {
+				continue
+			}
+			cands = append(cands, pushCand{d: d, t: t, inTarget: targets[d.id]})
+			hashes = append(hashes, h)
+		}
+	}
+	if len(cands) == 0 {
+		return nil, nil, ""
+	}
+	busy := map[string]bool{}
+	var active []string
+	if err := s.cfg.DB.WithContext(ctx).Model(&models.TorrentTransferJob{}).
+		Where("info_hash IN ? AND state IN ?", hashes, models.TransferActiveStates).Pluck("info_hash", &active).Error; err != nil {
+		s.cfg.Logger.Warnf("[推送前辅种] 读取进行中的任务失败，照常推送: %v", err)
+		return nil, nil, ""
+	}
+	for _, h := range active {
+		busy[strings.ToLower(h)] = true
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.inTarget != b.inTarget {
+			return a.inTarget
+		}
+		if a.d.id != b.d.id {
+			return a.d.id < b.d.id
+		}
+		if a.t.DateAdded != b.t.DateAdded {
+			return a.t.DateAdded < b.t.DateAdded
+		}
+		return strings.ToLower(a.t.InfoHash) < strings.ToLower(b.t.InfoHash)
+	})
+	read := 0
+	for i := range cands {
+		c := &cands[i]
+		if busy[strings.ToLower(c.t.InfoHash)] {
+			continue
+		}
+		if read >= pushMaxCandidates || ctx.Err() != nil {
+			break
+		}
+		read++
+		got, err := c.d.dl.GetTorrentFiles(c.t.ID)
+		if err != nil {
+			s.cfg.Logger.Warnf("[推送前辅种] 读取「%s」的文件列表失败，跳过: %v", c.t.Name, err)
+			continue
+		}
+		lay, ok, _ := MatchLayout(files, DownloaderFiles(got))
+		// 只有 qBittorrent 认内容布局；Transmission 一律按种子原样放
+		if !ok || (lay != downloader.ContentLayoutOriginal && c.d.dl.GetType() != downloader.DownloaderQBittorrent) {
+			continue
+		}
+		done := true
+		skipped := false
+		for _, f := range got {
+			if f.Priority <= 0 {
+				skipped = true // 有不下载的文件：数据不全
+				break
+			}
+			if f.Progress < 1 {
+				done = false
+			}
+		}
+		if skipped {
+			continue
+		}
+		if done && (c.t.IsCompleted || c.t.Progress >= 1) && c.t.State != downloader.TorrentChecking {
+			return c, nil, lay
+		}
+		// 还在下的才等；暂停、停止的不知道什么时候下完，不等
+		if partial == nil && (c.t.State == downloader.TorrentDownloading || c.t.State == downloader.TorrentQueued ||
+			c.t.State == downloader.TorrentChecking) {
+			partial = c
+		}
+	}
+	return nil, partial, ""
+}
+
+// enqueuePushReseed 在原种子 A 所在的下载器里建辅种任务，同一个事务里写辅种记录（来源是入口）。
+func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseedQuery, hash, site string, a *pushCand,
+	layout string, now time.Time,
+) (ptinternal.PushReseedResult, error) {
+	src := a.t
+	job := models.TorrentTransferJob{
+		TargetDownloaderID: a.d.id, InfoHash: hash, Name: cmp.Or(q.Title, src.Name), TotalSize: src.TotalSize,
+		// 种子记录的键：收尾时改的是入口建的那条记录
+		SiteName: site, TorrentID: q.TorrentID,
+		SourceSavePath: src.SavePath, TargetSavePath: src.SavePath, ContentLayout: layout,
+		Category: cmp.Or(q.Category, src.Category), Tags: joinTags(q.Tags, site),
+		TorrentData: q.TorrentData, Origin: models.JobOriginPush,
+	}
+	msg := fmt.Sprintf("已改为辅种：下载器 %s 里有文件完全相同的种子「%s」，新种子加进 %s，校验到 100%% 才开始做种，不再下载",
+		a.d.name, src.Name, a.d.name)
+	err := s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {
+		return upsertPushRecord(tx, &models.ReseedRecord{
+			InfoHash: hash, SiteName: site, TorrentID: cmp.Or(q.DetailID, q.TorrentID), SourceHash: strings.ToLower(src.InfoHash),
+			DownloaderID: a.d.id, Name: cmp.Or(q.Title, src.Name), State: models.ReseedQueued, Message: msg, JobID: &job.ID,
+			Origin: q.Source,
+		}, now)
+	})
+	res := ptinternal.PushReseedResult{
+		Action: ptinternal.PushReseedQueued, DownloaderID: a.d.id, DownloaderName: a.d.name, SourceName: src.Name,
+	}
+	switch {
+	case errors.Is(err, transfer.ErrJobActive):
+		res.Message = fmt.Sprintf("这个种子已经有进行中的任务（下载器 %s），这次没有推送", a.d.name)
+		return res, nil
+	case err != nil:
+		return ptinternal.PushReseedResult{}, err
+	}
+	s.dropPushList(a.d.id)
+	res.JobID, res.Created, res.Message = job.ID, true, fmt.Sprintf("%s（任务 %d）", msg, job.ID)
+	s.cfg.Logger.Infof("[推送前辅种] %s %s：%s", site, q.TorrentID, res.Message)
+	return res, nil
+}
+
+// waitForSource 记下在等文件相同的原种子下完：第一次写最晚等到什么时候，以后不改；过了那个时间就不等，照常推送。
+func (s *Service) waitForSource(ctx context.Context, q ptinternal.PushReseedQuery, hash, site string, rec models.ReseedRecord,
+	a *pushCand, now time.Time,
+) (ptinternal.PushReseedResult, error) {
+	until := now.Add(time.Duration(max(q.WaitHours, 1)) * time.Hour)
+	if rec.ID != 0 && rec.State == models.ReseedWaiting && rec.WaitUntil != nil {
+		if !now.Before(*rec.WaitUntil) {
+			s.endPushWait(ctx, rec.ID, fmt.Sprintf("等原种子下完等到 %s 还没下完，照常推送", rec.WaitUntil.In(now.Location()).Format("01-02 15:04")))
+			return ptinternal.PushReseedResult{}, nil
+		}
+		until = *rec.WaitUntil
+	}
+	msg := fmt.Sprintf("下载器 %s 里有文件完全相同的种子「%s」，还没下完（%.0f%%），等它下完再辅种，最晚等到 %s",
+		a.d.name, a.t.Name, a.t.Progress*100, until.In(now.Location()).Format("01-02 15:04"))
+	row := models.ReseedRecord{
+		InfoHash: hash, SiteName: site, TorrentID: cmp.Or(q.DetailID, q.TorrentID), SourceHash: strings.ToLower(a.t.InfoHash),
+		DownloaderID: a.d.id, Name: cmp.Or(q.Title, a.t.Name), State: models.ReseedWaiting, Message: msg, Origin: q.Source,
+		WaitUntil: &until,
+	}
+	if err := upsertPushRecord(s.cfg.DB.WithContext(context.WithoutCancel(ctx)), &row, now); err != nil {
+		return ptinternal.PushReseedResult{}, fmt.Errorf("记录推送前辅种失败: %w", err)
+	}
+	return ptinternal.PushReseedResult{
+		Action: ptinternal.PushReseedWaiting, DownloaderID: a.d.id, DownloaderName: a.d.name, SourceName: a.t.Name, Message: msg,
+	}, nil
+}
+
+// endPushWait 把在等的记录改成没成（可以重试），说明写原因。
+func (s *Service) endPushWait(ctx context.Context, id uint, msg string) {
+	if err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Model(&models.ReseedRecord{}).
+		Where("id = ? AND state = ?", id, models.ReseedWaiting).
+		Updates(map[string]any{"state": models.ReseedFailed, "retryable": true, "message": msg, "updated_at": s.cfg.Now()}).Error; err != nil {
+		s.cfg.Logger.Warnf("[推送前辅种] 更新记录 %d 失败: %v", id, err)
+	}
+}
+
+// ExpirePushWaits 把等到期还没有人再推的等待记录改成没成（RSS 的暂存文件已被清掉等）。辅种后台每一拍调用。
+func (s *Service) ExpirePushWaits(ctx context.Context) {
+	now := s.cfg.Now()
+	if err := s.cfg.DB.WithContext(ctx).Model(&models.ReseedRecord{}).
+		Where("state = ? AND wait_until IS NOT NULL AND julianday(wait_until) <= julianday(?)", models.ReseedWaiting, now).
+		Updates(map[string]any{
+			"state": models.ReseedFailed, "retryable": true, "message": "等原种子下完到期了，没有再推", "updated_at": now,
+		}).Error; err != nil {
+		s.cfg.Logger.Warnf("[推送前辅种] 处理到期的等待失败: %v", err)
+	}
+}
+
+// PushReseedState 是一个种子推送前辅种现在的情况（按站点加 info hash 或种子记录的编号找最近的一条记录）。
+func (s *Service) PushReseedState(ctx context.Context, k ptinternal.PushReseedKey) ptinternal.PushReseedState {
+	site := strings.ToLower(strings.TrimSpace(k.Site))
+	hash := strings.ToLower(strings.TrimSpace(k.Hash))
+	id := strings.TrimSpace(k.TorrentID)
+	if site == "" || (hash == "" && id == "") {
+		return ptinternal.PushReseedState{}
+	}
+	db := s.cfg.DB.WithContext(ctx).Where("site_name = ?", site)
+	switch {
+	case hash != "" && id != "":
+		db = db.Where("(info_hash = ? OR torrent_id = ?)", hash, id)
+	case hash != "":
+		db = db.Where("info_hash = ?", hash)
+	default:
+		db = db.Where("torrent_id = ?", id)
+	}
+	var rec models.ReseedRecord
+	if err := db.Order("updated_at DESC").Order("id DESC").Limit(1).Find(&rec).Error; err != nil || rec.ID == 0 {
+		if err != nil {
+			s.cfg.Logger.Warnf("[推送前辅种] 读取辅种记录失败: %v", err)
+		}
+		return ptinternal.PushReseedState{}
+	}
+	result, err := s.resultOf(ctx, rec)
+	if err != nil {
+		s.cfg.Logger.Warnf("[推送前辅种] %v", err)
+		return ptinternal.PushReseedState{}
+	}
+	st := ptinternal.PushReseedState{
+		DownloaderID: rec.DownloaderID, DownloaderName: s.downloaderName(ctx, rec.DownloaderID), Message: rec.Message,
+	}
+	switch result {
+	case RecordActive:
+		st.Result = "active"
+	case RecordDone:
+		st.Result = "done"
+	case RecordWaiting:
+		st.Result = "waiting"
+		st.Ready = s.waitReady(ctx, rec)
+	default:
+		st.Result = "failed"
+	}
+	return st
+}
+
+// waitReady 报告在等的记录可以再推一次了：等到期了、原种子不在了，或者原种子下完了。
+func (s *Service) waitReady(ctx context.Context, rec models.ReseedRecord) bool {
+	if rec.WaitUntil == nil || !s.cfg.Now().Before(*rec.WaitUntil) {
+		return true
+	}
+	dl, _, err := s.downloader(ctx, rec.DownloaderID)
+	if err != nil {
+		return false // 下载器暂时不可用：接着等
+	}
+	torrents, err := s.pushTorrents(rec.DownloaderID, dl)
+	if err != nil {
+		return false
+	}
+	for _, t := range torrents {
+		if strings.EqualFold(t.InfoHash, rec.SourceHash) {
+			return (t.IsCompleted || t.Progress >= 1) && t.State != downloader.TorrentChecking
+		}
+	}
+	return true
+}
+
+// downloaderName 是下载器的名字，读不到时写编号。
+func (s *Service) downloaderName(ctx context.Context, id uint) string {
+	var row models.DownloaderSetting
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "name").Where("id = ?", id).Limit(1).Find(&row).Error; err == nil && row.Name != "" {
+		return row.Name
+	}
+	return fmt.Sprintf("#%d", id)
+}
+
+// entryTorrentID 是这个站点、这个 hash 的种子记录的编号（推送前辅种的入口建的那条，RSS 是条目 GUID）；没有时用 fallback。
+func (s *Service) entryTorrentID(ctx context.Context, site, hash, fallback string) string {
+	var row models.TorrentInfo
+	if err := s.cfg.DB.WithContext(ctx).Select("torrent_id").Where("site_name = ? AND lower(torrent_hash) = ?", site, strings.ToLower(hash)).
+		Order("id DESC").Limit(1).Find(&row).Error; err == nil && row.TorrentID != "" {
+		return row.TorrentID
+	}
+	return fallback
+}
+
+// upsertPushRecord 写入推送前辅种的记录；冲突时连来源、最晚等到什么时候一起更新（IYUU 的 upsertRecord 不动这两列）。
+func upsertPushRecord(db *gorm.DB, rec *models.ReseedRecord, now time.Time) error {
+	rec.CreatedAt, rec.UpdatedAt = now, now
+	return db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "info_hash"}, {Name: "site_name"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"torrent_id", "source_hash", "downloader_id", "name", "state", "message", "retryable", "job_id", "origin", "wait_until",
+			"updated_at",
+		}),
+	}).Create(rec).Error
+}
+
+// joinTags 是入口的标签加上站点名（去重，逗号分隔）。
+func joinTags(tags, site string) string {
+	out := []string{}
+	for _, t := range append(strings.Split(tags, ","), site) {
+		if t = strings.TrimSpace(t); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func derefUint(p *uint) uint {
+	if p == nil {
+		return 0
+	}
+	return *p
+}

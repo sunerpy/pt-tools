@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
+
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/iyuu"
@@ -53,9 +55,29 @@ func wireReseedWorker(mgr *scheduler.Manager, svc *v2.UserInfoService, store *co
 	})
 	w := scheduler.NewReseedWorker(scheduler.ReseedWorkerConfig{Service: service, Transfer: tw, Notifier: notifier, Logger: global.GetSlogger()})
 	mgr.SetReseedWorker(w)
+	// 推送前辅种（#933）：RSS、等免费推送前经它查；设置里没开时查不到，推送和以前一样
+	ptinternal.SetPushReseeder(pushReseeder{svc: service, wake: tw.Trigger})
 	w.Start()
 	global.GetSlogger().Info("IYUU 辅种后台已启动")
 	return w
+}
+
+// pushReseeder 把辅种服务接成推送前辅种的钩子：新建了辅种任务时让转移后台马上跑一轮，不用等下一拍。
+type pushReseeder struct {
+	svc  ptinternal.PushReseeder
+	wake func()
+}
+
+func (p pushReseeder) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQuery) (ptinternal.PushReseedResult, error) {
+	res, err := p.svc.CheckPushReseed(ctx, q)
+	if err == nil && res.Created && p.wake != nil {
+		p.wake()
+	}
+	return res, err
+}
+
+func (p pushReseeder) PushReseedState(ctx context.Context, k ptinternal.PushReseedKey) ptinternal.PushReseedState {
+	return p.svc.PushReseedState(ctx, k)
 }
 
 // reseedReportLine 是每日战报里今天的辅种那一行：战报任务比辅种后台先接线，到发战报时才取辅种服务；

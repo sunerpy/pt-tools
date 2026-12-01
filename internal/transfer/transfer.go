@@ -360,7 +360,9 @@ func (s *Service) ClearFinished(ctx context.Context, kind string) (int64, error)
 // 每台目标下载器同一时间只有一个任务在加入或校验，免得一次校验很多种子把硬盘占满。
 func (s *Service) RunOnce(ctx context.Context) int {
 	var jobs []models.TorrentTransferJob
-	if err := s.cfg.DB.WithContext(ctx).Where("state IN ?", models.TransferActiveStates).Order("id").Find(&jobs).Error; err != nil {
+	// 推送前辅种的任务（#933）排在前面：入口在等它的结果（RSS 的暂存文件、等免费的记录都留着），IYUU 辅种不急
+	if err := s.cfg.DB.WithContext(ctx).Where("state IN ?", models.TransferActiveStates).
+		Order("CASE WHEN origin = '" + models.JobOriginPush + "' THEN 0 ELSE 1 END").Order("id").Find(&jobs).Error; err != nil {
 		s.cfg.Logger.Warnf("[转移做种] 读取任务失败: %v", err)
 		return 0
 	}

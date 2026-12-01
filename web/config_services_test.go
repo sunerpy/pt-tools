@@ -159,6 +159,17 @@ func TestConfigReseedAndCookieCloud(t *testing.T) {
 	res = configRoundTrip(t, srv, "reseed", ConfigChange{Op: "set", Values: map[string]any{"interval_hours": 24}})
 	assert.Equal(t, ConfigSecretSet, res.Item["token"], "没给令牌：保持原样")
 	assert.NotContains(t, configJSON(t, res), "iyuu-token")
+	// 推送前辅种（#933）：只改开关，别的推送项与间隔原样
+	res = configRoundTrip(t, srv, "reseed", ConfigChange{Op: "set", Values: map[string]any{
+		"push_sources": []any{"free_watch"}, "push_incomplete": "download",
+	}})
+	assert.Equal(t, []any{"free_watch"}, res.Item["push_sources"])
+	res = configRoundTrip(t, srv, "reseed", ConfigChange{Op: "set", Values: map[string]any{"push_enabled": true}})
+	assert.Equal(t, true, res.Item["push_enabled"])
+	assert.Equal(t, []any{"free_watch"}, res.Item["push_sources"])
+	assert.Equal(t, "download", res.Item["push_incomplete"])
+	assert.Equal(t, "24", fmt.Sprint(res.Item["interval_hours"]))
+	assert.Equal(t, ConfigSecretSet, res.Item["token"])
 
 	cc := newCookieCloudServer(t)
 	cc.srv.buildHandler()

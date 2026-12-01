@@ -64,9 +64,30 @@ type ReseedSetting struct {
 	// NotifyChannelIDs 是接收每轮结果的通知通道（JSON 数组）；推送开着时至少一个，不沿用「空表示全部通道」。
 	NotifyChannelIDs string `gorm:"type:text;default:''" json:"-"`
 	// DailyReport 为 true 时每日战报里加一行今天的辅种。
-	DailyReport bool      `gorm:"not null;default:false" json:"-"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	DailyReport bool `gorm:"not null;default:false" json:"-"`
+	// 推送前辅种（#933）：RSS、等免费等入口推送新种子前，先在下载器里找同一个种子或文件完全相同的种子。默认关，不要 IYUU token。
+	PushEnabled bool `gorm:"not null;default:false" json:"-"`
+	// PushSources 是参与的入口（JSON 数组，值同 internal.SourceKind*）；空串按 ReseedPushDefaultSources。
+	PushSources string `gorm:"type:text;default:''" json:"-"`
+	// PushDownloaderIDs 是在哪些下载器里找（JSON 数组），空是全部启用的。
+	PushDownloaderIDs string `gorm:"type:text;default:''" json:"-"`
+	// PushIncomplete 是相同文件的原种子还没下完时怎么办：ReseedPushWait（空串也是）或 ReseedPushDownload。
+	PushIncomplete string    `gorm:"size:16;not null;default:''" json:"-"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
+
+// 推送前辅种（#933）：原种子还没下完时等它下完，或者照常下载。
+const (
+	ReseedPushWait     = "wait"
+	ReseedPushDownload = "download"
+)
+
+// ReseedPushDefaultSources 是没保存过时参与推送前辅种的入口；ReseedPushSources 是允许的入口
+// （值同 internal.SourceKind*，internal 里有测试断言它们一致）。以后加的入口要用户自己勾。
+var (
+	ReseedPushDefaultSources = []string{"rss", "free_watch"}
+	ReseedPushSources        = []string{"rss", "free_watch"}
+)
 
 // 每轮结果推送。
 const (
@@ -163,6 +184,8 @@ const (
 	ReseedQueued = "queued"
 	// ReseedFailed 是下载种子、核对 info hash 或文件列表失败；同一对不再尝试。
 	ReseedFailed = "failed"
+	// ReseedWaiting 是推送前辅种找到了文件完全相同、还没下完的原种子，在等它下完（#933）。
+	ReseedWaiting = "waiting"
 	// ReseedGone 是站点上已经没有这个种子（删了，IYUU 的索引里还有）：同一对不再尝试，也不算失败。
 	ReseedGone = "gone"
 	// 下面几个是清除已结束的辅种任务时，写进记录里的任务结果（任务失败的记为 ReseedFailed）。
@@ -184,10 +207,14 @@ type ReseedRecord struct {
 	State        string `gorm:"size:32;not null;index" json:"state"`
 	Message      string `gorm:"size:1024;default:''" json:"message"`
 	// Retryable 表示这次失败是暂时的（站点不可用、下载种子失败），过了 ReseedRetryAfter 可以再试；核对没通过的不再试。
-	Retryable bool      `gorm:"not null;default:false" json:"retryable"`
-	JobID     *uint     `gorm:"index" json:"job_id,omitempty"`
-	CreatedAt time.Time `gorm:"index" json:"created_at"`
-	UpdatedAt time.Time `gorm:"index" json:"updated_at"`
+	Retryable bool  `gorm:"not null;default:false" json:"retryable"`
+	JobID     *uint `gorm:"index" json:"job_id,omitempty"`
+	// Origin 是空串时这是 IYUU 辅种；推送前辅种（#933）是推送的入口（rss、free_watch……）。
+	Origin string `gorm:"size:16;not null;default:'';index" json:"origin"`
+	// WaitUntil 是 State 为 ReseedWaiting 时最晚等原种子下完到什么时候（第一次等时写，以后不改）。
+	WaitUntil *time.Time `json:"wait_until,omitempty"`
+	CreatedAt time.Time  `gorm:"index" json:"created_at"`
+	UpdatedAt time.Time  `gorm:"index" json:"updated_at"`
 }
 
 // TableName 指定表名。

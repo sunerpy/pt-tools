@@ -34,7 +34,7 @@ The binding belongs to the token, so each token is bound only once; if you have 
 | Channels (接收通道)                   | The notification channels for round results; at least one while notifications are on                                                                                                   |
 | In the daily report (写进每日战报)    | Add a line about cross-seeding on the day the report covers; off by default                                                                                                            |
 
-The sites that take part are set with the switches on the Sites tab.
+The sites that take part are set with the switches on the Sites tab. The same tab also has the settings for [reseed before push](#reseed-before-push), which has its own switch and needs no IYUU token.
 
 ## Sites
 
@@ -58,6 +58,29 @@ Each configured site has a switch on its row, with Turn all on (全部开启) an
 Steps 4 and 5 use the same jobs as [Torrent transfer](torrent-transfer.md): each downloader checks one torrent at a time, and after pt-tools restarts a job continues from the step where it stopped. Cross-seeding never removes an existing torrent.
 
 A round runs for at most 30 minutes (time spent paused does not count) and stops early when the time is up. When the token is cleared or replaced during a run, the run stops before it queries the next batch and does not send info hashes with the old token.
+
+## Reseed before push
+
+Before RSS or wait for free pushes a new torrent, pt-tools first looks in the downloaders:
+
+- The same torrent (the same info hash) is already in another downloader: it does not push.
+- A finished torrent has exactly the same files as the new one: instead of downloading, the new torrent is added to the downloader that holds that data and cross-seeded as in steps 4 and 5 above: added paused, it starts seeding only after the check reaches 100%, and it is removed otherwise. The save path and content layout follow that original torrent; the category is the one the source chose, or the original torrent's when there is none; the tags are the source's tags plus the site ID. The torrent goes to the downloader that holds the data, not to the downloader the RSS feed or the wait chose.
+- Neither: it pushes as usual.
+
+Reseed before push (推送前辅种) on the Settings tab has four settings:
+
+| Setting                                            | Description                                                                                                                                                                                                                                                                                      |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Reseed before push (推送前辅种)                    | Off by default; needs no IYUU token                                                                                                                                                                                                                                                              |
+| Sources (参与的来源)                               | RSS feeds and wait for free, both selected by default                                                                                                                                                                                                                                            |
+| Downloaders to search (查找的下载器)               | Which downloaders to look in; none selected means every enabled downloader                                                                                                                                                                                                                       |
+| When the original is not finished (原种子没下完时) | Wait for it (the default) or download as usual. A wait lasts at most the staged torrent retention in the global settings (24 hours when it is not set, at most 7 days); if the original has not finished by then, the torrent downloads as usual. A paused or stopped original is not waited for |
+
+"Exactly the same files" is checked as in step 3: every file has the same path and size, and the two layouts qBittorrent can rewrite are recognised; every file of the original must be selected for download and at 100%. When a site renamed the root folder or the files, they do not match and the torrent downloads as usual.
+
+Once a pair (the new torrent and that original) has failed to cross-seed (withdrawn because the check stopped short of 100%, cancelled, or a check failed), it is not tried again automatically; another copy of the same data is still tried. To try the pair again, retry it on the Records tab. Reseed before push downloads no extra torrent file (it uses the one the source already has), does not use the per site per day allowance and does not count in the statistics; a manual retry works like an IYUU retry: it downloads the torrent from the site and uses the allowance.
+
+The RSS staged file stays while cross-seeding is in progress or waiting for the original; once it succeeds, the record becomes pushed to that downloader and the next round deletes the file. A wait for free does not read the site while cross-seeding; once it succeeds, the wait ends as pushed and the usual notification is sent, see [waiting for free](torrent-search.md#waiting-for-free). Subscriptions, brushing, manual pushes on the web and App API pushes do not check.
 
 ## Rounds
 
@@ -99,9 +122,9 @@ Older versions failed to cross-seed when a site's seeding total had reached its 
 
 ## Records
 
-The Records (记录) tab lists every record by the time of its last attempt, newest first, 20 per page: torrent, site and torrent ID, result, reason and time (a retry after 7 days updates the original record). Filter by result or site, or search by torrent name or info hash.
+The Records (记录) tab lists every record by the time of its last attempt, newest first, 20 per page: torrent, site and torrent ID, source (IYUU, or the reseed before push source), result, reason and time (a retry after 7 days updates the original record). Filter by result, site or source, or search by torrent name or info hash.
 
-The result is the progress of the job (waiting to add, checking and so on), or cross-seeded (已辅种), withdrawn (已撤回, the check stopped short of 100% and the torrent was removed), failed (失败, the download or a check failed), cancelled (已取消), deleted on site (站点已删除, the site no longer has the torrent), or job deleted (任务已删除, the record's job was deleted some other way). Clearing finished cross-seeding jobs writes each job's result into its record first, so the result in the record stays.
+The result is the progress of the job (waiting to add, checking and so on), or cross-seeded (已辅种), withdrawn (已撤回, the check stopped short of 100% and the torrent was removed), failed (失败, the download or a check failed), cancelled (已取消), deleted on site (站点已删除, the site no longer has the torrent), or job deleted (任务已删除, the record's job was deleted some other way). Clearing finished cross-seeding jobs writes each job's result into its record first, so the result in the record stays. Reseed before push has one more result, waiting for the original (等原种子下完), whose reason says how long it waits at most; it cannot be retried but can be deleted.
 
 - Retry (重试): records that failed, were deleted on site, withdrawn, cancelled or whose job was deleted can be retried, up to 100 at a time. A retry runs a round in the background (shown as a retry on the Rounds tab) that does not query IYUU: it downloads and checks again with the site, torrent ID and info hash in the record. It ignores the site switches and whether the torrent was tried before, but it uses the per site per day allowance and skips a torrent once the allowance is used up; it also skips a torrent whose original torrent is no longer in the downloader. Retry rounds do not change Last run (上次运行) or the scheduled interval.
 - Delete (删除): records whose job has not finished cannot be deleted; up to 500 at a time. After deleting, those torrents are tried again in a later round; today's used allowance and the statistics stay as they are.

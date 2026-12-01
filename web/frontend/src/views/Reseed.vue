@@ -10,6 +10,8 @@ import {
   downloadersApi,
   type NotificationConfig,
   type ReseedNotifyMode,
+  type ReseedPushIncomplete,
+  type ReseedPushSource,
   type ReseedRecord,
   type ReseedRecordResult,
   type ReseedRun,
@@ -33,7 +35,10 @@ import { useSearchInput } from "@/composables/useSearchInput";
 import { formatShortDateTime } from "@/utils/format";
 import {
   applySiteSelection,
+  PUSH_SOURCES,
+  RECORD_ORIGIN_OPTIONS,
   RECORD_RESULT_OPTIONS,
+  reseedRecordOrigin,
   reseedRecordActive,
   reseedRecordCancelable,
   reseedRecordMessage,
@@ -84,6 +89,11 @@ const form = ref({
   notify_mode: "off" as ReseedNotifyMode,
   notify_channel_ids: [] as number[],
   daily_report: false,
+  // 推送前辅种（#933）
+  push_enabled: false,
+  push_sources: ["rss", "free_watch"] as ReseedPushSource[],
+  push_downloader_ids: [] as number[],
+  push_incomplete: "wait" as ReseedPushIncomplete,
 });
 const loadFailed = ref(false);
 const saving = ref(false);
@@ -105,10 +115,22 @@ const recordsPage = ref(1);
 const recordsLoaded = ref(false);
 /** 记录里出现过的站点（筛选用） */
 const recordSites = ref<string[]>([]);
-const recordFilter = reactive({ result: "" as ReseedRecordResult | "", site: "", q: "" });
+const recordFilter = reactive({
+  result: "" as ReseedRecordResult | "",
+  site: "",
+  q: "",
+  origin: "" as "" | "iyuu" | "push",
+});
 const recordFiltered = computed(() =>
-  Boolean(recordFilter.result || recordFilter.site || recordFilter.q.trim()),
+  Boolean(recordFilter.result || recordFilter.site || recordFilter.origin || recordFilter.q.trim()),
 );
+
+/** 在等原种子下完的写最晚等到什么时候 */
+function recordWaitText(r: ReseedRecord): string {
+  return r.result === "waiting" && r.wait_until
+    ? `最晚等到 ${formatShortDateTime(r.wait_until)}`
+    : "";
+}
 /** 勾选的记录：只在当前这一页里（换页、筛选时清掉；任务没结束的不能勾） */
 const picked = ref<number[]>([]);
 /** 正在重试、删除或取消 */
@@ -141,7 +163,10 @@ const busy = computed(
 
 const headSub = computed(() => {
   if (loadFailed.value) return "设置没读到，点刷新重试";
-  if (!settings.value?.has_token) return "填写 IYUU token 后才能辅种";
+  if (!settings.value?.has_token)
+    return settings.value?.push_enabled
+      ? "推送前辅种已开启；定时辅种要先填写 IYUU token"
+      : "填写 IYUU token 后才能辅种";
   return "用 IYUU 找出其他站点上数据相同的种子，暂停加入同一台下载器，校验到 100% 才开始做种";
 });
 
@@ -160,6 +185,10 @@ function fill(s: ReseedSettings, resetForm = true) {
     notify_mode: s.notify_mode ?? "off",
     notify_channel_ids: [...(s.notify_channel_ids ?? [])],
     daily_report: Boolean(s.daily_report),
+    push_enabled: Boolean(s.push_enabled),
+    push_sources: [...(s.push_sources ?? ["rss", "free_watch"])],
+    push_downloader_ids: [...(s.push_downloader_ids ?? [])],
+    push_incomplete: s.push_incomplete === "download" ? "download" : "wait",
   };
 }
 
@@ -376,6 +405,10 @@ async function save(clearToken = false) {
     ElMessage.warning("推送每轮结果至少要选一个通知通道");
     return;
   }
+  if (form.value.push_enabled && form.value.push_sources.length === 0) {
+    ElMessage.warning("开着推送前辅种时至少选一个来源");
+    return;
+  }
   saving.value = true;
   try {
     const token = form.value.token.trim();
@@ -390,6 +423,10 @@ async function save(clearToken = false) {
       notify_mode: form.value.notify_mode,
       notify_channel_ids: form.value.notify_channel_ids,
       daily_report: form.value.daily_report,
+      push_enabled: form.value.push_enabled,
+      push_sources: form.value.push_sources,
+      push_downloader_ids: form.value.push_downloader_ids,
+      push_incomplete: form.value.push_incomplete,
     });
     if (s) fill(s);
     ElMessage.success("已保存");
@@ -741,6 +778,55 @@ onBeforeUnmount(() => {
                 战报里加一行今天的建成、成功、失败与站点已删除；每日战报要先在「全局设置」里开启
               </div>
             </el-form-item>
+            <h3 class="rs-form-title">推送前辅种</h3>
+            <el-form-item label="推送前辅种">
+              <el-switch v-model="form.push_enabled" data-testid="rs-push-enabled" />
+              <div class="field-tip">
+                推送新种子以前先在下载器里找同一个种子，或者文件完全一样的种子：同一个种子就不推；文件一样就把新种子加进数据所在的那台下载器辅种，保存路径用那份数据的，校验到
+                100% 才开始做种，不再下载。命中时种子不进 RSS 或等免费选的下载器。不要 IYUU
+                token，和上面的定时辅种各自开关。
+              </div>
+            </el-form-item>
+            <div class="rs-row">
+              <el-form-item label="参与的来源">
+                <el-select
+                  v-model="form.push_sources"
+                  multiple
+                  :disabled="!form.push_enabled"
+                  placeholder="选择来源"
+                  data-testid="rs-push-sources">
+                  <el-option
+                    v-for="p in PUSH_SOURCES"
+                    :key="p.value"
+                    :label="p.label"
+                    :value="p.value" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="查找的下载器">
+                <el-select
+                  v-model="form.push_downloader_ids"
+                  multiple
+                  clearable
+                  :disabled="!form.push_enabled"
+                  placeholder="全部启用的下载器"
+                  data-testid="rs-push-downloaders">
+                  <el-option v-for="d in downloaders" :key="d.id" :label="d.name" :value="d.id" />
+                </el-select>
+              </el-form-item>
+            </div>
+            <el-form-item label="原种子没下完时">
+              <el-radio-group
+                v-model="form.push_incomplete"
+                :disabled="!form.push_enabled"
+                data-testid="rs-push-incomplete">
+                <el-radio value="wait">等它下完</el-radio>
+                <el-radio value="download">照常下载</el-radio>
+              </el-radio-group>
+              <div class="field-tip">
+                等它下完：最长等 {{ settings?.push_wait_hours ?? 24 }}
+                小时（按全局设置的「暂存种子保留时长」），下完了再辅种，到期还没下完就照常下载；暂停、停止的原种子不等。
+              </div>
+            </el-form-item>
             <el-button type="primary" :loading="saving" data-testid="rs-save" @click="save()">
               <PtIcon v-if="!saving" name="save" :size="14" /><span>保存</span>
             </el-button>
@@ -1045,6 +1131,19 @@ onBeforeUnmount(() => {
           @change="applyRecordFilter">
           <el-option v-for="name in recordSites" :key="name" :label="name" :value="name" />
         </el-select>
+        <el-select
+          v-model="recordFilter.origin"
+          placeholder="全部来源"
+          clearable
+          class="rs-filter"
+          data-testid="rs-record-origin"
+          @change="applyRecordFilter">
+          <el-option
+            v-for="o in RECORD_ORIGIN_OPTIONS"
+            :key="o.value"
+            :label="o.label"
+            :value="o.value" />
+        </el-select>
         <el-input
           v-model="recordFilter.q"
           placeholder="种子名或 info hash"
@@ -1112,6 +1211,13 @@ onBeforeUnmount(() => {
             <div class="rs-sub">{{ row.site_name }} · {{ row.torrent_id }}</div>
           </template>
         </el-table-column>
+        <el-table-column label="来源" width="130">
+          <template #default="{ row }">
+            <span :data-testid="`rs-record-origin-${row.id}`">{{
+              reseedRecordOrigin(row.origin)
+            }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="结果" width="110">
           <template #default="{ row }">
             <PtStatusPill :tone="reseedRecordResult(row).tone" size="sm">{{
@@ -1124,7 +1230,9 @@ onBeforeUnmount(() => {
           min-width="240"
           class-name="pt-cell-1line"
           show-overflow-tooltip>
-          <template #default="{ row }">{{ reseedRecordMessage(row) }}</template>
+          <template #default="{ row }">{{
+            [reseedRecordMessage(row), recordWaitText(row)].filter(Boolean).join("；")
+          }}</template>
         </el-table-column>
         <el-table-column label="时间" width="120">
           <template #default="{ row }">{{ formatShortDateTime(row.updated_at) }}</template>
@@ -1176,7 +1284,9 @@ onBeforeUnmount(() => {
               >{{ r.site_name }} · {{ r.torrent_id }} ·
               {{ formatShortDateTime(r.updated_at) }}</span
             >
+            <span>{{ reseedRecordOrigin(r.origin) }}</span>
             <span v-if="reseedRecordMessage(r)" class="rs-full">{{ reseedRecordMessage(r) }}</span>
+            <span v-if="recordWaitText(r)" class="rs-full">{{ recordWaitText(r) }}</span>
           </template>
           <template #status>
             <PtStatusPill :tone="reseedRecordResult(r).tone" size="sm">{{

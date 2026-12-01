@@ -7,6 +7,7 @@ import {
   reseedRecordActive,
   reseedRecordCancelable,
   reseedRecordMessage,
+  reseedRecordOrigin,
   reseedRecordResult,
   reseedRecordRetryable,
   reseedCustomGranularity,
@@ -51,6 +52,7 @@ describe("reseed utils", () => {
       "canceled",
       "gone",
       "missing",
+      "waiting",
     ]);
   });
 
@@ -197,5 +199,19 @@ describe("reseed utils", () => {
     expect(reseedCustomGranularity("2026-01-01", "2026-10-30")).toBe("week");
     expect(reseedCustomGranularity("2024-01-01", "2026-10-30")).toBe("month");
     expect(reseedCustomGranularity("x", "2026-10-30")).toBe("day");
+  });
+
+  it("推送前辅种（#933）：等原种子下完的结果、来源的写法", () => {
+    expect(reseedRecordResult({ result: "waiting" })).toEqual({
+      label: "等原种子下完",
+      tone: "info",
+    });
+    expect(RECORD_RESULT_OPTIONS.map((o) => o.value)).toContain("waiting");
+    expect(reseedRecordOrigin("")).toBe("IYUU");
+    expect(reseedRecordOrigin(undefined)).toBe("IYUU");
+    expect(reseedRecordOrigin("rss")).toBe("推送前 · RSS 订阅");
+    expect(reseedRecordOrigin("free_watch")).toBe("推送前 · 等免费");
+    expect(reseedRecordOrigin("subscribe")).toBe("推送前 · subscribe");
+    expect(reseedRecordRetryable({ result: "waiting" })).toBe(false);
   });
 });

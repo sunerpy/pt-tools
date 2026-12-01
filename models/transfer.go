@@ -41,6 +41,9 @@ func TransferStateFinal(state string) bool {
 	return false
 }
 
+// JobOriginPush 是推送前辅种建的任务（TorrentTransferJob.Origin，#933）。
+const JobOriginPush = "push"
+
 // TransferActiveStates 是未结束的状态（同一个种子同一时间只能有一个这样的任务）。
 var TransferActiveStates = []string{TransferPending, TransferExported, TransferAdding, TransferChecking, TransferVerified}
 
@@ -50,7 +53,10 @@ var TransferActiveStates = []string{TransferPending, TransferExported, TransferA
 type TorrentTransferJob struct {
 	ID uint `gorm:"primaryKey" json:"id"`
 	// Kind 是任务种类：空串是转移做种，reseed 是辅种（源与目标是同一台下载器，不移除任何种子）。
-	Kind               string `gorm:"size:16;not null;default:'';index" json:"kind"`
+	Kind string `gorm:"size:16;not null;default:'';index" json:"kind"`
+	// Origin 是 JobOriginPush 时这是推送前辅种建的任务（#933）：收尾时改入口建的那条种子记录，排队时排在前面。
+	// 空串是 IYUU 辅种或转移做种。
+	Origin             string `gorm:"size:16;not null;default:''" json:"origin"`
 	SourceDownloaderID uint   `gorm:"not null;index" json:"source_downloader_id"`
 	TargetDownloaderID uint   `gorm:"not null;index" json:"target_downloader_id"`
 	InfoHash           string `gorm:"size:64;not null;index" json:"info_hash"`

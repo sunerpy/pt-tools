@@ -45,7 +45,7 @@ type FreeWatch struct {
 	CheckCount int       `gorm:"not null;default:0" json:"check_count"`
 	Failures   int       `gorm:"not null;default:0" json:"failures"`
 	ExpiresAt  time.Time `gorm:"not null" json:"expires_at"`
-	// InfoHash 是推送成功以后的种子哈希
+	// InfoHash 是推送成功以后的种子哈希；推送改为辅种（#933）以后也写，之后按它看辅种的结果
 	InfoHash string `gorm:"size:64;not null;default:''" json:"info_hash"`
 	// Source 是登记来源（#935）：manual 网页单条、batch 网页多选、app App API。以前的记录是空串，按 manual 算
 	Source string `gorm:"size:16;not null;default:'';index" json:"source"`

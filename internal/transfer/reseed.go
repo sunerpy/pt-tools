@@ -62,6 +62,24 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 	pushed := true
 	hash := j.InfoHash
 	dlID := target.ID
+	if j.Origin == models.JobOriginPush {
+		// 推送前辅种（#933）：改入口建的那条记录（RSS 的条目、等免费的种子），标题、来源、分类、标签、H&R、体积照入口写的；
+		// 记录被删掉了时照 IYUU 辅种新建一条
+		res := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Model(&models.TorrentInfo{}).
+			Where("site_name = ? AND torrent_id = ?", j.SiteName, j.TorrentID).
+			Updates(map[string]any{
+				"torrent_hash": hash, "is_downloaded": true, "is_pushed": true, "push_time": now, "last_check_time": now,
+				"downloader_id": dlID, "downloader_name": target.Name, "downloader_task_id": hash,
+				"is_completed": true, "progress": 100, "push_pending_at": nil, "last_error": "",
+				"pushed_filter_rule_id": gorm.Expr("filter_rule_id"),
+			})
+		if res.Error != nil {
+			return fmt.Errorf("写种子记录失败: %w", res.Error)
+		}
+		if res.RowsAffected > 0 {
+			return nil
+		}
+	}
 	row := models.TorrentInfo{
 		SiteName: j.SiteName, TorrentID: j.TorrentID, TorrentHash: &hash, Title: j.Name, Category: j.Category, Tag: j.Tags,
 		IsDownloaded: true, IsPushed: &pushed, PushTime: &now, LastCheckTime: &now, DownloadSource: ReseedSource,

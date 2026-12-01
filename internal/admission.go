@@ -91,6 +91,11 @@ const (
 	PushStatusRejectedTooLarge  PushStatus = "rejected_too_large"
 	PushStatusRejectedCapacity  PushStatus = "rejected_site_capacity"
 	PushStatusFailed            PushStatus = "failed"
+	// 推送前辅种（#933，都不算免费拒绝）。skipped_elsewhere 同 skipped_duplicate 是「已经有了」（Success、Skipped 为真）；
+	// 另外两个 Success 为假：没处理它们的调用方会当成「这次没推成、下次再来」，不会以为种子已经在目标下载器里
+	PushStatusSkippedElsewhere PushStatus = "skipped_elsewhere" // 同一个种子已在别的下载器里，没有推送
+	PushStatusReseedQueued     PushStatus = "reseed_queued"     // 已转为辅种（新建或已有进行中的任务），这次没有推送
+	PushStatusReseedWaiting    PushStatus = "reseed_waiting"    // 文件完全相同的原种子还没下完，在等它
 )
 
 // IsFreeRejection 报告状态是不是免费资格门禁的拒绝（不是磁盘、容量这类暂时问题）。
