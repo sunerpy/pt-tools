@@ -5,8 +5,10 @@ import {
   type BrushRun,
   type BrushRunResult,
   type BrushRunStep,
+  type BrushRunWindow,
   type BrushTask,
   type BrushTaskConfig,
+  type BrushWindowMode,
 } from "@/api";
 
 /** 刷流入场可选的优惠类型（与 site/v2 的 DiscountLevel 一致），按常用程度排 */
@@ -62,8 +64,12 @@ export function taskDiscounts(discounts: string): string[] {
   return list.length ? list : ["FREE", "2XFREE"];
 }
 
-/** 新建任务的默认值：关闭、10 分钟一轮、同时下载 3 个、只收免费、排除 H&R、免费到期未完成就删 */
-export function defaultBrushConfig(): BrushTaskConfig {
+/** 网页编辑用的配置：运行时段总是带上（整份保存时一起提交，没有时段时是空数组） */
+export type BrushTaskForm = BrushTaskConfig &
+  Required<Pick<BrushTaskConfig, "run_windows" | "run_window_mode">>;
+
+/** 新建任务的默认值：关闭、10 分钟一轮、同时下载 3 个、只收免费、排除 H&R、免费到期未完成就删、全天都能加种 */
+export function defaultBrushConfig(): BrushTaskForm {
   return {
     name: "",
     enabled: false,
@@ -94,17 +100,172 @@ export function defaultBrushConfig(): BrushTaskConfig {
     remove_inactive_h: 0,
     remove_free_expired_incomplete: true,
     remove_with_data: true,
+    run_windows: [],
+    run_window_mode: "inside",
   };
 }
 
-/** 从任务里取出可编辑的配置（编辑对话框用） */
-export function configOf(task: BrushTask): BrushTaskConfig {
+/** 从任务里取出可编辑的配置（编辑对话框、列表开关用）；运行时段整份复制，改它不动列表里的任务 */
+export function configOf(task: BrushTask): BrushTaskForm {
   const base = defaultBrushConfig();
   const out = { ...base };
   for (const key of Object.keys(base) as (keyof BrushTaskConfig)[]) {
     (out as Record<string, unknown>)[key] = task[key];
   }
+  out.run_windows = copyWindows(task.run_windows ?? []);
+  out.run_window_mode = windowModeOf(task.run_window_mode);
   return out;
+}
+
+/* ------------------------------------------------------------------ 运行时段（#932） */
+
+/** 运行时段最多几段（与 schedule.MaxWindows 一致） */
+export const MAX_RUN_WINDOWS = 14;
+
+/** 星期的按钮，从周一排到周日；值与后端一致（0 是星期日） */
+export const WEEKDAYS: readonly { value: number; label: string }[] = [
+  { value: 1, label: "一" },
+  { value: 2, label: "二" },
+  { value: 3, label: "三" },
+  { value: 4, label: "四" },
+  { value: 5, label: "五" },
+  { value: 6, label: "六" },
+  { value: 0, label: "日" },
+];
+
+/** 星期的快捷选择 */
+export const WEEKDAY_PRESETS: readonly { label: string; days: readonly number[] }[] = [
+  { label: "每天", days: [0, 1, 2, 3, 4, 5, 6] },
+  { label: "工作日", days: [1, 2, 3, 4, 5] },
+  { label: "周末", days: [0, 6] },
+];
+
+const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+const DAY_MIN = 24 * 60;
+
+export function copyWindows(ws: readonly BrushRunWindow[]): BrushRunWindow[] {
+  return ws.map((w) => ({ days: [...(w.days ?? [])], start: w.start, end: w.end }));
+}
+
+/** 运行时段的模式；空值（老任务）按「时段内加种」 */
+export function windowModeOf(mode: string | undefined): BrushWindowMode {
+  return mode === "outside" ? "outside" : "inside";
+}
+
+/** 编辑框里的时段：「每天」（空数组）展开成 7 天都选中，星期按周一到周日排 */
+export function windowRows(ws: readonly BrushRunWindow[]): BrushRunWindow[] {
+  return copyWindows(ws).map((w) => ({ ...w, days: w.days.length ? w.days : [...ALL_DAYS] }));
+}
+
+/** 保存的时段：星期从小到大，7 天都选了写成空数组（每天） */
+export function serializeWindows(rows: readonly BrushRunWindow[]): BrushRunWindow[] {
+  return rows.map((w) => {
+    const days = [...new Set(w.days)].sort((a, b) => a - b);
+    return { days: days.length === 7 ? [] : days, start: w.start, end: w.end };
+  });
+}
+
+/** HH:MM 换成一天里的分钟；写得不对时为 null */
+export function clockMinutes(v: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(v.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/** 结束时间旁边的标记：结束早于开始是「次日」，相等是整整「24 小时」 */
+export function windowEndTag(w: Pick<BrushRunWindow, "start" | "end">): string {
+  const s = clockMinutes(w.start);
+  const e = clockMinutes(w.end);
+  if (s === null || e === null) return "";
+  if (e < s) return "次日";
+  if (e === s) return "24 小时";
+  return "";
+}
+
+/** 时段有没有写对；对时为空串，不对时是给用户看的说明（第几段、哪里不对） */
+export function windowProblem(rows: readonly BrushRunWindow[]): string {
+  if (rows.length > MAX_RUN_WINDOWS) return `运行时段最多 ${MAX_RUN_WINDOWS} 段`;
+  for (const [i, w] of rows.entries()) {
+    if (!w.days.length) return `运行时段第 ${i + 1} 段至少选一天`;
+    if (clockMinutes(w.start) === null || clockMinutes(w.end) === null)
+      return `运行时段第 ${i + 1} 段要填开始和结束时间`;
+  }
+  return "";
+}
+
+/** 一天里的一段 [from, to)，单位分钟 */
+export interface DaySpan {
+  from: number;
+  to: number;
+}
+
+function mergeSpans(spans: DaySpan[]): DaySpan[] {
+  const sorted = spans.filter((x) => x.to > x.from).sort((a, b) => a.from - b.from);
+  const out: DaySpan[] = [];
+  for (const x of sorted) {
+    const last = out.at(-1);
+    if (last && x.from <= last.to) last.to = Math.max(last.to, x.to);
+    else out.push({ ...x });
+  }
+  return out;
+}
+
+/**
+ * 一周预览：周一到周日每天能加种的时间段（与 schedule.InWindows 同一个算法：
+ * 跨零点的部分算在开始那天、落到第二天的日历上；多段取并集；「时段内不加种」取反）。没有时段时全天都能加种。
+ * rows 是编辑框里的行：「每天」是 7 天都选中，一天都没选的段不画（保存时会被拦下）。
+ */
+export function weekPreview(
+  rows: readonly BrushRunWindow[],
+  mode: BrushWindowMode,
+): { day: number; label: string; spans: DaySpan[] }[] {
+  const covered = new Map<number, DaySpan[]>(ALL_DAYS.map((d) => [d, []]));
+  for (const w of rows) {
+    const s = clockMinutes(w.start);
+    const e = clockMinutes(w.end);
+    if (s === null || e === null) continue;
+    for (const d of w.days) {
+      if (e > s) {
+        covered.get(d)?.push({ from: s, to: e });
+        continue;
+      }
+      covered.get(d)?.push({ from: s, to: DAY_MIN });
+      covered.get((d + 1) % 7)?.push({ from: 0, to: e });
+    }
+  }
+  return WEEKDAYS.map(({ value, label }) => {
+    const on = mergeSpans(covered.get(value) ?? []);
+    if (!rows.length) return { day: value, label, spans: [{ from: 0, to: DAY_MIN }] };
+    if (mode === "inside") return { day: value, label, spans: on };
+    const off: DaySpan[] = [];
+    let at = 0;
+    for (const x of on) {
+      if (x.from > at) off.push({ from: at, to: x.from });
+      at = Math.max(at, x.to);
+    }
+    if (at < DAY_MIN) off.push({ from: at, to: DAY_MIN });
+    return { day: value, label, spans: off };
+  });
+}
+
+function clockText(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
+/** 预览里一天的文字（给读屏用）：「周一能加种：00:00–01:00、17:30–24:00」，一段都没有时「周一不能加种」 */
+export function dayPreviewText(label: string, spans: readonly DaySpan[]): string {
+  if (!spans.length) return `周${label}不能加种`;
+  return `周${label}能加种：${spans.map((x) => `${clockText(x.from)}–${clockText(x.to)}`).join("、")}`;
+}
+
+/** 列表里的「暂停加种」：任务开着、有运行时段、现在不能加种时给出原因，否则为空 */
+export function brushPausedReason(task: Pick<BrushTask, "enabled" | "run_window_state">): string {
+  const st = task.run_window_state;
+  if (!task.enabled || !st || st.can_add) return "";
+  return st.reason || "暂停加种";
 }
 
 /** 删种规则的一句话说明；一条都没开时提醒「只在免费到期时删」或「不会自动删」 */
@@ -188,12 +349,20 @@ export function brushDeletedText(
   return parts.join("，");
 }
 
-/** 下次运行时间（毫秒）；从没运行过时为 null（启动后一分钟内会跑） */
-export function nextRunAt(task: Pick<BrushTask, "last_run_at" | "interval_min">): number | null {
+/**
+ * 下次运行时间（毫秒）；从没运行过时为 null（启动后一分钟内会跑）。按间隔到点；有运行时段时，
+ * 能否加种的状态先变（过了时段的边界）也会跑一轮（与后端 scheduler.brushDue 一致），取早的那个。
+ */
+export function nextRunAt(
+  task: Pick<BrushTask, "last_run_at" | "interval_min"> &
+    Partial<Pick<BrushTask, "run_window_state">>,
+): number | null {
   if (!task.last_run_at) return null;
   const t = Date.parse(task.last_run_at);
   if (Number.isNaN(t)) return null;
-  return t + task.interval_min * 60_000;
+  const byInterval = t + task.interval_min * 60_000;
+  const edge = Date.parse(task.run_window_state?.next_change ?? "");
+  return Number.isNaN(edge) ? byInterval : Math.min(byInterval, edge);
 }
 
 type Tone = "ok" | "warn" | "dang" | "info" | "primary" | "neutral";

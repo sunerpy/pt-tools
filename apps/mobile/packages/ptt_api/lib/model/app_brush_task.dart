@@ -24,6 +24,7 @@ class AppBrushTask {
     required this.activeSize,
     required this.today,
     required this.total,
+    this.addPaused,
   });
 
   int id;
@@ -48,6 +49,15 @@ class AppBrushTask {
 
   AppBrushStat total;
 
+  /// 运行时段让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、没有时段或任务关着时不给
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? addPaused;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushTask &&
     other.id == id &&
@@ -60,7 +70,8 @@ class AppBrushTask {
     other.downloading == downloading &&
     other.activeSize == activeSize &&
     other.today == today &&
-    other.total == total;
+    other.total == total &&
+    other.addPaused == addPaused;
 
   @override
   int get hashCode =>
@@ -75,10 +86,11 @@ class AppBrushTask {
     (downloading.hashCode) +
     (activeSize.hashCode) +
     (today.hashCode) +
-    (total.hashCode);
+    (total.hashCode) +
+    (addPaused == null ? 0 : addPaused!.hashCode);
 
   @override
-  String toString() => 'AppBrushTask[id=$id, name=$name, enabled=$enabled, site=$site, siteEnabled=$siteEnabled, downloader=$downloader, active=$active, downloading=$downloading, activeSize=$activeSize, today=$today, total=$total]';
+  String toString() => 'AppBrushTask[id=$id, name=$name, enabled=$enabled, site=$site, siteEnabled=$siteEnabled, downloader=$downloader, active=$active, downloading=$downloading, activeSize=$activeSize, today=$today, total=$total, addPaused=$addPaused]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -93,6 +105,11 @@ class AppBrushTask {
       json[r'active_size'] = this.activeSize;
       json[r'today'] = this.today;
       json[r'total'] = this.total;
+    if (this.addPaused != null) {
+      json[r'add_paused'] = this.addPaused;
+    } else {
+      json[r'add_paused'] = null;
+    }
     return json;
   }
 
@@ -144,6 +161,7 @@ class AppBrushTask {
         activeSize: mapValueOfType<int>(json, r'active_size')!,
         today: AppBrushStat.fromJson(json[r'today'])!,
         total: AppBrushStat.fromJson(json[r'total'])!,
+        addPaused: mapValueOfType<String>(json, r'add_paused'),
       );
     }
     return null;

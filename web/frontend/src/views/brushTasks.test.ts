@@ -5,7 +5,7 @@
  * 运行记录抽屉列出每一轮（最新一条展开、可以接着往下读），「上次运行」那格点了也打开它。
  * 收益统计按日、周、月、季、年切换（2026-10-28 用户要的），KPI、任务表的「本期」列与收益图一起换。
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { BrushRun, BrushTask } from "@/api";
 import { type MountedView, mountView } from "@/test-mount";
@@ -864,6 +864,354 @@ describe("刷流任务页", () => {
     await flush();
     expect(document.body.textContent).toContain("Gone.One");
     expect(document.body.textContent).not.toContain("旧请求失败");
+  });
+});
+
+describe("运行时段（#932）", () => {
+  /** 填一个原生输入框（时间框按 aria-label 找） */
+  function setInput(label: string, value: string) {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label='${label}']`);
+    if (!input) throw new Error(`找不到输入框「${label}」`);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  const windowRowsEl = () => [
+    ...document.querySelectorAll<HTMLElement>("[data-testid=brush-window]"),
+  ];
+
+  function rowButton(row: HTMLElement, text: string): HTMLButtonElement {
+    const hit = [...row.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => (b.textContent ?? "").trim() === text,
+    );
+    if (!hit) throw new Error(`找不到按钮「${text}」`);
+    return hit;
+  }
+
+  /** 某一段选中的星期（按钮上的字） */
+  const checkedDays = (row: HTMLElement) =>
+    [...row.querySelectorAll<HTMLElement>(".el-checkbox-button.is-checked")].map((e) =>
+      (e.textContent ?? "").trim(),
+    );
+
+  async function openDialog(open: () => void) {
+    open();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-save]")).not.toBeNull(),
+    );
+    await flush();
+  }
+
+  async function openEditOf(name: string) {
+    await vi.waitFor(() =>
+      expect(document.querySelector(`[aria-label='编辑 ${name}']`)).not.toBeNull(),
+    );
+    await openDialog(() =>
+      document.querySelector<HTMLButtonElement>(`[aria-label='编辑 ${name}']`)!.click(),
+    );
+  }
+
+  function pickMode(text: string) {
+    const radio = [
+      ...document.querySelectorAll<HTMLElement>("[data-testid=brush-window-mode] .el-radio"),
+    ].find((el) => el.textContent?.trim() === text);
+    if (!radio) throw new Error(`找不到模式「${text}」`);
+    radio.querySelector<HTMLInputElement>("input")!.click();
+  }
+
+  const WEEKDAY_WINDOWS = [{ days: [1, 2, 3, 4, 5], start: "17:30", end: "02:00" }];
+
+  it("新建：加两段、改星期与时间、选模式，保存时写进请求（每天写成空数组）；预览画出能加种的时间", async () => {
+    await mountPage([]);
+    api.create.mockResolvedValue(task({ id: 9, enabled: false }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    // 没有时段：全天都能加种，不画预览
+    expect(windowRowsEl()).toHaveLength(0);
+    expect(document.querySelector("[data-testid=brush-week]")).toBeNull();
+    expect(document.body.textContent).toContain("按服务器时区");
+
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!.click();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!.click();
+    await flush();
+    expect(windowRowsEl()).toHaveLength(2);
+    // 新加的一段默认每天
+    expect(checkedDays(windowRowsEl()[0]!)).toEqual(["一", "二", "三", "四", "五", "六", "日"]);
+
+    setInput("第 1 段的开始时间", "17:30");
+    setInput("第 1 段的结束时间", "02:00");
+    rowButton(windowRowsEl()[1]!, "周末").click();
+    setInput("第 2 段的开始时间", "09:00");
+    setInput("第 2 段的结束时间", "12:00");
+    await flush();
+    expect(checkedDays(windowRowsEl()[1]!)).toEqual(["六", "日"]);
+    expect(windowRowsEl()[0]!.querySelector("[data-testid=brush-window-tag]")?.textContent).toBe(
+      "次日",
+    );
+    expect(windowRowsEl()[1]!.querySelector("[data-testid=brush-window-tag]")).toBeNull();
+
+    // 预览：一行一天；周六 00:00–02:00 来自周五那段，09:00–12:00 是周末那段，17:30 以后是周六自己的
+    const week = document.querySelector<HTMLElement>("[data-testid=brush-week]")!;
+    expect(week.querySelectorAll(".brush-week__row")).toHaveLength(7);
+    const spansOf = (label: string) =>
+      [...week.querySelectorAll<HTMLElement>(".brush-week__row")]
+        .find((r) => r.textContent?.includes(label))!
+        .querySelectorAll<HTMLElement>(".brush-week__on");
+    expect([...spansOf("周六")].map((e) => e.dataset.span)).toEqual([
+      "0-120",
+      "540-720",
+      "1050-1440",
+    ]);
+    expect(spansOf("周三")[0]!.style.left).toBe("0%");
+
+    pickMode("时段内不加种");
+    await flush();
+    // 取反：周六能加种的是 02:00–09:00 与 12:00–17:30
+    expect([...spansOf("周六")].map((e) => e.dataset.span)).toEqual(["120-540", "720-1050"]);
+
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    const body = api.create.mock.calls[0][0];
+    expect(body.run_windows).toEqual([
+      { days: [], start: "17:30", end: "02:00" },
+      { days: [0, 6], start: "09:00", end: "12:00" },
+    ]);
+    expect(body.run_window_mode).toBe("outside");
+  });
+
+  it("一段一天都没选、或者时间没填：不保存，说明第几段不对；最多 14 段", async () => {
+    await mountPage([]);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!.click();
+    await flush();
+    // 一个一个点：同一拍里连点时，每次都按上一拍的选择算
+    for (const box of windowRowsEl()[0]!.querySelectorAll<HTMLInputElement>(
+      ".el-checkbox-button input",
+    )) {
+      box.click();
+      await flush();
+    }
+    expect(checkedDays(windowRowsEl()[0]!)).toEqual([]);
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(ui.warning).toHaveBeenCalledWith("运行时段第 1 段至少选一天"));
+
+    rowButton(windowRowsEl()[0]!, "工作日").click();
+    setInput("第 1 段的开始时间", "");
+    await flush();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() =>
+      expect(ui.warning).toHaveBeenCalledWith("运行时段第 1 段要填开始和结束时间"),
+    );
+    expect(api.create).not.toHaveBeenCalled();
+
+    const add = document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!;
+    for (let i = 0; i < 20; i++) add.click();
+    await flush();
+    expect(windowRowsEl()).toHaveLength(14);
+    expect(add.disabled).toBe(true);
+    expect(document.querySelector("[data-testid=brush-windows]")?.textContent).toContain(
+      "最多 14 段",
+    );
+  });
+
+  it("编辑：按任务的时段与模式显示，删一段后保存；老任务的空模式按时段内加种", async () => {
+    await mountPage([
+      task({
+        run_windows: [...WEEKDAY_WINDOWS, { days: [], start: "08:00", end: "08:00" }],
+        run_window_mode: "outside",
+      }),
+      task({ id: 2, name: "老任务", run_windows: [], run_window_mode: "" }),
+    ]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...task(), ...(body as object) }),
+    );
+    await openEditOf("HDSky 刷流");
+    expect(windowRowsEl()).toHaveLength(2);
+    expect(checkedDays(windowRowsEl()[0]!)).toEqual(["一", "二", "三", "四", "五"]);
+    expect(checkedDays(windowRowsEl()[1]!)).toHaveLength(7);
+    expect(windowRowsEl()[1]!.querySelector("[data-testid=brush-window-tag]")?.textContent).toBe(
+      "24 小时",
+    );
+    const checkedMode = () =>
+      document
+        .querySelector("[data-testid=brush-window-mode] .el-radio.is-checked")
+        ?.textContent?.trim();
+    expect(checkedMode()).toBe("时段内不加种");
+    document.querySelector<HTMLButtonElement>("[aria-label='删除第 2 段']")!.click();
+    await flush();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].run_windows).toEqual(WEEKDAY_WINDOWS);
+    expect(api.update.mock.calls[0][1].run_window_mode).toBe("outside");
+    await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已保存"));
+
+    await openEditOf("老任务");
+    expect(windowRowsEl()).toHaveLength(0);
+    expect(checkedMode()).toBe("时段内加种");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
+    expect(api.update.mock.calls[1][1].run_windows).toEqual([]);
+    expect(api.update.mock.calls[1][1].run_window_mode).toBe("inside");
+  });
+
+  it("从别的任务复制运行时段：只列别的、有时段的任务，复制时段和模式", async () => {
+    await mountPage([
+      task({ run_windows: WEEKDAY_WINDOWS, run_window_mode: "outside" }),
+      task({ id: 2, name: "MT 刷流", site_name: "mteam" }),
+      task({ id: 3, name: "没有时段", run_windows: [] }),
+    ]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...task(), ...(body as object) }),
+    );
+    await openEditOf("MT 刷流");
+    expect(windowRowsEl()).toHaveLength(0);
+    const sel = document.querySelector<HTMLElement>("[data-testid=brush-window-copy]")!;
+    (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
+    const listId = sel.querySelector("input")?.getAttribute("aria-controls");
+    const items = () => [
+      ...(document
+        .getElementById(listId ?? "")
+        ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+    ];
+    await vi.waitFor(() => expect(items().length).toBeGreaterThan(0));
+    expect(items().map((o) => (o.textContent ?? "").trim())).toEqual(["HDSky 刷流"]);
+    items()[0]!.click();
+    await vi.waitFor(() => expect(windowRowsEl()).toHaveLength(1));
+    expect(ui.success).toHaveBeenCalledWith("已复制「HDSky 刷流」的运行时段");
+    expect(checkedDays(windowRowsEl()[0]!)).toEqual(["一", "二", "三", "四", "五"]);
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][0]).toBe(2);
+    expect(api.update.mock.calls[0][1].run_windows).toEqual(WEEKDAY_WINDOWS);
+    expect(api.update.mock.calls[0][1].run_window_mode).toBe("outside");
+  });
+
+  it("列表：开着、现在不能加种的任务写原因；关着的不写；开关时时段原样带回", async () => {
+    const paused = { can_add: false, reason: "暂停加种，17:30 起恢复" };
+    const t = task({
+      run_windows: WEEKDAY_WINDOWS,
+      run_window_mode: "inside",
+      run_window_state: paused,
+    });
+    await mountPage([
+      t,
+      task({
+        id: 2,
+        name: "关着的",
+        enabled: false,
+        run_windows: WEEKDAY_WINDOWS,
+        run_window_state: paused,
+      }),
+    ]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...t, ...(body as object) }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll("[data-testid=brush-paused]")).toHaveLength(1),
+    );
+    const note = document.querySelector<HTMLElement>("[data-testid=brush-paused]")!;
+    expect(note.textContent?.trim()).toBe("暂停加种，17:30 起恢复");
+    // 窄的时候省略，悬停看全文
+    expect(note.title).toBe("暂停加种，17:30 起恢复");
+    document.querySelector<HTMLElement>(".el-switch")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    const body = api.update.mock.calls[0][1];
+    expect(body.enabled).toBe(false);
+    expect(body.run_windows).toEqual(WEEKDAY_WINDOWS);
+    expect(body.run_window_mode).toBe("inside");
+  });
+
+  it("编辑过有时段的任务再新建：新建框里没有时段、模式回到时段内加种；复制列表不列正在编辑的任务", async () => {
+    await mountPage([
+      task({ run_windows: WEEKDAY_WINDOWS, run_window_mode: "outside" }),
+      task({ id: 2, name: "MT 刷流", site_name: "mteam", run_windows: WEEKDAY_WINDOWS }),
+    ]);
+    await openEditOf("HDSky 刷流");
+    expect(windowRowsEl()).toHaveLength(1);
+    const sel = document.querySelector<HTMLElement>("[data-testid=brush-window-copy]")!;
+    (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
+    const listId = sel.querySelector("input")?.getAttribute("aria-controls");
+    const items = () => [
+      ...(document
+        .getElementById(listId ?? "")
+        ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+    ];
+    await vi.waitFor(() => expect(items().length).toBeGreaterThan(0));
+    expect(items().map((o) => (o.textContent ?? "").trim())).toEqual(["MT 刷流"]);
+    expect(sel.querySelector("input")?.getAttribute("aria-label")).toBe("从别的任务复制运行时段");
+    // 预览每天一行，读屏读得到能加种的时间
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>("[data-testid=brush-week] .brush-week__bar"),
+    ];
+    expect(rows[0]!.getAttribute("role")).toBe("img");
+    expect(rows[0]!.getAttribute("aria-label")).toBe("周一能加种：00:00–17:30");
+
+    button("取消").click();
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    expect(windowRowsEl()).toHaveLength(0);
+    expect(
+      document
+        .querySelector("[data-testid=brush-window-mode] .el-radio.is-checked")
+        ?.textContent?.trim(),
+    ).toBe("时段内加种");
+  });
+
+  it("一段的星期全点掉：预览里不画这一段", async () => {
+    await mountPage([]);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!.click();
+    await flush();
+    for (const box of windowRowsEl()[0]!.querySelectorAll<HTMLInputElement>(
+      ".el-checkbox-button input",
+    )) {
+      box.click();
+      await flush();
+    }
+    const spans = document.querySelectorAll("[data-testid=brush-week] .brush-week__on");
+    expect(spans).toHaveLength(0);
+  });
+
+  it("手机卡片：开着、不能加种时状态写「暂停加种」并写出原因", async () => {
+    // 用例失败时也要还原，不然后面的用例都按手机画
+    const spy = vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: true,
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    );
+    onTestFinished(() => spy.mockRestore());
+    await mountPage([
+      task({
+        run_windows: WEEKDAY_WINDOWS,
+        run_window_state: { can_add: false, reason: "暂停加种，明天 02:00 起恢复" },
+      }),
+      task({
+        id: 2,
+        name: "能加种的",
+        run_windows: WEEKDAY_WINDOWS,
+        run_window_state: { can_add: true },
+      }),
+    ]);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("能加种的"));
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("暂停加种，明天 02:00 起恢复");
+    const pills = [...document.querySelectorAll<HTMLElement>(".brush-cards .pt-pill")].map((e) =>
+      (e.textContent ?? "").trim(),
+    );
+    expect(pills).toEqual(["暂停加种", "已开启"]);
   });
 });
 

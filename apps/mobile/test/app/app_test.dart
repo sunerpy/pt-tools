@@ -554,6 +554,9 @@ class _World {
 
   /// 这些周期的 GET /brush/stats 回 502
   final Set<String> failStats = {};
+
+  /// 刷流任务的 add_paused（运行时段让它暂停加种时的说明）；null 时不给
+  String? brushAddPaused;
   List<String> scopes;
   final String mode;
   final hosts = <FakeHost>[];
@@ -683,6 +686,7 @@ class _World {
           'active_size': 0,
           'today': {'uploaded': 0, 'downloaded': 0, 'added': 0, 'removed': 0},
           'total': {'uploaded': 0, 'downloaded': 0, 'added': 0, 'removed': 0},
+          if (brushAddPaused != null) 'add_paused': brushAddPaused,
         },
       ],
       '/api/app/v1/brush/stats'
@@ -1191,6 +1195,19 @@ void main() {
     await _settle(tester);
     expect(find.text('收益统计读取失败'), findsNothing);
     expect(subtitleOf(tester, '测试刷流'), contains('本周 ↑7.0 GiB ↓2.0 GiB'));
+  });
+
+  // #932：运行时段让任务暂停加种时，列表里写出主机给的说明；手机上不编辑运行时段
+  testWidgets('刷流：任务暂停加种时写出原因，能加种时不写', (tester) async {
+    final w = await _pumpApp(tester, mobileFeatures: true);
+    w.brushAddPaused = '暂停加种，17:30 起恢复';
+    await openBrush(tester);
+    expect(subtitleOf(tester, '测试刷流'), contains('暂停加种，17:30 起恢复'));
+
+    w.brushAddPaused = null;
+    await tester.drag(find.text('测试刷流'), const Offset(0, 400));
+    await _settle(tester);
+    expect(subtitleOf(tester, '测试刷流'), isNot(contains('暂停加种')));
   });
 
   testWidgets('刷流：主机没有分段统计时不显示周期，任务照旧写今天', (tester) async {

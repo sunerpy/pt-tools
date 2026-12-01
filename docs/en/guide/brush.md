@@ -62,6 +62,21 @@ Matching torrents are added in order of most leechers, then fewest seeders. A to
 
 Pushes go through the same entry point as RSS downloads, so the disk-space protection and per-site seeding capacity checks still apply. When a single torrent does not fit (adding it would take free space below the minimum), it is skipped and the next torrents are tried; torrents at least as large are not downloaded again in that round. When free space is already at the minimum, free space cannot be read, or the site's seeding capacity is full, the round stops adding and tries again next round. The round also stops when three torrent files in a row fail to download, or when a torrent reaches the downloader but its local record cannot be written (that torrent is removed again).
 
+## Run windows
+
+Run windows decide when a task may add new torrents, for example only at night, away from the hours you use the network. They only control adding: outside the allowed time, sampling and removal carry on and unfinished torrents keep downloading. The task switch is never changed, so a task you turned off is not turned back on when a window starts.
+
+- **Mode**: **Add during the windows** (时段内加种, the default) adds only inside the listed windows; **Pause during the windows** (时段内不加种) pauses adding inside the listed windows and adds at all other times. Without any window the task may add all day, so existing tasks behave as before.
+- **Windows**: each window has days of the week (the **Every day** (每天), **Weekdays** (工作日) and **Weekend** (周末) buttons pick them quickly) and a start and end time; up to 14 windows, combined as a union. An end that is not later than the start means the next day, for example weekdays 17:30 to 02:00 the next day. The part after midnight belongs to the day the window starts, so Friday 17:30 to 02:00 also covers Saturday 00:00–02:00. A start equal to the end is a full 24 hours.
+- **Time zone**: the server's time zone (the machine or container running pt-tools). The Docker image defaults to `Asia/Shanghai`; change it with the `TZ` environment variable.
+- The week preview below the windows draws the allowed time (green) for Monday to Sunday. **Copy from another task** (从别的任务复制) copies another task's windows and mode.
+
+When adding is not allowed, a round stops adding after sampling and removal, and the run result says 暂停加种，17:30 起恢复 (adding paused, resumes at 17:30; 明天 02:00 for tomorrow, a date for later days). Enabled tasks show the same note in the task list. When a round crosses a window boundary halfway through, the remaining torrents are not added. **Run now** follows the run windows too. Once a window boundary has passed, the next check (once a minute) runs a round instead of waiting for the full check interval, and the task list's next run shows that time; after changing the windows, click **Run now** to add by the new windows straight away.
+
+Run windows do not limit seeding uploads. To cap upload during busy hours, also use qBittorrent's alternative speed limit schedule or Transmission's alternative speed schedule.
+
+The brush page of the [mobile app](mobile-app.md) shows when a task is pausing adding and when it resumes; run windows are set in the web UI.
+
 ## Removal rules
 
 A torrent is removed as soon as any rule matches. By default its data is deleted too (you can switch to removing the torrent from the downloader only); when another torrent still uses the data (a [cross-seed](reseed.md) of it, for example), only the torrent is removed and the data stays:
@@ -150,6 +165,8 @@ pt-tools does not support Vertex's custom script rules. For more complex conditi
 | `GET /api/brush/stats?granularity=<period>&periods=<count>`      | Earnings per task and in total, grouped by period; see below                                                         |
 
 All of these require a logged-in session.
+
+A task's run windows are `run_windows` and `run_window_mode`. `run_windows` is an array of windows written as `{"days": [1, 2, 3, 4, 5], "start": "17:30", "end": "02:00"}`: `days` are days of the week (0 is Sunday) and an empty array means every day; `start` and `end` are `HH:MM`. `run_window_mode` is `inside` (add during the windows; an empty value means the same) or `outside` (pause during the windows). When updating a task, leaving out these two keeps the current values; only an empty `run_windows` array clears the windows. In the task list, a task with windows has a read-only `run_window_state`: `can_add` (whether it may add now), `reason` (the note when it may not) and `next_change` (when the allowed state next changes, in UTC).
 
 When deleting a task, `torrents` says what happens to the torrents it leaves behind: `handover` (the default, hand them over to auto-delete) or `keep` (keep them with `pt-tools-keep`); any other value returns 400. With `keep`, success returns `{"success": true, "kept": <torrents kept>, "missing": <torrents no longer in the downloader>}`. When some torrents could not be kept, the task is not deleted and the response is 502, with `failed` listing the `title`, `info_hash`, `downloader_id`, `downloader_name`, and `message` of each one.
 

@@ -36,6 +36,7 @@ lib/model/app_brush_stats.dart
 lib/model/app_brush_status.dart
 lib/model/app_brush_task.dart
 lib/model/app_brush_task_periods.dart
+lib/model/app_brush_window.dart
 lib/model/app_config_catalog.dart
 lib/model/app_config_change.dart
 lib/model/app_config_diff.dart

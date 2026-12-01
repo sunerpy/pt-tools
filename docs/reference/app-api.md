@@ -285,7 +285,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 
 ### GET /brush/tasks
 
-每个刷流任务一项：`id`、`name`、`enabled`、`site`、`site_enabled`、`downloader`、`active`（在刷的种子数）、`downloading`（其中还在下载的）、`active_size`，以及 `today` 与 `total` 的收益（`uploaded`、`downloaded`、`added`、`removed`）。
+每个刷流任务一项：`id`、`name`、`enabled`、`site`、`site_enabled`、`downloader`、`active`（在刷的种子数）、`downloading`（其中还在下载的）、`active_size`，以及 `today` 与 `total` 的收益（`uploaded`、`downloaded`、`added`、`removed`）。任务开着、[运行时段](../guide/brush.md#运行时段)让它现在暂停加种时多一项 `add_paused`，是给人看的说明（例如「暂停加种，17:30 起恢复」，按主机时区）；能加种、没有时段或任务关着时不给。
 
 ### GET /brush/stats
 
@@ -602,7 +602,7 @@ TMDB 的图片：`file` 是 `poster_path` 去掉开头的 `/`，`size` 是海报
 
 运行记录接口使用 `limit`（默认 20，上限 100）和 `offset` 分页，返回 `items` 与 `total`。
 
-刷流新建、修改的请求字段与网页刷流配置一致，仅公开任务配置；这些入口不会授予设备通用的 `app:config` 权限，也不能更改站点凭据或设备权限。写入沿用 App API 的审计。订阅的新建、修改和详情增加 `include_keywords`、`exclude_keywords`，语义与网页的标题包含、标题排除一致。
+刷流新建、修改的请求字段与网页刷流配置一致，仅公开任务配置，包括运行时段 `run_windows` 与 `run_window_mode`（写法见[刷流任务的接口](../guide/brush.md#接口)）；修改时不带这两项就保留原来的。这些入口不会授予设备通用的 `app:config` 权限，也不能更改站点凭据或设备权限。写入沿用 App API 的审计。订阅的新建、修改和详情增加 `include_keywords`、`exclude_keywords`，语义与网页的标题包含、标题排除一致。
 
 ### 追剧助手
 

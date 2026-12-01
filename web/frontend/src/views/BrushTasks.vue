@@ -2,11 +2,13 @@
 import {
   type BrushDeleteResult,
   type BrushDeleteTorrents,
+  type BrushRunWindow,
   type BrushStatsResponse,
   type BrushTask,
   type BrushTaskConfig,
   type BrushTorrent,
   type BrushTorrentState,
+  type BrushWindowMode,
   brushApi,
   type DownloaderSetting,
   downloadersApi,
@@ -33,16 +35,28 @@ import {
   BRUSH_SECTIONS,
   brushDeletedText,
   brushDeleteFailure,
+  brushPausedReason,
   brushSectionFor,
   configOf,
+  type DaySpan,
+  dayPreviewText,
   defaultBrushConfig,
   discountLabel,
   hasBrushSection,
   limitSummary,
+  MAX_RUN_WINDOWS,
   nextRunAt,
   removalSummary,
   runMessage,
+  serializeWindows,
   taskDiscounts,
+  WEEKDAY_PRESETS,
+  WEEKDAYS,
+  weekPreview,
+  windowEndTag,
+  windowModeOf,
+  windowProblem,
+  windowRows,
 } from "@/utils/brush";
 import {
   BRUSH_PERIODS,
@@ -450,6 +464,17 @@ function nextRunText(t: BrushTask): string {
   return formatShortDateTime(at);
 }
 
+/* 手机卡片的状态：开着、运行时段里现在不能加种时写「暂停加种」（#932） */
+function cardStatus(t: BrushTask): string {
+  if (!t.enabled) return "已关闭";
+  return brushPausedReason(t) ? "暂停加种" : "已开启";
+}
+
+function cardTone(t: BrushTask): "ok" | "warn" | "neutral" {
+  if (!t.enabled) return "neutral";
+  return brushPausedReason(t) ? "warn" : "ok";
+}
+
 /* ------------------------------------------------------------------ 编辑对话框 */
 
 const showDialog = ref(false);
@@ -467,6 +492,38 @@ const formSection = computed({
 });
 const saving = ref(false);
 
+/*
+ * 运行时段（#932）：每段一行，星期按周一到周日排；「每天」在编辑框里是 7 天都选中，保存时写回空数组。
+ * 和优惠类型一样另放一份，保存时再合进请求。
+ */
+const formWindows = ref<BrushRunWindow[]>([]);
+const formWindowMode = ref<BrushWindowMode>("inside");
+const formPreview = computed(() => weekPreview(formWindows.value, formWindowMode.value));
+const copyFrom = ref<number>();
+/** 能从中复制运行时段的任务：别的、有时段的任务 */
+const copySources = computed(() =>
+  tasks.value.filter((t) => t.id !== editingId.value && (t.run_windows?.length ?? 0) > 0),
+);
+
+function addWindow() {
+  if (formWindows.value.length >= MAX_RUN_WINDOWS) return;
+  formWindows.value.push({ days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "08:00" });
+}
+
+function copyWindowsFrom(id: number | undefined) {
+  const src = tasks.value.find((t) => t.id === id);
+  copyFrom.value = undefined;
+  if (!src) return;
+  formWindows.value = windowRows(src.run_windows ?? []);
+  formWindowMode.value = windowModeOf(src.run_window_mode);
+  ElMessage.success(`已复制「${src.name}」的运行时段`);
+}
+
+/** 预览里一段的位置：一天 1440 分钟占满一行 */
+function spanStyle(x: DaySpan): Record<string, string> {
+  return { left: `${(x.from / 1440) * 100}%`, width: `${((x.to - x.from) / 1440) * 100}%` };
+}
+
 function openCreate() {
   editingId.value = null;
   form.value = defaultBrushConfig();
@@ -478,6 +535,8 @@ function openCreate() {
   if (dl?.id) form.value.downloader_id = dl.id;
   form.value.name = firstSite ? `${firstSite.name} 刷流` : "";
   formDiscounts.value = taskDiscounts(form.value.discounts);
+  formWindows.value = [];
+  formWindowMode.value = "inside";
   showDialog.value = true;
 }
 
@@ -485,6 +544,8 @@ function openEdit(task: BrushTask) {
   editingId.value = task.id;
   form.value = configOf(task);
   formDiscounts.value = taskDiscounts(form.value.discounts);
+  formWindows.value = windowRows(form.value.run_windows ?? []);
+  formWindowMode.value = windowModeOf(form.value.run_window_mode);
   showDialog.value = true;
 }
 
@@ -494,6 +555,8 @@ async function saveTask() {
     ...form.value,
     section: brushSectionFor(form.value.site_name, form.value.section),
     discounts: formDiscounts.value.join(","),
+    run_windows: serializeWindows(formWindows.value),
+    run_window_mode: formWindowMode.value,
   };
   if (!body.name.trim()) {
     ElMessage.warning("填一个任务名称");
@@ -505,6 +568,11 @@ async function saveTask() {
   }
   if (!formDiscounts.value.length) {
     ElMessage.warning("至少选一种优惠类型");
+    return;
+  }
+  const windowsWrong = windowProblem(formWindows.value);
+  if (windowsWrong) {
+    ElMessage.warning(windowsWrong);
     return;
   }
   saving.value = true;
@@ -666,6 +734,13 @@ function progressText(t: BrushTorrent): string {
               {{ row.site_name
               }}<span v-if="!row.site_enabled" class="brush-warn"> · 站点未启用</span>
             </div>
+            <div
+              v-if="brushPausedReason(row)"
+              class="brush-sub brush-warn brush-1line"
+              :title="brushPausedReason(row)"
+              data-testid="brush-paused">
+              {{ brushPausedReason(row) }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="下载器" width="120" class-name="pt-cell-1line">
@@ -802,13 +877,16 @@ function progressText(t: BrushTorrent): string {
             <span>在做 {{ task.downloading_count }} / {{ task.active_count }}</span>
             <span>{{ period.current }} {{ taskPeriodShort(task) }}</span>
             <span>上次 {{ lastRunText(task) }}</span>
+            <span v-if="brushPausedReason(task)" class="brush-warn brush-row-full">{{
+              brushPausedReason(task)
+            }}</span>
             <span v-if="task.last_error" class="brush-err brush-row-full">{{
               task.last_error
             }}</span>
           </template>
           <template #status>
-            <PtStatusPill dot :tone="task.enabled ? 'ok' : 'neutral'" size="sm">
-              {{ task.enabled ? "已开启" : "已关闭" }}
+            <PtStatusPill dot :tone="cardTone(task)" size="sm">
+              {{ cardStatus(task) }}
             </PtStatusPill>
           </template>
           <template #actions>
@@ -1111,6 +1189,124 @@ function progressText(t: BrushTorrent): string {
               style="width: 100%" />
             <div class="field-tip">0 = 不限</div>
           </el-form-item>
+        </div>
+
+        <div class="field-head">运行时段</div>
+        <el-form-item label="模式">
+          <el-radio-group v-model="formWindowMode" data-testid="brush-window-mode">
+            <el-radio value="inside">时段内加种</el-radio>
+            <el-radio value="outside">时段内不加种</el-radio>
+          </el-radio-group>
+          <div class="field-tip">
+            只管加种：不加种的时段里，采样和删种照常，没下完的种子继续下载，任务开关不会被改。不填时段时全天都能加种。按服务器时区（运行
+            pt-tools 的机器或容器）判断
+          </div>
+        </el-form-item>
+        <div class="brush-windows" data-testid="brush-windows">
+          <div
+            v-for="(w, i) in formWindows"
+            :key="i"
+            class="brush-window"
+            data-testid="brush-window">
+            <div class="brush-window__days">
+              <el-checkbox-group v-model="w.days" size="small" :aria-label="`第 ${i + 1} 段的星期`">
+                <el-checkbox-button v-for="d in WEEKDAYS" :key="d.value" :value="d.value">{{
+                  d.label
+                }}</el-checkbox-button>
+              </el-checkbox-group>
+              <span class="brush-window__presets">
+                <el-button
+                  v-for="pre in WEEKDAY_PRESETS"
+                  :key="pre.label"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="w.days = [...pre.days]"
+                  >{{ pre.label }}</el-button
+                >
+              </span>
+              <el-button
+                link
+                type="danger"
+                size="small"
+                class="brush-window__del"
+                :aria-label="`删除第 ${i + 1} 段`"
+                @click="formWindows.splice(i, 1)">
+                <PtIcon name="trash-2" :size="14" />
+              </el-button>
+            </div>
+            <div class="brush-window__time">
+              <el-input
+                v-model="w.start"
+                type="time"
+                size="small"
+                class="brush-window__clock"
+                :aria-label="`第 ${i + 1} 段的开始时间`" />
+              <span class="brush-sub">到</span>
+              <el-input
+                v-model="w.end"
+                type="time"
+                size="small"
+                class="brush-window__clock"
+                :aria-label="`第 ${i + 1} 段的结束时间`" />
+              <PtTag v-if="windowEndTag(w)" data-testid="brush-window-tag">{{
+                windowEndTag(w)
+              }}</PtTag>
+            </div>
+          </div>
+          <div class="brush-windows__acts">
+            <el-button
+              size="small"
+              :disabled="formWindows.length >= MAX_RUN_WINDOWS"
+              data-testid="brush-window-add"
+              @click="addWindow">
+              <PtIcon name="plus" :size="14" /><span>添加时段</span>
+            </el-button>
+            <el-select
+              v-if="copySources.length"
+              v-model="copyFrom"
+              size="small"
+              placeholder="从别的任务复制"
+              aria-label="从别的任务复制运行时段"
+              class="brush-windows__copy"
+              data-testid="brush-window-copy"
+              @change="copyWindowsFrom">
+              <el-option
+                v-for="src in copySources"
+                :key="src.id"
+                :label="src.name"
+                :value="src.id" />
+            </el-select>
+            <span v-if="formWindows.length >= MAX_RUN_WINDOWS" class="brush-sub"
+              >最多 {{ MAX_RUN_WINDOWS }} 段</span
+            >
+          </div>
+          <div class="field-tip">
+            结束不晚于开始表示到次日，跨零点的部分算在开始的那天；开始等于结束是整整 24 小时
+          </div>
+        </div>
+        <div v-if="formWindows.length" class="brush-week" data-testid="brush-week">
+          <div v-for="row in formPreview" :key="row.day" class="brush-week__row">
+            <span class="brush-week__day">周{{ row.label }}</span>
+            <div
+              class="brush-week__bar"
+              role="img"
+              :aria-label="dayPreviewText(row.label, row.spans)">
+              <span
+                v-for="(x, j) in row.spans"
+                :key="j"
+                class="brush-week__on"
+                :style="spanStyle(x)"
+                :data-span="`${x.from}-${x.to}`" />
+            </div>
+          </div>
+          <div class="brush-week__axis" aria-hidden="true">
+            <span>0</span><span>6</span><span>12</span><span>18</span><span>24</span>
+          </div>
+          <div class="brush-week__legend">
+            <span><i class="brush-week__key brush-week__key--on" />能加种</span>
+            <span><i class="brush-week__key" />暂停加种</span>
+          </div>
         </div>
 
         <div class="field-head">删种规则（任一条满足即删）</div>
@@ -1445,6 +1641,124 @@ function progressText(t: BrushTorrent): string {
   white-space: normal;
 }
 
+/* 运行时段（#932）：每段一个框，星期按钮与快捷选择一行，开始、结束一行；窄的时候各自折行 */
+.brush-windows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  margin-bottom: var(--pt-space-3);
+}
+
+.brush-window {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2) var(--pt-space-4);
+  align-items: center;
+  padding: var(--pt-space-2) var(--pt-space-3);
+  border: 1px solid var(--pt-border);
+  border-radius: var(--pt-r-sm);
+}
+
+.brush-window__days,
+.brush-window__time,
+.brush-windows__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.brush-window__days {
+  flex: 1 1 100%;
+}
+
+.brush-window__presets .el-button,
+.brush-windows__acts .el-button {
+  margin: 0;
+}
+
+.brush-window__clock {
+  width: 116px;
+}
+
+.brush-window__del {
+  margin-left: auto;
+}
+
+.brush-windows__copy {
+  width: 180px;
+}
+
+/* 一周预览：一行一天，一天 1440 分钟占满一行，绿色是能加种的时间 */
+.brush-week {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--pt-space-3);
+  margin-bottom: var(--pt-space-4);
+  background: var(--pt-bg-surface-muted);
+  border-radius: var(--pt-r-sm);
+}
+
+.brush-week__row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.brush-week__day,
+.brush-week__axis,
+.brush-week__legend {
+  font-size: var(--pt-fz-label);
+  color: var(--pt-t3);
+}
+
+.brush-week__bar {
+  position: relative;
+  height: 10px;
+  overflow: hidden;
+  background: var(--pt-border-strong);
+  border-radius: 3px;
+}
+
+.brush-week__on {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--pt-ok);
+}
+
+.brush-week__axis {
+  display: flex;
+  justify-content: space-between;
+  margin-left: calc(36px + var(--pt-space-2));
+}
+
+.brush-week__legend {
+  display: flex;
+  gap: var(--pt-space-4);
+  margin-top: var(--pt-space-1);
+}
+
+.brush-week__legend > span {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.brush-week__key {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  background: var(--pt-border-strong);
+  border-radius: 2px;
+}
+
+.brush-week__key--on {
+  background: var(--pt-ok);
+}
+
 .brush-cards {
   display: flex;
   flex-direction: column;
@@ -1676,5 +1990,10 @@ function progressText(t: BrushTorrent): string {
   .brush-dialog .pt-form .field-row--3 {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 运行时段的原生时间框：应用没有设 color-scheme，深色主题下选择器的图标要跟着变浅 */
+html.dark .brush-window__clock input {
+  color-scheme: dark;
 }
 </style>

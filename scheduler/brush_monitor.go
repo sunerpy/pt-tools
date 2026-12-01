@@ -303,7 +303,7 @@ func (m *BrushMonitor) RunOnce(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !brushDue(task, now) {
+		if !brushDue(task, now, m.cfg.Location) {
 			continue
 		}
 		if !task.Enabled {
@@ -324,12 +324,20 @@ func (m *BrushMonitor) RunOnce(ctx context.Context) {
 	m.maybePrune(now)
 }
 
-func brushDue(task models.BrushTask, now time.Time) bool {
+func brushDue(task models.BrushTask, now time.Time, loc *time.Location) bool {
 	if task.LastRunAt == nil {
 		return true
 	}
 	interval := time.Duration(max(task.IntervalMin, 1)) * time.Minute
-	return !now.Before(task.LastRunAt.Add(interval))
+	if !now.Before(task.LastRunAt.Add(interval)) {
+		return true
+	}
+	// 上一轮以后过了运行时段的边界（能否加种的状态变了）：马上跑一轮，不等间隔，边界在一分钟内生效
+	if len(task.RunWindows) > 0 {
+		_, _, next := BrushAddGate(task, *task.LastRunAt, loc)
+		return !next.IsZero() && !now.Before(next)
+	}
+	return false
 }
 
 func (m *BrushMonitor) maybePrune(now time.Time) {
@@ -508,6 +516,11 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 	}
 	if !task.Enabled {
 		res.stop("任务已关闭，不加种")
+		return nil
+	}
+	// 运行时段（#932）：采样与删种照常做完，不加种的时段里不读列表、不推送
+	if ok, why, _ := BrushAddGate(*task, m.cfg.Clock.Now(), m.cfg.Location); !ok {
+		res.stop(why)
 		return nil
 	}
 	cur := list(task.DownloaderID)
@@ -777,6 +790,11 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 		// 连着几个种子都下不下来（站点出错、返回的不是种子文件）：这一轮不再继续，免得把整张列表都下一遍
 		if fetchFailures >= brushMaxFetchFailures {
 			res.stop(fmt.Sprintf("连续 %d 个种子文件下载失败，本轮停止加种", fetchFailures))
+			return nil
+		}
+		// 一轮跑过了运行时段的边界：剩下的不再推送
+		if ok, why, _ := BrushAddGate(*task, m.cfg.Clock.Now(), m.cfg.Location); !ok {
+			res.stop(why)
 			return nil
 		}
 		if stop := brushLimitReached(task, downloading, totalSize, todayAdded, it.SizeBytes); stop != "" {

@@ -57,6 +57,7 @@ part 'model/app_brush_stats.dart';
 part 'model/app_brush_status.dart';
 part 'model/app_brush_task.dart';
 part 'model/app_brush_task_periods.dart';
+part 'model/app_brush_window.dart';
 part 'model/app_config_catalog.dart';
 part 'model/app_config_change.dart';
 part 'model/app_config_diff.dart';

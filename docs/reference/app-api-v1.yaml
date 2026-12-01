@@ -2165,6 +2165,9 @@ components:
         active_size: { type: integer, format: int64 }
         today: { $ref: "#/components/schemas/AppBrushStat" }
         total: { $ref: "#/components/schemas/AppBrushStat" }
+        add_paused:
+          type: string
+          description: 运行时段让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、没有时段或任务关着时不给
     AppMediaHistoryPage:
       type: object
       required: [items, total, page, page_size]
@@ -3564,6 +3567,25 @@ components:
         remove_inactive_h: { type: number }
         remove_free_expired_incomplete: { type: boolean }
         remove_with_data: { type: boolean }
+        run_windows:
+          type: array
+          description: 运行时段（按主机时区）；空数组是全天都能加种
+          items: { $ref: "#/components/schemas/AppBrushWindow" }
+        run_window_mode:
+          type: string
+          description: inside 时段内加种（空值同）、outside 时段内不加种
+    AppBrushWindow:
+      type: object
+      required: [days, start, end]
+      properties:
+        days:
+          type: array
+          description: 星期几（0 是星期日）；空数组是每天
+          items: { type: integer, minimum: 0, maximum: 6 }
+        start: { type: string, description: "开始，HH:MM" }
+        end:
+          type: string
+          description: "结束，HH:MM；不晚于开始时表示到次日，等于开始是 24 小时"
     AppBrushStatus:
       type: object
       required: [enabled]
@@ -3710,3 +3732,13 @@ components:
         remove_inactive_h: { type: number }
         remove_free_expired_incomplete: { type: boolean }
         remove_with_data: { type: boolean }
+        run_windows:
+          type: array
+          nullable: true
+          maxItems: 14
+          description: 运行时段（按主机时区）；空数组是全天都能加种，不给或 null 不变（生成的客户端没设时发 null）
+          items: { $ref: "#/components/schemas/AppBrushWindow" }
+        run_window_mode:
+          type: string
+          nullable: true
+          description: inside 时段内加种、outside 时段内不加种；不给或 null 不变
