@@ -587,6 +587,16 @@ func (r *BrushRepository) ActiveHashesOn(dlID uint) (map[string]bool, error) {
 	return out, nil
 }
 
+// HoldsOn 报告下载器 dlID 上刷流任务是不是正在管这个种子（info hash 不区分大小写）：交还了（保留、摘标签、删任务）的不算。
+func (r *BrushRepository) HoldsOn(dlID uint, hash string) (bool, error) {
+	var n int64
+	if err := r.activeOn(dlID).Where("LOWER(brush_torrents.info_hash) = ?", strings.ToLower(strings.TrimSpace(hash))).
+		Count(&n).Error; err != nil {
+		return false, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	return n > 0, nil
+}
+
 // MarkPaused 记下刷流在 at 暂停了这个种子（#932 P3）：只给仍在做的记录写，记过的保留第一次的时刻。返回记录是不是仍在做：
 // 已经交还、删掉的不写，返回 false，调用方就不暂停（交还以后刷流不再管它，停住了就没人恢复）。
 func (r *BrushRepository) MarkPaused(bt *BrushTorrent, at time.Time) (bool, error) {
