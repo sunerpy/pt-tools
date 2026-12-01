@@ -769,7 +769,53 @@ func (s *Service) finish(ctx context.Context, j *models.TorrentTransferJob) erro
 		Updates(map[string]any{"downloader_id": targetSet.ID, "downloader_name": targetSet.Name, "downloader_task_id": taskID}).Error; err != nil {
 		s.cfg.Logger.Warnf("[转移做种] 任务 %d 已完成，更新种子记录的下载器失败: %v", j.ID, err)
 	}
+	s.moveReseedRecords(ctx, j, src, targetSet.ID)
 	return s.moveTo(ctx, j, models.TransferDone, "")
+}
+
+// moveReseedRecords 把以这个种子为原种子、记在源下载器上的辅种记录改到目标下载器：已经结束的辅种（撤回、取消、失败、
+// 站点已删除）在「记录」里重试时按记录的下载器找原种子，不改的话原种子转走以后一直找不到。不改的：进行中的辅种任务的记录
+// （到这里时源下载器上已经没有：有的话收尾前已经回滚或撤掉）；辅种的种子还在源下载器里的（例如下载器里同一个种子不是
+// 辅种任务加的），改到目标的话重试会在目标里再加一份。不改记录的更新时间；读不了、改不了只记日志（转移已经做完了）。
+func (s *Service) moveReseedRecords(ctx context.Context, j *models.TorrentTransferJob, src downloader.Downloader, to uint) {
+	db := s.cfg.DB.WithContext(context.WithoutCancel(ctx))
+	var recs []models.ReseedRecord
+	err := db.Select("id", "info_hash").
+		Where("downloader_id = ? AND LOWER(source_hash) = ?", j.SourceDownloaderID, j.InfoHash).
+		Where("job_id IS NULL OR NOT EXISTS (SELECT 1 FROM torrent_transfer_jobs AS t WHERE t.id = reseed_records.job_id AND t.state IN ?)",
+			models.TransferActiveStates).
+		Find(&recs).Error
+	switch {
+	case noReseedTable(err):
+		return
+	case err != nil:
+		s.cfg.Logger.Warnf("[转移做种] 任务 %d 已完成，读取辅种记录失败，记录没改到目标下载器: %v", j.ID, err)
+		return
+	case len(recs) == 0:
+		return
+	}
+	all, err := src.GetAllTorrents()
+	if err != nil {
+		s.cfg.Logger.Warnf("[转移做种] 任务 %d 已完成，读不到源下载器的种子，辅种记录没改到目标下载器: %v", j.ID, err)
+		return
+	}
+	inSrc := make(map[string]bool, len(all))
+	for _, t := range all {
+		inSrc[strings.ToLower(t.InfoHash)] = true
+	}
+	var ids []uint
+	for _, r := range recs {
+		if !inSrc[strings.ToLower(r.InfoHash)] {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if err := db.Model(&models.ReseedRecord{}).Where("id IN ? AND downloader_id = ?", ids, j.SourceDownloaderID).
+		UpdateColumn("downloader_id", to).Error; err != nil {
+		s.cfg.Logger.Warnf("[转移做种] 任务 %d 已完成，把辅种记录改到目标下载器失败: %v", j.ID, err)
+	}
 }
 
 // ---------- 持久化 ----------
