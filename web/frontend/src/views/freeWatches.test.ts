@@ -546,5 +546,14 @@ describe("等免费", () => {
     q("fw-refresh")!.click();
     await vi.waitFor(() => expect(q("fw-settings-stale")?.textContent).toContain("读取设置失败了"));
     expect(q("fw-settings-save"), "留着上次读到的").not.toBeNull();
+
+    // 保存成了：表单是服务端刚回的设置，「刷新失败」的提示去掉
+    input.value = "20";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect(q("fw-settings-save")!.hasAttribute("disabled")).toBe(false));
+    q("fw-settings-save")!.click();
+    await vi.waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith({ max_days: 20 }));
+    await vi.waitFor(() => expect(q("fw-settings-stale")).toBeNull());
   });
 });
