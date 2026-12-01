@@ -376,6 +376,7 @@ describe("等免费", () => {
         canceled: 0,
         blocked: 0,
         failed: 0,
+        replaced: 2,
         watching: 4,
       },
       sources: [{ source: "batch", registered: 12, became_free: 5, pushed: 4 }],
@@ -397,7 +398,9 @@ describe("等免费", () => {
     await vi.waitFor(() =>
       expect(q("fw-stats-funnel")?.textContent).toContain("登记 12 → 变免费 5 → 推送 4"),
     );
-    expect(q("fw-stats-funnel")!.textContent).toContain("已从别处下载 1 · 到期 3 · 还在等 4");
+    expect(q("fw-stats-funnel")!.textContent).toContain(
+      "已从别处下载 1 · 到期 3 · 换成新版本 2 · 还在等 4",
+    );
     expect(document.body.textContent).toContain("中位数 31.5 小时");
     expect(q("fw-stats-sources")!.textContent).toContain("网页批量");
     expect(q("fw-stats-sites")!.textContent).toContain("37 / 120 次");
@@ -476,6 +479,34 @@ describe("等免费", () => {
     await vi.waitFor(() => expect(q("fw-search-filter")).toBeNull());
   });
 
+  it("评审修复（#973 第五轮）：变免费的都在登记后几分钟内读到时，中位数写「不到 0.1 小时」，不写没有读到免费的", async () => {
+    nav.query = { tab: "stats" };
+    api.stats.mockResolvedValue({
+      days: 30,
+      total: {
+        registered: 3,
+        became_free: 3,
+        pushed: 3,
+        duplicate: 0,
+        elsewhere: 0,
+        expired: 0,
+        canceled: 0,
+        blocked: 0,
+        failed: 0,
+        watching: 0,
+      },
+      sources: [],
+      sites: [],
+      wait_hours_median: 0,
+      site_hourly_requests: 120,
+      usage: [],
+    });
+    await mountPage();
+    await vi.waitFor(() => expect(q("fw-stats-funnel")?.textContent).toContain("变免费 3"));
+    expect(document.body.textContent).toContain("从登记到第一次读到免费，中位数不到 0.1 小时");
+    expect(document.body.textContent).not.toContain("这段时间还没有读到免费的");
+  });
+
   it("评审修复（#935 P2）：来源下拉框选着全部时写「全部来源」；工具条的在等条数跟着列表刷新", async () => {
     await mountPage();
     expect(q("fw-source")!.textContent, "空串也是一个选项，不是没选").toContain("全部来源");
@@ -511,6 +542,7 @@ describe("等免费", () => {
     await mountPage({ mobile: true });
     await vi.waitFor(() => expect(q("fw-stats-funnel")?.textContent).toContain("登记 12"));
     expect(document.body.textContent, "手机上没有记录时写明").toContain("没有记录");
+    expect(document.body.textContent).toContain("这段时间还没有读到免费的");
 
     let resolve: (v: unknown) => void = () => {};
     api.stats.mockReturnValueOnce(new Promise((r) => (resolve = r)));

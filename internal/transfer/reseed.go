@@ -15,6 +15,30 @@ import (
 // ErrJobActive 表示这个 info hash 已经有进行中的任务。
 var ErrJobActive = errors.New("这个种子已经有进行中的任务")
 
+// ErrSourceTransferring 表示辅种要用的原种子正在转移（转移任务的源或目标是这台下载器）：转移途中拿它辅种，
+// 新种子会和转走或撤回的那份跨下载器共用数据（#933）。
+var ErrSourceTransferring = errors.New("原种子正在转移")
+
+// CheckSourceNotTransferring 在建辅种任务的事务里（EnqueueReseed 的 link）确认原种子不在进行中的转移任务里，是就返回
+// ErrSourceTransferring。建转移任务时也在同一个事务里查排队的辅种任务（create），两边的事务一个接一个提交，
+// 不会一边查完、另一边才建。源或目标下载器已经删掉了的转移任务收不了尾，不算。
+func CheckSourceNotTransferring(tx *gorm.DB, dlID uint, sourceHash string) error {
+	var n int64
+	if err := tx.Model(&models.TorrentTransferJob{}).
+		Where("kind = ? AND state IN ? AND LOWER(info_hash) = ?", models.JobKindTransfer, models.TransferActiveStates,
+			strings.ToLower(strings.TrimSpace(sourceHash))).
+		Where("(source_downloader_id = ? OR target_downloader_id = ?)", dlID, dlID).
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.source_downloader_id)").
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.target_downloader_id)").
+		Count(&n).Error; err != nil {
+		return fmt.Errorf("检查进行中的转移任务失败: %w", err)
+	}
+	if n > 0 {
+		return ErrSourceTransferring
+	}
+	return nil
+}
+
 // EnqueueReseed 建一个辅种任务：种子文件已经下好并核对过（TorrentData），直接从「等待加入」开始，
 // 加入下载器时暂停、保存路径用原种子的路径，校验到 100% 才开始做种，不到就移除；不移除任何原有的种子。
 // link 不为 nil 时在建任务的同一个事务里执行（任务已经有 ID、还没提交）：辅种在这里写尝试与记录，
@@ -30,6 +54,9 @@ func (s *Service) EnqueueReseed(ctx context.Context, j *models.TorrentTransferJo
 	j.Kind = models.JobKindReseed
 	j.SourceDownloaderID = j.TargetDownloaderID
 	j.State = models.TransferExported
+	if j.CreatedAt.IsZero() {
+		j.CreatedAt = s.cfg.Now() // 加不进下载器时按它算等了多久（reseedStuck），和服务用同一个时钟
+	}
 	return s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var n int64
 		if err := tx.Model(&models.TorrentTransferJob{}).

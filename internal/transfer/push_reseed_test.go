@@ -109,3 +109,68 @@ func TestRunOncePushOriginFirst(t *testing.T) {
 	assert.Equal(t, models.TransferChecking, e.job(push.ID).State)
 	assert.Equal(t, models.TransferExported, e.job(iyuu.ID).State)
 }
+
+// 辅种任务加不进数据所在的下载器时不能一直等（推送前辅种在任务结束以前一直算进行中）：那台下载器删掉或者停用了马上算没成；
+// 连不上时还没加进去的等 24 小时；已经加进去在校验的接着等；转移任务不受影响（#933 第二轮评审）。
+func TestReseedJobStuckOnUnavailableTarget(t *testing.T) {
+	ctx := context.Background()
+	enqueue := func(e *env, name string) models.TorrentTransferJob {
+		t.Helper()
+		data := torrentFile(t, name)
+		h, err := qbit.ComputeTorrentHash(data)
+		require.NoError(t, err)
+		j := models.TorrentTransferJob{
+			TargetDownloaderID: dstID, InfoHash: h, Name: name, TotalSize: 1 << 30, SiteName: "hdsky", TorrentID: "1",
+			TargetSavePath: "/data", SourceSavePath: "/data", TorrentData: data,
+		}
+		require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
+		return j
+	}
+
+	t.Run("连不上：还没加进去的等 24 小时", func(t *testing.T) {
+		e := newEnv(t)
+		j := enqueue(e, "Movie.Stuck")
+		e.down[dstID] = true
+		e.now = e.now.Add(23 * time.Hour)
+		e.svc.RunOnce(ctx)
+		assert.Equal(t, models.TransferExported, e.job(j.ID).State)
+		e.now = e.now.Add(2 * time.Hour)
+		e.svc.RunOnce(ctx)
+		got := e.job(j.ID)
+		assert.Equal(t, models.TransferFailed, got.State)
+		assert.Equal(t, "数据所在的下载器 24 小时都连不上，这次辅种没成", got.Message)
+	})
+	t.Run("下载器停用或者删掉了：马上算没成", func(t *testing.T) {
+		e := newEnv(t)
+		require.NoError(t, e.db.AutoMigrate(&models.DownloaderSetting{}))
+		require.NoError(t, e.db.Create(&models.DownloaderSetting{ID: dstID, Name: "tr-dst", Type: "transmission", URL: "http://x"}).Error)
+		require.NoError(t, e.db.Model(&models.DownloaderSetting{}).Where("id = ?", dstID).Update("enabled", false).Error)
+		j := enqueue(e, "Movie.Off")
+		e.down[dstID] = true
+		e.svc.RunOnce(ctx)
+		got := e.job(j.ID)
+		assert.Equal(t, models.TransferFailed, got.State)
+		assert.Equal(t, "数据所在的下载器删掉或者停用了，这次辅种没成", got.Message)
+	})
+	t.Run("已经加进去在校验：连不上时接着等", func(t *testing.T) {
+		e := newEnv(t)
+		j := enqueue(e, "Movie.Checking")
+		e.svc.RunOnce(ctx) // 加入
+		e.svc.RunOnce(ctx)
+		require.Equal(t, models.TransferChecking, e.job(j.ID).State)
+		e.down[dstID] = true
+		e.now = e.now.Add(48 * time.Hour)
+		e.svc.RunOnce(ctx)
+		assert.Equal(t, models.TransferChecking, e.job(j.ID).State)
+	})
+	t.Run("转移任务不受影响", func(t *testing.T) {
+		e := newEnv(t)
+		x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+		id := e.create(Item{srcID, x})[0].ID
+		e.svc.RunOnce(ctx) // 导出
+		e.down[dstID] = true
+		e.now = e.now.Add(48 * time.Hour)
+		e.svc.RunOnce(ctx)
+		assert.NotEqual(t, models.TransferFailed, e.job(id).State)
+	})
+}

@@ -60,6 +60,8 @@ type Message struct {
 	Downloader string
 	// Snapshot 是推送时读到的优惠（推送了时）
 	Snapshot *v2.PromotionSnapshot
+	// PushError 是推送时下载器报了错、种子其实加进去了（推送了时，见 ownPushPending）：种子可能还暂停着
+	PushError bool
 	// Error 是最近一次读不到的原因（不再等时）
 	Error string
 	// Round 是一轮的汇总（KindRound 时）
@@ -452,7 +454,17 @@ func (s *Service) expire(ctx context.Context, id uint, r *roundState) {
 	} else if st.Pending() {
 		return
 	}
-	row, ferr := s.finish(ctx, w, models.FreeWatchExpired, models.FreeWatchEndExpired, "等到期了还没免费", "", false)
+	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）
+	if hit, ok := s.ownLanded(ctx, w, r); ok {
+		s.ownPushed(ctx, w, hit, false)
+		return
+	}
+	msg := "等到期了还没免费"
+	if w.FirstFreeAt != nil {
+		// 读到过免费、一直没推成（刷流一直在管、闸门一直不放行）：不写「还没免费」
+		msg = "等到期了：读到过免费，但一直没推成（最近一次：" + w.Message + "）"
+	}
+	row, ferr := s.finish(ctx, w, models.FreeWatchExpired, models.FreeWatchEndExpired, msg, "", false)
 	if ferr != nil {
 		return
 	}
@@ -469,6 +481,9 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	defer s.mu.Unlock()
 	w, err := s.watching(ctx, id)
 	if err != nil {
+		return false
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < pushBudget {
 		return false
 	}
 	attempt := s.cfg.Now()
@@ -509,10 +524,15 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		s.failed(ctx, w, "免费了，但下载种子文件失败："+err.Error(), r)
 		return true
 	}
+	parsed, perr := v2.ParseTorrent(data)
+	if perr == nil && w.KnownHash == "" {
+		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）
+		s.rememberHash(ctx, w.ID, parsed.InfoHash)
+	}
 	if w.Title == "" {
 		// 登记时没有标题（App 只带了站点与编号，搜索结果也补不上）：用种子文件里的名字，同 App 推送，
 		// 任务列表与通知里不留没有标题的记录
-		if parsed, perr := v2.ParseTorrent(data); perr == nil && strings.TrimSpace(parsed.Name) != "" {
+		if perr == nil && strings.TrimSpace(parsed.Name) != "" {
 			w.Title = clip(parsed.Name, 512)
 			if uerr := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ? AND title = ''", w.ID).
 				Update("title", w.Title).Error; uerr != nil {
@@ -534,8 +554,10 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	done := err == nil && res != nil && (res.Success || res.Skipped || res.Status == ptinternal.PushStatusDuplicate ||
 		res.Status == ptinternal.PushStatusReseedQueued || res.Status == ptinternal.PushStatusReseedWaiting)
 	if !done && ctx.Err() != nil {
-		// 这一轮超时或停机打断了推送（推送出错、闸门读不到磁盘多半就是因为这个）：不记失败、不推迟，下一轮马上再试
-		s.cfg.Logger.Infof("[等免费] 推送「%s」时这一轮被打断，下一轮再试: err=%v, ctx=%v", w.Title, err, ctx.Err())
+		// 这一轮超时或停机打断了推送（推送出错、闸门读不到磁盘多半就是因为这个）：第一次只写说明、不推迟，下一轮马上再试；
+		// 连着两次被打断按失败退避（不然推送总跑不完时每一轮都重读详情、重下种子文件）
+		s.cfg.Logger.Infof("[等免费] 推送「%s」时这一轮被打断: err=%v, ctx=%v", w.Title, err, ctx.Err())
+		s.interrupted(context.WithoutCancel(ctx), w, err, r)
 		return true
 	}
 	// 推送已经发生了（加进了下载器，或者下载器里本来就有）：之后记结果、发通知不随这一轮超时或停机取消。不然种子进了下载器、
@@ -543,9 +565,9 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
-		s.failed(ctx, w, "免费了，但推送失败："+err.Error(), r)
+		s.failed(ctx, w, pushFailedText+err.Error(), r)
 	case res == nil:
-		s.failed(ctx, w, "免费了，但推送没有结果", r)
+		s.failed(ctx, w, pushNoResultText, r)
 	case res.Status == ptinternal.PushStatusReseedQueued || res.Status == ptinternal.PushStatusReseedWaiting:
 		// 推送前辅种（#933）：记下哈希，之后按辅种的结果结束；这期间不再读站点
 		s.later(ctx, w, res.Message, r)
@@ -556,6 +578,9 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		// 选的下载器里那份是刷流加的：刷流按自己的规则会删，照常等；记下哈希，之后不用读详情就能看它还在不在
 		s.later(ctx, w, "免费了，但"+brushHeldText, r)
 		s.rememberHash(ctx, w.ID, res.TorrentHash)
+	case res.Status == ptinternal.PushStatusDuplicate && ownPushPending(w):
+		// 上一次自己推送报错（或被打断）、种子其实加进去了：按已推送结束，照常发通知（#973 第六轮评审）
+		s.ownPushed(ctx, w, s.ownHit(ctx, w, "", res.TorrentHash), true)
 	case res.Status == ptinternal.PushStatusDuplicate || res.Skipped:
 		_, _ = s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndDuplicate, "下载器里已经有这个种子，不用再推", res.TorrentHash, true)
 	case res.Success:
@@ -601,6 +626,31 @@ func (s *Service) setInfoHash(ctx context.Context, id uint, hash string) {
 		s.cfg.Logger.Warnf("[等免费] 记下 #%d 的种子哈希失败: %v", id, err)
 	}
 }
+
+// interruptedText 是推送被这一轮打断时的说明。
+const interruptedText = "推送时这一轮被打断，下一轮再试"
+
+// interrupted 记下推送被这一轮打断：第一次只写说明与检查时间（不加失败次数、不推迟）；上一次也是被打断的按失败退避。
+func (s *Service) interrupted(ctx context.Context, w models.FreeWatch, err error, r *roundState) {
+	if w.Message == interruptedText {
+		why := pushTwiceText
+		if err != nil {
+			why += "：" + err.Error()
+		}
+		s.failed(ctx, w, why, r)
+		return
+	}
+	now := s.cfg.Now()
+	if uerr := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ? AND status = ?", w.ID, models.FreeWatchWatching).
+		Updates(map[string]any{"message": interruptedText, "last_check_at": now, "check_count": w.CheckCount + 1, "updated_at": now}).
+		Error; uerr != nil {
+		s.cfg.Logger.Warnf("[等免费] 保存「%s」的检查结果失败: %v", w.Title, uerr)
+	}
+}
+
+// pushBudget 是读详情、下种子、推送至少要留的时间：这一轮剩下的不够时这一条不开始，留到下一轮（还排在前面），
+// 免得读了详情、下了种子文件，推送却被这一轮的时限打断。
+const pushBudget = 45 * time.Second
 
 // recordDiscount 记下这次读到的优惠与结束时间（没有优惠、长期免费时结束时间为空）；读到免费时记下第一次免费的时间，之后不改
 // （免费但结束时间未知也算变免费，只是门禁不放行）。出错只记日志。

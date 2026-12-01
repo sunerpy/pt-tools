@@ -28,12 +28,22 @@ import { useIsMobile } from "@/composables/useIsMobile";
 import { formatShortDateTime } from "@/utils/format";
 import { intervalText, searchConditionText, searchInputOf } from "@/utils/freeWatch";
 
+const props = defineProps<{
+  /** 设置里现在的最长天数：存着的天数比它大时按它登记 */
+  maxDays?: number;
+}>();
+
 const emit = defineEmits<{
   /** 跳到列表、按这条订阅登记的筛（status 为空是全部） */
   (e: "show", v: { search: FreeWatchSearch; status: "" | FreeWatchStatus }): void;
 }>();
 
 const isMobile = useIsMobile();
+/** 等几天：存着的天数超过设置里现在的最长天数时按上限登记，写明 */
+const daysText = (row: FreeWatchSearch) =>
+  props.maxDays && row.days > props.maxDays
+    ? `等 ${props.maxDays} 天（按现在的上限，存的是 ${row.days} 天）`
+    : `等 ${row.days} 天`;
 const errText = (e: unknown, fallback: string) => (e as Error)?.message || fallback;
 
 const items = ref<FreeWatchSearch[]>([]);
@@ -238,7 +248,7 @@ onMounted(() => {
       <el-table-column label="登记到" min-width="130" class-name="pt-cell-1line">
         <template #default="{ row }">
           <div>{{ downloaderName(row.downloader_id) }}</div>
-          <div class="fsl-sub">等 {{ row.days }} 天 · 每次最多 {{ row.max_per_run }} 条</div>
+          <div class="fsl-sub">{{ daysText(row) }} · 每次最多 {{ row.max_per_run }} 条</div>
         </template>
       </el-table-column>
       <el-table-column label="运行" min-width="240">

@@ -25,7 +25,7 @@ const (
 	RecordDone = "done"
 	// RecordFailed 是失败：下载或核对没通过，或者任务失败
 	RecordFailed = "failed"
-	// RecordRolledBack 是已撤回（校验没到 100%，撤掉了加进去的种子）
+	// RecordRolledBack 是已撤回（校验没到 100%，或者原种子转移到了别的下载器，撤掉了加进去的种子）
 	RecordRolledBack = "rolled_back"
 	// RecordCanceled 是任务被取消
 	RecordCanceled = "canceled"
@@ -65,6 +65,8 @@ const (
 	SkipRecordMissing = "记录已经不在了"
 	SkipNotRetryable  = "结果已经变了，不用重试"
 	SkipNoDownloader  = "下载器不可用"
+	// SkipTransferring 是重试时原种子正在转移（#933：转移途中不拿它辅种）
+	SkipTransferring = "原种子正在转移，转移结束后再试"
 )
 
 // RecordRetryable 报告这个结果的记录能不能重试。
@@ -353,6 +355,10 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 	}
 	res.log.add(stepInfo, "重试 %d 条记录", len(ids))
 	p.progress()
+	moving, err := s.transferring(ctx)
+	if err != nil {
+		return res, err
+	}
 	dls := map[uint]*retryDownloader{}
 	for _, id := range ids {
 		if p.wait(ctx) != nil {
@@ -379,7 +385,7 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			continue
 		}
 		res.Candidates++
-		d := s.retryDownloader(ctx, dls, v.DownloaderID, &res)
+		d := s.retryDownloader(ctx, dls, v.DownloaderID, &res, moving)
 		if d == nil {
 			skip(SkipNoDownloader)
 			continue
@@ -387,6 +393,9 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 		hash := strings.ToLower(v.InfoHash)
 		src, ok := d.sources[strings.ToLower(v.SourceHash)]
 		switch {
+		case !ok && moving[transferKey{v.DownloaderID, strings.ToLower(v.SourceHash)}]:
+			skip(SkipTransferring)
+			continue
 		case !ok:
 			skip(SkipNoSource)
 			continue
@@ -405,7 +414,9 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 }
 
 // retryDownloader 读出一台下载器里的种子（每轮每台只读一次）；读不到时返回 nil，并在结果里记一次错误。
-func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDownloader, id uint, res *RunResult) *retryDownloader {
+func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDownloader, id uint, res *RunResult,
+	moving map[transferKey]bool,
+) *retryDownloader {
 	if d, ok := cache[id]; ok {
 		return d
 	}
@@ -420,15 +431,10 @@ func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDown
 		res.addError(fmt.Sprintf("读取 %s 的种子失败: %v", set.Name, err))
 		return nil
 	}
-	moving, err := s.transferring(ctx)
-	if err != nil {
-		res.addError(err.Error())
-		return nil
-	}
 	d := &retryDownloader{sources: map[string]source{}, present: map[string]bool{}}
 	done, busy := addTorrents(id, dl, torrents, d.sources, d.present, moving)
 	res.Downloaders++
-	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done, movingNote(busy))
+	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	cache[id] = d
 	return d
 }

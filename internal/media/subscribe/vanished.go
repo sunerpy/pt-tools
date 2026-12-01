@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/models"
@@ -54,7 +56,7 @@ func (s *Service) dropVanished(ctx context.Context, rows []models.MediaSubscript
 		}
 		if dt, found := have[strings.ToLower(t.InfoHash)]; found {
 			s.forgetGone(t.ID)
-			if t.RepushedAt != nil && dt.Progress >= 1 {
+			if (t.RepushedAt != nil || t.Reseeded) && dt.Progress >= 1 {
 				s.organizeRepushed(ctx, t, now)
 			}
 			continue
@@ -72,8 +74,8 @@ func (s *Service) dropVanished(ctx context.Context, rows []models.MediaSubscript
 			continue
 		}
 		why := ""
-		if st.Result == "failed" && ours && st.Origin == ptinternal.SourceKindSubscribe {
-			why = cmp.Or(st.Message, "辅种没成")
+		if t.Reseeded && st.Result == "failed" && ours {
+			why = cmp.Or(st.Message, "辅种没成") // 也包括借用别的入口进行中的辅种任务的
 		}
 		s.failVanished(ctx, t, now, why)
 	}
@@ -107,9 +109,19 @@ func (s *Service) presentHashes(ctx context.Context, dlID uint) map[string]downl
 // organizeRepushed 让整理入库整理一个再推过一次、在下载器里已经下完的订阅种子：再推以后过了 vanishGrace、
 // 还没有新的整理记录，离订阅上次让它整理也过了 reorgEvery。按订阅的条目与媒体库整理（和「重新整理」一样），
 // 已经整理好的文件不动；整理出新的记录以后，下一拍的刷新把这个种子标成已入库。
+// 推送前辅种记下的种子（Reseeded）同样处理：辅种任务收尾时不发下载完成的事件、整理入库的补查也认不出它，辅种成了以后
+// 订阅自己让整理入库整理（不受自动整理的范围限制）。
 func (s *Service) organizeRepushed(ctx context.Context, t *models.MediaSubscriptionTorrent, now time.Time) {
-	if s.cfg.Organizer == nil || t.InfoHash == "" || now.Sub(*t.RepushedAt) < vanishGrace {
+	since := t.CreatedAt
+	if t.RepushedAt != nil {
+		since = *t.RepushedAt
+	}
+	if s.cfg.Organizer == nil || t.InfoHash == "" || now.Sub(since) < vanishGrace {
 		return
+	}
+	if t.Reseeded && t.RepushedAt == nil &&
+		ptinternal.PushReseedStateOf(ctx, ptinternal.PushReseedKey{Site: t.SiteName, Hash: t.InfoHash, TorrentID: t.TorrentID}).Result != "done" {
+		return // 辅种还没成（校验中）：不整理
 	}
 	if hist, err := s.historyFor(ctx, t); err != nil || len(hist) > 0 {
 		return
@@ -127,14 +139,18 @@ func (s *Service) organizeRepushed(ctx context.Context, t *models.MediaSubscript
 		return
 	}
 	// 自动补整理（Auto）：已整理的文件条目与订阅的不同时也不换，只有用户自己点的整理才换
+	what := "再下的"
+	if t.RepushedAt == nil {
+		what = "辅种的"
+	}
 	res, err := s.cfg.Organizer.Organize(ctx, organize.Request{
 		DownloaderID: t.DownloaderID, Hash: t.InfoHash, MediaType: sub.MediaType, TMDBID: sub.TMDBID, LibraryID: sub.LibraryID, Auto: true,
 	})
 	if err != nil {
-		s.cfg.Logger.Warnf("[订阅] 再下的「%s」下完了还没整理入库，让整理入库整理没有成功: %v", t.Title, err)
+		s.cfg.Logger.Warnf("[订阅] %s「%s」下完了还没整理入库，让整理入库整理没有成功: %v", what, t.Title, err)
 		return
 	}
-	s.cfg.Logger.Infof("[订阅] 再下的「%s」下完了还没整理入库，让整理入库整理了一次：%s", t.Title, organizeText(res))
+	s.cfg.Logger.Infof("[订阅] %s「%s」下完了还没整理入库，让整理入库整理了一次：%s", what, t.Title, organizeText(res))
 }
 
 // noteGone 记下种子第一次看不到的时间（已经记过的不改），返回第一次看不到的时间。
@@ -162,15 +178,16 @@ func (s *Service) failVanished(ctx context.Context, t *models.MediaSubscriptionT
 		eps = episodesText(list)
 	}
 	rowMsg := "种子已经不在下载器里了（被删掉了），" + eps + "重新算缺的"
+	q := s.cfg.DB.WithContext(ctx).Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDownloading)
+	var res *gorm.DB
 	if reseedWhy != "" {
-		rowMsg = "辅种没成（" + reseedWhy + "），" + eps + "重新算缺的"
-	}
-	res := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscriptionTorrent{}).
-		Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDownloading).
-		Updates(map[string]any{
-			"status": models.MediaSubTorrentFailed, "message": truncate(rowMsg, 1024),
-			"updated_at": now,
+		// 辅种没成：这一行删掉，这个种子不再被它挡住，下次搜索照常推送（推送前辅种不再找原种子）；原因写进这次运行
+		res = q.Delete(&models.MediaSubscriptionTorrent{})
+	} else {
+		res = q.Model(&models.MediaSubscriptionTorrent{}).Updates(map[string]any{
+			"status": models.MediaSubTorrentFailed, "message": truncate(rowMsg, 1024), "updated_at": now,
 		})
+	}
 	if res.Error != nil {
 		s.cfg.Logger.Warnf("[订阅] 标记不在下载器里的种子 %s 失败: %v", t.Title, res.Error)
 		return

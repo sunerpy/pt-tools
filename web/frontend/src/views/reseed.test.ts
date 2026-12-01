@@ -1025,4 +1025,37 @@ describe("辅种统计", () => {
     opt.click();
     await vi.waitFor(() => expect(api.records.mock.lastCall![0]).toMatchObject({ origin: "push" }));
   });
+
+  it("评审修复（#933 第二轮）：说明里已经写了最晚等到什么时候的，不再写一遍", async () => {
+    await mountPage(settings({ has_token: true }));
+    api.records.mockResolvedValue({
+      items: [
+        {
+          id: 4,
+          info_hash: "d",
+          site_name: "hdsky",
+          torrent_id: "78",
+          source_hash: "s",
+          downloader_id: 2,
+          name: "Movie C",
+          state: "waiting",
+          result: "waiting",
+          origin: "rss",
+          wait_until: "2026-10-08T10:00:00Z",
+          message:
+            "下载器 保种 里有文件完全相同的种子「Movie」，还没下完（40%），等它下完再辅种，最晚等到 10-08 18:00",
+          created_at: "2026-10-07T10:00:00Z",
+          updated_at: "2026-10-07T10:00:00Z",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      sites: ["hdsky"],
+    });
+    await chooseTab("记录");
+    await vi.waitFor(() => expect(testid("rs-records").textContent).toContain("Movie C"));
+    const text = testid("rs-records").textContent ?? "";
+    expect(text.split("最晚等到").length - 1).toBe(1);
+  });
 });

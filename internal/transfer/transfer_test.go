@@ -46,6 +46,8 @@ type fakeDL struct {
 	kind downloader.DownloaderType
 	// afterRecheck 决定校验后的进度与状态（默认 1.0、暂停）
 	afterRecheck func(t *downloader.Torrent)
+	// onExists 在 CheckTorrentExists 时调用（预览的最后一步，模拟预览与建任务之间别的请求改了库）
+	onExists func()
 }
 
 func newFakeDL() *fakeDL {
@@ -123,6 +125,9 @@ func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
 }
 
 func (f *fakeDL) CheckTorrentExists(hash string) (bool, error) {
+	if f.onExists != nil {
+		f.onExists()
+	}
 	if f.existsErr != nil {
 		return false, f.existsErr
 	}

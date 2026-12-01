@@ -612,6 +612,90 @@ func (s *Server) apiDownloaderTorrentActions(w http.ResponseWriter, r *http.Requ
 
 var errUnsupportedAction = errors.New("不支持的 action")
 
+// sharedDataKeptNote 是连数据删时只删了种子的说明。
+const sharedDataKeptNote = "数据还被这台下载器里别的种子用着（例如辅种），只删了种子、留下数据"
+
+// splitSharedTargets 把要连数据删的种子分成两组：数据还被这一批以外的种子用着的（keep，只删种子）和可以连数据删的（rest）。
+// 下载器里找不到的放进 rest（照常删，删不到时照常报错）。
+func splitSharedTargets(dl downloader.Downloader, targets []TorrentActionTarget) (keep, rest []TorrentActionTarget, err error) {
+	if len(targets) == 0 {
+		return nil, nil, nil
+	}
+	all, err := dl.GetAllTorrents()
+	if err != nil {
+		return nil, nil, err
+	}
+	byID := make(map[string]downloader.Torrent, len(all))
+	for _, t := range all {
+		byID[t.ID] = t
+		byID[strings.ToLower(t.InfoHash)] = t
+	}
+	var sel []downloader.Torrent
+	targetOf := map[string]TorrentActionTarget{}
+	for _, tg := range targets {
+		t, ok := byID[tg.TaskID]
+		if !ok {
+			t, ok = byID[strings.ToLower(tg.TaskID)]
+		}
+		if !ok {
+			rest = append(rest, tg)
+			continue
+		}
+		sel = append(sel, t)
+		targetOf[downloader.TorrentKey(t)] = tg
+	}
+	withData, keepData := downloader.NewDataSharing(all, downloader.FilesOf(dl)).KeepSharedData(sel)
+	for _, t := range keepData {
+		keep = append(keep, targetOf[downloader.TorrentKey(t)])
+	}
+	for _, t := range withData {
+		rest = append(rest, targetOf[downloader.TorrentKey(t)])
+	}
+	return keep, rest, nil
+}
+
+// removeTargets 删一批种子（withData 时连数据），整批失败时逐个再删；成功的结果带上 note。
+func removeTargets(dl downloader.Downloader, rec downloaderRecord, targets []TorrentActionTarget, withData bool, note string,
+	resp *BatchTorrentActionResponse,
+) {
+	if len(targets) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(targets))
+	for _, tg := range targets {
+		ids = append(ids, tg.TaskID)
+	}
+	ok := func(tg TorrentActionTarget) {
+		resp.SuccessCount++
+		resp.Results = append(resp.Results, BatchTorrentActionResult{
+			DownloaderID: tg.DownloaderID, DownloaderName: rec.Name, TaskID: tg.TaskID, Success: true, Message: note,
+		})
+	}
+	if dl.RemoveTorrents(ids, withData) == nil {
+		for _, tg := range targets {
+			ok(tg)
+		}
+		return
+	}
+	for _, tg := range targets {
+		if err := dl.RemoveTorrent(tg.TaskID, withData); err != nil {
+			failTargets(rec, []TorrentActionTarget{tg}, err.Error(), resp)
+			continue
+		}
+		ok(tg)
+	}
+}
+
+// failTargets 把一批种子记成没做成，原因是 msg。
+func failTargets(rec downloaderRecord, targets []TorrentActionTarget, msg string, resp *BatchTorrentActionResponse) {
+	for _, tg := range targets {
+		resp.FailedCount++
+		resp.Results = append(resp.Results, BatchTorrentActionResult{
+			DownloaderID: tg.DownloaderID, DownloaderName: rec.Name, TaskID: tg.TaskID, Success: false, Message: msg,
+		})
+	}
+}
+
 // runTorrentActions 对一批种子做同一个操作（暂停、继续、删除、连数据删除、改保存目录、重新校验、保留、取消保留），按下载器分组，
 // 整批失败时逐个重试，返回每个种子的结果。不认识的操作返回 errUnsupportedAction。
 func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRequest) (BatchTorrentActionResponse, error) {
@@ -676,7 +760,17 @@ func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRe
 		switch action {
 		case "keep", "unkeep":
 			keepTorrents(dl, rec, targets, action == "keep", &resp)
-		case "pause", "resume", "delete", "delete_with_files":
+		case "delete_with_files":
+			// 数据还被这台下载器里这一批以外的种子用着（辅种和原种子共用一份数据）：只删种子、留下数据，否则另一个种子就坏了。
+			// 读不到种子列表时不删（没法确认）
+			keep, rest, err := splitSharedTargets(dl, targets)
+			if err != nil {
+				failTargets(rec, targets, "读不到下载器里的种子，没法确认数据有没有别的种子用着，没有删除: "+err.Error(), &resp)
+				continue
+			}
+			removeTargets(dl, rec, keep, false, sharedDataKeptNote, &resp)
+			removeTargets(dl, rec, rest, true, "", &resp)
+		case "pause", "resume", "delete":
 			var batchErr error
 			switch action {
 			case "pause":
@@ -685,8 +779,6 @@ func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRe
 				batchErr = dl.ResumeTorrents(ids)
 			case "delete":
 				batchErr = dl.RemoveTorrents(ids, false)
-			case "delete_with_files":
-				batchErr = dl.RemoveTorrents(ids, true)
 			}
 
 			if batchErr == nil {
@@ -711,8 +803,6 @@ func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRe
 					singleErr = dl.ResumeTorrent(target.TaskID)
 				case "delete":
 					singleErr = dl.RemoveTorrent(target.TaskID, false)
-				case "delete_with_files":
-					singleErr = dl.RemoveTorrent(target.TaskID, true)
 				}
 
 				if singleErr != nil {

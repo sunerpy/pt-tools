@@ -608,7 +608,7 @@ func (s *Service) pickTV(ctx context.Context, sub *models.MediaSubscription, pro
 				return fmt.Sprintf("缺 %d 集，%s", len(lg.missing), reviewStopMsg(reviewRejected))
 			}
 			msg := s.pushOne(ctx, sub, p, set, missing)
-			if strings.HasPrefix(msg, "下载了") {
+			if strings.HasPrefix(msg, "下载了") || strings.HasPrefix(msg, reseedQueuedPrefix) {
 				pushed()
 			}
 			return msg
@@ -652,11 +652,15 @@ func (s *Service) pickTV(ctx context.Context, sub *models.MediaSubscription, pro
 		}
 		msg := s.pushOne(ctx, sub, o, set, missing)
 		msgs = append(msgs, msg)
-		if strings.HasPrefix(msg, "下载了") {
+		// 改为辅种（#933）算这次下载了；在等原种子下完的这几集这一轮也不再给它们推别的种子，下次搜索再看
+		queued := strings.HasPrefix(msg, "下载了") || strings.HasPrefix(msg, reseedQueuedPrefix)
+		if queued {
 			pushed()
 			if o.titleOverSubtitle {
 				s.learnTitleNumbering(ctx, sub, o)
 			}
+		}
+		if queued || strings.HasPrefix(msg, reseedWaitPrefix) {
 			for n := range missing {
 				if o.sp.covers(n) {
 					delete(missing, n)
@@ -731,9 +735,9 @@ func (s *Service) pushOne(ctx context.Context, sub *models.MediaSubscription, o 
 		step(ctx, stepPush, "%s", msg)
 		markRun(ctx, func(rl *runLog) { rl.pushed = append(rl.pushed, o.c.Item.Title) })
 	case strings.HasPrefix(msg, reseedWaitPrefix):
+		// 在等原种子下完：这次算等待，没有推送
 		step(ctx, stepWait, "%s", msg)
-		step(ctx, stepPush, "%s", msg)
-		markRun(ctx, func(rl *runLog) { rl.pushed = append(rl.pushed, o.c.Item.Title) })
+		markRun(ctx, func(rl *runLog) { rl.waiting = true })
 	case strings.HasPrefix(msg, noWantedPrefix):
 		step(ctx, stepReject, "%s", msg)
 	default:
@@ -965,7 +969,7 @@ func (s *Service) recordReseeded(ctx context.Context, sub *models.MediaSubscript
 	row := models.MediaSubscriptionTorrent{
 		SubscriptionID: sub.ID, SiteName: o.c.Site, TorrentID: o.c.Item.ID, InfoHash: hash, Title: truncate(o.c.Item.Title, 512),
 		Subtitle: truncate(o.c.Item.Subtitle, 512), Score: o.v.Score, Episode: o.sp.Start, EpisodeEnd: o.sp.End, Complete: o.sp.Whole,
-		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Message: truncate(msg, 1024),
+		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Message: truncate(msg, 1024), Reseeded: true,
 		Status: models.MediaSubTorrentDownloading, CreatedAt: now, UpdatedAt: now,
 	}
 	if len(eps) > 0 {

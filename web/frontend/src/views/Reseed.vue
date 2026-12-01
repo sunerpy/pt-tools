@@ -125,11 +125,11 @@ const recordFiltered = computed(() =>
   Boolean(recordFilter.result || recordFilter.site || recordFilter.origin || recordFilter.q.trim()),
 );
 
-/** 在等原种子下完的写最晚等到什么时候 */
+/** 在等原种子下完的写最晚等到什么时候（说明里已经写了的不再写一遍） */
 function recordWaitText(r: ReseedRecord): string {
-  return r.result === "waiting" && r.wait_until
-    ? `最晚等到 ${formatShortDateTime(r.wait_until)}`
-    : "";
+  if (r.result !== "waiting" || !r.wait_until || reseedRecordMessage(r).includes("最晚等到"))
+    return "";
+  return `最晚等到 ${formatShortDateTime(r.wait_until)}`;
 }
 /** 勾选的记录：只在当前这一页里（换页、筛选时清掉；任务没结束的不能勾） */
 const picked = ref<number[]>([]);
