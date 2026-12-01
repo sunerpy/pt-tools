@@ -109,8 +109,8 @@ func (s *Service) presentHashes(ctx context.Context, dlID uint) map[string]downl
 // organizeRepushed 让整理入库整理一个再推过一次、在下载器里已经下完的订阅种子：再推以后过了 vanishGrace、
 // 还没有新的整理记录，离订阅上次让它整理也过了 reorgEvery。按订阅的条目与媒体库整理（和「重新整理」一样），
 // 已经整理好的文件不动；整理出新的记录以后，下一拍的刷新把这个种子标成已入库。
-// 推送前辅种记下的种子（Reseeded）同样处理：辅种任务收尾时不发下载完成的事件、整理入库的补查也认不出它，辅种成了以后
-// 订阅自己让整理入库整理（不受自动整理的范围限制）。
+// 推送前辅种记下的种子（Reseeded）同样处理：辅种任务收尾时不发下载完成的事件，整理入库的补查只在打开了自动整理、种子在范围里时
+// 整理它；辅种成了以后订阅自己让整理入库整理（不受自动整理的开关与范围限制）。
 func (s *Service) organizeRepushed(ctx context.Context, t *models.MediaSubscriptionTorrent, now time.Time) {
 	since := t.CreatedAt
 	if t.RepushedAt != nil {
