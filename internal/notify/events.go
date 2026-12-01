@@ -462,6 +462,7 @@ var notifyEvents = []EventSpec{
 			{Key: "torrent_title", Type: VarString, Desc: "种子标题", Sample: "Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE"},
 			{Key: "torrent_id", Type: VarString, Desc: "种子编号", Sample: "300101"},
 			{Key: "days", Type: VarInt, Desc: "等了几天", Sample: int64(7)},
+			{Key: "saw_free", Type: VarBool, Desc: "读到过免费，只是一直没推成（刷流一直在管、磁盘或站点容量一直不放行）", Sample: false},
 		},
 		SampleTitle: "等免费到期了",
 		SampleText:  "「Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE」（hdtime）等了 7 天还没免费，不再等了。",
@@ -489,7 +490,7 @@ var notifyEvents = []EventSpec{
 				{Key: "torrent_title", Type: VarString, Desc: "种子标题"},
 				{Key: "torrent_id", Type: VarString, Desc: "种子编号"},
 				{Key: "kind", Type: VarString, Desc: "expired（到期了）或 failed（不再等）"},
-				{Key: "kind_label", Type: VarString, Desc: "到期了、不再等"},
+				{Key: "kind_label", Type: VarString, Desc: "到期了（读到过免费但一直没推成时写明）、不再等"},
 				{Key: "error", Type: VarString, Desc: "不再等时最近一次的原因（到期了时为空）"},
 			}, Sample: []map[string]any{
 				{"site": "hdtime", "torrent_title": "Fake.Movie.2026.2160p.WEB-DL.H.265-FAKE", "torrent_id": "300101", "kind": "expired", "kind_label": "到期了", "error": ""},

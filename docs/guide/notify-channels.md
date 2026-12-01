@@ -117,7 +117,7 @@ Server 酱的标题最多 32 个字，超出时截短，完整标题放在正文
 | `downloader.dead_torrents` 失效种子                   | `downloader`、`count`、`size`、`size_bytes`，`items`（每项 `name`、`size`、`size_bytes`）                                                                       |
 | `downloader.free_end_pause_failed` 免费结束暂停失败   | `site`、`torrent_title`、`downloader`、`free_end`、`failures`、`error`                                                                                          |
 | `torrent.free_watch.pushed` 等到免费                  | `site`、`torrent_title`、`torrent_id`、`downloader`、`size`、`free_end`、`free_remaining`（长期免费时后两个为空）                                               |
-| `torrent.free_watch.expired` 等免费到期               | `site`、`torrent_title`、`torrent_id`、`days`（等了几天）                                                                                                       |
+| `torrent.free_watch.expired` 等免费到期               | `site`、`torrent_title`、`torrent_id`、`days`（等了几天）、`saw_free`（读到过免费，只是一直没推成）                                                             |
 | `torrent.free_watch.failed` 等免费不再等              | `site`、`torrent_title`、`torrent_id`、`fails`、`error`（最近一次的原因）                                                                                       |
 | `torrent.free_watch.round` 等免费这一轮的到期与不再等 | `expired`、`failed`、`count`、`items`（每项 `site`、`torrent_title`、`torrent_id`、`kind`、`kind_label`、`error`）、`items_more`；批量与接口登记的才合进这一条  |
 | `reseed.round` 辅种结果                               | `run_id`、`trigger`、`status`、`status_label`、`hashes`、`candidates`、`created`、`failed`、`gone`、`skipped`、`iyuu_calls`、`duration`、`stopped`、`summary`   |

@@ -434,7 +434,12 @@ func (s *Service) expire(ctx context.Context, id uint, r *roundState) {
 	if err != nil || w.ExpiresAt.After(s.cfg.Now()) {
 		return
 	}
-	row, ferr := s.finish(ctx, w, models.FreeWatchExpired, models.FreeWatchEndExpired, "等到期了还没免费", "", false)
+	msg := "等到期了还没免费"
+	if w.FirstFreeAt != nil {
+		// 读到过免费、一直没推成（刷流一直在管、闸门一直不放行）：不写「还没免费」
+		msg = "等到期了：读到过免费，但一直没推成（最近一次：" + w.Message + "）"
+	}
+	row, ferr := s.finish(ctx, w, models.FreeWatchExpired, models.FreeWatchEndExpired, msg, "", false)
 	if ferr != nil {
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -18,8 +19,11 @@ func (s *Service) precheck(ctx context.Context, w models.FreeWatch, r *roundStat
 	if msg, ok := s.blockedText(ctx, w); ok {
 		return s.endLocal(ctx, w, models.FreeWatchCanceled, models.FreeWatchEndBlocked, msg, "")
 	}
-	if msg, hash, ok := s.pushedElsewhere(ctx, w, r); ok {
-		return s.endLocal(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, msg, hash)
+	if hit, ok := s.pushedElsewhere(ctx, w, r); ok {
+		if hit.own {
+			return s.endOwnPush(ctx, w, hit)
+		}
+		return s.endLocal(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, hit.msg, hit.hash)
 	}
 	if w.KnownHash != "" && r.present[w.DownloaderID][w.KnownHash] {
 		if s.brushHeld(ctx, w.DownloaderID, w.KnownHash) {
@@ -84,6 +88,19 @@ func (s *Service) endLocal(ctx context.Context, w models.FreeWatch, status, reas
 	return true
 }
 
+// endOwnPush 按已推送结束等免费自己推的那一次（推送时下载器报了错、种子其实加进去了，见 pushHit.own），
+// 照常发「已推送」的通知。这期间被取消、已经结束时也算处理掉了。
+func (s *Service) endOwnPush(ctx context.Context, w models.FreeWatch, hit pushHit) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, err := s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndPushed, hit.msg, hit.hash, false)
+	if err != nil {
+		return errors.Is(err, ErrNotWatching)
+	}
+	s.notify(ctx, Message{Kind: KindPushed, Watch: *row, Downloader: hit.downloader})
+	return true
+}
+
 // blockedText 报告这个种子是不是拉黑了：对所有条目生效的拉黑，或者与这条记录的条目（类型、TMDB、季）相同的拉黑。
 func (s *Service) blockedText(ctx context.Context, w models.FreeWatch) (string, bool) {
 	db := s.cfg.DB.WithContext(ctx)
@@ -110,12 +127,20 @@ func (s *Service) blockedText(ctx context.Context, w models.FreeWatch) (string, 
 	return "已拉黑，不再等", true
 }
 
+// pushHit 是本地记录里查到的、登记以后的推送（见 pushedElsewhere）。
+type pushHit struct {
+	msg, hash, downloader string
+	// own 是等免费自己推的：登记以后来源是等免费的推送只会是这一条（同一个种子同时只有一条在等）。推送时下载器报了错、
+	// 种子其实加进去了（免费结束监控过一会儿补记成已推送），按已推送结束，不记成从别处下载
+	own bool
+}
+
 // pushedElsewhere 报告这个种子是不是登记以后从别处推送了、现在还在下载器里（种子记录里同站同编号，或者登记时的哈希），
 // 以及推送时记下的哈希。不算的：登记以前推送的（照常读详情，推送时再按下载器里有没有判断）、刷流在管的（按刷流规则随时会删，
 // 同订阅；交还了的算用户的）、免费期结束删掉的（任务编号清空）、归档了的。删掉以后再等免费、免费了再推是支持的用法。
 // 记录里有下载器与哈希时到那台下载器现查一次（在下载器页面、自动删种删掉的种子记录里看不出来）：不在了不算，查不了时也不算、
 // 照常读详情；现查不了的（没有下载器或哈希、没接上下载器）才按自动删种的标记（is_expired，再推时不复位）排除。
-func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *roundState) (string, string, bool) {
+func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *roundState) (pushHit, bool) {
 	db := s.cfg.DB.WithContext(ctx)
 	type pushed struct {
 		TorrentHash    *string
@@ -125,7 +150,7 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *ro
 		IsExpired      bool
 	}
 	if !db.Migrator().HasTable("torrent_infos") {
-		return "", "", false
+		return pushHit{}, false
 	}
 	q := db.Table("torrent_infos").Select("torrent_hash, download_source, downloader_name, downloader_id, COALESCE(is_expired, 0) AS is_expired").
 		Where("is_pushed = ? AND downloader_task_id <> '' AND push_time IS NOT NULL AND julianday(push_time) >= julianday(?)", true, w.CreatedAt)
@@ -138,7 +163,7 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *ro
 	var rows []pushed
 	if err := q.Order("id").Limit(3).Scan(&rows).Error; err != nil {
 		s.cfg.Logger.Warnf("[等免费] 读取种子记录失败，照常检查: %v", err)
-		return "", "", false
+		return pushHit{}, false
 	}
 	for _, p := range rows {
 		hash := ""
@@ -159,6 +184,16 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *ro
 		case p.IsExpired:
 			continue
 		}
+		if p.DownloadSource == ptinternal.SourceKindFreeWatch {
+			name := p.DownloaderName
+			if name == "" {
+				name = s.downloaderName(ctx, w.DownloaderID)
+			}
+			return pushHit{
+				msg: "免费了，已推送：推送时下载器报了错，但种子已经在 " + name + " 里了（可能还暂停着，需要时请手动开始）", hash: hash,
+				downloader: name, own: true,
+			}, true
+		}
 		msg := "已经从别处推送过"
 		var parts []string
 		if p.DownloadSource != "" {
@@ -170,9 +205,9 @@ func (s *Service) pushedElsewhere(ctx context.Context, w models.FreeWatch, r *ro
 		if len(parts) > 0 {
 			msg += "（" + strings.Join(parts, "，") + "）"
 		}
-		return msg + "，不用再等", hash, true
+		return pushHit{msg: msg + "，不用再等", hash: hash}, true
 	}
-	return "", "", false
+	return pushHit{}, false
 }
 
 // stillPresent 报告种子记录里推到的那台下载器现在还有这个种子。查不了时按没有算，

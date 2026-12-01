@@ -59,8 +59,10 @@ const funnel = computed(() => {
 });
 
 const waitText = computed(() => {
+  if (!Number(stats.value?.total?.became_free ?? 0)) return "这段时间还没有读到免费的";
   const h = stats.value?.wait_hours_median ?? 0;
-  return h > 0 ? `从登记到第一次读到免费，中位数 ${h} 小时` : "这段时间还没有读到免费的";
+  // 中位数保留一位小数：登记后几分钟内就读到免费的取成 0
+  return `从登记到第一次读到免费，中位数${h > 0 ? ` ${h} ` : "不到 0.1 "}小时`;
 });
 
 const hourText = (n: number) => `${n} / ${stats.value?.site_hourly_requests ?? 0} 次`;

@@ -753,3 +753,72 @@ func TestPrecheckExpiredButPresent(t *testing.T) {
 	assert.Equal(t, models.FreeWatchWatching, e.row(b.ID).Status, "没有记下下载器、自动删种删过的照常等")
 	assert.Equal(t, []string{"hdtime/x2"}, e.order)
 }
+
+// 等免费自己推送时下载器报了错、种子其实加进去了（免费结束监控补记成已推送，来源是等免费）：下一轮按已推送结束、
+// 发「已推送」的通知，不记成从别处下载（#973 第五轮评审）。别的来源照旧记成从别处下载、不发通知。
+func TestPrecheckOwnPushAfterError(t *testing.T) {
+	e := newEnv(t)
+	e.withKnownTables()
+	yes := true
+	later := e.Now().Add(time.Minute)
+	dl := e.dlID
+	rec := func(id, source string) string {
+		h := strings.Repeat(id[:1], 40)
+		require.NoError(t, e.db.Create(&models.TorrentInfo{
+			SiteName: "hdtime", TorrentID: id, IsPushed: &yes, TorrentHash: &h, DownloadSource: source, DownloaderID: &dl,
+			DownloaderName: "家里的 qB", DownloaderTaskID: h, PushTime: &later,
+		}).Error)
+		return h
+	}
+	own := rec("1own", ptinternal.SourceKindFreeWatch)
+	rec("2rss", "rss")
+	e.svc.cfg.Present = func(_ context.Context, _ uint, hashes []string) (map[string]bool, error) {
+		return map[string]bool{hashes[0]: true}, nil
+	}
+	a := e.seed("hdtime", "x", 1, func(_ int, w *models.FreeWatch) { w.TorrentID = "1own" })[0].ID
+	b := e.seed("hdtime", "y", 1, func(_ int, w *models.FreeWatch) { w.TorrentID = "2rss" })[0].ID
+	e.svc.RunOnce(e.ctx)
+
+	got := e.row(a)
+	assert.Equal(t, models.FreeWatchPushed, got.Status)
+	assert.Equal(t, models.FreeWatchEndPushed, got.EndReason)
+	assert.Equal(t, own, got.InfoHash)
+	assert.Contains(t, got.Message, "推送时下载器报了错，但种子已经在 家里的 qB 里了（可能还暂停着")
+	assert.Equal(t, models.FreeWatchEndElsewhere, e.row(b).EndReason)
+	assert.Equal(t, []string{KindPushed + ":1own"}, e.kinds(), "只有自己推的发已推送")
+	e.mu.Lock()
+	assert.Equal(t, "家里的 qB", e.msgs[0].Downloader)
+	e.mu.Unlock()
+	assert.Empty(t, e.order, "都不读详情")
+}
+
+// 读到过免费、一直没推成就到期了（刷流一直在管、闸门一直不放行）：说明与通知不写「还没免费」（#973 第五轮评审）。
+func TestExpireAfterSeenFree(t *testing.T) {
+	e := newEnv(t)
+	w := e.create("1", func(in *CreateInput) { in.Days = 1 })
+	seen := e.Now()
+	require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).
+		Updates(map[string]any{"first_free_at": seen, "message": "免费了，但这次没推送：磁盘空间不够"}).Error)
+	plain := e.create("2", func(in *CreateInput) { in.Days = 1 })
+	e.advance(25 * time.Hour)
+	e.svc.RunOnce(e.ctx)
+
+	got := e.row(w.ID)
+	assert.Equal(t, models.FreeWatchExpired, got.Status)
+	assert.Equal(t, "等到期了：读到过免费，但一直没推成（最近一次：免费了，但这次没推送：磁盘空间不够）", got.Message)
+	assert.Equal(t, "等到期了还没免费", e.row(plain.ID).Message)
+
+	_, text, ev := Notice(Message{Kind: KindExpired, Watch: got}, e.Now())
+	assert.Contains(t, text, "等了 1 天，读到过免费但一直没推成，不再等了。")
+	assert.Equal(t, true, ev.Fields["saw_free"])
+	_, text, ev = Notice(Message{Kind: KindExpired, Watch: e.row(plain.ID)}, e.Now())
+	assert.Contains(t, text, "等了 1 天还没免费，不再等了。", "以前的写法不变")
+	assert.Equal(t, false, ev.Fields["saw_free"])
+
+	_, text, ev = Notice(Message{Kind: KindRound, Round: &Round{Expired: []models.FreeWatch{got, e.row(plain.ID)}}}, e.Now())
+	assert.Contains(t, text, "到期了（读到过免费但一直没推成）")
+	items, _ := ev.Fields["items"].([]any)
+	require.Len(t, items, 2)
+	assert.Equal(t, "到期了（读到过免费但一直没推成）", items[0].(map[string]any)["kind_label"])
+	assert.Equal(t, "到期了", items[1].(map[string]any)["kind_label"])
+}
