@@ -91,13 +91,14 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 	dlID := target.ID
 	if j.Origin == models.JobOriginPush {
 		// 推送前辅种（#933）：改入口建的那条记录（RSS 的条目、等免费的种子），标题、来源、分类、标签、H&R、体积照入口写的；
-		// 记录被删掉了时照 IYUU 辅种新建一条
+		// 记录被删掉了时照 IYUU 辅种新建一条。辅种成了算这次下载完成、记下完成时间：辅种收尾不发下载完成的事件，
+		// 打开了自动整理、种子在范围里时由整理入库的定时补查照下载完成的种子整理它（IYUU 辅种的记录没有完成时间，补查不看）
 		res := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Model(&models.TorrentInfo{}).
 			Where("site_name = ? AND torrent_id = ?", j.SiteName, j.TorrentID).
 			Updates(map[string]any{
 				"torrent_hash": hash, "is_downloaded": true, "is_pushed": true, "push_time": now, "last_check_time": now,
 				"downloader_id": dlID, "downloader_name": target.Name, "downloader_task_id": hash,
-				"is_completed": true, "progress": 100, "push_pending_at": nil, "last_error": "",
+				"is_completed": true, "completed_at": now, "progress": 100, "push_pending_at": nil, "last_error": "",
 				"pushed_filter_rule_id": gorm.Expr("filter_rule_id"),
 			})
 		if res.Error != nil {
