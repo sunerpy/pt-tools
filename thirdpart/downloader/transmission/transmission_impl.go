@@ -554,11 +554,11 @@ func (t *TransmissionClient) EnsureTorrentStarted(torrentHash string) error {
 func (t *TransmissionClient) Ping() (bool, error) {
 	resp, err := t.doRequest("session-get", nil)
 	if err != nil {
-		t.healthy = false
+		t.setUnhealthy()
 		return false, err
 	}
 	if resp.Result != "success" {
-		t.healthy = false
+		t.setUnhealthy()
 		return false, nil
 	}
 	t.mu.Lock()
@@ -566,6 +566,13 @@ func (t *TransmissionClient) Ping() (bool, error) {
 	t.lastActivity = time.Now()
 	t.mu.Unlock()
 	return true, nil
+}
+
+// setUnhealthy 记下连不上：Ping 和别处的 IsHealthy 可能同时用同一个实例，要在锁里写。
+func (t *TransmissionClient) setUnhealthy() {
+	t.mu.Lock()
+	t.healthy = false
+	t.mu.Unlock()
 }
 
 // GetClientVersion 获取下载器版本
