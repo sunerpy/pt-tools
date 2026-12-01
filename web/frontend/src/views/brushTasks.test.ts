@@ -1116,9 +1116,10 @@ describe("运行时段（#932）", () => {
     await vi.waitFor(() =>
       expect(document.querySelectorAll("[data-testid=brush-paused]")).toHaveLength(1),
     );
-    expect(document.querySelector("[data-testid=brush-paused]")?.textContent?.trim()).toBe(
-      "· 暂停加种，17:30 起恢复",
-    );
+    const note = document.querySelector<HTMLElement>("[data-testid=brush-paused]")!;
+    expect(note.textContent?.trim()).toBe("暂停加种，17:30 起恢复");
+    // 窄的时候省略，悬停看全文
+    expect(note.title).toBe("暂停加种，17:30 起恢复");
     document.querySelector<HTMLElement>(".el-switch")!.click();
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
     const body = api.update.mock.calls[0][1];

@@ -731,10 +731,14 @@ function progressText(t: BrushTorrent): string {
             <div class="brush-name">{{ row.name }}</div>
             <div class="brush-sub">
               {{ row.site_name
-              }}<span v-if="!row.site_enabled" class="brush-warn"> · 站点未启用</span
-              ><span v-if="brushPausedReason(row)" class="brush-warn" data-testid="brush-paused">
-                · {{ brushPausedReason(row) }}</span
-              >
+              }}<span v-if="!row.site_enabled" class="brush-warn"> · 站点未启用</span>
+            </div>
+            <div
+              v-if="brushPausedReason(row)"
+              class="brush-sub brush-warn brush-1line"
+              :title="brushPausedReason(row)"
+              data-testid="brush-paused">
+              {{ brushPausedReason(row) }}
             </div>
           </template>
         </el-table-column>
@@ -1214,11 +1218,21 @@ function progressText(t: BrushTorrent): string {
                   v-for="pre in WEEKDAY_PRESETS"
                   :key="pre.label"
                   link
+                  type="primary"
                   size="small"
                   @click="w.days = [...pre.days]"
                   >{{ pre.label }}</el-button
                 >
               </span>
+              <el-button
+                link
+                type="danger"
+                size="small"
+                class="brush-window__del"
+                :aria-label="`删除第 ${i + 1} 段`"
+                @click="formWindows.splice(i, 1)">
+                <PtIcon name="trash-2" :size="14" />
+              </el-button>
             </div>
             <div class="brush-window__time">
               <el-input
@@ -1237,15 +1251,6 @@ function progressText(t: BrushTorrent): string {
               <PtTag v-if="windowEndTag(w)" data-testid="brush-window-tag">{{
                 windowEndTag(w)
               }}</PtTag>
-              <el-button
-                link
-                type="danger"
-                size="small"
-                class="brush-window__del"
-                :aria-label="`删除第 ${i + 1} 段`"
-                @click="formWindows.splice(i, 1)">
-                <PtIcon name="trash-2" :size="14" />
-              </el-button>
             </div>
           </div>
           <div class="brush-windows__acts">
@@ -1658,8 +1663,8 @@ function progressText(t: BrushTorrent): string {
   align-items: center;
 }
 
-.brush-window__time {
-  flex: 1 1 auto;
+.brush-window__days {
+  flex: 1 1 100%;
 }
 
 .brush-window__presets .el-button,
@@ -1708,7 +1713,7 @@ function progressText(t: BrushTorrent): string {
   position: relative;
   height: 10px;
   overflow: hidden;
-  background: var(--pt-hover);
+  background: var(--pt-border-strong);
   border-radius: 3px;
 }
 
@@ -1741,7 +1746,7 @@ function progressText(t: BrushTorrent): string {
   display: inline-block;
   width: 10px;
   height: 10px;
-  background: var(--pt-hover);
+  background: var(--pt-border-strong);
   border-radius: 2px;
 }
 
@@ -1980,5 +1985,10 @@ function progressText(t: BrushTorrent): string {
   .brush-dialog .pt-form .field-row--3 {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 运行时段的原生时间框：应用没有设 color-scheme，深色主题下选择器的图标要跟着变浅 */
+html.dark .brush-window__clock input {
+  color-scheme: dark;
 }
 </style>
