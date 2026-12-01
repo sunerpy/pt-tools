@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -449,6 +451,44 @@ func TestQbitDoRequestWithRetry_403ReAuth(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, got)
 	assert.Equal(t, 2, propsCalls, "403 must trigger one retry after re-auth")
+}
+
+// 会话过期时几个请求同时收到 403、同时重新登录（下载器助手删死种前几个一起复查 tracker）：登录结果在锁里写，
+// go test -race 不报数据竞争（#933 第六轮评审）。
+func TestQbitConcurrentReauthNoRace(t *testing.T) {
+	var expired atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			expired.Store(false)
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v4.6.0"))
+		case "/api/v2/torrents/trackers":
+			if expired.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	c := coverageTestClient(srv.URL, false)
+	expired.Store(true)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.GetTorrentTrackers("h1")
+			assert.NoError(t, err)
+		}()
+	}
+	wg.Wait()
+	assert.True(t, c.IsHealthy())
 }
 
 // TestQbitDoRequestWithRetry_ReAuthFails covers the branch where the 403

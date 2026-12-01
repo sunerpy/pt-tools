@@ -546,6 +546,21 @@ func TestTrackerReaders(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	_, _, err = ScanDeadTorrents(ctx, r, resolver())
 	assert.ErrorIs(t, err, context.Canceled)
+
+	// 删死种前的复查也一样：能一次读全部的读一次（Transmission 的请求是排队一个一个发的），读不了时退回一个个读
+	r.bulkErr = nil
+	bulkBefore, ctxBefore := r.bulkCalls.Load(), r.ctxCalls.Load()
+	res, err := DeleteDeadTorrents(context.Background(), r, []string{"a", "b"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done, "a 失效，b 正常")
+	assert.EqualValues(t, bulkBefore+1, r.bulkCalls.Load())
+	assert.Equal(t, ctxBefore, r.ctxCalls.Load(), "一次读完，不再逐个读")
+	f.removed = map[string]bool{}
+	r.bulkErr = errors.New("too big")
+	res, err = DeleteDeadTorrents(context.Background(), r, []string{"a"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+	assert.Equal(t, ctxBefore+1, r.ctxCalls.Load(), "一次读失败时退回逐个读")
 }
 
 func TestRedactTrackerURL(t *testing.T) {
