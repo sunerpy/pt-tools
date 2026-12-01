@@ -334,8 +334,8 @@ paths:
           schema: { type: string, enum: [watching, pushed, expired, canceled, failed] }
         - name: source
           in: query
-          description: 登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API
-          schema: { type: string, enum: [manual, batch, app] }
+          description: 登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API、search 搜索订阅
+          schema: { type: string, enum: [manual, batch, app, search] }
         - name: site
           in: query
           description: 站点（不分大小写）
@@ -2175,12 +2175,12 @@ components:
         status: { type: string, enum: [watching, pushed, expired, canceled, failed] }
         source:
           type: string
-          enum: [manual, batch, app]
-          description: 登记来源；以前没有来源的记录写 manual
+          enum: [manual, batch, app, search]
+          description: 登记来源（search 是网页上的搜索订阅登记的）；以前没有来源的记录写 manual
         end_reason:
           type: string
-          enum: [pushed, duplicate, elsewhere, expired, failed, user, blocked]
-          description: 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+          enum: [pushed, duplicate, elsewhere, expired, failed, user, blocked, replaced]
+          description: 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了、replaced 被同一搜索订阅的新版本换掉了
         last_discount:
           type: string
           description: 最近一次读到的优惠（NONE、FREE、2XFREE、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、2X50）；没读过时没有

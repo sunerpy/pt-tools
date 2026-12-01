@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -10,7 +11,9 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/freewatch"
 	"github.com/sunerpy/pt-tools/scheduler"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
+	"github.com/sunerpy/pt-tools/web"
 )
 
 // freeWatchNotifySource 是等免费的通知来源（监控通知日志的 source，种类是 pushed、expired、failed）。
@@ -25,6 +28,7 @@ func wireFreeWatchWorker(mgr *scheduler.Manager, store *core.ConfigStore, notifi
 	}
 	cfg := freewatch.Config{
 		DB: global.GlobalDB.DB, Notify: freeWatchNotifier(notifier), Logger: global.GetSlogger(), Present: freeWatchPresent(mgr),
+		Search: freeWatchSearch,
 	}
 	if store != nil {
 		cfg.Site = enabledSite(store)
@@ -61,6 +65,15 @@ func freeWatchNotifyKey(m freewatch.Message) (subject, key string) {
 	}
 	id := strconv.FormatUint(uint64(m.Watch.ID), 10)
 	return id, id
+}
+
+// freeWatchSearch 是搜索订阅用的搜索（#935 P3）：每次取网页搜索用的那个带缓存的编排器（启动时它可能还没建好）。
+func freeWatchSearch(ctx context.Context, q v2.MultiSiteSearchQuery) (*v2.MultiSiteSearchResult, error) {
+	orch := web.GetSearchOrchestrator()
+	if orch == nil {
+		return nil, errors.New("搜索还没准备好")
+	}
+	return orch.Search(ctx, q)
 }
 
 // freeWatchPresent 查这些哈希（小写）哪些已经在下载器里（等免费读详情以前的本地判断，#935 P2）。下载器没启用、

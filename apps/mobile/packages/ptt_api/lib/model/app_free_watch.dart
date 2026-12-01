@@ -129,10 +129,10 @@ class AppFreeWatch {
 
   AppFreeWatchStatusEnum status;
 
-  /// 登记来源；以前没有来源的记录写 manual
+  /// 登记来源（search 是网页上的搜索订阅登记的）；以前没有来源的记录写 manual
   AppFreeWatchSource_Enum source_;
 
-  /// 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+  /// 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了、replaced 被同一搜索订阅的新版本换掉了
   AppFreeWatchEndReasonEnum? endReason;
 
   /// 最近一次读到的优惠（NONE、FREE、2XFREE、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、2X50）；没读过时没有
@@ -605,11 +605,12 @@ class AppFreeWatchStatusEnumTypeTransformer {
 }
 
 
-/// 登记来源；以前没有来源的记录写 manual
+/// 登记来源（search 是网页上的搜索订阅登记的）；以前没有来源的记录写 manual
 enum AppFreeWatchSource_Enum {
   manual._(r'manual'),
   batch._(r'batch'),
   app._(r'app'),
+  search._(r'search'),
   ;
 
   /// Instantiate a new enum with the provided value.
@@ -671,6 +672,7 @@ class AppFreeWatchSource_EnumTypeTransformer {
         case r'manual': return AppFreeWatchSource_Enum.manual;
         case r'batch': return AppFreeWatchSource_Enum.batch;
         case r'app': return AppFreeWatchSource_Enum.app;
+        case r'search': return AppFreeWatchSource_Enum.search;
         default:
           if (!allowNull) {
             throw ArgumentError('Unknown enum value to decode: $data');
@@ -685,7 +687,7 @@ class AppFreeWatchSource_EnumTypeTransformer {
 }
 
 
-/// 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了
+/// 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了、replaced 被同一搜索订阅的新版本换掉了
 enum AppFreeWatchEndReasonEnum {
   pushed._(r'pushed'),
   duplicate._(r'duplicate'),
@@ -694,6 +696,7 @@ enum AppFreeWatchEndReasonEnum {
   failed._(r'failed'),
   user._(r'user'),
   blocked._(r'blocked'),
+  replaced._(r'replaced'),
   ;
 
   /// Instantiate a new enum with the provided value.
@@ -759,6 +762,7 @@ class AppFreeWatchEndReasonEnumTypeTransformer {
         case r'failed': return AppFreeWatchEndReasonEnum.failed;
         case r'user': return AppFreeWatchEndReasonEnum.user;
         case r'blocked': return AppFreeWatchEndReasonEnum.blocked;
+        case r'replaced': return AppFreeWatchEndReasonEnum.replaced;
         default:
           if (!allowNull) {
             throw ArgumentError('Unknown enum value to decode: $data');

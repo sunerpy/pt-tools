@@ -60,6 +60,12 @@ type FreeWatch struct {
 	FirstFreeAt *time.Time `json:"first_free_at,omitempty"`
 	// FreeHintAt 是搜索结果里最近一次看到它免费的时间：只决定先查谁，不是免费的凭据
 	FreeHintAt *time.Time `json:"free_hint_at,omitempty"`
+	// SearchID 是登记它的搜索订阅（来源为 search 时，#935 P3），删了订阅也留着
+	SearchID uint `gorm:"not null;default:0;index" json:"search_id"`
+	// WorkKey 是登记时按订阅的作品键正则算出的作品键（只用于显示；判断时按订阅现在的正则重新算）
+	WorkKey string `gorm:"size:255;not null;default:''" json:"work_key"`
+	// PublishedAt 是搜索结果里的发布时间（保留策略 newest 比较用）
+	PublishedAt *time.Time `json:"published_at,omitempty"`
 	// Message 是最近一次检查的结果说明
 	Message   string    `gorm:"size:1024;not null;default:''" json:"message"`
 	CreatedAt time.Time `json:"created_at"`

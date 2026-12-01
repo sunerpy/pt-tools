@@ -50,6 +50,10 @@ const (
 	SkipBlocked = "blocked"
 	// SkipLimit 是在等的满了
 	SkipLimit = "limit"
+	// SkipRunLimit 是搜索订阅这一次登记的条数到了上限（#935 P3）
+	SkipRunLimit = "run_limit"
+	// SkipWorkChanged 是要替换的旧记录这期间被取消或已经结束了（#935 P3）
+	SkipWorkChanged = "work_changed"
 )
 
 // ErrNotWatching 是「这一条已经不在等了」。包着 ErrInvalid：网页仍回 400，App 回 409。
@@ -83,6 +87,13 @@ type BatchItem struct {
 	InfoHash    string `json:"info_hash"`
 	// Free 是搜索结果里看到它免费：只决定先查谁（记成 free_hint_at），推送前照样重读详情
 	Free bool `json:"free"`
+
+	// 下面几项只给搜索订阅用（#935 P3），接口带不进来
+	searchID    uint
+	workKey     string
+	publishedAt *time.Time
+	// replaces 是要换掉的、同一订阅登记还在等的同一作品的记录
+	replaces uint
 }
 
 // BatchInput 是一次批量登记。DryRun 为真时只算不写；Source 由接口层填，用户填不了。
@@ -91,6 +102,8 @@ type BatchInput struct {
 	Items  []BatchItem `json:"items"`
 	DryRun bool        `json:"dry_run"`
 	Source string      `json:"-"`
+	// maxCreate 不为 0 时，新登记加替换的条数到了它就停（搜索订阅的每次上限，#935 P3）
+	maxCreate int
 }
 
 // BatchItemResult 是一条的结果：created（登记了）、would_create（试算：会登记）或 skipped（跳过，Reason 写原因）。
@@ -104,6 +117,8 @@ type BatchItemResult struct {
 	Message   string `json:"message,omitempty"`
 	// ID 是新记录的编号；exists 时是已有的那条
 	ID uint `json:"id,omitempty"`
+	// Replaces 是这一条要换掉的旧记录（只有搜索订阅会有，#935 P3）
+	Replaces uint `json:"replaces,omitempty"`
 }
 
 // BatchResult 是一次批量登记的汇总。试算与正式登记用同一段判断：没有并发改动时两次的汇总相同。
@@ -201,7 +216,9 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 		return v
 	}
 	var rows []*models.FreeWatch
-	var rowItems []int // rows[i] 对应 res.Items 的下标
+	var rowItems []int  // rows[i] 对应 res.Items 的下标
+	var replaces []uint // rows[i] 要换掉的旧记录（0 是不换）
+	adding := int64(0)  // 新增的（不含替换：替换不占在等的名额）
 	for _, raw := range in.Items {
 		it := raw
 		// 站点按小写认（站点定义的编号都是小写）：判断能不能等、查重与写进记录用同一个写法，后台检查才找得到站点
@@ -239,7 +256,9 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 			skip(SkipPushed, known.pushedHash[hash], 0)
 		case known.blocked[key] != "":
 			skip(SkipBlocked, known.blocked[key], 0)
-		case watching+int64(len(rows)) >= int64(st.MaxWatching):
+		case in.maxCreate > 0 && len(rows) >= in.maxCreate:
+			skip(SkipRunLimit, fmt.Sprintf("这一次已经登记了 %d 条，到了每次的上限", in.maxCreate), 0)
+		case it.replaces == 0 && watching+adding >= int64(st.MaxWatching):
 			skip(SkipLimit, fmt.Sprintf("在等的已经有 %d 条了，先取消一些", st.MaxWatching), 0)
 		default:
 			siteHR, hours := hr(it.Site, it.SizeBytes)
@@ -261,8 +280,14 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 				Category: in.Category, Tags: in.Tags, Status: models.FreeWatchWatching, NextCheckAt: &next,
 				ExpiresAt: now.Add(time.Duration(in.Days) * 24 * time.Hour), Message: "等第一次检查",
 				Source: source, KnownHash: hash, FreeHintAt: hint, CreatedAt: now, UpdatedAt: now,
+				SearchID: it.searchID, WorkKey: it.workKey, PublishedAt: it.publishedAt,
 			})
 			rowItems = append(rowItems, len(res.Items))
+			replaces = append(replaces, it.replaces)
+			if it.replaces == 0 {
+				adding++
+			}
+			r.Replaces = it.replaces
 			r.Result = ResultWouldCreate
 			res.Created++
 			res.TotalSizeBytes += it.SizeBytes
@@ -275,14 +300,84 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 	if in.DryRun || len(rows) == 0 {
 		return res, nil
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error { return tx.CreateInBatches(rows, 100).Error }); err != nil {
+	changed, err := s.saveBatch(ctx, rows, replaces, now)
+	if err != nil {
 		return nil, fmt.Errorf("保存等免费失败: %w", err)
 	}
 	for i, row := range rows {
-		res.Items[rowItems[i]].Result, res.Items[rowItems[i]].ID = ResultCreated, row.ID
+		it := &res.Items[rowItems[i]]
+		if changed[i] {
+			// 要换掉的旧记录这期间被取消或已经结束：这一条不登记
+			it.Result, it.Reason, it.Message, it.ID = ResultSkipped, SkipWorkChanged, "要换掉的那条已经不在等了，这次不登记", 0
+			res.Created--
+			res.Skipped[SkipWorkChanged]++
+			res.TotalSizeBytes -= row.SizeBytes
+			if row.SizeBytes <= 0 {
+				res.UnknownSize--
+			}
+			continue
+		}
+		it.Result, it.ID = ResultCreated, row.ID
+		if replaces[i] == 0 {
+			res.Watching++
+		}
 	}
-	res.Watching = watching + int64(len(rows))
 	return res, nil
+}
+
+// saveBatch 在一个事务里写一批记录（出错整批都不写）。要替换旧记录的（搜索订阅，#935 P3）先把旧的记成被换掉
+// （只改仍在等的），再插入新的，再在旧的说明里写上新记录的编号；旧的已经不在等时这一条不插入，changed[i] 为真。
+// 有替换时同时拿 mu（调用方持着 createMu，顺序固定先 createMu 后 mu），和检查、取消串行。
+func (s *Service) saveBatch(ctx context.Context, rows []*models.FreeWatch, replaces []uint, now time.Time) ([]bool, error) {
+	changed := make([]bool, len(rows))
+	var plain []*models.FreeWatch
+	hasReplace := false
+	for i, row := range rows {
+		if replaces[i] == 0 {
+			plain = append(plain, row)
+		} else {
+			hasReplace = true
+		}
+	}
+	if hasReplace {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	err := s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(plain) > 0 {
+			if err := tx.CreateInBatches(plain, 100).Error; err != nil {
+				return err
+			}
+		}
+		for i, row := range rows {
+			old := replaces[i]
+			if old == 0 {
+				continue
+			}
+			res := tx.Model(&models.FreeWatch{}).Where("id = ? AND status = ?", old, models.FreeWatchWatching).Updates(map[string]any{
+				"status": models.FreeWatchCanceled, "end_reason": models.FreeWatchEndReplaced, "next_check_at": nil, "updated_at": now,
+			})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				changed[i] = true
+				continue
+			}
+			if err := tx.Create(row).Error; err != nil {
+				return err
+			}
+			msg := clip(fmt.Sprintf("换成同一作品的新版本「%s」（#%d）", row.Title, row.ID), 1024)
+			if err := tx.Model(&models.FreeWatch{}).Where("id = ?", old).Update("message", msg).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return changed, nil
 }
 
 // batchKnown 是一批种子在库里已有的情况：等免费的记录（任何状态，取最新的一条）、推送过的种子记录（含已归档的）、
@@ -440,7 +535,9 @@ func (s *Service) CancelWithReason(ctx context.Context, id uint, reason string) 
 // Site 不分大小写；Keyword 在标题里找（最多 100 个字）。
 type Query struct {
 	Status, Source, Site, TorrentID, Keyword string
-	Limit, Offset                            int
+	// SearchID 不为 0 时只列这条搜索订阅登记的（#935 P3）
+	SearchID      uint
+	Limit, Offset int
 }
 
 // PageResult 是一页记录、合计条数与各状态的条数（各状态的条数不受筛选影响）。
@@ -469,6 +566,9 @@ func (s *Service) Page(ctx context.Context, q Query) (*PageResult, error) {
 	}
 	if q.TorrentID != "" {
 		tx = tx.Where("torrent_id = ?", q.TorrentID)
+	}
+	if q.SearchID > 0 {
+		tx = tx.Where("search_id = ?", q.SearchID)
 	}
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		if len([]rune(kw)) > 100 {

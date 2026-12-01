@@ -3,6 +3,7 @@
  * 钉子：等免费页（媒体中心 M2b）。列出每条在等的种子推到哪里、现在怎样、下次什么时候看；按状态筛选；
  * 取消先确认；改到期时间只能改到现在以后、设置的最长天数以内；手机是行卡；读不到时写明原因。
  * #935 P2：真分页、按来源与站点与标题筛、最近读到的优惠与不再等的原因、统计与设置两个标签页。
+ * #935 P3：来源写搜索订阅的名字（删掉了的写已删除）；在「搜索订阅」点「在等 N」跳到列表、按订阅筛，去掉那一枚回到全部。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reactive } from "vue";
@@ -19,6 +20,7 @@ const api = vi.hoisted(() => ({
   saveSettings: vi.fn(),
   stats: vi.fn(),
 }));
+const searches = vi.hoisted(() => ({ list: vi.fn() }));
 const nav = vi.hoisted(() => ({ query: {} as Record<string, unknown>, replace: vi.fn() }));
 const dl = vi.hoisted(() => ({ list: vi.fn() }));
 const ui = vi.hoisted(() => ({
@@ -31,7 +33,13 @@ const ui = vi.hoisted(() => ({
 
 vi.mock("@/api", async (orig) => {
   const real = await orig<typeof import("@/api")>();
-  return { ...real, freeWatchApi: api, downloadersApi: dl };
+  return {
+    ...real,
+    freeWatchApi: api,
+    downloadersApi: dl,
+    freeWatchSearchApi: { ...real.freeWatchSearchApi, list: searches.list },
+    downloaderDirectoriesApi: { listAll: vi.fn(() => Promise.resolve({})) },
+  };
 });
 
 vi.mock("vue-router", async (orig) => {
@@ -73,6 +81,7 @@ afterEach(() => {
   view = null;
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  searches.list.mockReset();
   nav.query = {};
 });
 
@@ -143,6 +152,7 @@ async function mountPage(opts: { fail?: boolean; mobile?: boolean } = {}) {
   viewport(Boolean(opts.mobile));
   api.settings.mockResolvedValue(SETTINGS);
   api.sites.mockResolvedValue({ sites: ["hdtime", "mteam"], max_days: 30, default_days: 7 });
+  if (!searches.list.getMockImplementation()) searches.list.mockResolvedValue({ items: [] });
   if (opts.fail) api.list.mockRejectedValue(new Error("读取等免费失败"));
   else
     api.list.mockResolvedValue({
@@ -246,6 +256,7 @@ describe("等免费", () => {
     viewport(false);
     api.settings.mockResolvedValue(SETTINGS);
     api.sites.mockResolvedValue({ sites: [] });
+    searches.list.mockResolvedValue({ items: [] });
     api.list.mockResolvedValue({
       items: [watch({ expires_at: "2026-01-01T00:00:00Z" })],
       total: 1,
@@ -391,5 +402,77 @@ describe("等免费", () => {
     expect(q("fw-stats-sources")!.textContent).toContain("网页批量");
     expect(q("fw-stats-sites")!.textContent).toContain("37 / 120 次");
     expect(api.stats).toHaveBeenCalledWith(30);
+  });
+
+  it("搜索订阅（#935 P3）：来源写订阅的名字，删掉了的写已删除；点「在等 N」跳到列表按订阅筛，去掉那一枚回到全部", async () => {
+    const sub = {
+      id: 5,
+      name: "番号订阅",
+      enabled: true,
+      site_name: "hdtime",
+      keyword: "FAKE",
+      section: "",
+      site_filters: null,
+      min_size_bytes: 0,
+      max_size_bytes: 0,
+      within_days: 0,
+      match_type: "",
+      match_pattern: "",
+      match_field: "",
+      exclude_pattern: "",
+      work_key_pattern: "",
+      keep_policy: "newest",
+      max_per_run: 20,
+      interval_minutes: 120,
+      downloader_id: 1,
+      save_path: "",
+      category: "",
+      tags: "",
+      days: 7,
+      last_result: "",
+      failures: 0,
+      last_error: "",
+      watching: 2,
+      pushed: 0,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    };
+    searches.list.mockResolvedValue({ items: [sub] });
+    await mountPage();
+    api.list.mockResolvedValue({
+      total: 3,
+      items: [
+        watch({ source: "search", search_id: 5 }),
+        watch({ id: 2, source: "search", search_id: 9 }),
+        watch({ id: 3, source: "batch", search_id: 0 }),
+      ],
+      counts: { watching: 3 },
+    });
+    q("fw-refresh")!.click();
+    await vi.waitFor(() => expect(q("fw-source-1")?.textContent).toContain("搜索订阅「番号订阅」"));
+    expect(q("fw-source-2")!.textContent).toContain("搜索订阅（已删除）");
+    expect(q("fw-source-3")!.textContent).toContain("网页批量");
+
+    const tab = [...q("fw-tabs")!.querySelectorAll<HTMLElement>(".el-segmented__item")].find((el) =>
+      el.textContent?.includes("搜索订阅"),
+    )!;
+    tab.querySelector("input")!.click();
+    await vi.waitFor(() => expect(q("fws-watching-5")).not.toBeNull());
+    expect(nav.replace).toHaveBeenCalledWith({ query: { tab: "searches" } });
+    q("fws-watching-5")!.click();
+    await vi.waitFor(() =>
+      expect(api.list.mock.lastCall![0]).toMatchObject({
+        page: 1,
+        source: "search",
+        search_id: 5,
+        status: "watching",
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(q("fw-search-filter")?.textContent).toContain("搜索订阅「番号订阅」"),
+    );
+    q("fw-search-filter")!.querySelector<HTMLElement>(".el-tag__close")!.click();
+    await vi.waitFor(() => expect(api.list.mock.lastCall![0].search_id).toBeUndefined());
+    await vi.waitFor(() => expect(q("fw-search-filter")).toBeNull());
   });
 });

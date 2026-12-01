@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /*
  * 等免费的转化统计（#935 P2）：最近 7、30、90 天登记的后来怎样了（变免费、推送、到期……），按来源、按站点各一张表，
- * 站点表写出这一小时已经读了几次详情（对比每小时上限）和最近 24 小时的全部请求。
+ * 站点表写出这一小时已经请求了几次（读详情与搜索订阅的搜索，对比每小时上限）和最近 24 小时的全部请求。
  */
 import { freeWatchApi, type FreeWatchStats } from "@/api";
 import PtDataState from "@/components/ui/PtDataState.vue";
@@ -124,7 +124,7 @@ onMounted(reload);
         <el-table-column label="登记" prop="registered" width="90" />
         <el-table-column label="变免费" prop="became_free" width="90" />
         <el-table-column label="推送" prop="pushed" width="90" />
-        <el-table-column label="这一小时读详情" min-width="140">
+        <el-table-column label="这一小时请求" min-width="140">
           <template #default="{ row }">{{ hourText(row.requests_this_hour) }}</template>
         </el-table-column>
         <el-table-column label="24 小时请求" prop="requests_24h" width="110" />
@@ -135,7 +135,7 @@ onMounted(reload);
           <template #meta>
             <span>登记 {{ s.registered }} · 变免费 {{ s.became_free }} · 推送 {{ s.pushed }}</span>
             <span
-              >这一小时读详情 {{ hourText(s.requests_this_hour) }} · 24 小时请求
+              >这一小时请求 {{ hourText(s.requests_this_hour) }} · 24 小时请求
               {{ s.requests_24h }}</span
             >
           </template>
