@@ -116,9 +116,10 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 		DownloaderID: &dlID, DownloaderName: target.Name, DownloaderTaskID: hash, TorrentSize: j.TotalSize,
 		IsCompleted: true, Progress: 100,
 	}
+	// completed_at 也覆盖（新建的这条没有）：同一个种子以前推过、下完过时留着旧的完成时间，整理入库的补查会按它反复排这个辅种
 	cols := []string{
 		"torrent_hash", "title", "is_downloaded", "is_pushed", "push_time", "last_check_time", "download_source",
-		"downloader_id", "downloader_name", "downloader_task_id", "torrent_size", "is_completed", "progress",
+		"downloader_id", "downloader_name", "downloader_task_id", "torrent_size", "is_completed", "progress", "completed_at",
 	}
 	if err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},
