@@ -37,13 +37,19 @@ import {
   brushDeleteFailure,
   brushPausedReason,
   brushSectionFor,
+  type BrushTaskForm,
   configOf,
   type DaySpan,
   dayPreviewText,
   defaultBrushConfig,
+  defaultLowYieldRule,
   discountLabel,
   hasBrushSection,
   limitSummary,
+  LOW_YIELD_PROGRESS,
+  lowYieldProblem,
+  lowYieldSummary,
+  MAX_LOW_YIELD_RULES,
   MAX_RUN_WINDOWS,
   nextRunAt,
   removalSummary,
@@ -479,7 +485,7 @@ function cardTone(t: BrushTask): "ok" | "warn" | "neutral" {
 
 const showDialog = ref(false);
 const editingId = ref<number | null>(null);
-const form = ref<BrushTaskConfig>(defaultBrushConfig());
+const form = ref<BrushTaskForm>(defaultBrushConfig());
 const formDiscounts = ref<string[]>(taskDiscounts(form.value.discounts));
 /** 勾了非免费的优惠类型（含「无优惠」）：推送不要求免费，下载量按种子的优惠计入账号（#941） */
 const formAllowsPaid = computed(() => allowsPaidDiscounts(formDiscounts.value));
@@ -519,6 +525,23 @@ function copyWindowsFrom(id: number | undefined) {
   ElMessage.success(`已复制「${src.name}」的运行时段`);
 }
 
+/* 低收益规则组（#934）：默认收起；规则直接编辑在 form.low_yield_rules 上（configOf 已经整份复制） */
+const showLowYield = ref(false);
+
+function addLowYieldRule() {
+  if (form.value.low_yield_rules.length >= MAX_LOW_YIELD_RULES) return;
+  form.value.low_yield_rules.push(defaultLowYieldRule());
+}
+
+/** 进度下拉框：「不限」存成空串，下拉框把空串当成没选，换成 any 显示 */
+function lowYieldProgress(r: { progress: string }): string {
+  return r.progress || "any";
+}
+
+function setLowYieldProgress(r: { progress: string }, v: string) {
+  r.progress = v === "any" ? "" : v;
+}
+
 /** 预览里一段的位置：一天 1440 分钟占满一行 */
 function spanStyle(x: DaySpan): Record<string, string> {
   return { left: `${(x.from / 1440) * 100}%`, width: `${((x.to - x.from) / 1440) * 100}%` };
@@ -537,6 +560,7 @@ function openCreate() {
   formDiscounts.value = taskDiscounts(form.value.discounts);
   formWindows.value = [];
   formWindowMode.value = "inside";
+  showLowYield.value = false;
   showDialog.value = true;
 }
 
@@ -546,6 +570,7 @@ function openEdit(task: BrushTask) {
   formDiscounts.value = taskDiscounts(form.value.discounts);
   formWindows.value = windowRows(form.value.run_windows ?? []);
   formWindowMode.value = windowModeOf(form.value.run_window_mode);
+  showLowYield.value = false;
   showDialog.value = true;
 }
 
@@ -573,6 +598,12 @@ async function saveTask() {
   const windowsWrong = windowProblem(formWindows.value);
   if (windowsWrong) {
     ElMessage.warning(windowsWrong);
+    return;
+  }
+  const lowYieldWrong = lowYieldProblem(body.low_yield_rules ?? []);
+  if (lowYieldWrong) {
+    showLowYield.value = true;
+    ElMessage.warning(lowYieldWrong);
     return;
   }
   saving.value = true;
@@ -1362,6 +1393,128 @@ function progressText(t: BrushTorrent): string {
             >删种时连数据一起删（关掉则只从下载器移除）</el-checkbox
           >
         </el-form-item>
+        <div class="brush-ly" data-testid="brush-ly">
+          <button
+            type="button"
+            class="brush-ly__toggle"
+            :aria-expanded="showLowYield"
+            data-testid="brush-ly-toggle"
+            @click="showLowYield = !showLowYield">
+            <PtIcon :name="showLowYield ? 'chevron-down' : 'chevron-right'" :size="14" />
+            <span>低收益规则组（高级）</span>
+            <span class="brush-sub">{{
+              form.low_yield_rules.length ? `已设 ${form.low_yield_rules.length} 组` : "没有设"
+            }}</span>
+          </button>
+          <ul
+            v-if="!showLowYield && form.low_yield_rules.length"
+            class="brush-ly__list"
+            data-testid="brush-ly-list">
+            <li v-for="(r, i) in form.low_yield_rules" :key="i">
+              {{ r.name || `第 ${i + 1} 组` }}：{{ lowYieldSummary(r) }}
+            </li>
+          </ul>
+          <div v-if="showLowYield" class="brush-ly__body">
+            <div class="field-tip">
+              组内的条件都满足才删；组与组之间、和上面的单条规则之间任一满足即删。只判正在下载或做种的种子，下载中的种子加入下载器满一个时间窗以后才判断；删下载中的种子会浪费已经下载的量，任务允许非免费优惠时这部分下载照样计费。做种人数取时间窗里采样到的最大值。H&amp;R
+              没做满的不删
+            </div>
+            <div
+              v-for="(r, i) in form.low_yield_rules"
+              :key="i"
+              class="brush-ly__rule"
+              data-testid="brush-ly-rule">
+              <div class="brush-ly__head">
+                <el-input
+                  v-model="r.name"
+                  size="small"
+                  maxlength="20"
+                  class="brush-ly__name"
+                  :placeholder="`第 ${i + 1} 组`"
+                  :aria-label="`第 ${i + 1} 组的名称`" />
+                <el-button
+                  link
+                  type="danger"
+                  size="small"
+                  :aria-label="`删除第 ${i + 1} 组`"
+                  @click="form.low_yield_rules.splice(i, 1)">
+                  <PtIcon name="trash-2" :size="14" />
+                </el-button>
+              </div>
+              <div class="field-row field-row--3">
+                <el-form-item label="时间窗（分钟）">
+                  <el-input-number
+                    v-model="r.window_min"
+                    :min="5"
+                    :max="1440"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组的时间窗`" />
+                </el-form-item>
+                <el-form-item label="平均上传低于（KB/s）">
+                  <el-input-number
+                    v-model="r.max_upload_kbs"
+                    :min="1"
+                    :precision="0"
+                    :step="10"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组的平均上传`" />
+                </el-form-item>
+                <el-form-item label="进度">
+                  <el-select
+                    :model-value="lowYieldProgress(r)"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组的进度`"
+                    @update:model-value="(v: string) => setLowYieldProgress(r, v)">
+                    <el-option
+                      v-for="opt in LOW_YIELD_PROGRESS"
+                      :key="opt.label"
+                      :label="opt.label"
+                      :value="opt.value || 'any'" />
+                  </el-select>
+                </el-form-item>
+              </div>
+              <div class="field-row field-row--3">
+                <el-form-item label="做种人数不少于">
+                  <el-input-number
+                    v-model="r.min_seeds"
+                    :min="0"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组的做种人数`" />
+                  <div class="field-tip">0 = 不看人数</div>
+                </el-form-item>
+                <el-form-item label="最小体积（GB）">
+                  <el-input-number
+                    v-model="r.min_size_gb"
+                    :min="0"
+                    :precision="1"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组的最小体积`" />
+                </el-form-item>
+                <el-form-item label="最大体积（GB）">
+                  <el-input-number
+                    v-model="r.max_size_gb"
+                    :min="0"
+                    :precision="1"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组的最大体积`" />
+                  <div class="field-tip">0 = 不限</div>
+                </el-form-item>
+              </div>
+            </div>
+            <div class="brush-ly__acts">
+              <el-button
+                size="small"
+                :disabled="form.low_yield_rules.length >= MAX_LOW_YIELD_RULES"
+                data-testid="brush-ly-add"
+                @click="addLowYieldRule">
+                <PtIcon name="plus" :size="14" /><span>添加一组</span>
+              </el-button>
+              <span v-if="form.low_yield_rules.length >= MAX_LOW_YIELD_RULES" class="brush-sub"
+                >最多 {{ MAX_LOW_YIELD_RULES }} 组</span
+              >
+            </div>
+          </div>
+        </div>
         <div class="pt-note brush-summary">
           <PtIcon name="info" :size="14" class="pt-note__icon" />
           <span
@@ -1687,6 +1840,66 @@ function progressText(t: BrushTorrent): string {
 
 .brush-windows__copy {
   width: 180px;
+}
+
+/* 低收益规则组（#934）：默认收起的一块，每组一个框 */
+.brush-ly {
+  margin: 0 0 var(--pt-space-3);
+}
+
+.brush-ly__toggle {
+  display: inline-flex;
+  gap: var(--pt-space-2);
+  align-items: center;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--pt-t1);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.brush-ly__toggle .brush-sub {
+  font-weight: 400;
+}
+
+.brush-ly__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  margin-top: var(--pt-space-2);
+}
+
+.brush-ly__rule {
+  padding: var(--pt-space-2) var(--pt-space-3) 0;
+  border: 1px solid var(--pt-border);
+  border-radius: var(--pt-r-sm);
+}
+
+.brush-ly__head {
+  display: flex;
+  gap: var(--pt-space-2);
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--pt-space-2);
+}
+
+.brush-ly__name {
+  max-width: 240px;
+}
+
+.brush-ly__list {
+  padding-left: 22px;
+  margin: var(--pt-space-1) 0 0;
+  font-size: var(--pt-fz-label);
+  color: var(--pt-t2);
+}
+
+.brush-ly__acts {
+  display: flex;
+  gap: var(--pt-space-2);
+  align-items: center;
 }
 
 /* 一周预览：一行一天，一天 1440 分钟占满一行，绿色是能加种的时间 */

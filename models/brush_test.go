@@ -524,6 +524,7 @@ func TestBrushTask_RunWindowsCorruptedRow(t *testing.T) {
 	got, err := repo.GetTask(bad.ID)
 	require.NoError(t, err, "读得出来才改得回去")
 	assert.Len(t, got.RunWindows, 1)
+}
 
 // #934：低收益规则组随任务存成 JSON 文本，读回原样；没有时存空串、接口里是 []
 func TestBrushTask_LowYieldRulesRoundTrip(t *testing.T) {
