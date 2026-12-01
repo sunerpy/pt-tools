@@ -5785,7 +5785,7 @@ export interface FreeWatchSearchRun {
   error?: string;
 }
 
-/** 等免费的设置（#935 P2）；limits 是各项能填的范围（含两端） */
+/** 等免费的设置（#935 P2）；limits 是各项能填的范围（含两端）；default_days 是登记时不填天数用几天，不超过 max_days */
 export interface FreeWatchSettings {
   max_watching: number;
   max_days: number;
@@ -5794,13 +5794,16 @@ export interface FreeWatchSettings {
   default_days: number;
   watching: number;
   limits: Record<
-    "max_watching" | "max_days" | "site_hourly_requests" | "recheck_minutes",
+    "max_watching" | "max_days" | "default_days" | "site_hourly_requests" | "recheck_minutes",
     [number, number]
   >;
 }
 
 export type FreeWatchSettingsUpdate = Partial<
-  Pick<FreeWatchSettings, "max_watching" | "max_days" | "site_hourly_requests" | "recheck_minutes">
+  Pick<
+    FreeWatchSettings,
+    "max_watching" | "max_days" | "default_days" | "site_hourly_requests" | "recheck_minutes"
+  >
 >;
 
 export interface FreeWatchFunnel {

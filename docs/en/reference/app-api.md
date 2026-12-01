@@ -282,13 +282,13 @@ Wait-for-free records, newest first. Query parameters: `status` (`watching`, `pu
 
 Registers up to 200 torrents at once. With `dry_run` set to `true` nothing is saved, and the response is the same as for a real registration.
 
-| Field                           | Description                                                                                                                         |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `items`                         | Required; each has `site` and `torrent_id`, optionally `title`, `subtitle`, `size`, `has_hr`, `info_hash`                           |
-| `downloader_id`                 | The downloader to push to; empty means the default downloader (as for `POST /push`)                                                 |
-| `save_path`, `category`, `tags` | Save directory, category and tags used for the push                                                                                 |
-| `days`                          | How long to wait, 1 up to the longest wait in the settings (30 by default), 7 by default (or the longest wait when that is shorter) |
-| `dry_run`                       | Only compute, save nothing                                                                                                          |
+| Field                           | Description                                                                                                                                        |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items`                         | Required; each has `site` and `torrent_id`, optionally `title`, `subtitle`, `size`, `has_hr`, `info_hash`                                          |
+| `downloader_id`                 | The downloader to push to; empty means the default downloader (as for `POST /push`)                                                                |
+| `save_path`, `category`, `tags` | Save directory, category and tags used for the push                                                                                                |
+| `days`                          | How long to wait, 1 up to the longest wait in the settings (30 by default, up to 365); without it, the default wait in the settings (7 by default) |
+| `dry_run`                       | Only compute, save nothing                                                                                                                         |
 
 For torrents found by a recent search, the title, size and H&R are filled in from the search results; when no title can be filled in, the name in the torrent file is used when it is pushed. The response has `created` (how many were registered; for a dry run, how many would be), `skipped` (counts per reason), `total_size`, `unknown_size`, `watching`, `limit`, `downloader_id`, `downloader`, and per-torrent `items`: `result` is `created`, `would_create` or `skipped`; a skipped one has one of the `reason` values below and a `message` with details, and for `exists` the `id` of the existing record.
 
