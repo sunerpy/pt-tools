@@ -1447,23 +1447,24 @@ function progressText(t: BrushTorrent): string {
                     v-model="r.window_min"
                     :min="5"
                     :max="1440"
+                    :precision="0"
                     style="width: 100%"
-                    :aria-label="`第 ${i + 1} 组的时间窗`" />
+                    :aria-label="`第 ${i + 1} 组：时间窗（分钟）`" />
                 </el-form-item>
                 <el-form-item label="平均上传低于（KB/s）">
+                  <!-- 不设 min 1、不取整：接口只要求大于 0，别的入口存的 0.3 一展开就会被改成 1、删得更多 -->
                   <el-input-number
                     v-model="r.max_upload_kbs"
-                    :min="1"
-                    :precision="0"
+                    :min="0"
                     :step="10"
                     style="width: 100%"
-                    :aria-label="`第 ${i + 1} 组的平均上传`" />
+                    :aria-label="`第 ${i + 1} 组：平均上传低于（KB/s）`" />
                 </el-form-item>
                 <el-form-item label="进度">
                   <el-select
                     :model-value="lowYieldProgress(r)"
                     style="width: 100%"
-                    :aria-label="`第 ${i + 1} 组的进度`"
+                    :aria-label="`第 ${i + 1} 组：进度`"
                     @update:model-value="(v: string) => setLowYieldProgress(r, v)">
                     <el-option
                       v-for="opt in LOW_YIELD_PROGRESS"
@@ -1478,8 +1479,9 @@ function progressText(t: BrushTorrent): string {
                   <el-input-number
                     v-model="r.min_seeds"
                     :min="0"
+                    :precision="0"
                     style="width: 100%"
-                    :aria-label="`第 ${i + 1} 组的做种人数`" />
+                    :aria-label="`第 ${i + 1} 组：做种人数不少于`" />
                   <div class="field-tip">0 = 不看人数</div>
                 </el-form-item>
                 <el-form-item label="最小体积（GB）">
@@ -1488,7 +1490,7 @@ function progressText(t: BrushTorrent): string {
                     :min="0"
                     :precision="1"
                     style="width: 100%"
-                    :aria-label="`第 ${i + 1} 组的最小体积`" />
+                    :aria-label="`第 ${i + 1} 组：最小体积（GB）`" />
                 </el-form-item>
                 <el-form-item label="最大体积（GB）">
                   <el-input-number
@@ -1496,7 +1498,7 @@ function progressText(t: BrushTorrent): string {
                     :min="0"
                     :precision="1"
                     style="width: 100%"
-                    :aria-label="`第 ${i + 1} 组的最大体积`" />
+                    :aria-label="`第 ${i + 1} 组：最大体积（GB）`" />
                   <div class="field-tip">0 = 不限</div>
                 </el-form-item>
               </div>

@@ -1265,8 +1265,8 @@ describe("低收益规则组（#934）", () => {
     const name = document.querySelector<HTMLInputElement>("input[aria-label='第 1 组的名称']")!;
     name.value = "慢种";
     name.dispatchEvent(new Event("input", { bubbles: true }));
-    await setNumber("第 1 组的时间窗", 45);
-    await setNumber("第 1 组的做种人数", 10);
+    await setNumber("第 1 组：时间窗（分钟）", 45);
+    await setNumber("第 1 组：做种人数不少于", 10);
     // 进度：「不限」存成空串，下拉框照样显示「不限」；选「已下完」存 completed
     const progress = rulesEl()[0]!.querySelectorAll<HTMLElement>(".el-select")[0]!;
     expect(progress.textContent).toContain("不限");
@@ -1340,7 +1340,7 @@ describe("低收益规则组（#934）", () => {
     );
     document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
     await flush();
-    await setNumber("第 1 组的最大体积", 20);
+    await setNumber("第 1 组：最大体积（GB）", 20);
     document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
     await flush();
     expect(rulesEl()).toHaveLength(0);
@@ -1371,13 +1371,37 @@ describe("低收益规则组（#934）", () => {
     expect(list).toContain("第 2 组：最近 20 分钟平均上传低于 1024 KB/s");
     document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
     await flush();
-    await setNumber("第 1 组的时间窗", 60);
+    await setNumber("第 1 组：时间窗（分钟）", 60);
     expect(t.low_yield_rules[0]!.window_min, "编辑框里改的是复制出来的").toBe(20);
     document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
     expect(api.update.mock.calls[0][1].low_yield_rules[0].window_min).toBe(60);
     expect(api.update.mock.calls[0][1].low_yield_rules).toHaveLength(2);
     await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已保存"));
+  });
+
+  it("别的入口存的小数阈值：展开编辑框不改它，保存原样带回", async () => {
+    // 接口只要求平均上传大于 0；输入框以前写着 min 1、取整，一展开就把 0.3 改成 1（删得更多）
+    const t = task({ low_yield_rules: [{ ...RULE, max_upload_kbs: 0.3 }] });
+    await mountPage([t]);
+    api.update.mockImplementation((_id: number, body: unknown) =>
+      Promise.resolve({ ...t, ...(body as object) }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='编辑 HDSky 刷流']")).not.toBeNull(),
+    );
+    await openDialog(() =>
+      document.querySelector<HTMLButtonElement>("[aria-label='编辑 HDSky 刷流']")!.click(),
+    );
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-ly-toggle]")!.click();
+    await flush();
+    const box = document.querySelector<HTMLInputElement>(
+      "input[aria-label='第 1 组：平均上传低于（KB/s）']",
+    );
+    expect(box?.value).toBe("0.3");
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(api.update.mock.calls[0][1].low_yield_rules[0].max_upload_kbs).toBe(0.3);
   });
 
   it("开关只翻 enabled：规则组原样带回", async () => {

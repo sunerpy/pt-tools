@@ -117,6 +117,25 @@ func TestAppBrushLowYieldRules(t *testing.T) {
 	var nulled map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &nulled))
 	assert.Len(t, nulled["low_yield_rules"], 2, "null 不清掉规则组")
+
+	// MCP 的 change_brush_task 先经 /brush/tasks/preview 预览、再经 PUT 保存：两边对 null 的说法要一样（#967 评审）
+	for _, key := range []string{"low_yield_rules", "run_windows", "run_window_mode"} {
+		w = e.do(appReq{
+			method: http.MethodPost, path: appPrefix + "/brush/tasks/preview",
+			body: `{"op":"update","id":"` + id + `","values":{"interval_min":30,"` + key + `":null}}`, bearer: full,
+		})
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var preview ConfigChangeResult
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &preview))
+		for _, c := range preview.Changes {
+			assert.NotEqual(t, key, c.Field, "预览里 %s 写成了改动，保存时却不改", key)
+		}
+	}
+	w = e.do(appReq{method: http.MethodPut, path: appPrefix + "/brush/tasks/" + id, body: `{"interval_min":30,"low_yield_rules":null}`, bearer: full})
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var saved map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &saved))
+	assert.Len(t, saved["low_yield_rules"], 2, "按预览保存：规则组保持不变")
 }
 
 // 网关里 null 是清空（预览、结果、保存的都是清空）

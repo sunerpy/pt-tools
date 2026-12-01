@@ -83,9 +83,15 @@ A torrent is removed as soon as any rule matches. By default its data is deleted
 
 - **Seeded for N hours**: counted only for completed torrents.
 - **Ratio reaches N**.
-- **Average upload below N KB/s**: measured over the last M minutes (30 by default), and only for torrents that are complete, have seeded for at least M minutes, and have samples covering that period.
+- **Average upload below N KB/s**: measured over the last M minutes (30 by default), and only for torrents that are complete, have seeded for at least M minutes, and were sampled without a break during that period. When the torrent was queued, paused or being checked at any sample in the window, when a stretch has no samples (the downloader was unreachable, the task was off, pt-tools was stopped), or when the upload counter went back (the downloader restarted), the round does not judge it and waits for a fresh full window. After upgrading from an earlier version, judging by average upload starts once a fresh window has been sampled (earlier samples did not record whether the torrent was transferring).
 - **No activity for N hours**: measured from the last time the downloader recorded an upload or download of data for the torrent (qBittorrent and Transmission both record it), the same time auto-delete uses for inactivity. When the downloader does not report that time, brushing uses its own samples and removes the torrent when neither upload nor download grew in that time.
 - **Free period ending before download completes**: on by default. If the discount ends before the next check, the torrent is removed in this round, so nothing is downloaded after the free period at the normal rate.
+
+H&R torrents are never removed before they reach the site's required seeding time, including when the free period ends before they finish downloading. With H&R upload target (H&R 上传量达标) filled in the site's settings, a finished torrent that has uploaded enough also counts as met, and the removal rules apply to it as usual; unfinished torrents are not judged by upload.
+
+A download counts as complete when it is at 100% and not in a checking or error state; torrents being checked or with missing files are not complete.
+
+Brushing only touches torrents that carry the task's tag and were added by the task. If you remove the task tag from a torrent, or give it the keep tag (click Keep (保留) in the torrent list on the Downloader page; see [Keeping torrents](./auto-cleanup.md#keeping-torrents)) or one of the auto cleanup protected tags, it is handed back to you: brushing stops removing it and never adds the same torrent again, and auto-delete handles it by its rules from then on (it is not deleted while it has the keep tag or a protected tag). Torrents removed by hand or by other means are marked "no longer in the downloader". After you switch a task to another downloader, the torrents it already added are still sampled and removed in their original downloader; if that downloader is temporarily unreachable, those torrents are left alone for the round.
 
 ### Low-yield rule groups
 
@@ -95,13 +101,7 @@ A torrent is removed as soon as any rule matches. By default its data is deleted
 - **Seeders at least**: the highest swarm seeder count sampled in the window (qBittorrent uses the larger of the swarm count and the connected seeds, Transmission reads the trackers); 0 ignores seeders. When a group uses seeders, each round's sampling also reads them.
 - **Minimum and maximum size** (GB, both inclusive, 0 means no limit) and **progress** (any, downloading, finished).
 
-Only torrents that are downloading or seeding are judged; paused, stopped, queued, checking and errored ones are not. A finished torrent is judged once it has seeded for a full window; a downloading torrent once it has been in the downloader for a full window. Removing a downloading torrent wastes what it has downloaded, and when the task allows non-free discounts that download still counts against your account. The run history names the group and the actual average upload, seeders and size, for example 低收益「大包慢种」：最近 20 分钟平均上传 312.5 KB/s，低于 1024 KB/s；体积 45.2 GB. Sampling happens only when a round runs, so the effective window is at least one check interval.
-
-H&R torrents are never removed before they reach the site's required seeding time, including when the free period ends before they finish downloading. With H&R upload target (H&R 上传量达标) filled in the site's settings, a finished torrent that has uploaded enough also counts as met, and the removal rules apply to it as usual; unfinished torrents are not judged by upload.
-
-A download counts as complete when it is at 100% and not in a checking or error state; torrents being checked or with missing files are not complete.
-
-Brushing only touches torrents that carry the task's tag and were added by the task. If you remove the task tag from a torrent, or give it the keep tag (click Keep (保留) in the torrent list on the Downloader page; see [Keeping torrents](./auto-cleanup.md#keeping-torrents)) or one of the auto cleanup protected tags, it is handed back to you: brushing stops removing it and never adds the same torrent again, and auto-delete handles it by its rules from then on (it is not deleted while it has the keep tag or a protected tag). Torrents removed by hand or by other means are marked "no longer in the downloader". After you switch a task to another downloader, the torrents it already added are still sampled and removed in their original downloader; if that downloader is temporarily unreachable, those torrents are left alone for the round.
+Only torrents that are downloading or seeding are judged; paused, stopped, queued, checking and errored ones are not. As with average upload below above, the samples in the window must be unbroken and taken while the torrent was downloading or seeding. A finished torrent is judged once it has seeded for a full window; a downloading torrent once it has been in the downloader for a full window. Removing a downloading torrent wastes what it has downloaded, and when the task allows non-free discounts that download still counts against your account. The run history names the group and the actual average upload, seeders and size, for example 低收益「大包慢种」：最近 20 分钟平均上传 312.5 KB/s，低于 1024 KB/s；体积 45.2 GB. Sampling happens only when a round runs, so the effective window is at least one check interval.
 
 ## Run history
 
@@ -153,15 +153,15 @@ With the [daily report](user-stats.md#daily-report) on, a report sent on a day w
 
 pt-tools brushing follows the common Vertex setups. The concepts map roughly like this:
 
-| Vertex                                   | pt-tools                                                                                                                         |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Brush task (RSS task)                    | Brush task: one task covers one site and one downloader; torrents come from the site's torrent list rather than an RSS link      |
-| Selection rules                          | Entry conditions: discount type, discount remaining, size, seeders / leechers, age, title includes and excludes, exclude H&R     |
-| Removal rules                            | Removal rules: seeding time, ratio, average upload speed, inactivity, free period ending before completion; any one rule removes |
-| Downloader limits (max downloads, space) | Limits: concurrent downloads, total size, added per day; disk protection and site seeding capacity come from the global settings |
-| Tags / category                          | Extra tags and category; `pt-tools-brush` and the task tag are added automatically                                               |
+| Vertex                                   | pt-tools                                                                                                                                                                                                                                            |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Brush task (RSS task)                    | Brush task: one task covers one site and one downloader; torrents come from the site's torrent list rather than an RSS link                                                                                                                         |
+| Selection rules                          | Entry conditions: discount type, discount remaining, size, seeders / leechers, age, title includes and excludes, exclude H&R                                                                                                                        |
+| Removal rules                            | Removal rules: seeding time, ratio, average upload speed, inactivity, free period ending before completion; any one rule removes; [low-yield rule groups](#low-yield-rule-groups) combine several conditions and remove only when all of them match |
+| Downloader limits (max downloads, space) | Limits: concurrent downloads, total size, added per day; disk protection and site seeding capacity come from the global settings                                                                                                                    |
+| Tags / category                          | Extra tags and category; `pt-tools-brush` and the task tag are added automatically                                                                                                                                                                  |
 
-pt-tools does not support Vertex's custom script rules. For more complex conditions, split them into several tasks with different conditions.
+pt-tools does not support Vertex's custom script rules. To combine several removal conditions, use low-yield rule groups; for more complex selection conditions, split them into several tasks with different conditions.
 
 ## API
 

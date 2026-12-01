@@ -2,8 +2,10 @@ package scheduler
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -392,12 +394,13 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 	if task.RemoveRatio > 0 && t.Ratio >= task.RemoveRatio {
 		return true, fmt.Sprintf("分享率 %.2f，达到 %.2f", t.Ratio, task.RemoveRatio)
 	}
+	maxGap := brushSampleMaxGap(task)
 	if task.RemoveLowSpeedKBs > 0 && completed && task.RemoveLowSpeedWindowMin > 0 {
 		window := time.Duration(task.RemoveLowSpeedWindowMin) * time.Minute
-		// 整个窗口都在做种才判：刚下完的种子不算（采样覆盖与计数清零的判断见 brushWindowUpload）
+		// 整个窗口都在做种才判：刚下完的种子不算（采样要连续、种子一直在传、计数没退回，见 brushWindowUpload）
 		if t.SeedingTime >= int64(window.Seconds()) {
-			if speed, ok := brushWindowUpload(samples, t, now, window); ok && speed < task.RemoveLowSpeedKBs {
-				return true, fmt.Sprintf("最近 %d 分钟平均上传 %.1f KB/s，低于 %.1f KB/s", task.RemoveLowSpeedWindowMin, max(speed, 0), task.RemoveLowSpeedKBs)
+			if speed, ok := brushWindowUpload(samples, t, now, window, maxGap); ok && speed < task.RemoveLowSpeedKBs {
+				return true, fmt.Sprintf("最近 %d 分钟平均上传 %s KB/s，低于 %.1f KB/s", task.RemoveLowSpeedWindowMin, brushSpeedText(speed), task.RemoveLowSpeedKBs)
 			}
 		}
 	}
@@ -410,38 +413,51 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 		}
 	}
 	for i, rule := range task.LowYieldRules {
-		if ok, why := brushLowYield(rule, i, bt, t, samples, now); ok {
+		if ok, why := brushLowYield(rule, i, bt, t, samples, now, maxGap); ok {
 			return true, why
 		}
 	}
 	return false, ""
 }
 
-// brushWindowStart 是一个窗口（now 往前 window）的起点采样：窗口起点之前最近的一条，没有时是窗口里最早的一条。
-// samples 按时间升序（见 BrushRepository.SamplesSince），可以比这个窗口长：几条规则的窗口不一样时一起读、各取各的。
-func brushWindowStart(samples []models.BrushTorrentSample, now time.Time, window time.Duration) (models.BrushTorrentSample, bool) {
-	from := now.Add(-window)
-	var start models.BrushTorrentSample
-	found := false
-	for _, s := range samples {
-		if s.At.Before(from) {
-			start, found = s, true
-			continue
-		}
-		if !found {
-			return s, true
-		}
-		break
-	}
-	return start, found
+// brushSampleMaxGap 是窗口里相邻两次采样最多隔多久：每轮采一次，隔一个检查间隔，再加一轮最长的运行时间和一分钟的
+// 检查节拍，并放过一轮没跑上的。隔得更久说明那段时间没采到（下载器连不上、任务关过、pt-tools 停过），这段时间上传了
+// 多少不知道，按整段算平均会偏低。
+func brushSampleMaxGap(task models.BrushTask) time.Duration {
+	interval := time.Duration(max(task.IntervalMin, 1)) * time.Minute
+	return 2*interval + brushRunTimeout + brushTick
 }
 
-// brushWindowUpload 是最近 window 的平均上传速度（KB/s）：从窗口起点那条采样到现在（下载器这一刻的累计上传）。
-// 采样要覆盖整个窗口（起点不晚于窗口开始）才算：刚开始采样的种子不算。累计上传比起点还小，是下载器重启
-// 或种子重新加入后计数清零了：不算，等新的完整窗口。
-func brushWindowUpload(samples []models.BrushTorrentSample, t downloader.Torrent, now time.Time, window time.Duration) (float64, bool) {
-	start, ok := brushWindowStart(samples, now, window)
-	if !ok || start.At.After(now.Add(-window)) || t.TotalUploaded < start.Uploaded {
+// brushWindowUpload 是最近 window 的平均上传速度（KB/s）：从窗口起点那条采样（窗口开始时或之前最近的一条）到现在
+// （下载器这一刻的累计上传）。samples 按时间升序（见 BrushRepository.SamplesSince），可以比这个窗口长：几条规则的
+// 窗口不一样时一起读、各取各的起点。下面几种情况平均值不可信，不算（ok 为假），等攒满新的一个窗口：
+//   - 采样还没覆盖整个窗口（刚开始采样的种子）；
+//   - 从起点到现在，相邻两次采样（最后一次到现在）隔得超过 maxGap：中间有一段没采到；
+//   - 有一次采样时种子不在下载或做种（排队、暂停、校验时上传不涨），或者不知道（升级前的采样）；
+//   - 累计上传在哪一段变小了：下载器重启或种子重新加入后计数会退回去，退掉的那段会被当成没上传。
+func brushWindowUpload(samples []models.BrushTorrentSample, t downloader.Torrent, now time.Time, window, maxGap time.Duration) (float64, bool) {
+	from := now.Add(-window)
+	first := -1
+	for i, s := range samples {
+		if s.At.After(from) {
+			break
+		}
+		first = i
+	}
+	if first < 0 {
+		return 0, false
+	}
+	start, prev := samples[first], samples[first]
+	for _, s := range samples[first:] {
+		if s.At.After(now) {
+			break
+		}
+		if s.Active == nil || !*s.Active || s.At.Sub(prev.At) > maxGap || s.Uploaded < prev.Uploaded {
+			return 0, false
+		}
+		prev = s
+	}
+	if now.Sub(prev.At) > maxGap || t.TotalUploaded < prev.Uploaded {
 		return 0, false
 	}
 	elapsed := now.Sub(start.At).Seconds()
@@ -449,6 +465,11 @@ func brushWindowUpload(samples []models.BrushTorrentSample, t downloader.Torrent
 		return 0, false
 	}
 	return float64(t.TotalUploaded-start.Uploaded) / elapsed / 1024, true
+}
+
+// brushSpeedText 是写进删除原因的速度：往下取到一位小数，免得 0.96 写成「1.0 KB/s，低于 1 KB/s」。
+func brushSpeedText(kbs float64) string {
+	return strconv.FormatFloat(math.Floor(max(kbs, 0)*10)/10, 'f', 1, 64)
 }
 
 // brushWindowSeeds 是最近 window 里采样到的做种人数的最大值；窗口里一次都没读到时 ok 为假。
@@ -470,7 +491,7 @@ func brushWindowSeeds(samples []models.BrushTorrentSample, now time.Time, window
 // 只判正在下载或做种的种子：暂停、停止、排队、校验、出错的不判。窗口平均要有前提：已下完的种子做种满一个窗口；
 // 下载中的种子做种时长还是 0，改看加入下载器满一个窗口。做种人数取窗口里的最大值，一次都没读到时不算满足。
 // H&R 保护在 brushRemoval 前面，这里不再判。
-func brushLowYield(rule models.BrushLowYieldRule, i int, bt models.BrushTorrent, t downloader.Torrent, samples []models.BrushTorrentSample, now time.Time) (bool, string) {
+func brushLowYield(rule models.BrushLowYieldRule, i int, bt models.BrushTorrent, t downloader.Torrent, samples []models.BrushTorrentSample, now time.Time, maxGap time.Duration) (bool, string) {
 	if rule.WindowMin <= 0 || rule.MaxUploadKBs <= 0 {
 		return false, "" // 保存时已经拒绝；库里的旧值不对时不删
 	}
@@ -489,6 +510,9 @@ func brushLowYield(rule models.BrushLowYieldRule, i int, bt models.BrushTorrent,
 		if !completed {
 			return false, ""
 		}
+	case models.BrushProgressAny:
+	default:
+		return false, "" // 保存时只认这三种；库里的值不认识时不删
 	}
 	size := bt.SizeBytes
 	if size <= 0 {
@@ -512,7 +536,7 @@ func brushLowYield(rule models.BrushLowYieldRule, i int, bt models.BrushTorrent,
 	} else if now.Sub(bt.AddedAt) < window {
 		return false, ""
 	}
-	speed, ok := brushWindowUpload(samples, t, now, window)
+	speed, ok := brushWindowUpload(samples, t, now, window, maxGap)
 	if !ok || speed >= rule.MaxUploadKBs {
 		return false, ""
 	}
@@ -520,7 +544,7 @@ func brushLowYield(rule models.BrushLowYieldRule, i int, bt models.BrushTorrent,
 	if name == "" {
 		name = fmt.Sprintf("第 %d 组", i+1)
 	}
-	why := fmt.Sprintf("低收益「%s」：最近 %d 分钟平均上传 %.1f KB/s，低于 %g KB/s", name, rule.WindowMin, max(speed, 0), rule.MaxUploadKBs)
+	why := fmt.Sprintf("低收益「%s」：最近 %d 分钟平均上传 %s KB/s，低于 %g KB/s", name, rule.WindowMin, brushSpeedText(speed), rule.MaxUploadKBs)
 	if rule.MinSeeds > 0 {
 		seeds, ok := brushWindowSeeds(samples, now, window)
 		if !ok || seeds < rule.MinSeeds {

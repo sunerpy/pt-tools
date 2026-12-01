@@ -304,6 +304,14 @@ describe("低收益规则组（#934）", () => {
       "低收益规则组第 2 组要填平均上传低于多少 KB/s",
     );
     expect(lowYieldProblem([{ ...ok, window_min: 4 }])).toContain("5–1440");
+    // 后端按整数解析：小数会让整份请求 400，还说不清是第几组
+    expect(lowYieldProblem([ok, { ...ok, window_min: 7.5 }])).toBe(
+      "低收益规则组第 2 组的时间窗应为 5–1440 的整数分钟",
+    );
+    expect(lowYieldProblem([{ ...ok, min_seeds: 2.5 }])).toBe(
+      "低收益规则组第 1 组的做种人数要是整数",
+    );
+    expect(lowYieldProblem([{ ...ok, max_upload_kbs: 0.3 }]), "平均上传可以是小数").toBe("");
     expect(lowYieldProblem([{ ...ok, min_size_gb: 50, max_size_gb: 40 }])).toContain("最小体积");
     expect(lowYieldProblem([{ ...ok, min_seeds: -1 }])).toContain("负数");
     expect(lowYieldProblem([{ ...ok, name: "长".repeat(21) }])).toContain("名称不能超过 20 个字");

@@ -16,11 +16,21 @@ import (
 
 func seedsPtr(n int) *int { return &n }
 
-// lyTorrent 是一个下载中、加入 2 小时、最近 30 分钟上传 30 MiB（约 17 KB/s）的种子与它的采样。
+func activePtr(v bool) *bool { return &v }
+
+// lyGap 是检查间隔 10 分钟的任务允许的采样间隔（brushSampleMaxGap）。
+var lyGap = brushSampleMaxGap(models.BrushTask{IntervalMin: 10})
+
+// lySamples 是每 10 分钟一次、最早在 31 分钟前的采样，种子一直在下载或做种，累计上传都是 upAt30；
+// seeds 依次记在 21、11、1 分钟前的那几次上。配上累计上传 30 MiB 的种子，最近 31 分钟平均约 16.5 KB/s。
 func lySamples(upAt30 int64, seeds ...int) []models.BrushTorrentSample {
-	out := []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Uploaded: upAt30}}
-	for i, n := range seeds {
-		out = append(out, models.BrushTorrentSample{At: brushNow.Add(time.Duration(-20+10*i) * time.Minute), Uploaded: upAt30, Seeds: seedsPtr(n)})
+	var out []models.BrushTorrentSample
+	for i, m := range []int{31, 21, 11, 1} {
+		s := models.BrushTorrentSample{At: brushNow.Add(-time.Duration(m) * time.Minute), Uploaded: upAt30, Active: activePtr(true)}
+		if i >= 1 && i-1 < len(seeds) {
+			s.Seeds = seedsPtr(seeds[i-1])
+		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -73,7 +83,11 @@ func TestBrushLowYield(t *testing.T) {
 		{name: "窗口里没读到做种人数：不删", rule: func(r *models.BrushLowYieldRule) { r.MinSeeds = 1 }, bt: models.BrushTorrent{AddedAt: added}, tor: downloading, samples: lySamples(0)},
 		{
 			name: "窗口起点以前的人数不算", rule: func(r *models.BrushLowYieldRule) { r.MinSeeds = 10 }, bt: models.BrushTorrent{AddedAt: added}, tor: downloading,
-			samples: []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Seeds: seedsPtr(50)}, {At: brushNow.Add(-5 * time.Minute), Seeds: seedsPtr(2)}},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(0, 2)
+				out[0].Seeds = seedsPtr(50) // 31 分钟前，窗口起点以前
+				return out
+			}(),
 		},
 		{name: "没有名称时写第几组", rule: func(r *models.BrushLowYieldRule) { r.Name = "" }, bt: models.BrushTorrent{AddedAt: added}, tor: downloading, samples: lySamples(0), remove: true, reason: []string{"低收益「第 3 组」"}},
 	}
@@ -83,7 +97,7 @@ func TestBrushLowYield(t *testing.T) {
 			if tc.rule != nil {
 				tc.rule(&rule)
 			}
-			ok, why := brushLowYield(rule, 2, tc.bt, tc.tor, tc.samples, brushNow)
+			ok, why := brushLowYield(rule, 2, tc.bt, tc.tor, tc.samples, brushNow, lyGap)
 			assert.Equal(t, tc.remove, ok, why)
 			for _, want := range tc.reason {
 				assert.Contains(t, why, want)
@@ -95,11 +109,14 @@ func TestBrushLowYield(t *testing.T) {
 	for _, st := range []downloader.TorrentState{downloader.TorrentPaused, downloader.TorrentStopped, downloader.TorrentQueued, downloader.TorrentChecking, downloader.TorrentError, downloader.TorrentUnknown} {
 		tor := downloading
 		tor.State = st
-		ok, _ := brushLowYield(base, 0, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), brushNow)
+		ok, _ := brushLowYield(base, 0, models.BrushTorrent{AddedAt: added}, tor, lySamples(0), brushNow, lyGap)
 		assert.False(t, ok, st)
 	}
 	// 库里存着不对的旧值（没有窗口或平均上传）时不删
-	ok, _ := brushLowYield(models.BrushLowYieldRule{WindowMin: 30}, 0, models.BrushTorrent{AddedAt: added}, downloading, lySamples(0), brushNow)
+	ok, _ := brushLowYield(models.BrushLowYieldRule{WindowMin: 30}, 0, models.BrushTorrent{AddedAt: added}, downloading, lySamples(0), brushNow, lyGap)
+	assert.False(t, ok)
+	// 库里的进度不认识时不删（保存时只认三种）
+	ok, _ = brushLowYield(models.BrushLowYieldRule{WindowMin: 30, MaxUploadKBs: 100, Progress: "Completed"}, 0, models.BrushTorrent{AddedAt: added}, seeding, lySamples(0), brushNow, lyGap)
 	assert.False(t, ok)
 }
 
@@ -137,19 +154,65 @@ func TestBrushRemoval_LowSpeedUsesItsOwnWindow(t *testing.T) {
 		IntervalMin: 10, RemoveLowSpeedKBs: 100, RemoveLowSpeedWindowMin: 30,
 		LowYieldRules: models.BrushLowYieldRules{{Name: "长窗口", WindowMin: 120, MaxUploadKBs: 1}},
 	}
-	// 120 分钟前起上传了很多，最近 30 分钟几乎没上传：低速按 30 分钟算，应该删
-	samples := []models.BrushTorrentSample{
-		{At: brushNow.Add(-121 * time.Minute), Uploaded: 0},
-		{At: brushNow.Add(-31 * time.Minute), Uploaded: 900 * mib},
-		{At: brushNow, Uploaded: 901 * mib},
+	// 121 分钟前到 31 分钟前每 10 分钟多传 100 MiB，之后几乎不动：低速按 30 分钟算，应该删
+	var samples []models.BrushTorrentSample
+	for m := 121; m >= 1; m -= 10 {
+		up := int64(min(121-m, 90)/10) * 100 * mib
+		samples = append(samples, models.BrushTorrentSample{At: brushNow.Add(-time.Duration(m) * time.Minute), Uploaded: up, Active: activePtr(true)})
 	}
+	samples = append(samples, models.BrushTorrentSample{At: brushNow, Uploaded: 901 * mib, Active: activePtr(true)})
 	tor := downloader.Torrent{State: downloader.TorrentSeeding, Progress: 1, SeedingTime: 3 * 3600, TotalUploaded: 901 * mib}
 	ok, why := brushRemoval(task, models.BrushTorrent{AddedAt: brushNow.Add(-3 * time.Hour)}, tor, samples, 0, brushNow)
 	assert.True(t, ok)
-	assert.Contains(t, why, "最近 30 分钟平均上传 0.6 KB/s")
+	assert.Contains(t, why, "最近 30 分钟平均上传 0.5 KB/s")
 	assert.Equal(t, 120*time.Minute, brushSampleWindow(task))
 	assert.Equal(t, 30*time.Minute, brushSampleWindow(models.BrushTask{RemoveLowSpeedKBs: 1, RemoveLowSpeedWindowMin: 30}))
 	assert.Zero(t, brushSampleWindow(models.BrushTask{RemoveLowSpeedWindowMin: 30}), "低速没开、没有组时不读采样")
+}
+
+// 排队时上传不涨：排了 30 分钟、刚开始下载的种子不能按「最近 30 分钟平均上传」删（#967 评审）。
+// 采样记下当时在不在下载或做种，窗口里有排队时的采样就不判；一直在下载、攒满一个窗口以后照常判。
+func TestBrushMonitor_LowYieldQueuedNotJudged(t *testing.T) {
+	r := newBrushRig(t)
+	task := r.task(t, func(bt *models.BrushTask) {
+		bt.Enabled = false
+		bt.LowYieldRules = models.BrushLowYieldRules{{Name: "慢种", WindowMin: 30, MaxUploadKBs: 100}}
+	})
+	repo := models.NewBrushRepository(r.db.DB)
+	bt := &models.BrushTorrent{
+		TaskID: task.ID, InfoHash: "q", SiteName: "hdsky", TorrentID: "1", Title: "Queued",
+		AddedAt: r.clock.Now().Add(-time.Hour), State: models.BrushTorrentActive, DownloaderID: 1,
+	}
+	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
+	r.dl.torrents = []downloader.Torrent{{ID: "id-q", InfoHash: "q", Tags: models.BrushTaskTag(task.ID), State: downloader.TorrentQueued, Progress: 0}}
+	run := func() {
+		t.Helper()
+		_, err := r.mon.RunTask(context.Background(), task.ID)
+		require.NoError(t, err)
+	}
+	for range 4 { // 排队 30 分钟：每 10 分钟一轮
+		run()
+		r.clock.Advance(10 * time.Minute)
+	}
+	// 开始下载，这一轮上传 1 MiB：窗口里有排队时的采样，不判
+	r.dl.torrents[0].State = downloader.TorrentDownloading
+	r.dl.torrents[0].TotalUploaded = 1024 * 1024
+	run()
+	assert.Empty(t, r.dl.removedSingle, "刚开始下载的种子不按排队那段时间算平均")
+	var samples []models.BrushTorrentSample
+	require.NoError(t, r.db.DB.Order("id").Find(&samples).Error)
+	require.Len(t, samples, 5)
+	require.NotNil(t, samples[0].Active)
+	assert.False(t, *samples[0].Active, "排队时的采样记成不在传")
+	require.NotNil(t, samples[4].Active)
+	assert.True(t, *samples[4].Active)
+
+	// 之后一直在下载、上传还是很慢：攒满一个窗口以后按组删
+	for range 3 {
+		r.clock.Advance(10 * time.Minute)
+		run()
+	}
+	assert.Equal(t, []string{"id-q"}, r.dl.removedSingle)
 }
 
 func TestBrushSwarmSeeds(t *testing.T) {
@@ -201,8 +264,14 @@ func TestBrushMonitor_LowYieldGroupRemovesDownloading(t *testing.T) {
 	require.NotNil(t, samples[0].Seeds)
 	assert.Equal(t, 20, *samples[0].Seeds)
 
-	// 40 分钟以后上传只多了 1 MiB：窗口平均很低，人数够，删
-	r.clock.Advance(40 * time.Minute)
+	// 每 10 分钟跑一轮；30 分钟以后采样才覆盖整个窗口，上传只多了 1 MiB：窗口平均很低，人数够，删
+	for range 2 {
+		r.clock.Advance(10 * time.Minute)
+		_, err = r.mon.RunTask(context.Background(), task.ID)
+		require.NoError(t, err)
+		assert.Empty(t, r.dl.removedSingle, "采样还没覆盖整个窗口")
+	}
+	r.clock.Advance(10 * time.Minute)
 	r.dl.torrents[0].TotalUploaded = 1024 * 1024
 	res, err := r.mon.RunTask(context.Background(), task.ID)
 	require.NoError(t, err)

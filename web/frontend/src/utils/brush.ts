@@ -154,8 +154,10 @@ export function lowYieldProblem(rules: readonly BrushLowYieldRule[]): string {
   for (const [i, r] of rules.entries()) {
     const n = `低收益规则组第 ${i + 1} 组`;
     if ([...r.name.trim()].length > 20) return `${n}的名称不能超过 20 个字`;
-    if (!(r.window_min >= 5 && r.window_min <= 1440)) return `${n}的时间窗应为 5–1440 分钟`;
+    if (!(Number.isInteger(r.window_min) && r.window_min >= 5 && r.window_min <= 1440))
+      return `${n}的时间窗应为 5–1440 的整数分钟`;
     if (!(r.max_upload_kbs > 0)) return `${n}要填平均上传低于多少 KB/s`;
+    if (!Number.isInteger(r.min_seeds)) return `${n}的做种人数要是整数`;
     if (r.min_seeds < 0 || r.min_size_gb < 0 || r.max_size_gb < 0)
       return `${n}的体积和做种人数不能是负数`;
     if (r.max_size_gb > 0 && r.min_size_gb > r.max_size_gb) return `${n}的最小体积不能大于最大体积`;

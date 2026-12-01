@@ -324,6 +324,9 @@ type BrushTorrentSample struct {
 	Downloaded     int64     `gorm:"not null" json:"downloaded"`
 	// Seeds 是采样时种子群的做种人数（#934 低收益规则组用）；没读（任务没有按人数的组）或读不到时为空
 	Seeds *int `json:"seeds,omitempty"`
+	// Active 是采样时种子在不在下载或做种（#934）：排队、暂停、校验时上传不会涨，窗口里有这样的采样就不按平均上传判。
+	// 升级前的采样为空，当作不知道（等攒满新的一个窗口）
+	Active *bool `json:"active,omitempty"`
 }
 
 // BrushDailyStat 是刷流任务每天的收益：(task_id, day) 唯一；上传、下载是当天采样差值的累加。

@@ -161,13 +161,72 @@ func TestBrushRemoval(t *testing.T) {
 		{
 			name: "最近 30 分钟平均上传太慢", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
 			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 60},
-			samples: []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Uploaded: 1024 * 1024 * 50}},
+			samples: lySamples(1024 * 1024 * 50),
 			remove:  true, reason: "最近 30 分钟平均上传",
+		},
+		{
+			// 速度往下取到一位小数：0.96 不写成「1.0 KB/s，低于 1.0 KB/s」
+			name: "删除原因里的速度往下取整", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 1; t.RemoveLowSpeedWindowMin = 30 },
+			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1828454},
+			samples: lySamples(0),
+			remove:  true, reason: "最近 30 分钟平均上传 0.9 KB/s，低于 1.0 KB/s",
+		},
+		{
+			// 排队、暂停时上传不涨：这段时间算进平均会把刚开始传的种子删掉（#967 评审）
+			name: "窗口里有一次采样时在排队：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 50)
+				out[2].Active = activePtr(false)
+				return out
+			}(),
+		},
+		{
+			name: "升级前的采样不知道在不在传：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 50)
+				out[0].Active = nil
+				return out
+			}(),
+		},
+		{
+			// 下载器连不上的那段没有采样：按整段算平均会偏低
+			name: "中间隔了很久没采到：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3 * 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: []models.BrushTorrentSample{
+				{At: brushNow.Add(-3 * time.Hour), Uploaded: 1024 * 1024 * 50, Active: activePtr(true)},
+				{At: brushNow.Add(-1 * time.Minute), Uploaded: 1024 * 1024 * 59, Active: activePtr(true)},
+			},
+		},
+		{
+			name: "最后一次采样离现在太久：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3 * 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 50)
+				for i := range out {
+					out[i].At = out[i].At.Add(-30 * time.Minute)
+				}
+				return out
+			}(),
+		},
+		{
+			// 下载器非正常退出后计数退回上次保存的值，又涨回起点以上：退掉的那段会被当成没上传
+			// 实际约 2 MiB/s；只拿起点和现在比是 (1080-600) MiB / 31 分钟 ≈ 264 KB/s，低于 300 就会被误删
+			name: "窗口中间累计上传退回去：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 300; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 1080},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 600)
+				out[1].Uploaded = 1024 * 1024 * 1800
+				out[2].Uploaded = 1024 * 1024 * 3000
+				out[3].Uploaded = 1024 * 1024 * 480
+				return out
+			}(),
 		},
 		{
 			name: "上传够快", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
 			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 500},
-			samples: []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Uploaded: 0}},
+			samples: lySamples(0),
 		},
 		{
 			name: "采样还没覆盖整个窗口：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
@@ -222,7 +281,7 @@ func TestBrushRemoval(t *testing.T) {
 		{
 			name: "累计上传比窗口起点小（计数清零）：这一轮不按低速删", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
 			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 10},
-			samples: []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Uploaded: 1 << 30}},
+			samples: lySamples(1 << 30),
 		},
 		{
 			name: "进度 100% 但还在校验：不当成已完成，免费到期照样删", bt: models.BrushTorrent{FreeEndAt: &freeEnd},

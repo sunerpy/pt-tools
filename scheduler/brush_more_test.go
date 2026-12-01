@@ -240,7 +240,10 @@ func TestBrushMonitor_RemovesLowSpeed(t *testing.T) {
 		AddedAt: r.clock.Now().Add(-2 * time.Hour), State: models.BrushTorrentActive, DownloaderID: 1,
 	}
 	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
-	require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: r.clock.Now().Add(-40 * time.Minute), Uploaded: 1 << 20}, 1, 1, 3600, time.UTC))
+	// 每 10 分钟采一次、一直在做种（窗口里的采样要连续、记着在传，见 brushWindowUpload）
+	for _, m := range []int{40, 30, 20, 10} {
+		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: r.clock.Now().Add(-time.Duration(m) * time.Minute), Uploaded: 1 << 20, Active: activePtr(true)}, 1, 1, 3600, time.UTC))
+	}
 	r.dl.torrents = []downloader.Torrent{{
 		ID: "id1", InfoHash: "h1", Tags: models.BrushTaskTag(task.ID), Progress: 1, State: downloader.TorrentSeeding,
 		TotalUploaded: 2 << 20, SeedingTime: 7200,
@@ -272,8 +275,11 @@ func TestBrushMonitor_RemovesLowSpeedWithLocalClock(t *testing.T) {
 	// 前 8 小时每 10 分钟多传 600 MiB（约 1 MiB/s），之后 40 分钟几乎不动
 	var up int64
 	for at := now.Add(-8*time.Hour - 40*time.Minute); !at.After(now.Add(-40 * time.Minute)); at = at.Add(10 * time.Minute) {
-		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: at, Uploaded: up}, 1, 1, 3600, cst))
+		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: at, Uploaded: up, Active: activePtr(true)}, 1, 1, 3600, cst))
 		up += 600 * mib
+	}
+	for _, m := range []int{30, 20, 10} {
+		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: now.Add(-time.Duration(m) * time.Minute), Uploaded: up - 600*mib, Active: activePtr(true)}, 1, 1, 3600, cst))
 	}
 	r.dl.torrents = []downloader.Torrent{{
 		ID: "id1", InfoHash: "h1", Tags: models.BrushTaskTag(task.ID), Progress: 1, State: downloader.TorrentSeeding,

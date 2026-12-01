@@ -567,7 +567,9 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 			m.endGone(&bt, "种子"+why+"，交还给用户", now, res)
 			continue
 		}
-		sample := models.BrushTorrentSample{At: now, Uploaded: t.TotalUploaded, Downloaded: t.TotalDownloaded}
+		// 记下这一刻在不在下载或做种：排队、暂停时的采样会把窗口平均拉低（见 brushWindowUpload）
+		active := t.State == downloader.TorrentDownloading || t.State == downloader.TorrentSeeding
+		sample := models.BrushTorrentSample{At: now, Uploaded: t.TotalUploaded, Downloaded: t.TotalDownloaded, Active: &active}
 		if swarm != nil {
 			if n, ok := brushSwarmSeeds(swarm, t); ok {
 				sample.Seeds = &n
