@@ -1,6 +1,7 @@
 package freewatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -16,6 +17,17 @@ import (
 
 // precheck 用本地记录判断这一条还用不用等，处理掉了返回 true。
 func (s *Service) precheck(ctx context.Context, w models.FreeWatch, r *roundState) bool {
+	// 推送已经改为辅种（#933）：先看辅种的结果。辅种成了按已推送结束、照常通知（入口的种子记录这时已经写成推送过，
+	// 下面的判断会把它当成从别处推送的）；辅种进行中、在等原种子下完时不读详情，过一会儿再看（选的下载器就是数据所在的
+	// 那台时，里面那份是还在校验的新种子，不能当成已经有了）
+	if st := s.reseedState(ctx, w); st.Result == "done" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.reseedDone(ctx, w, st)
+		return true
+	} else if st.Pending() {
+		return s.deferLocal(ctx, w.ID, cmp.Or(st.Message, "在等辅种的结果"), r)
+	}
 	if msg, ok := s.blockedText(ctx, w); ok {
 		return s.endLocal(ctx, w, models.FreeWatchCanceled, models.FreeWatchEndBlocked, msg, "")
 	}

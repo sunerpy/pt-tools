@@ -63,7 +63,7 @@ A round runs for at most 30 minutes (time spent paused does not count) and stops
 
 Before RSS or wait for free pushes a new torrent, pt-tools first looks in the downloaders:
 
-- The same torrent (the same info hash) is already in another downloader: it does not push.
+- The same torrent (the same info hash) is already in another downloader: it does not push. A copy a brush task is managing does not count (recognised from the brush records; brush tasks remove torrents by their own rules at any time), so the torrent is pushed as usual; a copy a brush task has handed back counts.
 - A finished torrent has exactly the same files as the new one: instead of downloading, the new torrent is added to the downloader that holds that data and cross-seeded as in steps 4 and 5 above: added paused, it starts seeding only after the check reaches 100%, and it is removed otherwise. The save path and content layout follow that original torrent; the category is the one the source chose, or the original torrent's when there is none; the tags are the source's tags plus the site ID. The torrent goes to the downloader that holds the data, not to the downloader the RSS feed or the wait chose.
 - Neither: it pushes as usual.
 
@@ -76,7 +76,9 @@ Reseed before push (推送前辅种) on the Settings tab has four settings:
 | Downloaders to search (查找的下载器)               | Which downloaders to look in; none selected means every enabled downloader                                                                                                                                                                                                                       |
 | When the original is not finished (原种子没下完时) | Wait for it (the default) or download as usual. A wait lasts at most the staged torrent retention in the global settings (24 hours when it is not set, at most 7 days); if the original has not finished by then, the torrent downloads as usual. A paused or stopped original is not waited for |
 
-The deadline is set by the first wait and never changes: if the original disappears and another copy still downloading is found later, the wait still ends at that time; after the deadline a push does not wait again, and an original that has finished by then is still cross-seeded. While waiting, a downloader that cannot be read, a read that times out, or too many candidates to look at all keep the wait going instead of counting as the original being gone; a downloader that cannot be read is not read again for 90 seconds.
+The deadline is set by the first wait and never changes: if the original disappears and another copy still downloading is found later, the wait still ends at that time; after the deadline a push does not wait again, and an original that has finished by then is still cross-seeded. While waiting, only the original being waited for matters: when its downloader cannot be read, a read times out, or its file list cannot be read, the wait goes on instead of counting it as gone (a downloader that cannot be read is not read again for 90 seconds); other downloaders that cannot be read make no difference. When the original is paused, stopped or removed, or its downloader is deleted or disabled, the torrent is pushed as usual.
+
+When a cross-seeding job cannot be added to the downloader that holds the data: if that downloader is deleted or disabled, the cross-seed fails at once; if it stays unreachable, the cross-seed fails once the job has gone 24 hours without being added. The torrent is then pushed as usual.
 
 "Exactly the same files" is checked as in step 3: every file has the same path and size, and the two layouts qBittorrent can rewrite are recognised; every file of the original must be selected for download and at 100%. When a site renamed the root folder or the files, they do not match and the torrent downloads as usual.
 

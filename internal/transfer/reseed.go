@@ -54,6 +54,9 @@ func (s *Service) EnqueueReseed(ctx context.Context, j *models.TorrentTransferJo
 	j.Kind = models.JobKindReseed
 	j.SourceDownloaderID = j.TargetDownloaderID
 	j.State = models.TransferExported
+	if j.CreatedAt.IsZero() {
+		j.CreatedAt = s.cfg.Now() // 加不进下载器时按它算等了多久（reseedStuck），和服务用同一个时钟
+	}
 	return s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var n int64
 		if err := tx.Model(&models.TorrentTransferJob{}).

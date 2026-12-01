@@ -214,15 +214,20 @@ func (sp *stagedPush) processFile(ctx context.Context, filePath string) error {
 	}
 
 	gl, _ := core.NewConfigStore(global.GlobalDB).GetGlobalOnly()
+	reseed := stagedReseedState(ctx, sp.siteName, torrent, torrentHash)
 	if gl.RetainHours > 0 && torrent.LastCheckTime != nil && !isPushed(torrent) &&
 		torrent.LastCheckTime.Before(time.Now().Add(-time.Duration(gl.RetainHours)*time.Hour)) {
-		if stagedReseedPending(ctx, sp.siteName, torrent, torrentHash) {
+		switch {
+		case reseed.Pending():
 			// 推送前辅种（#933）进行中、或者还在等原种子下完：文件留到有结果
 			return errStagedHeld
+		case keepForReseed(reseed, gl.RetainHours, time.Now()):
+			// 刚等完原种子（下完了、不在了、等到期了）：这一轮推送再决定是辅种还是照常下载，不按保留时长删
+		default:
+			sLogger().Infof("超过保留时长(%dh)，删除未推送种子: %s", gl.RetainHours, filePath)
+			_ = os.Remove(filePath)
+			return nil
 		}
-		sLogger().Infof("超过保留时长(%dh)，删除未推送种子: %s", gl.RetainHours, filePath)
-		_ = os.Remove(filePath)
-		return nil
 	}
 	if isPushed(torrent) {
 		sLogger().Infof("种子已推送，删除本地文件: %s", filePath)
@@ -252,6 +257,11 @@ func (sp *stagedPush) processFile(ctx context.Context, filePath string) error {
 		return nil
 	}
 
+	if reseed.Pending() {
+		// 推送前辅种进行中、在等原种子下完：这一轮不推、不复查资格。数据就在目标下载器里时，推送会把还在校验的新种子
+		// 当成已经有了、认领走，辅种撤回以后这个种子就再也不下了
+		return errStagedHeld
+	}
 	policy := sp.policyFor(*torrent, gl.FreeEndAdvanceMinutes)
 	snap := snapshotFromRecord(*torrent)
 	if (policy.RequireFree || policy.PauseOnFreeEnd) && !freshSnapshot(snap, sp.attemptStart, time.Now()) {
@@ -455,8 +465,8 @@ func (sp *stagedPush) sweep(dirPath string, retainHours int) {
 		if lookErr != nil || !sp.mayDelete(rec) || !maintenance.ShouldSweepRecord(rec, f, retainHours, gl.MaxRetry) {
 			continue
 		}
-		if rec != nil && stagedReseedPending(context.Background(), sp.siteName, rec, hash) {
-			continue // 推送前辅种还没有结果
+		if rec != nil && keepForReseed(stagedReseedState(context.Background(), sp.siteName, rec, hash), retainHours, time.Now()) {
+			continue // 推送前辅种还没有结果，或者刚等完原种子：留给下一轮推送
 		}
 		if rmErr := os.Remove(f); rmErr != nil && !os.IsNotExist(rmErr) {
 			sLogger().Errorf("[暂存清理] 删除失败: %s, %v", f, rmErr)
@@ -469,9 +479,30 @@ func (sp *stagedPush) sweep(dirPath string, retainHours int) {
 	}
 }
 
-// stagedReseedPending 报告这个暂存种子的推送前辅种还没有结果（任务进行中，或者还在等原种子下完）：文件不能删。
-func stagedReseedPending(ctx context.Context, site models.SiteGroup, t *models.TorrentInfo, hash string) bool {
-	return PushReseedStateOf(ctx, PushReseedKey{Site: string(site), Hash: hash, TorrentID: cmp.Or(t.DetailID, t.TorrentID)}).Pending()
+// stagedReseedState 是这个暂存种子的推送前辅种现在的情况（没有记录时是零值）。
+func stagedReseedState(ctx context.Context, site models.SiteGroup, t *models.TorrentInfo, hash string) PushReseedState {
+	return PushReseedStateOf(ctx, PushReseedKey{Site: string(site), Hash: hash, TorrentID: cmp.Or(t.DetailID, t.TorrentID)})
+}
+
+// keepForReseed 报告推送前辅种要这个暂存文件留着、不按保留时长删：还没有结果（Pending），或者刚等完原种子——在等的原种子
+// 下完了、不在了、等到期了（waiting），以及等到期以后后台已经改成没成、离最晚等到的时间不到一个保留时长的。
+// 后两种留给推送决定：原种子下完了就辅种，不然照常下载（等原种子期间文件不老化，到期以后才开始算保留时长）。
+func keepForReseed(st PushReseedState, retainHours int, now time.Time) bool {
+	switch {
+	case st.Pending(), st.Result == "waiting":
+		return true
+	case st.Result == "failed" && st.WaitUntil != nil:
+		return now.Before(st.WaitUntil.Add(time.Duration(retainHours) * time.Hour))
+	}
+	return false
+}
+
+// StagedReseedHold 是统一清理（maintenance）用的同一个判断：这个暂存种子文件推送前辅种还要用，不能删。
+func StagedReseedHold(rec *models.TorrentInfo, hash string, retainHours int) bool {
+	if rec == nil {
+		return false
+	}
+	return keepForReseed(stagedReseedState(context.Background(), models.SiteGroup(rec.SiteName), rec, hash), retainHours, time.Now())
 }
 
 // rssActive 报告这条 RSS 还在（没有删除，也不是示例配置）。

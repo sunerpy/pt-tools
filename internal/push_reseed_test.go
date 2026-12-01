@@ -12,6 +12,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
+	sm "github.com/sunerpy/pt-tools/mocks"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -201,4 +202,38 @@ func TestPushReseedWaitHours(t *testing.T) {
 	assert.False(t, PushReseedState{Result: "waiting", Ready: true}.Pending())
 	assert.False(t, PushReseedState{Result: "done"}.Pending())
 	assert.False(t, PushReseedStateOf(context.Background(), PushReseedKey{Site: "hdsky", Hash: "h"}).Pending(), "没接上时是零值")
+}
+
+// 推送前辅种的任务正在把这个种子加进目标下载器（数据就在目标里，校验中）：目标里看到它不当成已经有了、不认领，回 reseed_queued；
+// 任务在别的下载器、不在进行中，或者入口没要求查时照旧按已经有了处理（#933 第二轮评审）。
+func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
+	_, dlID := pushReseedSetup(t, 0)
+	dl := sm.NewMockDownloader(gomock.NewController(t))
+	dl.EXPECT().Close().Return(nil).AnyTimes()
+	dl.EXPECT().CheckTorrentExists(gomock.Any()).Return(true, nil).AnyTimes()
+	t.Cleanup(SwapPushDownloaderFactory(func(models.DownloaderSetting) (downloader.Downloader, error) { return dl, nil }))
+	f := &fakeReseeder{state: PushReseedState{Result: "active", DownloaderID: dlID, DownloaderName: "qb", Message: "已在下载器 qb 里辅种（任务 3）"}}
+	withReseeder(t, f)
+
+	res, err := PushTorrentToDownloader(context.Background(), freeWatchReq(t, dlID))
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusReseedQueued, res.Status)
+	assert.False(t, res.Success)
+	assert.Equal(t, "已在下载器 qb 里辅种（任务 3）", res.Message)
+	require.NotNil(t, res.Reseed)
+	assert.Equal(t, dlID, res.Reseed.DownloaderID)
+	assert.Empty(t, f.calls, "不用再查")
+
+	for name, mod := range map[string]func(r *PushTorrentRequest){
+		"任务在别的下载器": func(*PushTorrentRequest) { f.state.DownloaderID = dlID + 100 },
+		"任务结束了":    func(*PushTorrentRequest) { f.state = PushReseedState{Result: "failed", DownloaderID: dlID} },
+		"入口没要求查":   func(r *PushTorrentRequest) { f.state.Result, r.ReseedCheck = "active", ReseedCheckOff },
+	} {
+		f.state = PushReseedState{Result: "active", DownloaderID: dlID}
+		req := freeWatchReq(t, dlID)
+		mod(&req)
+		res, err := PushTorrentToDownloader(context.Background(), req)
+		require.NoError(t, err, name)
+		assert.Equal(t, PushStatusDuplicate, res.Status, name)
+	}
 }
