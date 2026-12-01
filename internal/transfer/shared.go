@@ -129,8 +129,8 @@ func etc(n int) string {
 
 // sharedAtFinish 在收尾（从源移除）以前再看一次源下载器：建任务以后才加进来、和它共用数据的种子，或者要用它的数据、
 // 还在排队的辅种任务。有的话返回原因（不收尾，回滚）。源下载器读不了、读不到文件列表时返回错误，下一轮再收尾。
-// 源里已经没有这个种子时（上一轮移除了、只是没记下，或者被别处移除了、数据还在）按任务记下的保存路径与名字拼一个替身照样看：
-// 数据还在源下载器的位置上，辅种照样会把新种子加回那里。
+// 源里已经没有这个种子时（上一轮移除了、只是没记下，或者被别处移除了）不用看，直接收尾：转移途中 pt-tools 的辅种
+// 不拿转移中的种子当原种子（internal/reseed），不会在源里新加用它数据的辅种。
 func (s *Service) sharedAtFinish(ctx context.Context, j *models.TorrentTransferJob) (string, error) {
 	src, _, err := s.cfg.Downloaders.TransferDownloader(ctx, j.SourceDownloaderID)
 	if err != nil {
@@ -148,7 +148,7 @@ func (s *Service) sharedAtFinish(ctx context.Context, j *models.TorrentTransferJ
 		}
 	}
 	if st == nil {
-		st = &downloader.Torrent{InfoHash: j.InfoHash, Name: j.Name, SavePath: j.SourceSavePath}
+		return "", nil
 	}
 	pending, err := s.pendingReseeds(ctx, j.SourceDownloaderID)
 	if err != nil {

@@ -674,8 +674,9 @@ func (s *Service) finish(ctx context.Context, j *models.TorrentTransferJob) erro
 		j.CheckStartedAt, j.Deadline, j.RecheckIssued, j.Progress = &now, &deadline, true, t.Progress
 		return s.moveTo(ctx, j, models.TransferChecking, "目标里的种子不再是 100%，重新等待校验")
 	}
-	if j.Kind != models.JobKindReseed {
-		// 建任务以后源下载器里才有了和它共用数据的种子（辅种加进来了、还在排队）：不收尾，回滚（#933）
+	if j.Kind != models.JobKindReseed && (t.State == downloader.TorrentPaused || t.State == downloader.TorrentStopped) {
+		// 建任务以后源下载器里才有了和它共用数据的种子（辅种加进来了、还在排队）：不收尾，回滚（#933）。
+		// 只在目标里那份还暂停着时看：上一轮已经恢复了（之后从源移除或记库时出了错）的不再回滚，接着把剩下的做完
 		why, sErr := s.sharedAtFinish(ctx, j)
 		if sErr != nil {
 			return sErr

@@ -359,7 +359,7 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 		}
 		res.Downloaders++
 		done, busy := addTorrents(id, dl, torrents, sources, present, moving)
-		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done, movingNote(busy))
+		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	}
 	return sources, present
 }
@@ -372,11 +372,15 @@ type transferKey struct {
 
 // transferring 是进行中的转移任务涉及的种子（源下载器与目标下载器里的都算）：转移途中不拿它们当原种子辅种。
 // 目标里那份在收尾以前一直暂停，转移回滚时会被移除；源里那份收尾时会被移除；拿它们辅种，新种子会和转走或撤回的那份
-// 跨下载器共用数据（#933）。转移结束以后的轮次照常用它们。
+// 跨下载器共用数据（#933）。转移结束以后的轮次照常用它们。源或目标下载器已经删掉了的任务推进不了，不算（不然这些种子
+// 永远不辅种）。
 func (s *Service) transferring(ctx context.Context) (map[transferKey]bool, error) {
 	var jobs []models.TorrentTransferJob
 	if err := s.cfg.DB.WithContext(ctx).Select("source_downloader_id", "target_downloader_id", "info_hash").
-		Where("kind = ? AND state IN ?", models.JobKindTransfer, models.TransferActiveStates).Find(&jobs).Error; err != nil {
+		Where("kind = ? AND state IN ?", models.JobKindTransfer, models.TransferActiveStates).
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.source_downloader_id)").
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.target_downloader_id)").
+		Find(&jobs).Error; err != nil {
 		return nil, fmt.Errorf("读取进行中的转移任务失败，这一轮不辅种: %w", err)
 	}
 	out := make(map[transferKey]bool, 2*len(jobs))

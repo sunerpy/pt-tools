@@ -221,8 +221,8 @@ func TestFileListsReader(t *testing.T) {
 	assert.Equal(t, 3, dl.fileCalls, "取消了不再读")
 }
 
-// 源里已经没有这个种子（被别处移除了、数据还在）时收尾照样看：源下载器里按任务记下的位置有共用数据的种子，
-// 或者排队要用它数据的辅种任务，都不收尾、回滚；都没有时照常完成（#974 第三轮评审）。
+// 源里已经没有这个种子（上一轮移除了、只是没记下，或者被别处移除了）时直接收尾，不拿替身猜共用数据（#974 第四轮评审：
+// 按「保存路径/名称」拼的位置会认错，平铺的种子还会一直读不到文件列表）。
 func TestTransferFinishSourceGone(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -232,21 +232,33 @@ func TestTransferFinishSourceGone(t *testing.T) {
 	e.src.removed = nil
 	w := e.seed(e.src.fakeDL, "Movie.W", 1<<30, true)
 	e.src.set(w, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+	e.pendingReseed(x, "Movie.X.other")
 	e.svc.RunOnce(ctx)
 	got := e.job(id)
-	assert.Equal(t, models.TransferRolledBack, got.State)
-	assert.Contains(t, got.Message, "收尾前发现和这台下载器里的 1 个种子（「Movie.W」）共用数据")
-	assert.Empty(t, e.dst.resumed)
+	assert.Equal(t, models.TransferDone, got.State, got.Message)
+	assert.Equal(t, []string{x}, e.dst.resumed)
+}
 
-	e2 := newEnv(t)
-	x2 := e2.seed(e2.src.fakeDL, "Movie.X", 1<<30, true)
-	id2 := e2.toVerified(x2)
-	e2.pendingReseed(x2, "")
-	require.NoError(t, e2.src.RemoveTorrent(x2, false))
-	e2.svc.RunOnce(ctx)
-	got = e2.job(id2)
-	assert.Equal(t, models.TransferRolledBack, got.State, "排队的辅种任务要用它的数据（辅种的名字为空也算）")
-	assert.Contains(t, got.Message, "进行中的辅种任务")
+// 上一轮已经恢复了目标里的种子（之后从源移除失败）：这一轮不再看共用数据、不回滚，接着从源移除（#974 第四轮评审）。
+func TestTransferFinishAfterResumeNoRollback(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+	e.src.set(x, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+	id := e.toVerified(x)
+	e.src.removeErr = errors.New("timeout")
+	e.svc.RunOnce(ctx)
+	require.Equal(t, models.TransferVerified, e.job(id).State)
+	require.Equal(t, []string{x}, e.dst.resumed, "上一轮恢复了目标")
+	e.dst.set(x, func(t *downloader.Torrent) { t.State = downloader.TorrentSeeding })
+	e.src.removeErr = nil
+	y := e.seed(e.src.fakeDL, "Movie.Y", 1<<30, true)
+	e.src.set(y, func(t *downloader.Torrent) { t.ContentPath = "/downloads/movies/Movie.X" })
+	e.svc.RunOnce(ctx)
+	got := e.job(id)
+	assert.Equal(t, models.TransferDone, got.State, got.Message)
+	assert.Equal(t, []string{x + ":keep"}, e.src.removed)
+	assert.Empty(t, e.dst.removed, "不回滚正在做种的那份")
 }
 
 // 读进行中的辅种任务失败时报错（调用方按不转处理），不当成没有；没有辅种记录表时按没有算。
