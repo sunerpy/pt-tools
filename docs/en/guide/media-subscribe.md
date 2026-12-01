@@ -149,7 +149,7 @@ At the bottom of the follow details is every torrent the subscription downloaded
 
 Each of them is recorded in the run history. An old version replaced by an upgrade has neither Organise again nor Scrape again. A single file can also be retried or scraped again under Media → Organise history (媒体 → 整理历史).
 
-With [reseed before push](reseed.md#reseed-before-push) on and Subscriptions (订阅) among its sources, a subscription torrent whose files already exist in a downloader is cross-seeded there instead: it is listed here as usual (in the downloader that holds the data) and is organised as usual once the cross-seed succeeds; if the cross-seed fails, those episodes count as missing again and the message gives the reason.
+With [reseed before push](reseed.md#reseed-before-push) on and Subscriptions (订阅) among its sources, a subscription torrent whose files already exist in a downloader is cross-seeded there instead: it is listed here as usual (in the downloader that holds the data) and counts as downloaded: when episodes are filled one at a time, no other torrent is pushed for that episode. Once the cross-seed succeeds, the subscription asks library organizing to organise it once (with the subscription's title and library, regardless of the automatic organizing scope); if the cross-seed fails, the row is removed, those episodes count as missing again, the reason goes into the run, and the next search pushes the torrent as usual (reseed before push no longer looks for the original). While waiting for the original to finish, the run counts as a wait and no other torrent is pushed for those episodes in that round.
 
 ### After the season is done
 

@@ -68,14 +68,26 @@ func TestSubscribeReseedQueued(t *testing.T) {
 	e.svc.dropVanished(e.ctx, all)
 	assert.Equal(t, models.MediaSubTorrentDownloading, e.linked(sub.ID)[0].Status, "辅种进行中不判失败")
 
-	// 辅种没成：判失败，说明写辅种的原因
-	withReseedState(t, &ptinternal.PushReseedState{Result: "failed", DownloaderID: 9, Origin: ptinternal.SourceKindSubscribe, Message: "校验没到 100%，撤回了"})
+	assert.True(t, all[0].Reseeded)
+
+	// 辅种没成：这一行删掉（不再挡住这个种子），这几集重新算缺的，原因写进这次运行；之后照常推送这个种子（#933 订阅评审）
+	withReseedState(t, &ptinternal.PushReseedState{Result: "failed", DownloaderID: 9, Message: "校验没到 100%，撤回了"})
 	e.svc.dropVanished(e.ctx, all)
 	e.advance(11 * time.Minute)
 	e.svc.dropVanished(e.ctx, all)
-	got := e.linked(sub.ID)[0]
-	assert.Equal(t, models.MediaSubTorrentFailed, got.Status)
-	assert.Contains(t, got.Message, "辅种没成（校验没到 100%，撤回了）")
+	assert.Empty(t, e.linked(sub.ID), "这一行删掉")
+	assert.Contains(t, runSteps(e, sub.ID), "辅种没成（校验没到 100%，撤回了），第 1–4 集重新算缺的")
+	e.mu.Lock()
+	e.pushRes = nil
+	e.mu.Unlock()
+	e.advance(2 * time.Minute)
+	_, err = e.svc.SearchNow(e.ctx, sub.ID)
+	require.NoError(t, err)
+	require.Len(t, e.gotPushes(), 2, "照常再推这个种子")
+	rows = e.linked(sub.ID)
+	require.Len(t, rows, 1)
+	assert.False(t, rows[0].Reseeded)
+	assert.Equal(t, models.MediaSubTorrentDownloading, rows[0].Status)
 }
 
 // 下载器里没了的订阅种子：别的入口留下的辅种记录（或者辅种在别的下载器里）不算这个种子的辅种，照常按被删掉了判。
@@ -120,6 +132,8 @@ func TestSubscribeReseedWaiting(t *testing.T) {
 	steps := runSteps(e, sub.ID)
 	assert.Contains(t, steps, stepWait+":等辅种")
 	assert.NotContains(t, steps, stepFail+":")
+	assert.NotContains(t, steps, stepPush+":", "没有推送（#933 订阅评审）")
+	assert.Equal(t, models.MediaRunWaiting, e.runs(sub.ID)[0].Status, "这次算等待")
 	downloads := 0
 	e.site.onDownload = func(string) { downloads++ }
 
@@ -178,4 +192,116 @@ func TestDeleteOldKeepsSharedData(t *testing.T) {
 	e.dl.mu.Unlock()
 	assert.Equal(t, "旧种子没有删（读不到下载器里的种子，没法确认是不是和别的种子共用数据）", e.svc.deleteOld(e.ctx, &row))
 	assert.Empty(t, e.dl.removed)
+}
+
+// 改为辅种的种子辅种成了：任务收尾不发下载完成的事件、整理入库的补查也认不出它，订阅自己让整理入库整理一次
+// （按订阅的条目与媒体库，Auto）；辅种还没成（校验中）时不整理（#933 订阅评审）。
+func TestSubscribeReseededOrganized(t *testing.T) {
+	e, sub, hash := packEnv(t, []int{1, 2})
+	st := ptinternal.PushReseedState{}
+	withReseedState(t, &st)
+	e.mu.Lock()
+	e.pushRes = &ptinternal.PushTorrentResult{
+		Status: ptinternal.PushStatusReseedQueued, TorrentHash: hash, Message: "已改为辅种",
+		Reseed: &ptinternal.PushReseedResult{Action: ptinternal.PushReseedQueued, DownloaderID: 9, DownloaderName: "保种", Created: true},
+	}
+	e.mu.Unlock()
+	_, err := e.svc.SearchNow(e.ctx, sub.ID)
+	require.NoError(t, err)
+	rows := e.linked(sub.ID)
+	require.Len(t, rows, 1)
+	// 数据所在的下载器里：新种子校验到 100%
+	e.dl.setTorrents(downloader.Torrent{ID: hash, InfoHash: hash, Name: "pack", Progress: 1, IsCompleted: true, State: downloader.TorrentPaused})
+	st = ptinternal.PushReseedState{Result: "active", DownloaderID: 9}
+	e.advance(11 * time.Minute)
+	e.svc.dropVanished(e.ctx, rows)
+	e.org.mu.Lock()
+	assert.Empty(t, e.org.organized, "辅种还没成：不整理")
+	e.org.mu.Unlock()
+
+	st = ptinternal.PushReseedState{Result: "done", DownloaderID: 9}
+	e.svc.dropVanished(e.ctx, rows)
+	e.org.mu.Lock()
+	require.Len(t, e.org.organized, 1)
+	req := e.org.organized[0]
+	e.org.mu.Unlock()
+	assert.Equal(t, uint(9), req.DownloaderID)
+	assert.Equal(t, hash, req.Hash)
+	assert.Equal(t, sub.TMDBID, req.TMDBID)
+	assert.True(t, req.Auto)
+	e.svc.dropVanished(e.ctx, rows)
+	e.org.mu.Lock()
+	assert.Len(t, e.org.organized, 1, "一小时内不再让它整理")
+	e.org.mu.Unlock()
+}
+
+// 一集一集补时改为辅种算这次下载了：这一集不再推别的候选；在等原种子下完的这一集这一轮也不推别的候选（#933 订阅评审）。
+func TestSubscribeReseedStopsOtherCandidates(t *testing.T) {
+	for _, status := range []ptinternal.PushStatus{ptinternal.PushStatusReseedQueued, ptinternal.PushStatusReseedWaiting} {
+		e := newEnv(t)
+		e.enable(nil)
+		withReseedState(t, &ptinternal.PushReseedState{})
+		tv := e.sub(SubscriptionInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2})
+		e.organized("e1hash", models.MediaKindTV, 100088, 2, 1, "/lib/tlou/s02e01.mkv")
+		e.search.set(
+			e.item("hdsky", "42", "The.Last.of.Us.S02E02.1080p.WEB-DL.H264-X", "", 3, 10),
+			e.item("hdsky", "43", "The.Last.of.Us.S02E02.2160p.WEB-DL.H265-X", "", 8, 10),
+		)
+		e.mu.Lock()
+		e.pushRes = &ptinternal.PushTorrentResult{
+			Status: status, TorrentHash: "abc", Message: "辅种",
+			Reseed: &ptinternal.PushReseedResult{Action: ptinternal.PushReseedQueued, DownloaderID: 9, DownloaderName: "保种"},
+		}
+		e.mu.Unlock()
+		_, err := e.svc.SearchNow(e.ctx, tv.ID)
+		require.NoError(t, err)
+		pushes := e.gotPushes()
+		require.Len(t, pushes, 1, "%s：这一集不再推别的种子", status)
+		assert.Equal(t, "43", pushes[0].TorrentID)
+	}
+}
+
+// 借用别的入口进行中的辅种任务（Created=false）也算这一行的辅种：没成时说明写辅种的原因，不写「被删掉了」（#933 订阅评审）。
+func TestSubscribeBorrowedReseedFailure(t *testing.T) {
+	e, sub, hash := packEnv(t, []int{1, 2})
+	withReseedState(t, &ptinternal.PushReseedState{})
+	e.mu.Lock()
+	e.pushRes = &ptinternal.PushTorrentResult{
+		Status: ptinternal.PushStatusReseedQueued, TorrentHash: hash, Message: "已在下载器 保种 里辅种（任务 3）",
+		Reseed: &ptinternal.PushReseedResult{Action: ptinternal.PushReseedQueued, DownloaderID: 9, DownloaderName: "保种"},
+	}
+	e.mu.Unlock()
+	_, err := e.svc.SearchNow(e.ctx, sub.ID)
+	require.NoError(t, err)
+	all := e.linked(sub.ID)
+	require.Len(t, all, 1)
+	withReseedState(t, &ptinternal.PushReseedState{Result: "failed", DownloaderID: 9, Origin: ptinternal.SourceKindRSS, Message: "RSS 建的辅种撤回了"})
+	e.dl.setTorrents(otherTorrent)
+	e.svc.dropVanished(e.ctx, all)
+	e.advance(11 * time.Minute)
+	e.svc.dropVanished(e.ctx, all)
+	assert.Empty(t, e.linked(sub.ID))
+	steps := runSteps(e, sub.ID)
+	assert.Contains(t, steps, "辅种没成（RSS 建的辅种撤回了）")
+	assert.NotContains(t, steps, "被删掉了")
+}
+
+// 开着版本锁、还没锁住时，整季包改为辅种也算这一轮推送了：锁成这个版本（#933 订阅评审）。
+func TestSubscribeReseedPackWritesLock(t *testing.T) {
+	e, sub, hash := packEnv(t, nil)
+	require.NoError(t, e.db.Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).
+		Updates(map[string]any{"lock_version": true, "lock_group": "", "lock_resolution": ""}).Error)
+	withReseedState(t, &ptinternal.PushReseedState{})
+	e.mu.Lock()
+	e.pushRes = &ptinternal.PushTorrentResult{
+		Status: ptinternal.PushStatusReseedQueued, TorrentHash: hash, Message: "已改为辅种",
+		Reseed: &ptinternal.PushReseedResult{Action: ptinternal.PushReseedQueued, DownloaderID: 9, DownloaderName: "保种", Created: true},
+	}
+	e.mu.Unlock()
+	msg, err := e.svc.SearchNow(e.ctx, sub.ID)
+	require.NoError(t, err)
+	assert.Contains(t, msg, "改为辅种")
+	var got models.MediaSubscription
+	require.NoError(t, e.db.First(&got, sub.ID).Error)
+	assert.True(t, got.LockGroup != "" || got.LockResolution != "", "锁成了这个版本：%+v", got)
 }
