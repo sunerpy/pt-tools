@@ -290,7 +290,7 @@ func TestScanAndDeleteDeadTorrents(t *testing.T) {
 	assert.Len(t, res.Failed, 1, "读不到状态的不删")
 }
 
-// 要删数据时，数据还被别的种子用着的（如辅种）只删种子；一起删的共用数据的种子，最后一个连数据删。
+// 要删数据时按整批算（和下载器页面一样）：数据还被这一批以外的种子用着的（如辅种）只删种子；共用数据的种子一起删时连数据删。
 func TestDeleteDeadTorrentsKeepsSharedData(t *testing.T) {
 	f := newFake()
 	f.torrents = []downloader.Torrent{
@@ -305,9 +305,9 @@ func TestDeleteDeadTorrentsKeepsSharedData(t *testing.T) {
 	res, err := DeleteDeadTorrents(context.Background(), f, []string{"d1", "d2", "d3"}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 3, res.Done)
-	assert.Equal(t, 1, res.KeptData, "只有 d1 的数据留着（reseed 在用）；d2 只删了种子，但 d3 连数据删了同一份文件，不算留下")
+	assert.Equal(t, 1, res.KeptData, "只有 d1 的数据留着（reseed 在用）")
 	assert.Zero(t, res.KeptUnsure, "确实共用")
-	assert.Equal(t, map[string]bool{"d1": false, "d2": false, "d3": true}, f.removed)
+	assert.Equal(t, map[string]bool{"d1": false, "d2": true, "d3": true}, f.removed, "d2、d3 共用的数据只有这一批在用：一起连数据删")
 
 	f.removed = map[string]bool{}
 	res, err = DeleteDeadTorrents(context.Background(), f, []string{"d1"}, false)
@@ -352,7 +352,7 @@ func TestDeleteDeadTorrentsUnsureSharing(t *testing.T) {
 	assert.Equal(t, 2, res.KeptUnsure, "按删完以后数（和下载器页面一样）：确实共用的 dx、dy 都删了，只剩没法确认的 z")
 	assert.Equal(t, map[string]bool{"dx": false, "dy": false}, g.removed)
 
-	// 平铺种子和自带文件夹的种子部分重叠（共用关系不传递）：f1、a 都只删了种子，文件都还在，两个都算留下
+	// 平铺种子和自带文件夹的种子部分重叠（共用关系不传递）：f1 的 1、2 只有这一批在用，连数据删；a 的 3、4 还有 f2 在用，只删种子
 	h := newFake()
 	h.torrents = []downloader.Torrent{
 		{ID: "f1", InfoHash: "f1", Name: "flat 1", SavePath: "/d/P", ContentPath: "/d/P"},
@@ -369,8 +369,24 @@ func TestDeleteDeadTorrentsUnsureSharing(t *testing.T) {
 	}
 	res, err = DeleteDeadTorrents(context.Background(), h, []string{"f1", "a"}, true)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]bool{"f1": false, "a": false}, h.removed)
-	assert.Equal(t, 2, res.KeptData, "都没连数据删：两个都算留下")
+	assert.Equal(t, map[string]bool{"f1": true, "a": false}, h.removed)
+	assert.Equal(t, 1, res.KeptData)
+	assert.Zero(t, res.KeptUnsure, "a 的数据确实还有 f2 在用")
+
+	// 两个都读不到文件列表、一起删：这一批以外没有种子可能在用，都连数据删
+	k := newFake()
+	k.filesErr = errors.New("读不了")
+	k.torrents = []downloader.Torrent{
+		{ID: "p1", InfoHash: "p1", Name: "pack 1", SavePath: "/d/Packs", ContentPath: "/d/Packs"},
+		{ID: "p2", InfoHash: "p2", Name: "pack 2", SavePath: "/d/Packs", ContentPath: "/d/Packs"},
+	}
+	for _, id := range []string{"p1", "p2"} {
+		k.trackers[id] = []downloader.TorrentTracker{{URL: "https://tracker.hdsky.me/announce.php", Status: 4, Message: "Unregistered torrent"}}
+	}
+	res, err = DeleteDeadTorrents(context.Background(), k, []string{"p1", "p2"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"p1": true, "p2": true}, k.removed)
+	assert.Zero(t, res.KeptData)
 }
 
 func TestRedactTrackerMessage(t *testing.T) {
