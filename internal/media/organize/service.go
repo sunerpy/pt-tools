@@ -442,6 +442,8 @@ func (s *Service) SaveSettings(ctx context.Context, in SettingsInput) (Settings,
 	}).Create(&row).Error; err != nil {
 		return Settings{}, fmt.Errorf("保存整理设置失败: %w", err)
 	}
+	// 范围、开关可能变了：退避中的种子（不在范围里的、文件都已经在库里的）下一轮补查、扫描照常再看
+	s.clearAllBackoff()
 	return viewSettings(row), nil
 }
 
