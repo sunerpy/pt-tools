@@ -3065,7 +3065,8 @@ export interface TransferRule extends TransferRuleConfig {
 }
 
 export interface TransferRuleRunResult {
-  result: { matched: number; created: number; skipped?: string[] };
+  /** shared：和别的种子共用数据、不单独转的个数（不在 skipped 里） */
+  result: { matched: number; created: number; skipped?: string[]; shared?: number };
   summary: string;
   error?: string;
 }

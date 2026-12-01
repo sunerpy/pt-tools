@@ -141,10 +141,11 @@ type PreviewItem struct {
 
 // Preview 列出这些种子能不能转到目标下载器，以及换算后的路径。
 func (s *Service) Preview(ctx context.Context, targetID uint, items []Item) ([]PreviewItem, error) {
-	return s.preview(ctx, targetID, items)
+	return s.preview(ctx, targetID, items, nil)
 }
 
-func (s *Service) preview(ctx context.Context, targetID uint, items []Item) ([]PreviewItem, error) {
+// preview 是 Preview 的实现。lists 不为空时用它读源下载器里种子的文件列表（定时规则一轮里共用，只有一台源下载器）。
+func (s *Service) preview(ctx context.Context, targetID uint, items []Item, lists *fileLists) ([]PreviewItem, error) {
 	items = normalizeItems(items)
 	switch {
 	case targetID == 0:
@@ -176,21 +177,19 @@ func (s *Service) preview(ctx context.Context, targetID uint, items []Item) ([]P
 		out[i] = PreviewItem{SourceID: it.SourceID, Hash: it.Hash}
 	}
 	for _, sourceID := range sourceOrder(items) {
-		s.previewSource(ctx, sourceID, targetID, target, out, active, records)
+		s.previewSource(ctx, sourceID, targetID, target, out, active, records, lists)
 	}
 	return out, nil
 }
 
 // previewSource 填好 out 里来自 sourceID 的那几行。
 func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, target downloader.Downloader,
-	out []PreviewItem, active map[string]bool, records map[string]models.TorrentInfo,
+	out []PreviewItem, active map[string]bool, records map[string]models.TorrentInfo, lists *fileLists,
 ) {
 	rows := make([]*PreviewItem, 0)
-	hashes := make([]string, 0)
 	for i := range out {
 		if out[i].SourceID == sourceID {
 			rows = append(rows, &out[i])
-			hashes = append(hashes, out[i].Hash)
 		}
 	}
 	setReason := func(reason string) {
@@ -207,14 +206,24 @@ func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, ta
 		setReason("源下载器不可用: " + err.Error())
 		return
 	}
-	torrents, err := src.GetTorrentsBy(downloader.TorrentFilter{Hashes: hashes})
+	// 读全部种子（qBittorrent 的 GetTorrentsBy 本来也是读全部再过滤）：要看选中的种子和别的种子是不是共用数据
+	all, err := src.GetAllTorrents()
 	if err != nil {
 		setReason("读取源下载器的种子失败: " + err.Error())
 		return
 	}
-	byHash := make(map[string]downloader.Torrent, len(torrents))
-	for _, t := range torrents {
+	byHash := make(map[string]downloader.Torrent, len(rows))
+	for _, t := range all {
 		byHash[strings.ToLower(t.InfoHash)] = t
+	}
+	if lists == nil {
+		lists = newFileLists()
+	}
+	ds := downloader.NewDataSharing(all, lists.reader(ctx, src))
+	pending, err := s.pendingReseeds(ctx, sourceID)
+	if err != nil {
+		setReason(err.Error())
+		return
 	}
 	maps, err := s.pathMaps(ctx, sourceID, targetID)
 	if err != nil {
@@ -245,6 +254,13 @@ func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, ta
 			r.Reason = "还没下载完"
 		case active[r.Hash]:
 			r.Reason = "已经有进行中的转移任务"
+		default:
+			r.Reason, _ = sharedReason(ds, pending, t)
+		}
+		if r.Reason != "" {
+			continue
+		}
+		switch {
 		case canExport:
 			r.Source = SourceExport
 		case hasRec && rec.TorrentID != "" && s.siteAvailable(rec.SiteName):
@@ -270,7 +286,13 @@ func (s *Service) previewSource(ctx context.Context, sourceID, targetID uint, ta
 
 // Create 按预览的结果为能转的种子建任务，返回建好的任务与跳过的种子（带原因）。
 func (s *Service) Create(ctx context.Context, targetID uint, items []Item, ruleID *uint) ([]models.TorrentTransferJob, []PreviewItem, error) {
-	rows, err := s.preview(ctx, targetID, items)
+	return s.create(ctx, targetID, items, ruleID, nil)
+}
+
+// create 是 Create 的实现（lists 见 preview）。
+func (s *Service) create(ctx context.Context, targetID uint, items []Item, ruleID *uint, lists *fileLists,
+) ([]models.TorrentTransferJob, []PreviewItem, error) {
+	rows, err := s.preview(ctx, targetID, items, lists)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -653,6 +675,16 @@ func (s *Service) finish(ctx context.Context, j *models.TorrentTransferJob) erro
 		deadline := now.Add(checkTimeout(j.TotalSize))
 		j.CheckStartedAt, j.Deadline, j.RecheckIssued, j.Progress = &now, &deadline, true, t.Progress
 		return s.moveTo(ctx, j, models.TransferChecking, "目标里的种子不再是 100%，重新等待校验")
+	}
+	if j.Kind != models.JobKindReseed {
+		// 建任务以后源下载器里才有了和它共用数据的种子（辅种加进来了、还在排队）：不收尾，回滚（#933）
+		why, sErr := s.sharedAtFinish(ctx, j)
+		if sErr != nil {
+			return sErr
+		}
+		if why != "" {
+			return s.rollback(ctx, j, target, t, why)
+		}
 	}
 	if rErr := target.ResumeTorrent(t.ID); rErr != nil {
 		return fmt.Errorf("恢复目标里的种子失败: %w", rErr)
