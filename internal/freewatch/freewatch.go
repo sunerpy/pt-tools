@@ -60,6 +60,8 @@ type Message struct {
 	Downloader string
 	// Snapshot 是推送时读到的优惠（推送了时）
 	Snapshot *v2.PromotionSnapshot
+	// PushError 是推送时下载器报了错、种子其实加进去了（推送了时，见 ownPushPending）：种子可能还暂停着
+	PushError bool
 	// Error 是最近一次读不到的原因（不再等时）
 	Error string
 	// Round 是一轮的汇总（KindRound 时）
@@ -452,6 +454,11 @@ func (s *Service) expire(ctx context.Context, id uint, r *roundState) {
 	} else if st.Pending() {
 		return
 	}
+	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）
+	if hit, ok := s.ownLanded(ctx, w, r); ok {
+		s.ownPushed(ctx, w, hit, false)
+		return
+	}
 	msg := "等到期了还没免费"
 	if w.FirstFreeAt != nil {
 		// 读到过免费、一直没推成（刷流一直在管、闸门一直不放行）：不写「还没免费」
@@ -517,10 +524,15 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		s.failed(ctx, w, "免费了，但下载种子文件失败："+err.Error(), r)
 		return true
 	}
+	parsed, perr := v2.ParseTorrent(data)
+	if perr == nil && w.KnownHash == "" {
+		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）
+		s.rememberHash(ctx, w.ID, parsed.InfoHash)
+	}
 	if w.Title == "" {
 		// 登记时没有标题（App 只带了站点与编号，搜索结果也补不上）：用种子文件里的名字，同 App 推送，
 		// 任务列表与通知里不留没有标题的记录
-		if parsed, perr := v2.ParseTorrent(data); perr == nil && strings.TrimSpace(parsed.Name) != "" {
+		if perr == nil && strings.TrimSpace(parsed.Name) != "" {
 			w.Title = clip(parsed.Name, 512)
 			if uerr := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ? AND title = ''", w.ID).
 				Update("title", w.Title).Error; uerr != nil {
@@ -553,9 +565,9 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	ctx = context.WithoutCancel(ctx)
 	switch {
 	case err != nil:
-		s.failed(ctx, w, "免费了，但推送失败："+err.Error(), r)
+		s.failed(ctx, w, pushFailedText+err.Error(), r)
 	case res == nil:
-		s.failed(ctx, w, "免费了，但推送没有结果", r)
+		s.failed(ctx, w, pushNoResultText, r)
 	case res.Status == ptinternal.PushStatusReseedQueued || res.Status == ptinternal.PushStatusReseedWaiting:
 		// 推送前辅种（#933）：记下哈希，之后按辅种的结果结束；这期间不再读站点
 		s.later(ctx, w, res.Message, r)
@@ -566,6 +578,9 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		// 选的下载器里那份是刷流加的：刷流按自己的规则会删，照常等；记下哈希，之后不用读详情就能看它还在不在
 		s.later(ctx, w, "免费了，但"+brushHeldText, r)
 		s.rememberHash(ctx, w.ID, res.TorrentHash)
+	case res.Status == ptinternal.PushStatusDuplicate && ownPushPending(w):
+		// 上一次自己推送报错（或被打断）、种子其实加进去了：按已推送结束，照常发通知（#973 第六轮评审）
+		s.ownPushed(ctx, w, s.ownHit(ctx, w, "", res.TorrentHash), true)
 	case res.Status == ptinternal.PushStatusDuplicate || res.Skipped:
 		_, _ = s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndDuplicate, "下载器里已经有这个种子，不用再推", res.TorrentHash, true)
 	case res.Success:
@@ -618,7 +633,7 @@ const interruptedText = "推送时这一轮被打断，下一轮再试"
 // interrupted 记下推送被这一轮打断：第一次只写说明与检查时间（不加失败次数、不推迟）；上一次也是被打断的按失败退避。
 func (s *Service) interrupted(ctx context.Context, w models.FreeWatch, err error, r *roundState) {
 	if w.Message == interruptedText {
-		why := "免费了，但推送连着两次被这一轮打断"
+		why := pushTwiceText
 		if err != nil {
 			why += "：" + err.Error()
 		}

@@ -754,29 +754,38 @@ func TestPrecheckExpiredButPresent(t *testing.T) {
 	assert.Equal(t, []string{"hdtime/x2"}, e.order)
 }
 
-// 等免费自己推送时下载器报了错、种子其实加进去了（免费结束监控补记成已推送，来源是等免费）：下一轮按已推送结束、
-// 发「已推送」的通知，不记成从别处下载（#973 第五轮评审）。别的来源照旧记成从别处下载、不发通知。
+// 等免费自己推送时下载器报了错、种子其实加进去了（免费结束监控补记成已推送：来源是等免费、下载器是选的那台）：下一轮按已推送
+// 结束，发「已推送」的通知并写明可能还暂停着，不记成从别处下载（#973 第五轮评审）。只认上一次就是自己推送报错、被打断的：
+// 来源是等免费却在别的下载器里的（被闸门挡下的推送也会改种子记录的来源）、上一次是别的结果的，记成从别处下载、不发通知；
+// 别的来源照旧（#973 第六轮评审）。
 func TestPrecheckOwnPushAfterError(t *testing.T) {
 	e := newEnv(t)
 	e.withKnownTables()
 	yes := true
 	later := e.Now().Add(time.Minute)
-	dl := e.dlID
-	rec := func(id, source string) string {
+	rec := func(id, source string, dl uint, name string) string {
 		h := strings.Repeat(id[:1], 40)
 		require.NoError(t, e.db.Create(&models.TorrentInfo{
 			SiteName: "hdtime", TorrentID: id, IsPushed: &yes, TorrentHash: &h, DownloadSource: source, DownloaderID: &dl,
-			DownloaderName: "家里的 qB", DownloaderTaskID: h, PushTime: &later,
+			DownloaderName: name, DownloaderTaskID: h, PushTime: &later,
 		}).Error)
 		return h
 	}
-	own := rec("1own", ptinternal.SourceKindFreeWatch)
-	rec("2rss", "rss")
+	own := rec("1own", ptinternal.SourceKindFreeWatch, e.dlID, "家里的 qB")
+	rec("2rss", "rss", e.dlID, "家里的 qB")
+	rec("3other", ptinternal.SourceKindFreeWatch, 77, "另一台")
+	rec("4later", ptinternal.SourceKindFreeWatch, e.dlID, "家里的 qB")
 	e.svc.cfg.Present = func(_ context.Context, _ uint, hashes []string) (map[string]bool, error) {
 		return map[string]bool{hashes[0]: true}, nil
 	}
-	a := e.seed("hdtime", "x", 1, func(_ int, w *models.FreeWatch) { w.TorrentID = "1own" })[0].ID
-	b := e.seed("hdtime", "y", 1, func(_ int, w *models.FreeWatch) { w.TorrentID = "2rss" })[0].ID
+	failed := pushFailedText + "context deadline exceeded，1 小时后再试"
+	seed := func(id, msg string) uint {
+		return e.seed("hdtime", id, 1, func(_ int, w *models.FreeWatch) { w.TorrentID, w.Message = id, msg })[0].ID
+	}
+	a := seed("1own", failed)
+	b := seed("2rss", failed)
+	c := seed("3other", failed)
+	d := seed("4later", "免费了，但这次没推送：磁盘空间不够")
 	e.svc.RunOnce(e.ctx)
 
 	got := e.row(a)
@@ -785,11 +794,164 @@ func TestPrecheckOwnPushAfterError(t *testing.T) {
 	assert.Equal(t, own, got.InfoHash)
 	assert.Contains(t, got.Message, "推送时下载器报了错，但种子已经在 家里的 qB 里了（可能还暂停着")
 	assert.Equal(t, models.FreeWatchEndElsewhere, e.row(b).EndReason)
+	assert.Equal(t, models.FreeWatchEndElsewhere, e.row(c).EndReason, "来源是等免费、在别的下载器里")
+	assert.Contains(t, e.row(c).Message, "推到 另一台")
+	assert.Equal(t, models.FreeWatchEndElsewhere, e.row(d).EndReason, "上一次不是推送报错")
 	assert.Equal(t, []string{KindPushed + ":1own"}, e.kinds(), "只有自己推的发已推送")
 	e.mu.Lock()
-	assert.Equal(t, "家里的 qB", e.msgs[0].Downloader)
+	m := e.msgs[0]
 	e.mu.Unlock()
+	assert.Equal(t, "家里的 qB", m.Downloader)
+	assert.True(t, m.PushError)
 	assert.Empty(t, e.order, "都不读详情")
+
+	_, text, ev := Notice(m, e.Now())
+	assert.Contains(t, text, "免费了，已推送到 家里的 qB。\n推送时下载器报了错，种子可能还暂停着，需要时请到下载器里手动开始。")
+	assert.Equal(t, true, ev.Fields["push_error"])
+	m.PushError = false
+	_, text, ev = Notice(m, e.Now())
+	assert.NotContains(t, text, "报了错", "普通推送的写法不变")
+	assert.Equal(t, false, ev.Fields["push_error"])
+}
+
+// 只有上一次就是自己推送报错、被打断的才可能是自己推的（说明还是那一次写的）。
+func TestOwnPushPending(t *testing.T) {
+	for msg, want := range map[string]bool{
+		interruptedText: true,
+		pushFailedText + "context deadline exceeded，1 小时后再试": true,
+		pushNoResultText + "，1 小时后再试":                        true,
+		pushTwiceText + "：context canceled，2 小时后再试":          true,
+		"免费了，但" + brushHeldText:                              false,
+		"免费了，但这次没推送：磁盘空间不够":                                  false,
+		"免费了，但下载种子文件失败：timeout，1 小时后再试":                      false,
+		"": false,
+	} {
+		assert.Equal(t, want, ownPushPending(models.FreeWatch{Message: msg}), msg)
+	}
+}
+
+// 自己推送报错、种子其实加进去了，种子记录又没补记（例如长期免费的推送不登记免费结束监控，没有对账）：下好种子文件时记下了哈希，
+// 下一轮在选的下载器里看到它就按已推送结束、发通知，不读详情；没记下哈希的，再推送时下载器说已经有了也一样；下一次检查以前
+// 就到期的也一样，不按到期结束（#973 第六轮评审）。
+func TestOwnPushErrorSeenLater(t *testing.T) {
+	file := []byte("d4:infod6:lengthi1048576e4:name14:Fake.Movie.mkv12:piece lengthi16384eee")
+	parsed, err := v2.ParseTorrent(file)
+	require.NoError(t, err)
+	hash := strings.ToLower(parsed.InfoHash)
+	// failOnce 登记一条、读到长期免费、推送报错，返回这一条
+	failOnce := func(t *testing.T, e *env) models.FreeWatch {
+		t.Helper()
+		w := e.create("1", nil)
+		e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+		e.pushErr = errors.New("context deadline exceeded")
+		e.svc.RunOnce(e.ctx)
+		got := e.row(w.ID)
+		require.Equal(t, models.FreeWatchWatching, got.Status)
+		require.True(t, ownPushPending(got), got.Message)
+		e.pushErr = nil
+		return got
+	}
+	present := func(e *env, yes bool) {
+		e.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
+			return map[string]bool{hash: yes && id == e.dlID}, nil
+		}
+	}
+	pushedWithError := func(t *testing.T, e *env, id uint) {
+		t.Helper()
+		got := e.row(id)
+		assert.Equal(t, models.FreeWatchPushed, got.Status, got.Message)
+		assert.Equal(t, models.FreeWatchEndPushed, got.EndReason)
+		assert.Contains(t, got.Message, "推送时下载器报了错，但种子已经在 家里的 qB 里了")
+		require.Equal(t, []string{KindPushed + ":1"}, e.kinds())
+		e.mu.Lock()
+		assert.True(t, e.msgs[0].PushError)
+		e.mu.Unlock()
+	}
+
+	t.Run("记下了哈希：下一轮在下载器里看到", func(t *testing.T) {
+		e := newEnv(t)
+		e.sites["hdtime"].file = file
+		w := failOnce(t, e)
+		assert.Equal(t, hash, w.KnownHash, "下好种子文件时记下了哈希")
+		present(e, true)
+		e.advance(time.Hour + time.Minute)
+		reads := e.reads
+		e.svc.RunOnce(e.ctx)
+		pushedWithError(t, e, w.ID)
+		assert.Equal(t, reads, e.reads, "不读详情")
+		assert.Len(t, e.pushes, 1, "不再推")
+	})
+	t.Run("没记下哈希：再推送时下载器说已经有了", func(t *testing.T) {
+		e := newEnv(t)
+		w := failOnce(t, e)
+		assert.Empty(t, w.KnownHash, "不是种子文件，算不出哈希")
+		e.pushRes = &ptinternal.PushTorrentResult{Success: true, Skipped: true, TorrentHash: hash, Status: ptinternal.PushStatusDuplicate}
+		e.advance(time.Hour + time.Minute)
+		e.svc.RunOnce(e.ctx)
+		pushedWithError(t, e, w.ID)
+		assert.Equal(t, hash, e.row(w.ID).InfoHash)
+
+		// 上一次不是推送报错的：照旧记成下载器里已有、不发通知
+		f := newEnv(t)
+		x := f.create("1", nil)
+		f.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+		f.pushRes = &ptinternal.PushTorrentResult{Success: true, Skipped: true, TorrentHash: hash, Status: ptinternal.PushStatusDuplicate}
+		f.svc.RunOnce(f.ctx)
+		assert.Equal(t, models.FreeWatchEndDuplicate, f.row(x.ID).EndReason)
+		assert.Empty(t, f.kinds())
+	})
+	t.Run("下一次检查以前就到期了", func(t *testing.T) {
+		e := newEnv(t)
+		e.sites["hdtime"].file = file
+		w := failOnce(t, e)
+		soon := e.Now().Add(30 * time.Minute)
+		require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).Update("expires_at", soon).Error)
+		present(e, true)
+		e.advance(31 * time.Minute)
+		e.svc.RunOnce(e.ctx)
+		pushedWithError(t, e, w.ID)
+
+		// 下载器里没有：照常到期
+		f := newEnv(t)
+		f.sites["hdtime"].file = file
+		x := failOnce(t, f)
+		require.NoError(t, f.db.Model(&models.FreeWatch{}).Where("id = ?", x.ID).Update("expires_at", soon).Error)
+		present(f, false)
+		f.advance(31 * time.Minute)
+		f.svc.RunOnce(f.ctx)
+		got := f.row(x.ID)
+		assert.Equal(t, models.FreeWatchExpired, got.Status)
+		assert.Contains(t, got.Message, "等到期了：读到过免费，但一直没推成（最近一次：免费了，但推送失败：")
+
+		// 上一次不是推送报错的：下载器里有也照常到期（不是这一条推的）
+		g := newEnv(t)
+		g.sites["hdtime"].file = file
+		y := failOnce(t, g)
+		require.NoError(t, g.db.Model(&models.FreeWatch{}).Where("id = ?", y.ID).
+			Updates(map[string]any{"expires_at": soon, "message": "免费了，但这次没推送：磁盘空间不够"}).Error)
+		present(g, true)
+		g.advance(31 * time.Minute)
+		g.svc.RunOnce(g.ctx)
+		assert.Equal(t, models.FreeWatchExpired, g.row(y.ID).Status)
+		assert.Equal(t, []string{KindExpired + ":1"}, g.kinds())
+	})
+	t.Run("到期时种子记录补记成了已推送", func(t *testing.T) {
+		e := newEnv(t)
+		e.withKnownTables()
+		w := failOnce(t, e)
+		require.Empty(t, w.KnownHash)
+		soon := e.Now().Add(30 * time.Minute)
+		require.NoError(t, e.db.Model(&models.FreeWatch{}).Where("id = ?", w.ID).Update("expires_at", soon).Error)
+		yes, dl, pushed := true, e.dlID, e.Now().Add(time.Minute)
+		require.NoError(t, e.db.Create(&models.TorrentInfo{
+			SiteName: "hdtime", TorrentID: "1", IsPushed: &yes, TorrentHash: &hash, DownloadSource: ptinternal.SourceKindFreeWatch,
+			DownloaderID: &dl, DownloaderName: "家里的 qB", DownloaderTaskID: hash, PushTime: &pushed,
+		}).Error)
+		present(e, true)
+		e.advance(31 * time.Minute)
+		e.svc.RunOnce(e.ctx)
+		pushedWithError(t, e, w.ID)
+	})
 }
 
 // 读到过免费、一直没推成就到期了（刷流一直在管、闸门一直不放行）：说明与通知不写「还没免费」（#973 第五轮评审）。
