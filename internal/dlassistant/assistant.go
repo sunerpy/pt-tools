@@ -458,7 +458,8 @@ func ScanDeadTorrents(ctx context.Context, dl downloader.Downloader, r *v2.Track
 	return out, info, nil
 }
 
-// DeleteDeadTorrents 删除选中的失效种子；删除前重新读取每个种子的 tracker 状态（同扫描，几个一起读），已经恢复正常的不删。
+// DeleteDeadTorrents 删除选中的失效种子；删除前重新读取每个种子的 tracker 状态（同扫描：能一次读全部的读一次，否则几个一起读），
+// 已经恢复正常的不删。
 // 要求删数据时按整批算（和下载器页面一样），用复查完以后现读的种子列表：数据还被这一批以外的种子用着的（如在别的站点辅种的
 // 同一份文件，包括复查期间刚加进来的辅种）只删种子、保留数据；共用这份数据的种子一起删时照常连数据删。读不到文件列表、
 // 没法确认的按共用算，单独计数（KeptUnsure）；读不到种子列表时一个也不删。
@@ -489,8 +490,26 @@ func DeleteDeadTorrents(ctx context.Context, dl downloader.Downloader, hashes []
 		err error
 	}
 	checks := make(map[string]recheck, len(picked))
+	// 能一次读全部 tracker 的下载器（Transmission：请求排队一个一个发）读一次；读不了时退回一个个读
+	if bulk, ok := dl.(downloader.BulkTrackerReader); ok && len(picked) > 0 {
+		if all, bErr := bulk.GetAllTorrentTrackers(ctx); bErr == nil {
+			for _, t := range picked {
+				if trs, ok := all[hashKey(t)]; ok {
+					checks[hashKey(t)] = recheck{trs: trs}
+				} else {
+					checks[hashKey(t)] = recheck{err: errors.New("下载器没有返回它的 tracker")}
+				}
+			}
+		}
+	}
 	var mu sync.Mutex
-	forEachLimited(ctx, picked, func(t downloader.Torrent) {
+	var rest []downloader.Torrent
+	for _, t := range picked {
+		if _, done := checks[hashKey(t)]; !done {
+			rest = append(rest, t)
+		}
+	}
+	forEachLimited(ctx, rest, func(t downloader.Torrent) {
 		fctx, cancel := context.WithTimeout(ctx, trackerFetchTimeout)
 		defer cancel()
 		trs, tErr := getTrackers(fctx, dl, t.ID)

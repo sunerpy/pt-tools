@@ -476,6 +476,28 @@ func TestDeleteDeadTorrentsRechecksConcurrently(t *testing.T) {
 	assert.Equal(t, 2, res.Done)
 }
 
+// 一次读全部 tracker 的结果按小写 info hash 对（Transmission 的种子编号是数字，和 hash 不一样）；结果里缺的种子记为读取失败，
+// 不当成已经恢复正常，也不再一个个读（#933 第七轮评审）。
+func TestDeleteDeadTorrentsBulkByHash(t *testing.T) {
+	f := newFake()
+	f.torrents = []downloader.Torrent{
+		{ID: "1", InfoHash: "ABCD", Name: "dead"},
+		{ID: "2", InfoHash: "EF01", Name: "missing"},
+	}
+	f.trackers["abcd"] = []downloader.TorrentTracker{{URL: "https://tracker.hdsky.me/a", Status: 4, Message: "Torrent not found"}}
+	r := &readerDL{fakeDL: f}
+	res, err := DeleteDeadTorrents(context.Background(), r, []string{"AbCd", "ef01"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+	assert.Equal(t, map[string]bool{"1": false}, f.removed)
+	assert.Empty(t, res.Skipped)
+	require.Len(t, res.Failed, 1)
+	assert.Equal(t, "ef01", res.Failed[0].Hash)
+	assert.Contains(t, res.Failed[0].Error, "下载器没有返回它的 tracker")
+	assert.EqualValues(t, 1, r.bulkCalls.Load())
+	assert.Zero(t, r.ctxCalls.Load(), "一次读完，不再逐个读")
+}
+
 func TestRedactTrackerMessage(t *testing.T) {
 	assert.Equal(t, "Unregistered torrent (passkey=*** authkey=***)", RedactTrackerMessage("Unregistered torrent (passkey=abc authkey=def)"))
 	assert.Equal(t, "see https://u3d.example/announce/*** now", RedactTrackerMessage("see https://u3d.example/announce/0123456789abcdef0123 now"))
@@ -546,6 +568,30 @@ func TestTrackerReaders(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 	_, _, err = ScanDeadTorrents(ctx, r, resolver())
 	assert.ErrorIs(t, err, context.Canceled)
+
+	// 删死种前的复查也一样：能一次读全部的读一次（Transmission 的请求是排队一个一个发的），读不了时退回一个个读
+	r.bulkErr = nil
+	bulkBefore, ctxBefore := r.bulkCalls.Load(), r.ctxCalls.Load()
+	f.torrents = append(f.torrents, downloader.Torrent{ID: "c", InfoHash: "c", Name: "not in bulk"})
+	res, err := DeleteDeadTorrents(context.Background(), r, []string{"a", "b", "c"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done, "a 失效，b 正常")
+	require.Len(t, res.Skipped, 1)
+	assert.Equal(t, "b", res.Skipped[0].Hash)
+	assert.Equal(t, "tracker 已经恢复正常，没有删除", res.Skipped[0].Error)
+	require.Len(t, res.Failed, 1, "一次读的结果里没有 c：记为读取失败，不当成已经恢复正常")
+	assert.Equal(t, "c", res.Failed[0].Hash)
+	assert.Contains(t, res.Failed[0].Error, "读取 tracker 状态失败")
+	assert.Equal(t, map[string]bool{"a": false}, f.removed)
+	assert.EqualValues(t, bulkBefore+1, r.bulkCalls.Load())
+	assert.Equal(t, ctxBefore, r.ctxCalls.Load(), "一次读完，不再逐个读")
+	f.removed = map[string]bool{}
+	f.torrents = f.torrents[:2]
+	r.bulkErr = errors.New("too big")
+	res, err = DeleteDeadTorrents(context.Background(), r, []string{"a"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Done)
+	assert.Equal(t, ctxBefore+1, r.ctxCalls.Load(), "一次读失败时退回逐个读")
 }
 
 func TestRedactTrackerURL(t *testing.T) {

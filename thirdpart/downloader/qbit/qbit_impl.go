@@ -187,19 +187,18 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 			// 调用方取消或到时，不代表下载器连不上
 			return fmt.Errorf("登录未完成: %w", ctxErr)
 		}
-		q.healthy = false
+		q.setHealthy(false)
 		return q.wrapConnectionError(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		q.healthy = false
+		q.setHealthy(false)
 		return q.wrapStatusCodeError(resp.StatusCode)
 	}
 
 	if resp.StatusCode == http.StatusNoContent {
-		q.healthy = true
-		q.lastActivity = time.Now()
+		q.setHealthy(true)
 		sLogger().Info("Successfully logged in to qBittorrent (204 No Content)")
 		if detectErr := q.detectVersion(ctx); detectErr != nil {
 			if errors.Is(detectErr, errWrongServer) {
@@ -212,22 +211,21 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		q.healthy = false
+		q.setHealthy(false)
 		return fmt.Errorf("读取响应失败: %w", err)
 	}
 
 	if string(body) == "Fails." {
-		q.healthy = false
+		q.setHealthy(false)
 		return fmt.Errorf("用户名或密码错误")
 	}
 
 	if looksLikeHTML(body) {
-		q.healthy = false
+		q.setHealthy(false)
 		return fmt.Errorf("疑似检测到非 qBittorrent 响应：登录返回了 HTML 页面，请检查下载器 WebUI 地址是否正确（例如错误指向了 pt-tools 自身或反向代理的登录页）")
 	}
 
-	q.healthy = true
-	q.lastActivity = time.Now()
+	q.setHealthy(true)
 	sLogger().Info("Successfully logged in to qBittorrent")
 	if detectErr := q.detectVersion(ctx); detectErr != nil {
 		if errors.Is(detectErr, errWrongServer) {
@@ -236,6 +234,16 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 		sLogger().Debugf("qBit 版本探测返回错误: %v", detectErr)
 	}
 	return nil
+}
+
+// setHealthy 记下登录的结果（成功时也记下这次活动的时间）。几个请求同时收到 403 时会同时重新登录，这两个字段要在锁里写。
+func (q *QbitClient) setHealthy(ok bool) {
+	q.mu.Lock()
+	q.healthy = ok
+	if ok {
+		q.lastActivity = time.Now()
+	}
+	q.mu.Unlock()
 }
 
 func (q *QbitClient) detectVersion(ctx context.Context) error {
@@ -293,7 +301,7 @@ func (q *QbitClient) detectVersion(ctx context.Context) error {
 	if isV520Plus {
 		mode = "5.2.0+"
 	}
-	sLogger().Infof("qBit 版本探测: %s (%s 模式)", q.appVersion, mode)
+	sLogger().Infof("qBit 版本探测: %s (%s 模式)", version, mode)
 
 	return nil
 }
@@ -814,18 +822,17 @@ func (q *QbitClient) Ping() (bool, error) {
 
 	resp, err := q.doRequestWithRetry(req)
 	if err != nil {
-		q.healthy = false
+		q.setHealthy(false)
 		return false, fmt.Errorf("ping request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if !q.isSuccessStatus(resp.StatusCode) {
-		q.healthy = false
+		q.setHealthy(false)
 		return false, nil
 	}
 
-	q.healthy = true
-	q.lastActivity = time.Now()
+	q.setHealthy(true)
 	return true, nil
 }
 
