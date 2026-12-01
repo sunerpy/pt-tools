@@ -28,6 +28,8 @@
   "brushStepStop": "停下",
   "brushStepError": "出错",
   "brushStepInfo": "说明",
+  "brushStepPause": "暂停",
+  "brushStepResume": "恢复",
   "mobileEnable": "启用",
   "mobileDisable": "停用",
   "mobileDeleteBrush": "删除这个刷流任务？",

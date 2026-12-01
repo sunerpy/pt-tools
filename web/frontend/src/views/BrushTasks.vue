@@ -1828,13 +1828,13 @@ function progressText(t: BrushTorrent): string {
           <p v-if="deleteFailedChoice === 'handover'" class="brush-del-failed__lead">
             有
             {{ deleteFailure.failed?.length ?? 0 }}
-            个刷流暂停的种子没能恢复下载，任务没有删除：交给自动删种以后刷流不再管它们，停着的会一直停着。等下载器连上以后再试。
+            个刷流暂停的种子没能恢复下载，任务没有删除：交给自动删种以后刷流不再管它们，停着的会一直停着。按每一条的原因处理以后再试：下载器没启用的，启用它，或者在设置里删掉这台下载器；连不上的，等连上以后再试；恢复出错的，稍后再试。
           </p>
           <p v-else class="brush-del-failed__lead">
             有 {{ deleteFailure.failed?.length ?? 0 }} 个种子保留失败，任务没有删除。<template
               v-if="deleteFailure.kept"
               >已经加上保留标签的 {{ deleteFailure.kept }} 个保持保留，不再归这个任务管。</template
-            >可以稍后再试，或者改选「交给自动删种」。
+            >可以稍后再试，或者改选「交给自动删种」（刷流暂停着的种子也要先恢复下载，下载器连不上或没启用时同样删不了）。
           </p>
           <ul class="brush-del-failed__list">
             <li v-for="f in deleteFailure.failed" :key="`${f.downloader_id}-${f.info_hash}`">

@@ -203,6 +203,8 @@ type BrushMonitor struct {
 	created time.Time
 	// beforeRemoveLock 是测试钩子：决定删一个种子以后、拿删除锁以前调用（模拟这期间网页点了保留、取消保留）
 	beforeRemoveLock func(bt models.BrushTorrent)
+	// beforePauseLock 是测试钩子：决定暂停一个种子以后、拿删除锁以前调用（模拟这期间网页点了保留）
+	beforePauseLock func(bt models.BrushTorrent)
 }
 
 // ErrBrushStopped 表示刷流监控已经停止（进程正在退出）。
@@ -616,7 +618,7 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 		}
 		remove, reason := brushRemoval(*task, bt, t, samples, hrRatio, off.remove, now)
 		if !remove || !canRemove {
-			m.pauseOrResume(dl, &bt, t, off, canRemove, now, res)
+			m.pauseOrResume(task, dl, &bt, t, off, canRemove, protectTags, res)
 			kept = append(kept, withProgress(bt, t))
 			continue
 		}
@@ -636,10 +638,10 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 	return kept
 }
 
-// handBack 把种子交还给用户（记成 gone）：刷流暂停过、现在还停着的先恢复下载（#932 P3）。恢复不了时这一轮不交还，
-// 返回 false，下一轮再试：交还以后刷流不再管它，停着的就一直停着了。
+// handBack 把种子交还给用户（记成 gone）：刷流暂停过、现在不是明确在跑的先恢复下载（#932 P3，见 BrushRunning）。
+// 恢复不了时这一轮不交还，返回 false，下一轮再试：交还以后刷流不再管它，停着的就一直停着了。
 func (m *BrushMonitor) handBack(dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, why string, now time.Time, res *BrushRunResult) bool {
-	if bt.PausedAt != nil && brushStopped(t) {
+	if bt.PausedAt != nil && !BrushRunning(t) {
 		if err := dl.ResumeTorrent(t.ID); err != nil {
 			res.addError(fmt.Sprintf("%s 交还给用户前恢复下载失败，下一轮再试: %v", bt.Title, err))
 			return false
@@ -651,26 +653,17 @@ func (m *BrushMonitor) handBack(dl downloader.Downloader, bt *models.BrushTorren
 	return true
 }
 
-// pauseOrResume 按这一轮的处理方式暂停或恢复一个这一轮没删的种子（#932 P3）。暂停只动没下完、正在下载或排队的：
-// 不加种的时段里每一轮都会把它们停住（手动恢复的下一轮会再停；要它在这段时间下载，点「保留」交还给自己）。
-// 恢复只动刷流暂停过的（PausedAt 不为空）：还停着的恢复下载，已经不是暂停的（手动恢复了）只清掉记录；
-// 用户自己暂停的从不恢复。canPause 为假（读不出保护标签，分不清哪些是用户要保护的）时不暂停。
-func (m *BrushMonitor) pauseOrResume(dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, off brushOffHours, canPause bool, now time.Time, res *BrushRunResult) {
+// pauseOrResume 按这一轮的处理方式暂停或恢复一个这一轮没删的种子（#932 P3）。暂停只动没下完、正在下载或排队的，
+// 在删除锁里复查以后才停（见 pauseLocked）：不加种的时段里每一轮都会把它们停住（手动恢复的下一轮会再停；要它在这段时间
+// 下载，点「保留」交还给自己）。恢复只动刷流暂停过的（PausedAt 不为空）：不是明确在跑的都恢复一次（停着的，也包括校验、
+// 出错、移动这些盖住了暂停的状态，见 BrushRunning），已经在下载、做种或排队的（手动恢复了）只清掉记录；用户自己暂停的
+// 从不恢复。canPause 为假（读不出保护标签，分不清哪些是用户要保护的）时不暂停。
+func (m *BrushMonitor) pauseOrResume(task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, off brushOffHours, canPause bool, protectTags []string, res *BrushRunResult) {
 	switch {
 	case off.pause && canPause && brushPausable(t):
-		// 先记下来再暂停：接口出错时种子也可能已经停了，记录在就不会忘了恢复
-		if err := m.repo.MarkPaused(bt, now); err != nil {
-			res.addError(err.Error())
-			return
-		}
-		if err := dl.PauseTorrent(t.ID); err != nil {
-			res.addError(fmt.Sprintf("暂停 %s 失败: %v", bt.Title, err))
-			return
-		}
-		res.Paused++
-		res.step(brushStepPause, "%s：不加种的时段，暂停下载（可以加种时恢复）", bt.Title)
+		m.pauseLocked(task, dl, bt, t, protectTags, res)
 	case off.resume && bt.PausedAt != nil:
-		if brushStopped(t) {
+		if !BrushRunning(t) {
 			if err := dl.ResumeTorrent(t.ID); err != nil {
 				res.addError(fmt.Sprintf("恢复 %s 失败，下一轮再试: %v", bt.Title, err))
 				return
@@ -678,10 +671,55 @@ func (m *BrushMonitor) pauseOrResume(dl downloader.Downloader, bt *models.BrushT
 			res.Resumed++
 			res.step(brushStepResume, "%s：恢复下载", bt.Title)
 		}
-		if err := m.repo.MarkResumed(bt, now); err != nil {
+		if err := m.repo.MarkResumed(bt, m.cfg.Clock.Now()); err != nil {
 			res.addError(err.Error())
 		}
 	}
+}
+
+// pauseLocked 在删除锁里暂停一个刷流种子（见 internal.RemovalMutex），和种子列表的「保留」（keepTorrents）串行：一轮开头读进
+// 内存的记录与种子可能已经过时，所以先复查记录仍在做，再重新读种子，已经交还、摘掉任务标签、带上保留或保护标签、不再是
+// 下载中或排队的都不停（交还的由下一轮的 handBack 处理）。先记下来再暂停：接口出错时种子也可能已经停了，记录在就不会忘了恢复。
+func (m *BrushMonitor) pauseLocked(task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, protectTags []string, res *BrushRunResult) {
+	if m.beforePauseLock != nil {
+		m.beforePauseLock(*bt)
+	}
+	mu := ptinternal.RemovalMutex()
+	mu.Lock()
+	defer mu.Unlock()
+	active, err := m.repo.IsActive(bt.ID)
+	switch {
+	case err != nil:
+		res.addError(fmt.Sprintf("暂停 %s 前复查刷流记录失败: %v", bt.Title, err))
+		return
+	case !active:
+		res.step(brushStepSkip, "%s：已经交还给用户，不暂停", bt.Title)
+		return
+	}
+	fresh, err := dl.GetTorrent(t.InfoHash)
+	switch {
+	case errors.Is(err, downloader.ErrTorrentNotFound):
+		return // 下一轮按不在了处理
+	case err != nil:
+		res.addError(fmt.Sprintf("暂停 %s 前重新读种子失败: %v", bt.Title, err))
+		return
+	case !hasTag(fresh, models.BrushTaskTag(task.ID)), tagProtection(fresh, protectTags) != "", !brushPausable(fresh):
+		return // 交还的下一轮由 handBack 处理；不再是下载中或排队的不停
+	}
+	marked, err := m.repo.MarkPaused(bt, m.cfg.Clock.Now())
+	switch {
+	case err != nil:
+		res.addError(err.Error())
+		return
+	case !marked:
+		return
+	}
+	if err := dl.PauseTorrent(fresh.ID); err != nil {
+		res.addError(fmt.Sprintf("暂停 %s 失败: %v", bt.Title, err))
+		return
+	}
+	res.Paused++
+	res.step(brushStepPause, "%s：不加种的时段，暂停下载（可以加种时恢复）", bt.Title)
 }
 
 // brushPausable 报告不加种的时段里要不要暂停这个种子：没下完，正在下载或排队等着下载。
@@ -690,9 +728,16 @@ func brushPausable(t downloader.Torrent) bool {
 	return t.Progress < 1 && (t.State == downloader.TorrentDownloading || t.State == downloader.TorrentQueued)
 }
 
-// brushStopped 报告种子现在是不是停着（qBittorrent 4 的暂停、5 的停止，Transmission 的停止）。
-func brushStopped(t downloader.Torrent) bool {
-	return t.State == downloader.TorrentPaused || t.State == downloader.TorrentStopped
+// BrushRunning 报告种子是不是明确在跑：在下载、做种或排队（#932 P3）。刷流暂停过的种子不是明确在跑时要恢复一次才算撤销了
+// 刷流的暂停：停着的（qBittorrent 4 的暂停、5 的停止，Transmission 的停止）之外，校验（qBittorrent 启动时加载、强制校验）、
+// 出错（含文件丢失）、移动这些状态会盖住暂停，状态过去以后种子又是停着的。对这些状态调恢复是安全的：qBittorrent 会取消
+// 「校验完再停下」，Transmission 校验完就开始。网页的保留与删除任务也按它判断。
+func BrushRunning(t downloader.Torrent) bool {
+	switch t.State {
+	case downloader.TorrentDownloading, downloader.TorrentSeeding, downloader.TorrentQueued:
+		return true
+	}
+	return false
 }
 
 // endGone 把刷流记录记成 gone（终态）：种子不在了，或者交还给了用户。
