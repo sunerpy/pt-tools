@@ -1447,6 +1447,12 @@ async function confirmDelete(
  * 保留、取消保留的结果提示：失败的写出原因（种子已经不在了、刷流记录没改等），不只报个数 ——
  * 「已加保留标签，刷流记录没改」这类部分失败要让人看见。
  */
+/** 连数据删时数据还被别的种子用着、只删了种子的个数写进提示（后端在这些结果的说明里写明） */
+function keptDataNote(resp: { results?: { success: boolean; message?: string }[] }): string {
+  const n = (resp.results ?? []).filter((r) => r.success && r.message?.includes("留下数据")).length;
+  return n > 0 ? `；${n} 个的数据还被别的种子用着，只删了种子、留下数据` : "";
+}
+
 function reportKeepResult(
   action: "keep" | "unkeep",
   resp: { success_count: number; failed_count: number; results?: BatchTorrentActionResult[] },
@@ -1488,7 +1494,9 @@ async function batchAction(
     if (action === "keep" || action === "unkeep") {
       reportKeepResult(action, resp);
     } else {
-      ElMessage.success(`完成: 成功 ${resp.success_count}，失败 ${resp.failed_count}`);
+      ElMessage.success(
+        `完成: 成功 ${resp.success_count}，失败 ${resp.failed_count}${keptDataNote(resp)}`,
+      );
     }
     await loadTorrents();
   } catch (e: unknown) {
@@ -1676,7 +1684,9 @@ async function handleContextAction(payload: {
     if (payload.action === "keep" || payload.action === "unkeep") {
       reportKeepResult(payload.action, resp);
     } else {
-      ElMessage.success(`右键操作完成: 成功 ${resp.success_count}，失败 ${resp.failed_count}`);
+      ElMessage.success(
+        `右键操作完成: 成功 ${resp.success_count}，失败 ${resp.failed_count}${keptDataNote(resp)}`,
+      );
     }
     await loadTorrents();
   } catch (e: unknown) {

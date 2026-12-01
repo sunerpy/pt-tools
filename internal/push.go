@@ -207,6 +207,18 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Warnf("检查种子存在失败: %v", err)
 	}
+	if exists && req.ReseedCheck != ReseedCheckOff {
+		// 推送前辅种（#933）的任务正在把这个种子加进这台下载器（暂停加入，校验到 100% 才开始做种）：不当成已经有了、
+		// 不认领（数据就在目标下载器里时会这样）；辅种撤回以后照常推送
+		key := PushReseedKey{Site: req.SiteID, Hash: torrentHash, TorrentID: cmp.Or(req.DetailID, req.TorrentID)}
+		if st := PushReseedStateOf(ctx, key); st.Result == "active" && st.DownloaderID == target.ID {
+			msg := cmp.Or(st.Message, "已在下载器 "+target.Name+" 里辅种，这次没有推送")
+			return &PushTorrentResult{
+				TorrentHash: torrentHash, Status: PushStatusReseedQueued, Message: msg,
+				Reseed: &PushReseedResult{Action: PushReseedQueued, DownloaderID: st.DownloaderID, DownloaderName: st.DownloaderName, Message: msg},
+			}, nil
+		}
+	}
 	if exists {
 		if req.AdoptExisting && record {
 			return adoptExistingTorrent(dl, target, req, torrentHash, snap, decision, addedByEarlierAttempt(dl, req, target, torrentHash))

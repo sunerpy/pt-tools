@@ -325,7 +325,10 @@ type MediaSubscriptionTorrent struct {
 	// HasHR 是推送时知道的 H&R 要求（站点整站有，或者这个种子有）：洗版删旧种子时留着做种
 	HasHR bool `gorm:"not null;default:false" json:"has_hr"`
 	// Adopted 是推送时下载器里已经有这个种子（不是订阅加进去的）：洗版时不删
-	Adopted   bool      `gorm:"not null;default:false" json:"adopted"`
+	Adopted bool `gorm:"not null;default:false" json:"adopted"`
+	// Reseeded 是推送前辅种（#933）记下的：种子加进了数据所在的下载器辅种，订阅没有下载。辅种成了以后订阅自己让整理入库
+	// 整理一次（自动整理认不出这样的种子）；辅种没成时这一行删掉，这几集重新算缺的，之后照常推送
+	Reseeded  bool      `gorm:"not null;default:false" json:"-"`
 	Status    string    `gorm:"size:16;not null;default:'';index" json:"status"`
 	Message   string    `gorm:"size:1024;not null;default:''" json:"message"`
 	CreatedAt time.Time `json:"created_at"`

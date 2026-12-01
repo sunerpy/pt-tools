@@ -4,6 +4,7 @@ import (
 	"context"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/maintenance"
 
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
@@ -57,6 +58,8 @@ func wireReseedWorker(mgr *scheduler.Manager, svc *v2.UserInfoService, store *co
 	mgr.SetReseedWorker(w)
 	// 推送前辅种（#933）：RSS、等免费推送前经它查；设置里没开时查不到，推送和以前一样
 	ptinternal.SetPushReseeder(pushReseeder{svc: service, wake: tw.Trigger})
+	// 统一清理（清理工作目录、pt-tools clean）也不删推送前辅种还要用的暂存种子文件
+	maintenance.SetStagedHold(ptinternal.StagedReseedHold)
 	w.Start()
 	global.GetSlogger().Info("IYUU 辅种后台已启动")
 	return w

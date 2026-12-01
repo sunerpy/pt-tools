@@ -2,6 +2,7 @@ package freewatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -160,7 +161,8 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 	if len(in.Items) == 0 {
 		return nil, fmt.Errorf("%w: 要带上种子", ErrInvalid)
 	}
-	if len(in.Items) > MaxBatchItems {
+	// 条数上限只管网页、接口的批量请求；搜索订阅一页的结果可能更多（Gazelle 站点按种子展开），由每次最多登记几条限住
+	if in.maxCreate == 0 && len(in.Items) > MaxBatchItems {
 		return nil, fmt.Errorf("%w: 一次最多 %d 条", ErrInvalid, MaxBatchItems)
 	}
 	st := s.Settings(ctx)
@@ -193,6 +195,9 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
+	if err := s.searchStillOn(ctx, in); err != nil {
+		return nil, err
+	}
 	var watching int64
 	if err := db.Model(&models.FreeWatch{}).Where("status = ?", models.FreeWatchWatching).Count(&watching).Error; err != nil {
 		return nil, fmt.Errorf("读取等免费失败: %w", err)
@@ -323,6 +328,35 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 		}
 	}
 	return res, nil
+}
+
+// errSearchGone 是搜索订阅在这次运行当中被删掉或者关掉了：这一批不登记。
+var errSearchGone = errors.New("搜索订阅已经删掉或者关掉了")
+
+// searchStillOn 在 createMu 里确认这一批所属的搜索订阅还在、还开着（DeleteSearch 也持着 createMu，两者互斥）：
+// 搜索当中删掉订阅并取消它在等的，这次运行就不会再登记。试运行不查。
+func (s *Service) searchStillOn(ctx context.Context, in BatchInput) error {
+	if in.DryRun {
+		return nil
+	}
+	var id uint
+	for _, it := range in.Items {
+		if it.searchID != 0 {
+			id = it.searchID
+			break
+		}
+	}
+	if id == 0 {
+		return nil
+	}
+	var n int64
+	if err := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatchSearch{}).Where("id = ? AND enabled = ?", id, true).Count(&n).Error; err != nil {
+		return fmt.Errorf("读取搜索订阅失败: %w", err)
+	}
+	if n == 0 {
+		return errSearchGone
+	}
+	return nil
 }
 
 // saveBatch 在一个事务里写一批记录（出错整批都不写）。要替换旧记录的（搜索订阅，#935 P3）先把旧的记成被换掉

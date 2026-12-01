@@ -5666,7 +5666,7 @@ export interface FreeWatch {
   message: string;
   /** 登记来源（#935）：manual 网页单条、batch 网页多选、app App API；以前的记录是空串 */
   source: "" | FreeWatchSource;
-  /** 登记时搜索结果给的 info hash */
+  /** 登记时搜索结果给的 info hash，或者推送查到选的下载器里有刷流在管的这个种子时记下的（只给本地判断用） */
   known_hash: string;
   /** 不再等的原因（#935 P2）：在等的为空；列表接口给以前的记录按状态补上 */
   end_reason: "" | FreeWatchEndReason;
@@ -5836,6 +5836,8 @@ export interface FreeWatchFunnel {
   canceled: number;
   blocked: number;
   failed: number;
+  /** 被搜索订阅换成新版本的（#935 P3） */
+  replaced: number;
   watching: number;
 }
 
