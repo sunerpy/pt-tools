@@ -454,9 +454,10 @@ func (s *Service) expire(ctx context.Context, id uint, r *roundState) {
 	} else if st.Pending() {
 		return
 	}
-	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）
-	if hit, ok := s.ownLanded(ctx, w, r); ok {
-		s.ownPushed(ctx, w, hit, false)
+	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）；
+	// 是别处推送加进去的记成从别处下载（#973 第七轮评审）
+	if hit, ok := s.landedAfterOwnError(ctx, w, r); ok {
+		s.endLanded(ctx, w, hit, false)
 		return
 	}
 	msg := "等到期了还没免费"
@@ -526,8 +527,10 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	}
 	parsed, perr := v2.ParseTorrent(data)
 	if perr == nil && w.KnownHash == "" {
-		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）
+		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）；
+		// 这一次连续失败到了上限时也要用（见 failed）
 		s.rememberHash(ctx, w.ID, parsed.InfoHash)
+		w.KnownHash = strings.ToLower(strings.TrimSpace(parsed.InfoHash))
 	}
 	if w.Title == "" {
 		// 登记时没有标题（App 只带了站点与编号，搜索结果也补不上）：用种子文件里的名字，同 App 推送，
@@ -601,10 +604,25 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 
 // reseedState 是推送改为辅种以后辅种现在的情况：还没改为辅种（没记下哈希）时是零值。
 func (s *Service) reseedState(ctx context.Context, w models.FreeWatch) ptinternal.PushReseedState {
-	if w.InfoHash == "" {
+	hash := reseedHash(w)
+	if hash == "" {
 		return ptinternal.PushReseedState{}
 	}
-	return s.cfg.ReseedState(ctx, ptinternal.PushReseedKey{Site: w.SiteName, Hash: w.InfoHash, TorrentID: w.TorrentID})
+	st := s.cfg.ReseedState(ctx, ptinternal.PushReseedKey{Site: w.SiteName, Hash: hash, TorrentID: w.TorrentID})
+	if st.Result != "" && w.InfoHash == "" {
+		// 按推送以前的哈希找到了辅种：记下它，之后说明换成辅种的了也按辅种的结果结束
+		s.setInfoHash(ctx, w.ID, hash)
+	}
+	return st
+}
+
+// reseedHash 是看推送前辅种结果用的哈希：推送改为辅种时记下的（InfoHash）。推送前辅种建好任务以后推送仍可能报错
+// （例如写种子记录失败），这时只有推送以前记下的哈希（KnownHash），上一次是自己推送报错、被打断时用它（#973 第七轮评审）。
+func reseedHash(w models.FreeWatch) string {
+	if w.InfoHash == "" && ownPushPending(w) {
+		return w.KnownHash
+	}
+	return w.InfoHash
 }
 
 // reseedDone 是辅种成了：按已推送结束，照常发「等到免费了，已推送」的通知（下载器写辅种所在的那台）。
@@ -714,6 +732,13 @@ func (s *Service) failed(ctx context.Context, w models.FreeWatch, why string, r 
 	now := s.cfg.Now()
 	fails := w.Failures + 1
 	if fails >= MaxFailures {
+		// 最后这一次是自己推送报错（或被打断）：先看种子其实加进去了没有，加进去了就不按没成结束（#973 第七轮评审）
+		last := w
+		last.Message = why
+		if hit, ok := s.landedAfterOwnError(ctx, last, r); ok {
+			s.endLanded(ctx, w, hit, true)
+			return
+		}
 		w.Failures = fails
 		row, err := s.finish(ctx, w, models.FreeWatchFailed, models.FreeWatchEndFailed, fmt.Sprintf("%s（连续 %d 次，不再等）", why, fails), "", true)
 		if err != nil {
