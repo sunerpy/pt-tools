@@ -299,7 +299,7 @@ func TestDeleteDeadTorrentsKeepsSharedData(t *testing.T) {
 	res, err := DeleteDeadTorrents(context.Background(), f, []string{"d1", "d2", "d3"}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 3, res.Done)
-	assert.Equal(t, 2, res.KeptData)
+	assert.Equal(t, 1, res.KeptData, "只有 d1 的数据留着（reseed 在用）；d2 只删了种子，但 d3 连数据删了同一份文件，不算留下")
 	assert.Zero(t, res.KeptUnsure, "确实共用")
 	assert.Equal(t, map[string]bool{"d1": false, "d2": false, "d3": true}, f.removed)
 
@@ -329,7 +329,7 @@ func TestDeleteDeadTorrentsUnsureSharing(t *testing.T) {
 	assert.Equal(t, 1, res.KeptUnsure, "d4 只是没法确认，d1 确实共用")
 	assert.Equal(t, map[string]bool{"d4": false, "d1": false}, f.removed)
 
-	// 一起删的两个确实共用，外面只剩读不到文件列表的：后删的那个确实共用的已经删了，算没法确认
+	// 一起删的两个确实共用，外面只剩读不到文件列表的：两个都只删种子，都算没法确认
 	g := newFake()
 	g.filesErr = errors.New("读不了")
 	g.torrents = []downloader.Torrent{
@@ -343,7 +343,8 @@ func TestDeleteDeadTorrentsUnsureSharing(t *testing.T) {
 	res, err = DeleteDeadTorrents(context.Background(), g, []string{"dx", "dy"}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 2, res.KeptData)
-	assert.Equal(t, 1, res.KeptUnsure, "dx 删的时候 dy 还在（确实共用），dy 删的时候只剩没法确认的 z")
+	assert.Equal(t, 2, res.KeptUnsure, "按删完以后数（和下载器页面一样）：确实共用的 dx、dy 都删了，只剩没法确认的 z")
+	assert.Equal(t, map[string]bool{"dx": false, "dy": false}, g.removed)
 }
 
 func TestRedactTrackerMessage(t *testing.T) {
