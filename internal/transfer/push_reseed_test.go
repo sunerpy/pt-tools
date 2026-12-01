@@ -22,9 +22,11 @@ func TestReseedJobPushOriginUpdatesEntryRecord(t *testing.T) {
 	require.NoError(t, err)
 	rule := uint(7)
 	pending := e.now.Add(-time.Minute)
+	oldDone := e.now.Add(-30 * 24 * time.Hour)
 	entry := models.TorrentInfo{
 		SiteName: "hdsky", TorrentID: "guid-1", Title: "RSS 的标题", Category: "rss-cat", Tag: "rss-tag", DownloadSource: "filter_rule",
 		HasHR: true, HRSeedTimeH: 72, TorrentSize: 123, LastError: "已改为辅种：……", FilterRuleID: &rule, PushPendingAt: &pending,
+		CompletedAt: &oldDone, // 以前推过、下完过（后来删掉了）
 	}
 	require.NoError(t, e.db.Create(&entry).Error)
 	j := models.TorrentTransferJob{
@@ -52,7 +54,7 @@ func TestReseedJobPushOriginUpdatesEntryRecord(t *testing.T) {
 	assert.Equal(t, uint(dstID), *rec.DownloaderID)
 	assert.Equal(t, h, rec.DownloaderTaskID)
 	assert.True(t, rec.IsCompleted)
-	assert.Nil(t, rec.CompletedAt, "和 IYUU 辅种一样不写完成时间：整理入库的补查不排它")
+	assert.Nil(t, rec.CompletedAt, "和 IYUU 辅种一样没有完成时间，以前的也清掉：整理入库的补查不排它")
 	assert.Empty(t, rec.LastError)
 	assert.Nil(t, rec.PushPendingAt)
 	require.NotNil(t, rec.PushedFilterRuleID)
