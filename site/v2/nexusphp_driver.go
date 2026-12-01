@@ -277,6 +277,16 @@ func (d *NexusPHPDriver) GetSiteDefinition() *SiteDefinition {
 	return d.siteDefinition
 }
 
+// nexusPHPCheckboxFilters 是 NexusPHP 种子列表的多选筛选组（SearchQuery.Filters 的 key）。选中的值 v 发成
+// 「组名 + v = 1」（cat401=1&cat402=1&medium14=1），组内是「或」，组与组之间是「且」。不能发成 cat=401：
+// 上游 torrents.php 把 cat=、medium= 这些单值放在一条 elseif 里，只认第一个非零的，有了单值整排多选框都不看
+// （xiaomlove/nexusphp public/torrents.php）。站点搜索框里没显示的组，站点也不看。
+var nexusPHPCheckboxFilters = []string{"cat", "source", "medium", "codec", "standard", "processing", "team", "audiocodec"}
+
+// nexusPHPScalarFilters 是单选的筛选：incldead（活种、断种）与 inclbookmarked（收藏），发成 key=value。
+// 优惠 spstate 也是单选，在 PrepareSearch 里单独处理（刷流的优惠类型优先）。
+var nexusPHPScalarFilters = []string{"incldead", "inclbookmarked"}
+
 // PrepareSearch converts a SearchQuery to a NexusPHP request
 func (d *NexusPHPDriver) PrepareSearch(query SearchQuery) (NexusPHPRequest, error) {
 	params := url.Values{}
@@ -284,11 +294,26 @@ func (d *NexusPHPDriver) PrepareSearch(query SearchQuery) (NexusPHPRequest, erro
 	if query.Keyword != "" {
 		params.Set("search", query.Keyword)
 	}
-	if query.Category != "" {
+	checkbox := false
+	for _, k := range nexusPHPCheckboxFilters {
+		for _, v := range filterDigits(query.Filters[k]) {
+			params.Set(k+v, "1")
+			checkbox = true
+		}
+	}
+	// 有多选筛选时不带单值的 cat=：带了它，站点就不看多选框（见 nexusPHPCheckboxFilters）
+	if query.Category != "" && !checkbox {
 		params.Set("cat", query.Category)
+	}
+	for _, k := range nexusPHPScalarFilters {
+		if v, ok := filterSingle(query.Filters[k]); ok {
+			params.Set(k, v)
+		}
 	}
 	if v, ok := d.brushDiscountFilter(query.BrushDiscount); ok {
 		params.Set("spstate", v) // 刷流按优惠类型读的列表：站点定义里核实过的筛选值
+	} else if v, ok := filterSingle(query.Filters["spstate"]); ok {
+		params.Set("spstate", v) // 网页搜索在分类筛选里选的优惠
 	} else if query.FreeOnly {
 		params.Set("spstate", "2") // Free torrents in NexusPHP
 	}

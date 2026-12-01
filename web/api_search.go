@@ -12,34 +12,23 @@ import (
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
-// SiteSearchParams represents site-specific search parameters
-type SiteSearchParams struct {
-	Cat        any `json:"cat,omitempty"`        // 类别
-	Medium     any `json:"medium,omitempty"`     // 媒介
-	Codec      any `json:"codec,omitempty"`      // 编码
-	AudioCodec any `json:"audiocodec,omitempty"` // 音频编码
-	Standard   any `json:"standard,omitempty"`   // 分辨率
-	Team       any `json:"team,omitempty"`       // 制作组
-	Source     any `json:"source,omitempty"`     // 地区（某些站点）
-	Incldead   any `json:"incldead,omitempty"`   // 断种/活种
-	Spstate    any `json:"spstate,omitempty"`    // 促销状态
-}
-
 // MultiSiteSearchRequest represents a multi-site search request
 type MultiSiteSearchRequest struct {
-	Keyword      string                      `json:"keyword"`
-	Category     string                      `json:"category,omitempty"`
-	FreeOnly     bool                        `json:"freeOnly,omitempty"`
-	Sites        []string                    `json:"sites,omitempty"`
-	MinSeeders   int                         `json:"minSeeders,omitempty"`
-	MaxSizeBytes int64                       `json:"maxSizeBytes,omitempty"`
-	MinSizeBytes int64                       `json:"minSizeBytes,omitempty"`
-	Page         int                         `json:"page,omitempty"`
-	PageSize     int                         `json:"pageSize,omitempty"`
-	TimeoutSecs  int                         `json:"timeoutSecs,omitempty"`
-	SortBy       string                      `json:"sortBy,omitempty"`     // 排序字段
-	OrderDesc    bool                        `json:"orderDesc,omitempty"`  // 降序排列
-	SiteParams   map[string]SiteSearchParams `json:"siteParams,omitempty"` // 每个站点的特定搜索参数
+	Keyword      string   `json:"keyword"`
+	Category     string   `json:"category,omitempty"`
+	FreeOnly     bool     `json:"freeOnly,omitempty"`
+	Sites        []string `json:"sites,omitempty"`
+	MinSeeders   int      `json:"minSeeders,omitempty"`
+	MaxSizeBytes int64    `json:"maxSizeBytes,omitempty"`
+	MinSizeBytes int64    `json:"minSizeBytes,omitempty"`
+	Page         int      `json:"page,omitempty"`
+	PageSize     int      `json:"pageSize,omitempty"`
+	TimeoutSecs  int      `json:"timeoutSecs,omitempty"`
+	SortBy       string   `json:"sortBy,omitempty"`    // 排序字段
+	OrderDesc    bool     `json:"orderDesc,omitempty"` // 降序排列
+	// SiteParams 是每个站点的分类筛选：站点 ID → 筛选项 key → 选中的值。key 与值照 /api/v2/sites/categories，
+	// 只对 sites 里明确指定的站点有效（见 siteSearchFilters）
+	SiteParams map[string]map[string]SiteFilterValues `json:"siteParams,omitempty"`
 	// Section 只对 M-Team：normal 综合区、adult 成人区，空着等于 normal；别的站点忽略（#935）
 	Section string `json:"section,omitempty"`
 }
@@ -133,10 +122,17 @@ func (s *Server) apiMultiSiteSearch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "section 只能是 normal（综合区）或 adult（成人区）", http.StatusBadRequest)
 		return
 	}
+	// 分类筛选在问任何站点之前校验
+	siteFilters, err := siteSearchFilters(req.SiteParams, req.Sites, req.Category, req.Section)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	enabledSites := s.getEnabledSiteIDs()
 	requested := req.Sites
 	req.Sites = filterEnabledSites(req.Sites, enabledSites)
+	siteFilters = keepSiteFilters(siteFilters, req.Sites)
 	// 指定了站点时只搜它们：没启用的不搜、写进 errors；一个都没启用时直接返回，
 	// 不能变成搜所有站点（空的站点列表在搜索里是全部）
 	skipped := skippedSites(requested, req.Sites)
@@ -170,6 +166,7 @@ func (s *Server) apiMultiSiteSearch(w http.ResponseWriter, r *http.Request) {
 		MinSeeders:   req.MinSeeders,
 		MaxSizeBytes: req.MaxSizeBytes,
 		MinSizeBytes: req.MinSizeBytes,
+		SiteFilters:  siteFilters,
 	}
 
 	// Execute search

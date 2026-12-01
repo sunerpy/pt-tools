@@ -41,6 +41,10 @@ type MultiSiteSearchQuery struct {
 	// KeepDuplicates 为真时不按 InfoHash 合并，各站点的结果原样返回：按条目搜索要列出同一资源的每个来源
 	// （合并只留一条，其他站点的种子编号与下载入口就丢了）。缓存键是整个查询，两种结果分开缓存
 	KeepDuplicates bool `json:"keepDuplicates,omitempty"`
+	// SiteFilters 是每个站点自己的分类筛选（站点 ID → 筛选）：搜索时把这个站点那一份放进它的 SearchQuery.Filters，
+	// 别的站点拿到的是空的。多站点搜索时 SearchQuery.Filters 不起作用（每个站点都会被这里的那一份替换）。
+	// 写进缓存键：筛选不同的搜索分开缓存。
+	SiteFilters map[string]SearchFilters `json:"siteFilters,omitempty"`
 }
 
 // MultiSiteSearchResult contains results from a multi-site search
@@ -134,7 +138,7 @@ func (o *SearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQu
 	}
 
 	// Execute concurrent searches
-	results, errors := o.searchConcurrently(ctx, sitesToSearch, query.SearchQuery)
+	results, errors := o.searchConcurrently(ctx, sitesToSearch, query.SearchQuery, query.SiteFilters)
 
 	// Normalize titles
 	if !query.RawTitles {
@@ -194,8 +198,9 @@ func (o *SearchOrchestrator) getSitesToSearch(requestedSites []string) []Site {
 	return sites
 }
 
-// searchConcurrently executes searches on multiple sites concurrently
-func (o *SearchOrchestrator) searchConcurrently(ctx context.Context, sites []Site, query SearchQuery) ([]TorrentItem, []SearchError) {
+// searchConcurrently executes searches on multiple sites concurrently.
+// 每个站点拿一份自己的查询：Filters 换成 siteFilters 里这个站点的那一份（没有就是空的）。
+func (o *SearchOrchestrator) searchConcurrently(ctx context.Context, sites []Site, query SearchQuery, siteFilters map[string]SearchFilters) ([]TorrentItem, []SearchError) {
 	var (
 		results []TorrentItem
 		errors  []SearchError
@@ -211,8 +216,10 @@ func (o *SearchOrchestrator) searchConcurrently(ctx context.Context, sites []Sit
 	)
 
 	for _, site := range sites {
+		q := query
+		q.Filters = siteFilters[site.ID()]
 		wg.Add(1)
-		go func(s Site) {
+		go func(s Site, q SearchQuery) {
 			defer wg.Done()
 			siteStart := time.Now()
 
@@ -229,9 +236,9 @@ func (o *SearchOrchestrator) searchConcurrently(ctx context.Context, sites []Sit
 			default:
 			}
 
-			o.logger.Debug("Searching site", zap.String("site", s.ID()), zap.String("keyword", query.Keyword))
+			o.logger.Debug("Searching site", zap.String("site", s.ID()), zap.String("keyword", q.Keyword))
 
-			items, err := s.Search(ctx, query)
+			items, err := s.Search(ctx, q)
 			siteDuration := time.Since(siteStart)
 
 			mu.Lock()
@@ -258,7 +265,7 @@ func (o *SearchOrchestrator) searchConcurrently(ctx context.Context, sites []Sit
 				zap.Duration("duration", siteDuration),
 			)
 			results = append(results, items...)
-		}(site)
+		}(site, q)
 	}
 
 	wg.Wait()

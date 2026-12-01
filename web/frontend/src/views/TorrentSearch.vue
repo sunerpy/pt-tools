@@ -69,6 +69,12 @@ import {
   selectedCount,
   toggleFacet,
 } from "@/utils/searchFacets";
+import {
+  effectiveSiteFilters,
+  selectionFromSaved,
+  type SiteFilterSelection,
+  visibleSiteCategories,
+} from "@/utils/siteFilters";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { routeLocationKey, routerKey } from "vue-router";
@@ -190,7 +196,8 @@ const pushTargetIds = computed(() =>
 
 // 站点分类配置
 const siteCategories = ref<Record<string, SiteCategoriesConfig>>({});
-const selectedCategoryFilters = ref<Record<string, Record<string, string | number>>>({});
+/** 分类筛选：用户点过的选择（站点 → 筛选项 → 值）；生效的部分见 effectiveSiteFilters */
+const selectedCategoryFilters = ref<SiteFilterSelection>({});
 
 // 批量下载状态
 const batchDownloading = ref(false);
@@ -281,7 +288,7 @@ function rememberSearch(keyword: string, hits: number, ms: number) {
 
 /**
  * 保存搜索 —— 画板 search-head 的 ha-1。
- * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费 + M-Team 分区」这一组条件，不存结果本体；
+ * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费 + M-Team 分区 + 分类筛选」这一组条件，不存结果本体；
  * 点一下就把条件恢复并重搜。同样只落 localStorage，后端没有这份数据。
  */
 /**
@@ -315,13 +322,22 @@ function saveCurrentSearch() {
     freeOnly: freeOnly.value,
     ...sectionParam(),
   };
+  const filters = siteParamsFor(selectedSites.value);
+  if (filters) entry.siteFilters = filters;
   persistSaved(
     [entry, ...savedSearches.value.filter((x) => x.name !== entry.name)].slice(0, SAVED_MAX),
   );
   ElMessage.success("已保存这组搜索条件");
 }
 
-function applySaved(item: SavedSearch) {
+async function applySaved(item: SavedSearch) {
+  /* 存的分类筛选要按配置换回选项原样（选择框才认得出），配置还在加载就等它；加载失败时说一声，不悄悄丢掉 */
+  if (item.siteFilters && Object.keys(item.siteFilters).length > 0) {
+    await ensureSiteCategories();
+    if (Object.keys(siteCategories.value).length === 0) {
+      ElMessage.warning("分类筛选的配置没读出来，这次搜索没带保存的分类筛选");
+    }
+  }
   searchKeyword.value = item.keyword;
   selectedSites.value = [...item.sites];
   sortBy.value = item.sortBy as typeof sortBy.value;
@@ -331,6 +347,8 @@ function applySaved(item: SavedSearch) {
   activeCategory.value = bucketOf(item.category);
   freeOnly.value = item.freeOnly;
   mteamSection.value = item.section === "adult" ? "adult" : "normal";
+  /* 分类筛选换成这一条存的（没存就清空）：留着页面里的，点同一条保存的搜索会搜出不同的结果 */
+  selectedCategoryFilters.value = selectionFromSaved(item.siteFilters, siteCategories.value);
   doSearch();
 }
 
@@ -339,6 +357,14 @@ function sectionParam(): { section?: "adult" } {
   return !entry.value && mteamSelected.value && mteamSection.value === "adult"
     ? { section: "adult" }
     : {};
+}
+
+/**
+ * 分类筛选按请求实际带的分区取 M-Team 的类别：按条目搜索时点「最近搜索」不带 section，
+ * 再按页面上选的成人区发成人区的类别，后端会回 400
+ */
+function filterSection(): "normal" | "adult" {
+  return sectionParam().section ?? "normal";
 }
 
 function removeSaved(name: string) {
@@ -370,11 +396,20 @@ function siteHasCategories(siteId: string): boolean {
   return config !== null && config !== undefined && config.categories.length > 0;
 }
 
-// 获取站点的已选筛选数量
+/** 这个站点在当前 M-Team 分区下显示的筛选项 */
+function siteFilterGroups(siteId: string) {
+  return visibleSiteCategories(getSiteCategoriesConfig(siteId), mteamSection.value);
+}
+
+// 站点按钮上的条数：只数会发出去的筛选（与请求同一个算法）
 function getSiteFilterCount(siteId: string): number {
-  const filters = selectedCategoryFilters.value[siteId];
-  if (!filters) return 0;
-  return Object.values(filters).filter((v) => v !== "" && v !== undefined).length;
+  const filters = effectiveSiteFilters(
+    selectedCategoryFilters.value,
+    siteCategories.value,
+    [siteId],
+    filterSection(),
+  )[siteId];
+  return filters ? Object.keys(filters).length : 0;
 }
 
 // 更新指定站点的分类筛选值
@@ -394,25 +429,18 @@ function clearSiteCategoryFilters(siteId: string) {
   selectedCategoryFilters.value[siteId] = {};
 }
 
-// 构建 siteParams 用于搜索请求
-function buildSiteParams(): Record<string, SiteSearchParams> | undefined {
-  const result: Record<string, SiteSearchParams> = {};
-  let hasParams = false;
-
-  for (const [siteId, filters] of Object.entries(selectedCategoryFilters.value)) {
-    const siteFilters: SiteSearchParams = {};
-    for (const [key, value] of Object.entries(filters)) {
-      if (value !== "" && value !== undefined) {
-        siteFilters[key] = String(value);
-        hasParams = true;
-      }
-    }
-    if (Object.keys(siteFilters).length > 0) {
-      result[siteId] = siteFilters;
-    }
-  }
-
-  return hasParams ? result : undefined;
+/**
+ * 请求里的 siteParams：只给明确选中的站点（sites），不选站点、搜全部时不带；
+ * 一项都没有时返回 undefined，请求和以前一样
+ */
+function siteParamsFor(sites: string[]): Record<string, SiteSearchParams> | undefined {
+  const params = effectiveSiteFilters(
+    selectedCategoryFilters.value,
+    siteCategories.value,
+    sites,
+    filterSection(),
+  );
+  return Object.keys(params).length > 0 ? params : undefined;
 }
 
 // 排序
@@ -684,7 +712,7 @@ onMounted(async () => {
   await Promise.all([
     loadAvailableSites(),
     loadDownloaders(),
-    loadSiteCategories(),
+    ensureSiteCategories(),
     loadWatchSites(),
   ]);
   // 尝试从缓存加载
@@ -720,6 +748,16 @@ async function loadSiteCategories() {
   }
 }
 
+/** 正在进行的分类配置加载（页面打开时与点开保存的搜索时共用一次请求）；没读到时下次再读 */
+let categoriesLoading: Promise<void> | null = null;
+function ensureSiteCategories(): Promise<void> {
+  if (Object.keys(siteCategories.value).length > 0) return Promise.resolve();
+  categoriesLoading ??= loadSiteCategories().finally(() => {
+    categoriesLoading = null;
+  });
+  return categoriesLoading;
+}
+
 async function doSearch() {
   if (!searchKeyword.value.trim()) {
     ElMessage.warning("请输入搜索关键词");
@@ -741,12 +779,14 @@ async function doSearch() {
     // 画板 bar-88 的 note 是「8 / 14 站点已返回」，分母得是这次真的问了多少站，
     // 不能拿当前选择去算 —— 搜完再改选择那行字就会跟着变。
     askedSiteCount.value = sitesToSearch.length;
+    /* 分类筛选只发明确选中的站点：不选站点时搜的是全部，页面上也没有筛选按钮 */
+    const siteParams = siteParamsFor(validSelected);
     const req: MultiSiteSearchRequest = {
       keyword: searchKeyword.value.trim(),
       sites: sitesToSearch,
       sortBy: sortBy.value,
       orderDesc: orderDesc.value,
-      siteParams: buildSiteParams(),
+      ...(siteParams ? { siteParams } : {}),
       ...sectionParam(),
       timeoutSecs: 30, // Set 30 second timeout for search
     };
@@ -2167,14 +2207,15 @@ onUnmounted(() => {
               </div>
               <el-form label-position="top" class="pt-form">
                 <el-form-item
-                  v-for="category in getSiteCategoriesConfig(siteId)?.categories || []"
+                  v-for="category in siteFilterGroups(siteId)"
                   :key="category.key"
                   :label="category.name">
                   <el-select
                     :model-value="selectedCategoryFilters[siteId]?.[category.key]"
-                    placeholder="全部"
+                    :placeholder="category.placeholder || '全部'"
                     clearable
                     style="width: 100%"
+                    :aria-label="`${getSiteCategoriesConfig(siteId)?.site_name || siteId} ${category.name}`"
                     @update:model-value="updateSiteCategoryFilter(siteId, category.key, $event)">
                     <el-option
                       v-for="opt in category.options"
@@ -2182,6 +2223,7 @@ onUnmounted(() => {
                       :label="opt.name"
                       :value="opt.value" />
                   </el-select>
+                  <p v-if="category.notes" class="cat__note">{{ category.notes }}</p>
                 </el-form-item>
               </el-form>
             </div>
@@ -2757,7 +2799,7 @@ onUnmounted(() => {
             </li>
           </ul>
           <p class="hist__foot">
-            存的是搜索条件（关键词、站点、排序、分类、仅免费、M-Team 分区），不含结果。
+            存的是搜索条件（关键词、站点、排序、分类、仅免费、M-Team 分区、分类筛选），不含结果。
           </p>
         </PtPanel>
       </div>
@@ -3029,6 +3071,14 @@ onUnmounted(() => {
   font-size: var(--pt-fz-sm);
   font-weight: 600;
   color: var(--pt-t1);
+}
+
+/* 选择框下面的说明（如「显示断种/活种」不选时按站点设置） */
+.cat__note {
+  margin: 4px 0 0;
+  font-size: var(--pt-fz-label);
+  line-height: 1.4;
+  color: var(--pt-t3);
 }
 
 /* 画板 ha-0：页头那枚 32×32 的历史图标钮（disabled 时 tooltip 需要一个能接事件的宿主） */

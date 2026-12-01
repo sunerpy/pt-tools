@@ -344,7 +344,15 @@ type SearchQuery struct {
 	// BrushList.DiscountFilters 换成 spstate，优先于 FreeOnly；站点定义里没有这一类时不加筛选。别的驱动不看它，
 	// 也不从接口的 JSON 里读。
 	BrushDiscount DiscountLevel `json:"-"`
+	// Filters 是这个站点自己的分类筛选（网页搜索的「分类筛选」）：筛选项的 key 到选中的值。多站点搜索时由
+	// MultiSiteSearchQuery.SiteFilters 按站点给出，编排器把每个站点那一份放到这里；接口层已经按分类配置校验过。
+	// 驱动只认自己的 key，别的忽略；几个站点并发搜索时可能共用同一份 map 和切片，驱动不能改它们。
+	// 要写进 JSON：缓存键是整个查询，漏掉它，筛选过与没筛选的搜索会共用缓存。
+	Filters SearchFilters `json:"filters,omitempty"`
 }
+
+// SearchFilters 是一个站点的分类筛选：筛选项的 key（站点分类配置里的 key）到选中的值，组内的几个值是「或」。
+type SearchFilters map[string][]string
 
 // Validate validates the search query
 func (q *SearchQuery) Validate() error {

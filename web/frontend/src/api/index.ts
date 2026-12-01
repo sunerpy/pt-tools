@@ -1248,7 +1248,8 @@ export const downloaderDirectoriesApi = {
 // ============== 站点分类配置 ==============
 
 export interface SiteCategoryOption {
-  value: string;
+  /** 站点的筛选编号：NexusPHP 站点与 HDDolby 是数字，M-Team 是字符串 */
+  value: string | number;
   name: string;
 }
 
@@ -1256,6 +1257,14 @@ export interface SiteCategory {
   key: string;
   name: string;
   options: SiteCategoryOption[];
+  /** 站点能不能一次选几个值（后端认几个值，页面现在每项单选） */
+  cross: boolean;
+  /** 只用于 M-Team 的这个分区；不写时两个分区都用 */
+  section?: "normal" | "adult";
+  /** 写在选择框下面的说明 */
+  notes?: string;
+  /** 没选时选择框里的字，不写时是「全部」 */
+  placeholder?: string;
 }
 
 export interface SiteCategoriesConfig {
@@ -1298,8 +1307,9 @@ export interface SearchTorrentItem {
   block?: { id: number; reason?: string };
 }
 
+/** 一个站点的分类筛选：筛选项的 key → 选中的值 */
 export interface SiteSearchParams {
-  [key: string]: string | string[];
+  [key: string]: string[];
 }
 
 export interface MultiSiteSearchRequest {
@@ -1309,6 +1319,7 @@ export interface MultiSiteSearchRequest {
   pageSize?: number;
   sortBy?: "sourceSite" | "publishTime" | "size" | "seeders" | "leechers" | "snatched";
   orderDesc?: boolean;
+  /** 只发明确选中的站点的分类筛选，key 与值照 /api/v2/sites/categories */
   siteParams?: Record<string, SiteSearchParams>;
   /** 只对 M-Team：normal 综合区、adult 成人区，不带等于综合区 */
   section?: "normal" | "adult";
