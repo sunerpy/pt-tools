@@ -64,10 +64,10 @@ class AppFreeWatchBatchRequest {
   ///
   String? tags;
 
-  /// 等多久（天），1 到设置里的最长天数（默认 30）；0 是 7 天（最长天数小于 7 时用最长天数）
+  /// 等多久（天），1 到设置里的最长天数（默认 30，最多 365）；0 是设置里的默认等待天数（默认 7）
   ///
   /// Minimum value: 0
-  /// Maximum value: 90
+  /// Maximum value: 365
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
   /// does not include a default value (using the "default:" property), however, the generated

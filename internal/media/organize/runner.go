@@ -69,13 +69,6 @@ const (
 	retryLease = 45 * time.Minute
 	// retryOutOfScope 是到期重试时种子不在自动整理范围里：过这么久再看（范围可能改了）
 	retryOutOfScope = 6 * time.Hour
-	// idleRetry 是自动整理、扫描整理完了，这个种子还是没有自己的整理记录（文件都已经在库里、记在别的种子名下，例如和
-	// 原种子共用数据的辅种）以后，补查与扫描多久再看它：它们按种子 hash 找没整理过的种子，不退避的话每一轮都会把它排进来
-	// 空跑一次，还占掉每轮 maxPerRound 的名额
-	idleRetry = 12 * time.Hour
-	// sweepPage、sweepMaxRows 是补查一次读多少条、最多往后读多少条：退避中的种子跳过以后不占名额
-	sweepPage    = maxPerRound * 4
-	sweepMaxRows = 2000
 )
 
 // jobKey 是排队去重与退避用的键：知道下载器编号时只用编号（完成事件带了名字，补查与扫描只有编号，要对得上）。
@@ -331,8 +324,6 @@ func (s *Service) runJob(ctx context.Context, j job) (*Result, error) {
 			return nil, nil
 		case outOfScope:
 			s.releaseLease(ctx, j, s.cfg.Now().Add(retryOutOfScope))
-			// 补查与扫描也过这么久再看（改了设置以后马上重新看，见 SaveSettings）：不然每一轮都排它，还占名额
-			s.pause(j, retryOutOfScope)
 			return nil, nil
 		}
 	}
@@ -352,11 +343,7 @@ func (s *Service) runJob(ctx context.Context, j job) (*Result, error) {
 	}
 	// 这次整理没有改写的重试记录（例如它的文件已经不在种子里）不再重试
 	s.releaseLease(ctx, j, time.Time{})
-	if (j.trigger == models.MediaTriggerAuto || j.trigger == models.MediaTriggerScan) && !s.ownsRecords(ctx, j, res) {
-		s.pause(j, idleRetry)
-	} else {
-		s.clearBackoff(j)
-	}
+	s.clearBackoff(j)
 	if res.Created > 0 {
 		s.cfg.Logger.Infof("[整理入库] %s：新入库 %d 个文件", res.Plan.Name, res.Created)
 	}
@@ -450,39 +437,6 @@ func (s *Service) clearBackoff(j job) {
 	s.qmu.Lock()
 	delete(s.backoff, jobKey(j.req.DownloaderID, j.dlName, j.req.queueHash()))
 	s.qmu.Unlock()
-}
-
-// pause 让补查与扫描在 d 以内不再排这个种子（不算失败，手动整理照常）。
-func (s *Service) pause(j job, d time.Duration) {
-	s.qmu.Lock()
-	s.backoff[jobKey(j.req.DownloaderID, j.dlName, j.req.queueHash())] = backoffState{next: s.cfg.Now().Add(d)}
-	s.qmu.Unlock()
-}
-
-// clearAllBackoff 让退避中的种子下一轮照常排（改了整理设置以后：范围、开关可能变了）。
-func (s *Service) clearAllBackoff() {
-	s.qmu.Lock()
-	clear(s.backoff)
-	s.qmu.Unlock()
-}
-
-// ownsRecords 报告这个种子在这台下载器上有没有自己的整理记录（补查与扫描按它判断整理过没有）。整理记录按文件记：
-// 和已经整理过的种子共用文件的种子（辅种）整理完也没有自己的记录。目录与路径的整理、读不了时按有算。
-func (s *Service) ownsRecords(ctx context.Context, j job, res *Result) bool {
-	if j.req.SourcePath != "" || j.req.WatchDirID > 0 {
-		return true
-	}
-	hash := j.req.Hash
-	if res != nil && res.Plan != nil && res.Plan.Hash != "" {
-		hash = res.Plan.Hash
-	}
-	var ids []uint
-	if err := s.cfg.DB.WithContext(ctx).Model(&models.MediaTransferHistory{}).
-		Where("downloader_id = ? AND info_hash = ?", j.req.DownloaderID, strings.ToLower(hash)).
-		Limit(1).Pluck("id", &ids).Error; err != nil {
-		return true
-	}
-	return len(ids) > 0
 }
 
 func (s *Service) backedOff(dlID uint, hash string) bool {
@@ -707,32 +661,20 @@ func (s *Service) sweep(ctx context.Context, set Settings) {
 	if set.AutoSince == nil {
 		return
 	}
+	var infos []models.TorrentInfo
 	pushed := true
-	q := s.cfg.DB.WithContext(ctx).Model(&models.TorrentInfo{}).
+	if err := s.cfg.DB.WithContext(ctx).
 		Where("is_pushed = ? AND is_completed = ? AND completed_at >= ? AND downloader_task_id != '' AND downloader_id IS NOT NULL", &pushed, true, *set.AutoSince).
-		Where("NOT EXISTS (SELECT 1 FROM media_transfer_histories h WHERE h.downloader_id = torrent_infos.downloader_id AND h.info_hash = LOWER(COALESCE(torrent_infos.torrent_hash, '')))")
-	// 按完成时间从早到晚，退避中的跳过、不占名额（读不到、不在范围里、文件都已经在库里的种子不会挡住后面的）
-	queued := 0
-	for offset := 0; offset < sweepMaxRows; offset += sweepPage {
-		var infos []models.TorrentInfo
-		if err := q.Session(&gorm.Session{}).Order("completed_at, id").Offset(offset).Limit(sweepPage).Find(&infos).Error; err != nil {
-			s.cfg.Logger.Warnf("[整理入库] 补查已完成的种子失败: %v", err)
-			return
+		Where("NOT EXISTS (SELECT 1 FROM media_transfer_histories h WHERE h.downloader_id = torrent_infos.downloader_id AND h.info_hash = LOWER(COALESCE(torrent_infos.torrent_hash, '')))").
+		Order("completed_at").Limit(maxPerRound).Find(&infos).Error; err != nil {
+		s.cfg.Logger.Warnf("[整理入库] 补查已完成的种子失败: %v", err)
+		return
+	}
+	for _, ti := range infos {
+		if s.backedOff(*ti.DownloaderID, ti.DownloaderTaskID) {
+			continue
 		}
-		for _, ti := range infos {
-			if s.backedOff(*ti.DownloaderID, ti.DownloaderTaskID) {
-				continue
-			}
-			if !s.enqueue(job{req: Request{DownloaderID: *ti.DownloaderID, Hash: ti.DownloaderTaskID}, trigger: models.MediaTriggerAuto}) {
-				return // 队列满了：下一轮再排
-			}
-			if queued++; queued >= maxPerRound {
-				return
-			}
-		}
-		if len(infos) < sweepPage {
-			return
-		}
+		s.enqueue(job{req: Request{DownloaderID: *ti.DownloaderID, Hash: ti.DownloaderTaskID}, trigger: models.MediaTriggerAuto})
 	}
 }
 

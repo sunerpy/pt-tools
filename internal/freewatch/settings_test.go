@@ -22,17 +22,20 @@ func intp(v int) *int { return &v }
 // 最长天数小于 7 时默认天数用它。
 func TestSettings(t *testing.T) {
 	e := newEnv(t)
-	assert.Equal(t, Settings{MaxWatching: 200, MaxDays: 30, SiteHourlyRequests: 120, RecheckMinutes: 30}, e.svc.Settings(e.ctx))
+	assert.Equal(t, Settings{MaxWatching: 200, MaxDays: 30, DefaultWaitDays: 7, SiteHourlyRequests: 120, RecheckMinutes: 30}, e.svc.Settings(e.ctx))
 	assert.Equal(t, 7, e.svc.Settings(e.ctx).DefaultDays())
 
 	bad := map[string]SettingsUpdate{
-		"在等 0 条":     {MaxWatching: intp(0)},
-		"在等 2001 条":  {MaxWatching: intp(2001)},
-		"等 91 天":     {MaxDays: intp(91)},
-		"每小时 9 次":    {SiteHourlyRequests: intp(9)},
-		"每小时 601 次":  {SiteHourlyRequests: intp(601)},
-		"复查 9 分钟":    {RecheckMinutes: intp(9)},
-		"复查 1441 分钟": {RecheckMinutes: intp(1441)},
+		"在等 0 条":       {MaxWatching: intp(0)},
+		"在等 2001 条":    {MaxWatching: intp(2001)},
+		"等 366 天":      {MaxDays: intp(366)},
+		"默认 0 天":       {DefaultDays: intp(0)},
+		"默认比最长天数长":     {DefaultDays: intp(31)},
+		"一起改、默认比最长天数长": {MaxDays: intp(10), DefaultDays: intp(11)},
+		"每小时 9 次":      {SiteHourlyRequests: intp(9)},
+		"每小时 601 次":    {SiteHourlyRequests: intp(601)},
+		"复查 9 分钟":      {RecheckMinutes: intp(9)},
+		"复查 1441 分钟":   {RecheckMinutes: intp(1441)},
 	}
 	for name, up := range bad {
 		_, err := e.svc.SaveSettings(e.ctx, up)
@@ -40,10 +43,10 @@ func TestSettings(t *testing.T) {
 	}
 	st, err := e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxWatching: intp(2)})
 	require.NoError(t, err)
-	assert.Equal(t, Settings{MaxWatching: 2, MaxDays: 30, SiteHourlyRequests: 120, RecheckMinutes: 30}, st)
+	assert.Equal(t, Settings{MaxWatching: 2, MaxDays: 30, DefaultWaitDays: 7, SiteHourlyRequests: 120, RecheckMinutes: 30}, st)
 	st, err = e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxDays: intp(5), RecheckMinutes: intp(60)})
 	require.NoError(t, err)
-	assert.Equal(t, Settings{MaxWatching: 2, MaxDays: 5, SiteHourlyRequests: 120, RecheckMinutes: 60}, st, "没带的项保留")
+	assert.Equal(t, Settings{MaxWatching: 2, MaxDays: 5, DefaultWaitDays: 5, SiteHourlyRequests: 120, RecheckMinutes: 60}, st, "没带的项保留")
 	assert.Equal(t, st, e.svc.Settings(e.ctx))
 	assert.Equal(t, 5, st.DefaultDays(), "最长天数小于 7 时默认用它")
 
@@ -73,6 +76,70 @@ func TestSettings(t *testing.T) {
 	assert.Equal(t, 2, Settings{SiteHourlyRequests: 24}.RoundSlice(5*time.Minute))
 	assert.Equal(t, 1, Settings{SiteHourlyRequests: 10}.RoundSlice(5*time.Minute))
 	assert.Equal(t, 10, Settings{SiteHourlyRequests: 120}.RoundSlice(0), "没设间隔按 5 分钟")
+}
+
+// 默认等待天数与最长一年（馒头这类站点的站免一个月不一定能凑够）：登记时不填天数用设置里的默认天数，单条、批量一样；
+// 最长天数可以改到 365 天，改到期时间也按它；只把最长天数改小时默认天数跟着变小（存下来，再改大不恢复）；以前的设置
+// 没有这一项时按 7 天。
+func TestDefaultWaitDays(t *testing.T) {
+	e := newEnv(t)
+	st, err := e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxDays: intp(365), DefaultDays: intp(45)})
+	require.NoError(t, err)
+	assert.Equal(t, 45, st.DefaultWaitDays)
+	assert.Equal(t, 45, e.svc.Settings(e.ctx).DefaultDays())
+	w := e.create("1", nil)
+	sameInstant(t, e.Now().Add(45*24*time.Hour), w.ExpiresAt, "不填天数按默认天数")
+	res, err := e.svc.CreateBatch(e.ctx, BatchInput{BatchTarget: BatchTarget{DownloaderID: e.dlID}, Items: items("2")})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Created)
+	var b models.FreeWatch
+	require.NoError(t, e.db.Where("torrent_id = ?", "2").First(&b).Error)
+	sameInstant(t, e.Now().Add(45*24*time.Hour), b.ExpiresAt, "批量同样")
+	long := e.create("3", func(in *CreateInput) { in.Days = 365 })
+	sameInstant(t, e.Now().Add(365*24*time.Hour), long.ExpiresAt)
+	_, err = e.svc.SetExpiry(e.ctx, w.ID, e.Now().Add(300*24*time.Hour))
+	require.NoError(t, err, "改到期也按最长天数")
+	_, err = e.svc.Create(e.ctx, CreateInput{Site: "hdtime", TorrentID: "4", DownloaderID: e.dlID, Days: 366})
+	assert.ErrorIs(t, err, ErrInvalid)
+
+	st, err = e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxDays: intp(20)})
+	require.NoError(t, err)
+	assert.Equal(t, 20, st.DefaultWaitDays, "最长天数改小，默认天数跟着变小")
+	var row models.FreeWatchSetting
+	require.NoError(t, e.db.First(&row, 1).Error)
+	assert.Equal(t, 20, row.DefaultDays, "存下来")
+	st, err = e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxDays: intp(60)})
+	require.NoError(t, err)
+	assert.Equal(t, 20, st.DefaultWaitDays, "再改大不恢复")
+
+	// 以前的设置没有默认天数：按 7 天；最长天数比 7 小时按最长天数
+	require.NoError(t, e.db.Model(&models.FreeWatchSetting{}).Where("id = 1").Updates(map[string]any{"default_days": 0, "max_days": 30}).Error)
+	assert.Equal(t, 7, e.svc.Settings(e.ctx).DefaultWaitDays)
+	require.NoError(t, e.db.Model(&models.FreeWatchSetting{}).Where("id = 1").Update("max_days", 3).Error)
+	assert.Equal(t, 3, e.svc.Settings(e.ctx).DefaultWaitDays)
+}
+
+// 重启以后接着等（等免费的记录都在数据库里）：新建的服务照常检查，到期时间不变，到点才到期。
+func TestWaitSurvivesRestart(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.svc.SaveSettings(e.ctx, SettingsUpdate{MaxDays: intp(365)})
+	require.NoError(t, err)
+	w := e.create("1", func(in *CreateInput) { in.Days = 200 })
+	e.setSnap("1", v2.DiscountNone, v2.FreeNotFree, 0)
+	e.svc.RunOnce(e.ctx)
+	require.Equal(t, 1, e.reads)
+
+	restarted := New(e.svc.cfg)
+	e.advance(31 * time.Minute)
+	restarted.RunOnce(e.ctx)
+	assert.Equal(t, 2, e.reads, "重启以后照常检查")
+	got := e.row(w.ID)
+	assert.Equal(t, models.FreeWatchWatching, got.Status)
+	sameInstant(t, w.ExpiresAt, got.ExpiresAt, "到期时间不变")
+
+	e.advance(200 * 24 * time.Hour)
+	restarted.RunOnce(e.ctx)
+	assert.Equal(t, models.FreeWatchExpired, e.row(w.ID).Status)
 }
 
 // seed 建 n 条在等、马上到点的记录（站点 site，编号前缀 prefix）。

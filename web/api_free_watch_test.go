@@ -201,9 +201,12 @@ func TestFreeWatchAPI_Settings(t *testing.T) {
 	w = serveAuthed(mux, http.MethodGet, "/api/free-watches/settings", "")
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.JSONEq(t, `{"max_watching":200,"max_days":30,"site_hourly_requests":120,"recheck_minutes":30,"default_days":7,"watching":1,
-		"limits":{"max_watching":[1,2000],"max_days":[1,90],"site_hourly_requests":[10,600],"recheck_minutes":[10,1440]}}`, w.Body.String())
+		"limits":{"max_watching":[1,2000],"max_days":[1,365],"default_days":[1,365],"site_hourly_requests":[10,600],"recheck_minutes":[10,1440]}}`, w.Body.String())
 
-	for _, body := range []string{`{"max_days":91}`, `{"site_hourly_requests":5}`, `{"max_watching":10,"nope":1}`, `{"recheck_minutes":"30"}`} {
+	for _, body := range []string{
+		`{"max_days":366}`, `{"default_days":0}`, `{"default_days":31}`, `{"site_hourly_requests":5}`, `{"max_watching":10,"nope":1}`,
+		`{"recheck_minutes":"30"}`,
+	} {
 		w = serveAuthed(mux, http.MethodPut, "/api/free-watches/settings", body)
 		assert.Equal(t, http.StatusBadRequest, w.Code, body)
 	}
@@ -219,6 +222,22 @@ func TestFreeWatchAPI_Settings(t *testing.T) {
 	assert.JSONEq(t, `{"sites":["hdtime"],"max_days":5,"default_days":5}`, w.Body.String())
 	w = serveAuthed(mux, http.MethodPost, "/api/free-watches", `{"site":"hdtime","torrent_id":"2","days":6,"downloader_id":`+strconv.Itoa(int(dlID))+`}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code, "超过最长天数")
+
+	// 默认等待天数：最长天数改到一年，默认 60 天；登记时不填天数按它
+	w = serveAuthed(mux, http.MethodPut, "/api/free-watches/settings", `{"max_days":365,"default_days":60}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.EqualValues(t, 60, got["default_days"])
+	w = serveAuthed(mux, http.MethodGet, "/api/free-watches/sites", "")
+	assert.JSONEq(t, `{"sites":["hdtime"],"max_days":365,"default_days":60}`, w.Body.String())
+	w = serveAuthed(mux, http.MethodPost, "/api/free-watches", `{"site":"hdtime","torrent_id":"3","downloader_id":`+strconv.Itoa(int(dlID))+`}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var created struct {
+		CreatedAt time.Time `json:"created_at"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	assert.InDelta(t, 60*24, created.ExpiresAt.Sub(created.CreatedAt).Hours(), 0.1, "不填天数按默认 60 天")
 }
 
 // 列表真分页（#935 P2）：page、page_size 越界 400；按来源、站点、关键字筛；以前的记录的来源与原因按状态补上。
