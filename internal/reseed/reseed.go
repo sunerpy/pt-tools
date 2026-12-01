@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,10 @@ type Service struct {
 
 	// gate 是 IYUU 调用口（最小间隔、每天的上限，见 iyuu_gate.go）
 	gate iyuuGate
+
+	// pushLists 是推送前辅种按下载器缓存的种子列表（#933，见 push.go）
+	pushMu    sync.Mutex
+	pushLists map[uint]pushList
 }
 
 // New 构造 Service。
@@ -132,6 +137,11 @@ type Settings struct {
 	NotifyMode       string `json:"notify_mode"`
 	NotifyChannelIDs []uint `json:"notify_channel_ids"`
 	DailyReport      bool   `json:"daily_report"`
+	// 推送前辅种（#933）：开关、参与的入口、在哪些下载器里找（空是全部启用的）、原种子没下完时等它（wait）还是照常下载（download）
+	PushEnabled       bool     `json:"push_enabled"`
+	PushSources       []string `json:"push_sources"`
+	PushDownloaderIDs []uint   `json:"push_downloader_ids"`
+	PushIncomplete    string   `json:"push_incomplete"`
 }
 
 // SettingsUpdate 是保存设置的请求。Token 为 nil 时保留原来的；为空串时清除。
@@ -150,6 +160,11 @@ type SettingsUpdate struct {
 	NotifyMode       *string `json:"notify_mode,omitempty"`
 	NotifyChannelIDs *[]uint `json:"notify_channel_ids,omitempty"`
 	DailyReport      *bool   `json:"daily_report,omitempty"`
+	// 推送前辅种（#933）的四项：为 nil 时保留原来的（旧页面保存时不改它们）
+	PushEnabled       *bool     `json:"push_enabled,omitempty"`
+	PushSources       *[]string `json:"push_sources,omitempty"`
+	PushDownloaderIDs *[]uint   `json:"push_downloader_ids,omitempty"`
+	PushIncomplete    *string   `json:"push_incomplete,omitempty"`
 }
 
 func (s *Service) row(ctx context.Context) (models.ReseedSetting, error) {
@@ -205,6 +220,8 @@ func view(r models.ReseedSetting) Settings {
 		MaxPerSitePerDay: r.MaxPerSitePerDay, LastRunAt: r.LastRunAt, LastResult: r.LastResult,
 		IYUUMinIntervalSeconds: int(minInterval(r) / time.Second), IYUUMaxCallsPerDay: r.IYUUMaxCallsPerDay,
 		NotifyMode: notifyModeOf(r.NotifyMode), NotifyChannelIDs: decodeUints(r.NotifyChannelIDs), DailyReport: r.DailyReport,
+		PushEnabled: r.PushEnabled, PushSources: pushSourcesOf(r), PushDownloaderIDs: decodeUints(r.PushDownloaderIDs),
+		PushIncomplete: pushIncompleteOf(r),
 	}
 	out.SiteMode = models.ReseedSiteModeOf(r.SiteMode, out.SiteNames)
 	if out.IntervalHours == 0 {
@@ -252,6 +269,9 @@ func (s *Service) SaveSettings(ctx context.Context, u SettingsUpdate) (Settings,
 	if err = s.notifyCols(ctx, r, u, cols); err != nil {
 		return Settings{}, err
 	}
+	if err = pushCols(r, u, cols); err != nil {
+		return Settings{}, err
+	}
 	tokenEnc := r.TokenEncrypted
 	if u.Token != nil {
 		tokenEnc = ""
@@ -284,6 +304,62 @@ func (s *Service) SaveSettings(ctx context.Context, u SettingsUpdate) (Settings,
 		s.mu.Unlock()
 	}
 	return s.Settings(ctx)
+}
+
+// pushSourcesOf 是参与推送前辅种的入口：没保存过（空串）时按默认。
+func pushSourcesOf(r models.ReseedSetting) []string {
+	if r.PushSources == "" {
+		return append([]string(nil), models.ReseedPushDefaultSources...)
+	}
+	return decodeStrings(r.PushSources)
+}
+
+// pushIncompleteOf 是原种子没下完时的做法：空串是等它下完。
+func pushIncompleteOf(r models.ReseedSetting) string {
+	if r.PushIncomplete == models.ReseedPushDownload {
+		return models.ReseedPushDownload
+	}
+	return models.ReseedPushWait
+}
+
+// pushCols 校验推送前辅种的四项并写进 cols：没带的保留原来的。开推送前辅种不要 IYUU token。
+func pushCols(r models.ReseedSetting, u SettingsUpdate, cols map[string]any) error {
+	sources := pushSourcesOf(r)
+	if u.PushSources != nil {
+		sources = dedupeStrings(*u.PushSources)
+		for _, src := range sources {
+			if !slices.Contains(models.ReseedPushSources, src) {
+				return fmt.Errorf("%w：推送前辅种的来源只能是 %s", ErrInvalid, strings.Join(models.ReseedPushSources, "、"))
+			}
+		}
+		cols["push_sources"] = encode(sources)
+	}
+	enabled := r.PushEnabled
+	if u.PushEnabled != nil {
+		enabled = *u.PushEnabled
+		cols["push_enabled"] = enabled
+	}
+	if enabled && len(sources) == 0 {
+		return fmt.Errorf("%w：开着推送前辅种时至少选一个来源", ErrInvalid)
+	}
+	if u.PushDownloaderIDs != nil {
+		ids := make([]uint, 0, len(*u.PushDownloaderIDs))
+		for _, id := range dedupeUints(*u.PushDownloaderIDs) {
+			if id != 0 {
+				ids = append(ids, id)
+			}
+		}
+		cols["push_downloader_ids"] = encode(ids)
+	}
+	if u.PushIncomplete != nil {
+		switch *u.PushIncomplete {
+		case models.ReseedPushWait, models.ReseedPushDownload:
+			cols["push_incomplete"] = *u.PushIncomplete
+		default:
+			return fmt.Errorf("%w：原种子没下完时只能是 wait（等它下完）或 download（照常下载）", ErrInvalid)
+		}
+	}
+	return nil
 }
 
 // ensureRow 建出唯一的那一行设置（已有时不动）。

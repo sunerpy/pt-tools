@@ -148,11 +148,21 @@ func (s *Server) configResources() []*configResource {
 		},
 		{
 			Name: "reseed", Title: "辅种", Kind: configObject, Path: "/api/reseed/settings", SetMethod: http.MethodPut,
-			Desc:   "按 IYUU 的辅种接口，给下载器里已有的种子在别的站点找同一个资源并添加。",
+			Desc:   "按 IYUU 的辅种接口，给下载器里已有的种子在别的站点找同一个资源并添加；另有推送前辅种（RSS、等免费推送前先在下载器里找相同的种子）。",
 			Fields: jsonFields[reseed.SettingsUpdate]("token"), Secrets: map[string]string{"token": "has_token"},
-			Ops:    []string{configOpSet},
-			Hints:  map[string]string{"token": "IYUU 的令牌", "site_names": "要辅种的站点（sites 的 name）", "downloader_ids": "要辅种的下载器（downloaders 的 id）"},
-			Impact: []string{"开着、有令牌时按间隔自动辅种：会往下载器里加种子"},
+			Ops: []string{configOpSet},
+			Hints: map[string]string{
+				"token": "IYUU 的令牌", "site_names": "要辅种的站点（sites 的 name）", "downloader_ids": "要辅种的下载器（downloaders 的 id）",
+				"push_enabled":        "推送前辅种的开关，不要 IYUU 令牌",
+				"push_sources":        "推送前辅种参与的入口：rss、free_watch",
+				"push_downloader_ids": "推送前辅种在哪些下载器里找（downloaders 的 id），空是全部启用的",
+				"push_incomplete":     "原种子没下完时：wait（等它下完）或 download（照常下载）",
+			},
+			Impact: []string{
+				"开着、有令牌时按间隔自动辅种：会往下载器里加种子",
+				"开着推送前辅种时：RSS、等免费推送前先在下载器里找同一个种子或文件完全相同的种子，找到就加进数据所在的下载器辅种、不再下载，" +
+					"种子不进 RSS 或等免费选的下载器",
+			},
 		},
 		{
 			Name: "cookiecloud", Title: "CookieCloud 同步", Kind: configObject, Path: "/api/cookiecloud/settings", SetMethod: http.MethodPut,

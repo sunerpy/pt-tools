@@ -404,7 +404,9 @@ func (s *Service) ClearFinished(ctx context.Context, kind string) (int64, error)
 // 每台目标下载器同一时间只有一个任务在加入或校验，免得一次校验很多种子把硬盘占满。
 func (s *Service) RunOnce(ctx context.Context) int {
 	var jobs []models.TorrentTransferJob
-	if err := s.cfg.DB.WithContext(ctx).Where("state IN ?", models.TransferActiveStates).Order("id").Find(&jobs).Error; err != nil {
+	// 推送前辅种的任务（#933）排在前面：入口在等它的结果（RSS 的暂存文件、等免费的记录都留着），IYUU 辅种不急
+	if err := s.cfg.DB.WithContext(ctx).Where("state IN ?", models.TransferActiveStates).
+		Order("CASE WHEN origin = '" + models.JobOriginPush + "' THEN 0 ELSE 1 END").Order("id").Find(&jobs).Error; err != nil {
 		s.cfg.Logger.Warnf("[转移做种] 读取任务失败: %v", err)
 		return 0
 	}
@@ -450,10 +452,33 @@ func (s *Service) step(ctx context.Context, j *models.TorrentTransferJob) {
 	case models.TransferVerified:
 		err = s.finish(ctx, j)
 	}
+	if err != nil && j.Kind == models.JobKindReseed && errors.Is(err, ErrTargetUnavailable) {
+		if why, stuck := s.reseedStuck(ctx, j); stuck {
+			err = s.fail(ctx, j, why)
+		}
+	}
 	if err != nil && !errors.Is(err, errSuperseded) {
 		s.cfg.Logger.Warnf("[转移做种] 任务 %d（%s）: %v", j.ID, j.Name, err)
 		s.note(ctx, j, err.Error())
 	}
+}
+
+// reseedAddTimeout 是辅种任务最多等多久加进数据所在的下载器（那台一直连不上时）。
+const reseedAddTimeout = 24 * time.Hour
+
+// reseedStuck 报告辅种任务加不进数据所在的下载器、不用再等了：那台下载器删掉或者停用了，或者还没加进去、建了超过
+// reseedAddTimeout（一直连不上）。推送前辅种在任务结束以前一直算进行中（暂存文件留着、等免费不判到期），不能一直等下去；
+// 已经加进去（校验中）的连不上时接着等，免得留下没校验完的种子。
+func (s *Service) reseedStuck(ctx context.Context, j *models.TorrentTransferJob) (string, bool) {
+	var dl models.DownloaderSetting
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "enabled").Where("id = ?", j.TargetDownloaderID).Limit(1).Find(&dl).Error; err == nil &&
+		(dl.ID == 0 || !dl.Enabled) {
+		return "数据所在的下载器删掉或者停用了，这次辅种没成", true
+	}
+	if (j.State == models.TransferPending || j.State == models.TransferExported) && s.cfg.Now().Sub(j.CreatedAt) > reseedAddTimeout {
+		return fmt.Sprintf("数据所在的下载器 %d 小时都连不上，这次辅种没成", int(reseedAddTimeout/time.Hour)), true
+	}
+	return "", false
 }
 
 // errSuperseded 表示任务在这一步期间被别人改了状态（例如被取消），这一步的结果作废。
@@ -537,7 +562,7 @@ func (s *Service) fetchTorrent(ctx context.Context, src downloader.Downloader, j
 func (s *Service) add(ctx context.Context, j *models.TorrentTransferJob) error {
 	target, _, err := s.cfg.Downloaders.TransferDownloader(ctx, j.TargetDownloaderID)
 	if err != nil {
-		return fmt.Errorf("目标下载器不可用: %w", err)
+		return fmt.Errorf("%w: %w", ErrTargetUnavailable, err)
 	}
 	exists, err := target.CheckTorrentExists(j.InfoHash)
 	if err != nil {
@@ -602,7 +627,7 @@ func (s *Service) startChecking(ctx context.Context, j *models.TorrentTransferJo
 func (s *Service) resumeAdding(ctx context.Context, j *models.TorrentTransferJob) error {
 	target, _, err := s.cfg.Downloaders.TransferDownloader(ctx, j.TargetDownloaderID)
 	if err != nil {
-		return fmt.Errorf("目标下载器不可用: %w", err)
+		return fmt.Errorf("%w: %w", ErrTargetUnavailable, err)
 	}
 	t, found, err := findTorrent(target, j.InfoHash)
 	if err != nil {
@@ -621,7 +646,7 @@ func (s *Service) resumeAdding(ctx context.Context, j *models.TorrentTransferJob
 func (s *Service) check(ctx context.Context, j *models.TorrentTransferJob) error {
 	target, _, err := s.cfg.Downloaders.TransferDownloader(ctx, j.TargetDownloaderID)
 	if err != nil {
-		return fmt.Errorf("目标下载器不可用: %w", err)
+		return fmt.Errorf("%w: %w", ErrTargetUnavailable, err)
 	}
 	t, found, err := findTorrent(target, j.InfoHash)
 	if err != nil {
@@ -677,7 +702,7 @@ func (s *Service) rollback(ctx context.Context, j *models.TorrentTransferJob, ta
 func (s *Service) finish(ctx context.Context, j *models.TorrentTransferJob) error {
 	target, targetSet, err := s.cfg.Downloaders.TransferDownloader(ctx, j.TargetDownloaderID)
 	if err != nil {
-		return fmt.Errorf("目标下载器不可用: %w", err)
+		return fmt.Errorf("%w: %w", ErrTargetUnavailable, err)
 	}
 	t, found, err := findTorrent(target, j.InfoHash)
 	if err != nil {

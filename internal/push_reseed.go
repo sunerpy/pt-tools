@@ -1,0 +1,183 @@
+package internal
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/sunerpy/pt-tools/core"
+	"github.com/sunerpy/pt-tools/global"
+)
+
+// 推送前辅种（#933）：RSS、等免费推送新种子以前，先在下载器里找同一个种子，或者文件完全相同、已经下完的种子；
+// 找到时不再下载，把新种子加进数据所在的那台下载器辅种（暂停加入、校验到 100% 才开始做种）。
+// 查找与建任务在 internal/reseed，由 cmd 用 SetPushReseeder 接上；没接上、设置里没开时推送和以前完全一样。
+
+// ReseedCheckMode 是一次推送要不要先查推送前辅种。
+type ReseedCheckMode string
+
+const (
+	// ReseedCheckOff 不查，推送和以前完全一样
+	ReseedCheckOff ReseedCheckMode = ""
+	// ReseedCheckAuto 命中就辅种（RSS、等免费）
+	ReseedCheckAuto ReseedCheckMode = "auto"
+)
+
+// PushReseedAction 是推送前辅种查到的结果。
+type PushReseedAction string
+
+const (
+	// PushReseedNone 是没找到（或者没开）：照常推送
+	PushReseedNone PushReseedAction = ""
+	// PushReseedElsewhere 是同一个种子已经在别的下载器里：不推送
+	PushReseedElsewhere PushReseedAction = "elsewhere"
+	// PushReseedQueued 是已经转为辅种（新建，或者已有进行中的辅种任务）：这次不推送
+	PushReseedQueued PushReseedAction = "queued"
+	// PushReseedWaiting 是文件完全相同的原种子还没下完，在等它
+	PushReseedWaiting PushReseedAction = "waiting"
+)
+
+// PushReseedQuery 是推送前辅种要查的种子。
+type PushReseedQuery struct {
+	Mode ReseedCheckMode
+	// Source 是推送入口（AdmissionPolicy.SourceKind）：设置里没选的入口不查
+	Source string
+	// SiteID、TorrentID 是种子记录的键（RSS 的 TorrentID 是条目 GUID）；DetailID 是站内编号，为空时用 TorrentID
+	SiteID, TorrentID, DetailID string
+	Title, Category, Tags       string
+	// InfoHash 是新种子的 info hash（小写）
+	InfoHash    string
+	TorrentData []byte
+	// TargetDownloaderIDs 是这次推送原本的下载器：查同一个种子时不看它们，挑文件相同的种子时它们里的优先
+	TargetDownloaderIDs []uint
+	// WaitHours 是最多等原种子下完几个小时
+	WaitHours int
+}
+
+// PushReseedResult 是推送前辅种的结果。
+type PushReseedResult struct {
+	Action PushReseedAction
+	// DownloaderID、DownloaderName 是命中的那台下载器（数据或同一个种子所在的）
+	DownloaderID   uint
+	DownloaderName string
+	// SourceName 是文件相同的原种子
+	SourceName string
+	JobID      uint
+	// Created 是这次新建了辅种任务（cmd 据此让转移后台马上跑一轮）
+	Created bool
+	// Message 是给日志、种子记录的 last_error 与页面的中文说明，不含地址与密钥
+	Message string
+}
+
+// PushReseedKey 认一个种子的推送前辅种状态：站点加 info hash 或种子记录的编号。
+type PushReseedKey struct{ Site, Hash, TorrentID string }
+
+// PushReseedState 是一个种子推送前辅种现在的情况。
+type PushReseedState struct {
+	// Result 是空串（没有记录）、active（辅种任务进行中）、waiting（在等原种子下完）、done（辅种成功）、failed（没成）
+	Result string
+	// Ready 只对 waiting 有意义：原种子下完了、不在了，或者等到期了，可以再推一次
+	Ready          bool
+	DownloaderID   uint
+	DownloaderName string
+	Message        string
+	// WaitUntil 是等原种子下完最晚等到的时间（等过才有；结束了以后也留着）
+	WaitUntil *time.Time
+}
+
+// Pending 报告这个种子的推送前辅种还没有结果：辅种任务进行中，或者还在等原种子下完。这期间不用再下种子文件、不用再推。
+func (s PushReseedState) Pending() bool {
+	return s.Result == "active" || (s.Result == "waiting" && !s.Ready)
+}
+
+// PushReseeder 是推送前辅种的实现（internal/reseed）。
+type PushReseeder interface {
+	CheckPushReseed(ctx context.Context, q PushReseedQuery) (PushReseedResult, error)
+	PushReseedState(ctx context.Context, k PushReseedKey) PushReseedState
+}
+
+var (
+	pushReseederMu sync.RWMutex
+	pushReseederR  PushReseeder
+)
+
+// SetPushReseeder 登记推送前辅种（启动时由 cmd 接上；为 nil 时推送前不查）。
+func SetPushReseeder(r PushReseeder) {
+	pushReseederMu.Lock()
+	defer pushReseederMu.Unlock()
+	pushReseederR = r
+}
+
+func pushReseeder() PushReseeder {
+	pushReseederMu.RLock()
+	defer pushReseederMu.RUnlock()
+	return pushReseederR
+}
+
+// PushReseedStateOf 是一个种子推送前辅种现在的情况；没接上时返回零值。
+func PushReseedStateOf(ctx context.Context, k PushReseedKey) PushReseedState {
+	r := pushReseeder()
+	if r == nil {
+		return PushReseedState{}
+	}
+	return r.PushReseedState(ctx, k)
+}
+
+// pushReseedMaxWaitHours 是最多等原种子下完几个小时。
+const pushReseedMaxWaitHours = 7 * 24
+
+// PushReseedWaitHours 是等原种子下完最多等几个小时：按全局设置的「暂存种子保留时长」，没设置时 24 小时，最多 7 天。
+func PushReseedWaitHours() int {
+	h := 0
+	if global.GlobalDB != nil {
+		if gl, err := core.NewConfigStore(global.GlobalDB).GetGlobalOnly(); err == nil {
+			h = gl.RetainHours
+		}
+	}
+	if h <= 0 {
+		h = 24
+	}
+	return min(h, pushReseedMaxWaitHours)
+}
+
+// pushReseedStep 在 pushTorrent 里、写种子记录与磁盘闸门以前查推送前辅种（不在 PushMutex 里）。
+// done 为真时推送到此为止，按返回的结果；为假时照常推送。都不加推送的重试次数。
+func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentRequest, hash string) (*PushTorrentResult, bool, error) {
+	r := pushReseeder()
+	if r == nil || req.ReseedCheck == ReseedCheckOff {
+		return nil, false, nil
+	}
+	res, err := r.CheckPushReseed(ctx, PushReseedQuery{
+		Mode: req.ReseedCheck, Source: req.Policy.SourceKind, SiteID: req.SiteID, TorrentID: req.TorrentID, DetailID: req.DetailID,
+		Title: req.Title, Category: req.Category, Tags: req.Tags, InfoHash: hash, TorrentData: req.TorrentData,
+		TargetDownloaderIDs: []uint{target.ID}, WaitHours: PushReseedWaitHours(),
+	})
+	if err != nil {
+		return nil, true, fmt.Errorf("推送前辅种失败: %w", err)
+	}
+	out := &PushTorrentResult{TorrentHash: hash, Message: res.Message, Reseed: &res}
+	switch res.Action {
+	case PushReseedElsewhere:
+		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedElsewhere
+	case PushReseedQueued:
+		// 等免费、订阅这类入口的 H&R、体积、条目要记下来：辅种成了以后按这条记录认种子。写不进去时只记日志、照常回改为辅种：
+		// 任务已经建好（或认领了进行中的），报错的话入口会当成推送失败、再去推送（#973 第八轮评审）；辅种收尾时记录不在
+		// 会照 IYUU 辅种新建一条
+		if !req.KeepRecord {
+			if err := upsertPushRecord(req, hash); err != nil {
+				sLogger().Warnf("[推送前辅种] 改为辅种以后写种子记录失败: site=%s torrent_id=%s: %v", req.SiteID, req.TorrentID, err)
+			}
+		}
+		mergeTorrentExternalIDs(req.SiteID, req.TorrentID, req.IMDbID, req.DoubanID, req.Media)
+		out.Status = PushStatusReseedQueued
+	case PushReseedWaiting:
+		out.Status = PushStatusReseedWaiting
+	default:
+		return nil, false, nil
+	}
+	recordPushDiskProtectError(req.SiteID, req.TorrentID, res.Message)
+	sLogger().Infof("[推送前辅种] site=%s torrent_id=%s source_kind=%s status=%s: %s",
+		req.SiteID, req.TorrentID, req.Policy.SourceKind, out.Status, res.Message)
+	return out, true, nil
+}

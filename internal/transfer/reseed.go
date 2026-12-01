@@ -54,6 +54,9 @@ func (s *Service) EnqueueReseed(ctx context.Context, j *models.TorrentTransferJo
 	j.Kind = models.JobKindReseed
 	j.SourceDownloaderID = j.TargetDownloaderID
 	j.State = models.TransferExported
+	if j.CreatedAt.IsZero() {
+		j.CreatedAt = s.cfg.Now() // 加不进下载器时按它算等了多久（reseedStuck），和服务用同一个时钟
+	}
 	return s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var n int64
 		if err := tx.Model(&models.TorrentTransferJob{}).
@@ -86,15 +89,37 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 	pushed := true
 	hash := j.InfoHash
 	dlID := target.ID
+	if j.Origin == models.JobOriginPush {
+		// 推送前辅种（#933）：改入口建的那条记录（RSS 的条目、等免费的种子），标题、来源、分类、标签、H&R、体积照入口写的；
+		// 记录被删掉了时照 IYUU 辅种新建一条。和 IYUU 辅种一样没有完成时间（以前推过、下完过的旧时间清掉）、不发下载完成的
+		// 事件，整理入库的补查不排它：
+		// 整理记录按文件记，和原种子共用文件的辅种整理完也没有自己的记录，补查与扫描按种子认，会反复重排它或者原种子
+		// （#933 评审，见 docs 的 reseed.md）
+		res := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Model(&models.TorrentInfo{}).
+			Where("site_name = ? AND torrent_id = ?", j.SiteName, j.TorrentID).
+			Updates(map[string]any{
+				"torrent_hash": hash, "is_downloaded": true, "is_pushed": true, "push_time": now, "last_check_time": now,
+				"downloader_id": dlID, "downloader_name": target.Name, "downloader_task_id": hash,
+				"is_completed": true, "completed_at": nil, "progress": 100, "push_pending_at": nil, "last_error": "",
+				"pushed_filter_rule_id": gorm.Expr("filter_rule_id"),
+			})
+		if res.Error != nil {
+			return fmt.Errorf("写种子记录失败: %w", res.Error)
+		}
+		if res.RowsAffected > 0 {
+			return nil
+		}
+	}
 	row := models.TorrentInfo{
 		SiteName: j.SiteName, TorrentID: j.TorrentID, TorrentHash: &hash, Title: j.Name, Category: j.Category, Tag: j.Tags,
 		IsDownloaded: true, IsPushed: &pushed, PushTime: &now, LastCheckTime: &now, DownloadSource: ReseedSource,
 		DownloaderID: &dlID, DownloaderName: target.Name, DownloaderTaskID: hash, TorrentSize: j.TotalSize,
 		IsCompleted: true, Progress: 100,
 	}
+	// completed_at 也覆盖（新建的这条没有）：同一个种子以前推过、下完过时留着旧的完成时间，整理入库的补查会按它反复排这个辅种
 	cols := []string{
 		"torrent_hash", "title", "is_downloaded", "is_pushed", "push_time", "last_check_time", "download_source",
-		"downloader_id", "downloader_name", "downloader_task_id", "torrent_size", "is_completed", "progress",
+		"downloader_id", "downloader_name", "downloader_task_id", "torrent_size", "is_completed", "progress", "completed_at",
 	}
 	if err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},

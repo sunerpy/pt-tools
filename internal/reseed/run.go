@@ -560,7 +560,7 @@ func (s *Service) handle(ctx context.Context, p *pass, found map[string][]iyuu.C
 				continue
 			}
 			present[c.InfoHash] = true
-			s.attempt(ctx, p, src, c, site)
+			s.attempt(ctx, p, src, c, site, "")
 			p.progress()
 		}
 	}
@@ -581,8 +581,9 @@ func (s *Service) tried(ctx context.Context, hash, site string) bool {
 }
 
 // attempt 下载一个可辅种的种子，核对 info hash 与文件列表，通过就建任务。开始时写一行尝试（占今天这个站点的名额），
-// 结束时写结局；结果也记进 ReseedRecord（被打断时不改记录）。
-func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candidate, site string) {
+// 结束时写结局；结果也记进 ReseedRecord（被打断时不改记录）。origin 不为空时是重试推送前辅种的记录（#933）：
+// 任务的来源是 push，收尾时改入口建的那条种子记录。
+func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candidate, site, origin string) {
 	res := p.res
 	db := s.cfg.DB.WithContext(context.WithoutCancel(ctx))
 	att := models.ReseedAttempt{
@@ -687,6 +688,9 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		TargetDownloaderID: src.dlID, InfoHash: c.InfoHash, Name: src.torrent.Name, TotalSize: src.torrent.TotalSize,
 		SiteName: site, TorrentID: c.TorrentID, SourceSavePath: src.torrent.SavePath, TargetSavePath: src.torrent.SavePath,
 		Category: src.torrent.Category, Tags: site, TorrentData: data, ContentLayout: layout,
+	}
+	if origin != "" {
+		job.Origin, job.TorrentID = models.JobOriginPush, s.entryTorrentID(ctx, site, c.InfoHash, c.TorrentID)
 	}
 	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」。
 	// 这一轮读完下载器以后原种子才开始转移的，在这里再挡一次（建转移任务时也在事务里查排队的辅种任务）

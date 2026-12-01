@@ -651,7 +651,11 @@ describe("辅种记录", () => {
     q.dispatchEvent(new Event("input"));
     q.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter" }));
     await vi.waitFor(() =>
-      expect(api.records).toHaveBeenCalledWith({ result: "", site: "", q: "Mov" }, 1, 20),
+      expect(api.records).toHaveBeenCalledWith(
+        { result: "", site: "", q: "Mov", origin: "" },
+        1,
+        20,
+      ),
     );
 
     // 换页
@@ -920,5 +924,138 @@ describe("辅种统计", () => {
     await mountPage();
     expect(document.querySelector("[data-testid=rs-stats]")).toBeNull();
     expect(document.querySelector("[data-testid=rs-save]")).not.toBeNull();
+  });
+
+  it("推送前辅种（#933）：没 token 也写明开着；保存带上四项；开着却没有来源不保存", async () => {
+    await mountPage(
+      settings({
+        push_enabled: true,
+        push_sources: ["free_watch"],
+        push_downloader_ids: [],
+        push_incomplete: "download",
+        push_wait_hours: 48,
+      }),
+    );
+    expect(document.body.textContent).toContain("推送前辅种已开启；定时辅种要先填写 IYUU token");
+    await chooseTab("设置");
+    expect(testid("rs-push-enabled")).not.toBeNull();
+    expect(document.body.textContent).toContain("最长等 48");
+    const download = testid("rs-push-incomplete").querySelectorAll<HTMLInputElement>("input")[1]!;
+    expect(download.checked, "照常下载").toBe(true);
+    api.saveSettings.mockResolvedValue(
+      settings({ push_enabled: true, push_sources: ["free_watch"] }),
+    );
+    testid("rs-save").click();
+    await vi.waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
+    expect(api.saveSettings.mock.calls[0][0]).toMatchObject({
+      push_enabled: true,
+      push_sources: ["free_watch"],
+      push_downloader_ids: [],
+      push_incomplete: "download",
+    });
+
+    // 去掉全部来源：不保存
+    const tag = testid("rs-push-sources").querySelector<HTMLElement>(".el-tag__close");
+    tag?.click();
+    await flush();
+    api.saveSettings.mockClear();
+    testid("rs-save").click();
+    await flush();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(ui.warning).toHaveBeenCalledWith("开着推送前辅种时至少选一个来源");
+  });
+
+  it("推送前辅种（#933）：记录写明来源、在等原种子的写最晚等到；按来源筛", async () => {
+    await mountPage(settings({ has_token: true }));
+    api.records.mockResolvedValue({
+      items: [
+        {
+          id: 3,
+          info_hash: "c",
+          site_name: "hdsky",
+          torrent_id: "77",
+          source_hash: "s",
+          downloader_id: 2,
+          name: "Movie B",
+          state: "waiting",
+          result: "waiting",
+          origin: "rss",
+          wait_until: "2026-10-08T10:00:00Z",
+          message: "下载器 保种 里有文件完全相同的种子「Movie」，还没下完（40%）",
+          created_at: "2026-10-07T10:00:00Z",
+          updated_at: "2026-10-07T10:00:00Z",
+        },
+        {
+          id: 2,
+          info_hash: "a",
+          site_name: "hdsky",
+          torrent_id: "11",
+          source_hash: "s",
+          downloader_id: 1,
+          name: "Movie",
+          state: "failed",
+          result: "failed",
+          origin: "",
+          message: "下载种子失败",
+          created_at: "2026-10-07T10:00:00Z",
+          updated_at: "2026-10-07T10:00:00Z",
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      sites: ["hdsky"],
+    });
+    await chooseTab("记录");
+    await vi.waitFor(() =>
+      expect(testid("rs-record-origin-3")?.textContent).toContain("推送前 · RSS 订阅"),
+    );
+    expect(testid("rs-record-origin-2").textContent).toContain("IYUU");
+    const text = testid("rs-records").textContent ?? "";
+    expect(text).toContain("等原种子下完");
+    expect(text).toContain("最晚等到");
+    expect(document.querySelector("[data-testid=rs-record-retry-3]"), "在等的不能重试").toBeNull();
+    expect(document.querySelector("[data-testid=rs-record-delete-3]"), "在等的能删").not.toBeNull();
+
+    testid("rs-record-origin").click();
+    await flush();
+    const opt = [...document.querySelectorAll<HTMLElement>(".el-select-dropdown__item")].find(
+      (el) => el.textContent?.trim() === "推送前辅种",
+    )!;
+    opt.click();
+    await vi.waitFor(() => expect(api.records.mock.lastCall![0]).toMatchObject({ origin: "push" }));
+  });
+
+  it("评审修复（#933 第二轮）：说明里已经写了最晚等到什么时候的，不再写一遍", async () => {
+    await mountPage(settings({ has_token: true }));
+    api.records.mockResolvedValue({
+      items: [
+        {
+          id: 4,
+          info_hash: "d",
+          site_name: "hdsky",
+          torrent_id: "78",
+          source_hash: "s",
+          downloader_id: 2,
+          name: "Movie C",
+          state: "waiting",
+          result: "waiting",
+          origin: "rss",
+          wait_until: "2026-10-08T10:00:00Z",
+          message:
+            "下载器 保种 里有文件完全相同的种子「Movie」，还没下完（40%），等它下完再辅种，最晚等到 10-08 18:00",
+          created_at: "2026-10-07T10:00:00Z",
+          updated_at: "2026-10-07T10:00:00Z",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      sites: ["hdsky"],
+    });
+    await chooseTab("记录");
+    await vi.waitFor(() => expect(testid("rs-records").textContent).toContain("Movie C"));
+    const text = testid("rs-records").textContent ?? "";
+    expect(text.split("最晚等到").length - 1).toBe(1);
   });
 });

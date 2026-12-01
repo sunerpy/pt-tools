@@ -3,6 +3,7 @@
 package freewatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -107,8 +108,10 @@ type Config struct {
 	Present func(ctx context.Context, downloaderID uint, hashes []string) (map[string]bool, error)
 	// Search 是搜索订阅用的多站点搜索（生产是带缓存的搜索编排器，#935 P3）；为空时搜索订阅报错不跑
 	Search func(ctx context.Context, q v2.MultiSiteSearchQuery) (*v2.MultiSiteSearchResult, error)
-	Now    func() time.Time
-	Logger *zap.SugaredLogger
+	// ReseedState 是推送改为辅种以后辅种现在的情况（#933，生产是 internal.PushReseedStateOf）
+	ReseedState func(ctx context.Context, k ptinternal.PushReseedKey) ptinternal.PushReseedState
+	Now         func() time.Time
+	Logger      *zap.SugaredLogger
 }
 
 // Service 管理等免费的记录并做定时检查。
@@ -136,6 +139,9 @@ func New(cfg Config) *Service {
 	}
 	if cfg.Fresh == nil {
 		cfg.Fresh = ptinternal.FreshPromotion
+	}
+	if cfg.ReseedState == nil {
+		cfg.ReseedState = ptinternal.PushReseedStateOf
 	}
 	if cfg.Push == nil {
 		cfg.Push = ptinternal.PushTorrentToDownloader
@@ -441,6 +447,13 @@ func (s *Service) expire(ctx context.Context, id uint, r *roundState) {
 	if err != nil || w.ExpiresAt.After(s.cfg.Now()) {
 		return
 	}
+	// 推送已经改为辅种（#933）：辅种还没有结果时这一轮不判到期，辅种成了按已推送结束
+	if st := s.reseedState(ctx, w); st.Result == "done" {
+		s.reseedDone(ctx, w, st)
+		return
+	} else if st.Pending() {
+		return
+	}
 	// 上一次自己推送报错（或被打断）、种子其实加进去了，下一次检查以前就到期了：按已推送结束（#973 第六轮评审）；
 	// 是别处推送加进去的记成从别处下载（#973 第七轮评审）
 	if hit, ok := s.landedAfterOwnError(ctx, w, r); ok {
@@ -475,6 +488,14 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		return false
 	}
 	attempt := s.cfg.Now()
+	// 推送已经改为辅种（#933）：辅种成了就结束；辅种进行中、还在等原种子下完时不读站点，过一会儿再看
+	if st := s.reseedState(ctx, w); st.Result == "done" {
+		s.reseedDone(ctx, w, st)
+		return false
+	} else if st.Pending() {
+		s.later(ctx, w, cmp.Or(st.Message, "在等辅种的结果"), r)
+		return false
+	}
 	var site v2.Site
 	if s.cfg.Site != nil {
 		site = s.cfg.Site(w.SiteName)
@@ -526,13 +547,15 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		SiteID: w.SiteName, TorrentID: w.TorrentID, TorrentData: data, Title: w.Title, Category: w.Category, Tags: w.Tags,
 		SavePath: w.SavePath, DownloaderID: w.DownloaderID, Source: ptinternal.SourceKindFreeWatch,
 		Meta:   &ptinternal.PushTorrentMeta{SizeBytes: w.SizeBytes, HasHR: w.HasHR, HRSeedTimeH: w.HRSeedTimeH},
-		Policy: policy, Snapshot: snap,
+		Policy: policy, Snapshot: snap, ReseedCheck: ptinternal.ReseedCheckAuto,
 	}
 	if w.TMDBID > 0 {
 		req.Media = &ptinternal.PushMedia{Type: w.MediaType, TMDBID: w.TMDBID, Season: w.Season}
 	}
 	res, err := s.cfg.Push(ctx, req)
-	done := err == nil && res != nil && (res.Success || res.Skipped || res.Status == ptinternal.PushStatusDuplicate)
+	// 推成了、下载器里本来就有、改为辅种或者在等原种子（#933，辅种任务或等待已经记下了）都算推送有了结果
+	done := err == nil && res != nil && (res.Success || res.Skipped || res.Status == ptinternal.PushStatusDuplicate ||
+		res.Status == ptinternal.PushStatusReseedQueued || res.Status == ptinternal.PushStatusReseedWaiting)
 	if !done && ctx.Err() != nil {
 		// 这一轮超时或停机打断了推送（推送出错、闸门读不到磁盘多半就是因为这个）：第一次只写说明、不推迟，下一轮马上再试；
 		// 连着两次被打断按失败退避（不然推送总跑不完时每一轮都重读详情、重下种子文件）
@@ -548,6 +571,12 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		s.failed(ctx, w, pushFailedText+err.Error(), r)
 	case res == nil:
 		s.failed(ctx, w, pushNoResultText, r)
+	case res.Status == ptinternal.PushStatusReseedQueued || res.Status == ptinternal.PushStatusReseedWaiting:
+		// 推送前辅种（#933）：记下哈希，之后按辅种的结果结束；这期间不再读站点
+		s.later(ctx, w, res.Message, r)
+		s.setInfoHash(ctx, w.ID, res.TorrentHash)
+	case res.Status == ptinternal.PushStatusSkippedElsewhere:
+		_, _ = s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndElsewhere, res.Message, res.TorrentHash, true)
 	case (res.Status == ptinternal.PushStatusDuplicate || res.Skipped) && s.brushHeld(ctx, w.DownloaderID, res.TorrentHash):
 		// 选的下载器里那份是刷流加的：刷流按自己的规则会删，照常等；记下哈希，之后不用读详情就能看它还在不在
 		s.later(ctx, w, "免费了，但"+brushHeldText, r)
@@ -571,6 +600,34 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		s.later(ctx, w, "免费了，但这次没推送："+res.Message, r)
 	}
 	return true
+}
+
+// reseedState 是推送改为辅种以后辅种现在的情况：还没改为辅种（没记下哈希）时是零值。
+func (s *Service) reseedState(ctx context.Context, w models.FreeWatch) ptinternal.PushReseedState {
+	if w.InfoHash == "" {
+		return ptinternal.PushReseedState{}
+	}
+	return s.cfg.ReseedState(ctx, ptinternal.PushReseedKey{Site: w.SiteName, Hash: w.InfoHash, TorrentID: w.TorrentID})
+}
+
+// reseedDone 是辅种成了：按已推送结束，照常发「等到免费了，已推送」的通知（下载器写辅种所在的那台）。
+func (s *Service) reseedDone(ctx context.Context, w models.FreeWatch, st ptinternal.PushReseedState) {
+	msg := fmt.Sprintf("已在下载器 %s 里辅种，不用再下", st.DownloaderName)
+	row, err := s.finish(ctx, w, models.FreeWatchPushed, models.FreeWatchEndPushed, msg, w.InfoHash, false)
+	if err == nil {
+		s.notify(ctx, Message{Kind: KindPushed, Watch: *row, Downloader: st.DownloaderName})
+	}
+}
+
+// setInfoHash 记下改为辅种的种子的哈希（推送前辅种以后按它看辅种的结果）。
+func (s *Service) setInfoHash(ctx context.Context, id uint, hash string) {
+	if hash == "" {
+		return
+	}
+	if err := s.cfg.DB.WithContext(ctx).Model(&models.FreeWatch{}).Where("id = ? AND status = ?", id, models.FreeWatchWatching).
+		Update("info_hash", strings.ToLower(hash)).Error; err != nil {
+		s.cfg.Logger.Warnf("[等免费] 记下 #%d 的种子哈希失败: %v", id, err)
+	}
 }
 
 // interruptedText 是推送被这一轮打断时的说明。
@@ -660,6 +717,14 @@ func (s *Service) failed(ctx context.Context, w models.FreeWatch, why string, r 
 	now := s.cfg.Now()
 	fails := w.Failures + 1
 	if fails >= MaxFailures {
+		// 推送前辅种（#933）还没有结果或者成了：按辅种的结果算，不按没成结束（同 precheck、expire，#973 第八轮评审）
+		if st := s.reseedState(ctx, w); st.Result == "done" {
+			s.reseedDone(ctx, w, st)
+			return
+		} else if st.Pending() {
+			s.later(ctx, w, cmp.Or(st.Message, "在等辅种的结果"), r)
+			return
+		}
 		// 最后这一次是自己推送报错（或被打断）：先看种子其实加进去了没有，加进去了就不按没成结束（#973 第七轮评审）
 		last := w
 		last.Message = why

@@ -3117,7 +3117,20 @@ export interface ReseedSettings {
   notify_channel_ids: number[];
   /** 每日战报里带不带今天的辅种 */
   daily_report: boolean;
+  /** 推送前辅种（#933）：RSS、等免费推送前先在下载器里找同一个种子或文件完全相同的种子。不要 IYUU token */
+  push_enabled: boolean;
+  /** 参与的入口（没保存过时是 rss、free_watch） */
+  push_sources: ReseedPushSource[];
+  /** 在哪些下载器里找，空是全部启用的 */
+  push_downloader_ids: number[];
+  /** 原种子没下完时：wait 等它下完、download 照常下载 */
+  push_incomplete: ReseedPushIncomplete;
+  /** 最多等原种子下完几个小时（只读：按全局设置的暂存种子保留时长，没设置时 24，最多 7 天） */
+  push_wait_hours: number;
 }
+
+export type ReseedPushSource = "rss" | "free_watch";
+export type ReseedPushIncomplete = "wait" | "download";
 
 export type ReseedNotifyMode = "off" | "always" | "changes";
 
@@ -3329,6 +3342,11 @@ export interface ReseedSettingsUpdate {
   notify_mode?: ReseedNotifyMode;
   notify_channel_ids?: number[];
   daily_report?: boolean;
+  /** 推送前辅种的四项（#933）：不传时保留原来的；开着时至少一个来源 */
+  push_enabled?: boolean;
+  push_sources?: ReseedPushSource[];
+  push_downloader_ids?: number[];
+  push_incomplete?: ReseedPushIncomplete;
 }
 
 export type ReseedSiteMode = "all" | "selected";
@@ -3357,7 +3375,8 @@ export type ReseedRecordResult =
   | "rolled_back"
   | "canceled"
   | "gone"
-  | "missing";
+  | "missing"
+  | "waiting";
 
 export interface ReseedRecord {
   id: number;
@@ -3367,8 +3386,13 @@ export interface ReseedRecord {
   source_hash: string;
   downloader_id: number;
   name: string;
-  /** queued 时结果看任务；done / rolled_back / canceled 是任务记录清除后留下的结果；gone 是站点上已经删了这个种子（不再尝试） */
-  state: "queued" | "failed" | "gone" | "done" | "rolled_back" | "canceled";
+  /** queued 时结果看任务；done / rolled_back / canceled 是任务记录清除后留下的结果；gone 是站点上已经删了这个种子（不再尝试）；
+   * waiting 是推送前辅种在等文件相同的原种子下完 */
+  state: "queued" | "failed" | "gone" | "done" | "rolled_back" | "canceled" | "waiting";
+  /** 来源：空串是 IYUU 辅种；推送前辅种是推送的入口（rss、free_watch） */
+  origin: "" | ReseedPushSource;
+  /** 在等原种子下完时，最晚等到什么时候 */
+  wait_until?: string;
   message: string;
   job_id?: number;
   job_state?: TransferState;
@@ -3386,6 +3410,8 @@ export interface ReseedRecordFilter {
   result?: ReseedRecordResult | "";
   site?: string;
   q?: string;
+  /** 来源：iyuu 是 IYUU 辅种，push 是推送前辅种 */
+  origin?: "" | "iyuu" | "push";
 }
 
 export interface ReseedRecordPage extends ReseedPage<ReseedRecord> {
@@ -5976,6 +6002,7 @@ export const reseedApi = {
     if (filter.result) params.set("result", filter.result);
     if (filter.site) params.set("site", filter.site);
     if (filter.q) params.set("q", filter.q);
+    if (filter.origin) params.set("origin", filter.origin);
     return api.get<ReseedRecordPage>(`/api/reseed/records?${params}`);
   },
   /** 在后台重试选中的记录（一轮触发方式为「重试」的轮次） */

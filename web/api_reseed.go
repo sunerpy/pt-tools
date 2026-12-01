@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
+
 	"github.com/sunerpy/pt-tools/internal/iyuu"
 	"github.com/sunerpy/pt-tools/internal/reseed"
 	"github.com/sunerpy/pt-tools/internal/transfer"
@@ -41,11 +43,15 @@ type ReseedSettingsView struct {
 	reseed.Settings
 	Running    bool                        `json:"running"`
 	CurrentRun *scheduler.ReseedCurrentRun `json:"current_run,omitempty"`
+	// PushWaitHours 是推送前辅种最多等原种子下完几个小时（只读：按全局设置的「暂存种子保留时长」，没设置时 24，最多 7 天）
+	PushWaitHours int `json:"push_wait_hours"`
 }
 
 func reseedSettingsView(worker *scheduler.ReseedWorker, got reseed.Settings) ReseedSettingsView {
 	cur := worker.Current()
-	return ReseedSettingsView{Settings: got, Running: worker.Running() || cur != nil, CurrentRun: cur}
+	return ReseedSettingsView{
+		Settings: got, Running: worker.Running() || cur != nil, CurrentRun: cur, PushWaitHours: ptinternal.PushReseedWaitHours(),
+	}
 }
 
 func (s *Server) reseedWorker(w http.ResponseWriter) (*scheduler.ReseedWorker, *reseed.Service, bool) {
@@ -359,7 +365,9 @@ func (s *Server) apiReseedRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	page, size := reseedPage(r)
 	q := r.URL.Query()
-	got, err := svc.Records(r.Context(), reseed.RecordFilter{Result: q.Get("result"), Site: q.Get("site"), Query: q.Get("q")}, page, size)
+	got, err := svc.Records(r.Context(), reseed.RecordFilter{
+		Result: q.Get("result"), Site: q.Get("site"), Query: q.Get("q"), Origin: q.Get("origin"),
+	}, page, size)
 	if err != nil {
 		writeReseedError(w, err)
 		return

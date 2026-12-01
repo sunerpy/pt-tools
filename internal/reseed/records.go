@@ -33,10 +33,14 @@ const (
 	RecordGone = "gone"
 	// RecordMissing 是记录指向的任务已经不在了（被别的途径删掉，结果不知道）
 	RecordMissing = "missing"
+	// RecordWaiting 是推送前辅种在等文件相同的原种子下完（#933）：不能重试，可以删除
+	RecordWaiting = "waiting"
 )
 
 // recordOwnStates 是记录自己的状态就决定了结果、不用看任务的那几种。
-var recordOwnStates = []string{models.ReseedFailed, models.ReseedGone, models.ReseedDone, models.ReseedRolledBack, models.ReseedCanceled}
+var recordOwnStates = []string{
+	models.ReseedFailed, models.ReseedGone, models.ReseedDone, models.ReseedRolledBack, models.ReseedCanceled, models.ReseedWaiting,
+}
 
 // finalJobStates 是辅种任务结束时的状态。
 var finalJobStates = []string{models.TransferDone, models.TransferRolledBack, models.TransferFailed, models.TransferCanceled}
@@ -87,6 +91,8 @@ func recordResult(state string, jobExists bool, jobState string) string {
 		return RecordRolledBack
 	case models.ReseedCanceled:
 		return RecordCanceled
+	case models.ReseedWaiting:
+		return RecordWaiting
 	}
 	if !jobExists {
 		return RecordMissing
@@ -114,6 +120,8 @@ func whereRecordResult(q *gorm.DB, result string) (*gorm.DB, bool) {
 		return q, true
 	case RecordGone:
 		return q.Where("rr.state = ?", models.ReseedGone), true
+	case RecordWaiting:
+		return q.Where("rr.state = ?", models.ReseedWaiting), true
 	case RecordDone:
 		return byJob(models.ReseedDone, models.TransferDone), true
 	case RecordFailed:
@@ -170,7 +178,15 @@ type RecordFilter struct {
 	Result string
 	Site   string
 	Query  string
+	// Origin 是来源：空是全部，iyuu 是 IYUU 辅种，push 是推送前辅种（#933）
+	Origin string
 }
+
+// 记录来源的筛选值（RecordFilter.Origin）。
+const (
+	OriginIYUU = "iyuu"
+	OriginPush = "push"
+)
 
 // RecordPage 是一页记录。Sites 是记录里出现过的站点（筛选用）。
 type RecordPage struct {
@@ -187,6 +203,15 @@ func (s *Service) Records(ctx context.Context, f RecordFilter, page, size int) (
 	q, ok := whereRecordResult(s.recordQuery(ctx), strings.TrimSpace(f.Result))
 	if !ok {
 		return RecordPage{}, fmt.Errorf("%w: 不认识的结果 %q", ErrInvalid, f.Result)
+	}
+	switch strings.TrimSpace(f.Origin) {
+	case "":
+	case OriginIYUU:
+		q = q.Where("rr.origin = ''")
+	case OriginPush:
+		q = q.Where("rr.origin <> ''")
+	default:
+		return RecordPage{}, fmt.Errorf("%w: 不认识的来源 %q（只能是 iyuu 或 push）", ErrInvalid, f.Origin)
 	}
 	if site := strings.TrimSpace(f.Site); site != "" {
 		q = q.Where("rr.site_name = ?", site)
@@ -382,7 +407,7 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			continue
 		}
 		d.present[hash] = true
-		s.attempt(ctx, p, src, iyuu.Candidate{InfoHash: hash, TorrentID: v.TorrentID}, v.SiteName)
+		s.attempt(ctx, p, src, iyuu.Candidate{InfoHash: hash, TorrentID: v.TorrentID}, v.SiteName, v.Origin)
 		p.progress()
 	}
 	return res, nil

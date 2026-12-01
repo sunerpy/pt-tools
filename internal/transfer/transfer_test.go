@@ -1293,11 +1293,15 @@ func TestReseedJobRetriesRecord(t *testing.T) {
 	assert.Contains(t, got.Message, "写种子记录失败")
 
 	require.NoError(t, e.db.AutoMigrate(&models.TorrentInfo{}))
+	// 同一个种子以前推过、下完过（后来删掉了）：旧的完成时间清掉，整理入库的补查不按它排这个辅种（#933 第五轮评审）
+	oldDone := e.now.Add(-30 * 24 * time.Hour)
+	require.NoError(t, e.db.Create(&models.TorrentInfo{SiteName: "hdsky", TorrentID: "654", Title: "以前推过", IsCompleted: true, CompletedAt: &oldDone}).Error)
 	e.svc.RunOnce(ctx)
 	assert.Equal(t, models.TransferDone, e.job(j.ID).State, e.job(j.ID).Message)
 	var rec models.TorrentInfo
 	require.NoError(t, e.db.Where("site_name = ? AND torrent_id = ?", "hdsky", "654").First(&rec).Error)
 	assert.Equal(t, ReseedSource, rec.DownloadSource)
+	assert.Nil(t, rec.CompletedAt, "旧的完成时间清掉")
 }
 
 // EnqueueReseed 的回调在建任务的同一个事务里：回调写的行与任务一起提交；回调出错时任务也不存在；
