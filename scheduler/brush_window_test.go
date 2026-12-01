@@ -118,3 +118,14 @@ func TestBrushDue_RunWindowEdge(t *testing.T) {
 	assert.False(t, brushDue(task, tuesday0400, time.UTC), "没有时段时照常按间隔")
 	assert.True(t, brushDue(task, last.Add(time.Hour), time.UTC))
 }
+
+// 库里的时段读不出来：两种模式都不加种，原因写明要重新设置
+func TestBrushAddGate_BrokenWindows(t *testing.T) {
+	broken := models.BrushRunWindows{{Start: models.BrokenWindowClock, End: models.BrokenWindowClock}}
+	for _, mode := range []string{"", models.BrushWindowInside, models.BrushWindowOutside} {
+		ok, why, next := BrushAddGate(models.BrushTask{RunWindows: broken, RunWindowMode: mode}, time.Now(), time.UTC)
+		assert.False(t, ok, mode)
+		assert.Contains(t, why, "运行时段读不出来")
+		assert.True(t, next.IsZero())
+	}
+}

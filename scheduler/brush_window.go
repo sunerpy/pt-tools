@@ -14,6 +14,10 @@ func BrushAddGate(task models.BrushTask, now time.Time, loc *time.Location) (ok 
 	if len(task.RunWindows) == 0 {
 		return true, "", time.Time{}
 	}
+	if schedule.ValidateWindows(task.RunWindows) != nil {
+		// 库里的时段读不出来或写得不对：不加种（两种模式都一样），等用户重新设置
+		return false, "暂停加种：运行时段读不出来，请在任务里重新设置", time.Time{}
+	}
 	if loc == nil {
 		loc = time.Local
 	}

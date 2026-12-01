@@ -129,11 +129,17 @@ func (w *BrushRunWindows) Scan(src any) error {
 	}
 	var out []schedule.Window
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return fmt.Errorf("运行时段读不出来: %w", err)
+		// 读不出来（手改过库等）时不让整张任务表都读不出来（那样所有任务的采样、删种都会停）：
+		// 换成一段写不对的时段，加种闸门见到它就不加种（scheduler.BrushAddGate），页面上提示重新设置
+		*w = BrushRunWindows{{Start: BrokenWindowClock, End: BrokenWindowClock}}
+		return nil
 	}
 	*w = out
 	return nil
 }
+
+// BrokenWindowClock 是库里的运行时段读不出来时换上的钟点：不是 HH:MM，校验不过，加种闸门按「读不出来」处理。
+const BrokenWindowClock = "??:??"
 
 // MarshalJSON 没有时段时写 []，不写 null：配置网关按列表接口的值整份提交，形状要和请求一样。
 func (w BrushRunWindows) MarshalJSON() ([]byte, error) {

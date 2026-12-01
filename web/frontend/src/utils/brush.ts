@@ -216,6 +216,7 @@ function mergeSpans(spans: DaySpan[]): DaySpan[] {
 /**
  * 一周预览：周一到周日每天能加种的时间段（与 schedule.InWindows 同一个算法：
  * 跨零点的部分算在开始那天、落到第二天的日历上；多段取并集；「时段内不加种」取反）。没有时段时全天都能加种。
+ * rows 是编辑框里的行：「每天」是 7 天都选中，一天都没选的段不画（保存时会被拦下）。
  */
 export function weekPreview(
   rows: readonly BrushRunWindow[],
@@ -226,7 +227,7 @@ export function weekPreview(
     const s = clockMinutes(w.start);
     const e = clockMinutes(w.end);
     if (s === null || e === null) continue;
-    for (const d of w.days.length ? w.days : ALL_DAYS) {
+    for (const d of w.days) {
       if (e > s) {
         covered.get(d)?.push({ from: s, to: e });
         continue;
@@ -248,6 +249,16 @@ export function weekPreview(
     if (at < DAY_MIN) off.push({ from: at, to: DAY_MIN });
     return { day: value, label, spans: off };
   });
+}
+
+function clockText(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
+/** 预览里一天的文字（给读屏用）：「周一能加种：00:00–01:00、17:30–24:00」，一段都没有时「周一不能加种」 */
+export function dayPreviewText(label: string, spans: readonly DaySpan[]): string {
+  if (!spans.length) return `周${label}不能加种`;
+  return `周${label}能加种：${spans.map((x) => `${clockText(x.from)}–${clockText(x.to)}`).join("、")}`;
 }
 
 /** 列表里的「暂停加种」：任务开着、有运行时段、现在不能加种时给出原因，否则为空 */
@@ -338,12 +349,20 @@ export function brushDeletedText(
   return parts.join("，");
 }
 
-/** 下次运行时间（毫秒）；从没运行过时为 null（启动后一分钟内会跑） */
-export function nextRunAt(task: Pick<BrushTask, "last_run_at" | "interval_min">): number | null {
+/**
+ * 下次运行时间（毫秒）；从没运行过时为 null（启动后一分钟内会跑）。按间隔到点；有运行时段时，
+ * 能否加种的状态先变（过了时段的边界）也会跑一轮（与后端 scheduler.brushDue 一致），取早的那个。
+ */
+export function nextRunAt(
+  task: Pick<BrushTask, "last_run_at" | "interval_min"> &
+    Partial<Pick<BrushTask, "run_window_state">>,
+): number | null {
   if (!task.last_run_at) return null;
   const t = Date.parse(task.last_run_at);
   if (Number.isNaN(t)) return null;
-  return t + task.interval_min * 60_000;
+  const byInterval = t + task.interval_min * 60_000;
+  const edge = Date.parse(task.run_window_state?.next_change ?? "");
+  return Number.isNaN(edge) ? byInterval : Math.min(byInterval, edge);
 }
 
 type Tone = "ok" | "warn" | "dang" | "info" | "primary" | "neutral";

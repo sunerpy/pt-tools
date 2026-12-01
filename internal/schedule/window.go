@@ -74,10 +74,12 @@ func NormalizeWindows(ws []Window) []Window {
 type span struct{ from, to time.Time }
 
 // spans 列出 day 前一天到往后 windowHorizon 天里各段的起止（按 loc 的墙上时间）。时段不对的跳过。
+// 日期与星期按日历算（用 UTC 推日子）：在零点拨钟的时区，那一天的 00:00 不存在，按 loc 取零点会落到前一天。
+// 跨不跨零点按钟点比：夏令时拨快的那一小时里的时刻会被挪动，拿挪过的时刻比会把一小时的段当成到次日。
 func spans(ws []Window, day time.Time, loc *time.Location) []span {
 	var out []span
 	for i := -1; i <= windowHorizon; i++ {
-		d := time.Date(day.Year(), day.Month(), day.Day()+i, 0, 0, 0, 0, loc)
+		d := time.Date(day.Year(), day.Month(), day.Day()+i, 0, 0, 0, 0, time.UTC)
 		for _, w := range ws {
 			if len(w.Days) > 0 && !slices.Contains(w.Days, int(d.Weekday())) {
 				continue
@@ -89,11 +91,13 @@ func spans(ws []Window, day time.Time, loc *time.Location) []span {
 			}
 			from := time.Date(d.Year(), d.Month(), d.Day(), sh, sm, 0, 0, loc)
 			to := time.Date(d.Year(), d.Month(), d.Day(), eh, em, 0, 0, loc)
-			if !to.After(from) {
+			if eh*60+em <= sh*60+sm {
 				// 结束不晚于开始：到次日的这个钟点（相等时是整整一天）
 				to = time.Date(d.Year(), d.Month(), d.Day()+1, eh, em, 0, 0, loc)
 			}
-			out = append(out, span{from, to})
+			if to.After(from) { // 拨快时空掉的那一小时里的段是空的
+				out = append(out, span{from, to})
+			}
 		}
 	}
 	return out

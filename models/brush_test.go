@@ -505,3 +505,22 @@ func TestBrushTask_RunWindowsRoundTrip(t *testing.T) {
 	require.NoError(t, db.Raw("SELECT run_windows FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
 	assert.Empty(t, raw, "清空时段写回空串")
 }
+
+// 库里的 run_windows 读不出来（手改过库等）：整张任务表照样读得出来，这一行换成一段写不对的时段（加种闸门见到它就不加种）
+func TestBrushTask_RunWindowsCorruptedRow(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	ok := &BrushTask{Name: "ok", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	bad := &BrushTask{Name: "bad", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(ok))
+	require.NoError(t, repo.SaveTask(bad))
+	require.NoError(t, db.Exec("UPDATE brush_tasks SET run_windows = ? WHERE id = ?", `{"days":[1]}`, bad.ID).Error)
+	tasks, err := repo.ListTasks()
+	require.NoError(t, err, "一行坏了不让整张表读不出来")
+	require.Len(t, tasks, 2)
+	assert.Empty(t, tasks[0].RunWindows)
+	assert.Equal(t, BrushRunWindows{{Start: BrokenWindowClock, End: BrokenWindowClock}}, tasks[1].RunWindows)
+	got, err := repo.GetTask(bad.ID)
+	require.NoError(t, err, "读得出来才改得回去")
+	assert.Len(t, got.RunWindows, 1)
+}

@@ -93,3 +93,19 @@ func TestConfigBrushKeepsRunWindows(t *testing.T) {
 	assert.JSONEq(t, `[{"days":[0,6],"start":"09:00","end":"23:00"}]`, string(b))
 	assert.Equal(t, "outside", task.Item["run_window_mode"])
 }
+
+// 网关里 null 是清空：预览和结果写的清空，保存的也是清空（接口本身把 null 当成保留原值，网关先换成清空的写法）
+func TestConfigBrushNullClearsRunWindows(t *testing.T) {
+	srv, _, ds := newBrushServer(t)
+	srv.buildHandler()
+	task := configRoundTrip(t, srv, "brush_tasks", ConfigChange{Op: "add", Values: map[string]any{
+		"name": "晚上刷", "site_name": "hdsky", "downloader_id": ds.ID, "enabled": false, "interval_min": 30, "max_downloading": 2,
+		"run_windows": []any{map[string]any{"days": []any{1}, "start": "17:30", "end": "02:00"}}, "run_window_mode": "outside",
+	}})
+	require.NotEmpty(t, task.ID)
+	task = configRoundTrip(t, srv, "brush_tasks", ConfigChange{Op: "update", ID: task.ID, Values: map[string]any{"run_windows": nil, "run_window_mode": nil}})
+	b, err := json.Marshal(task.Item["run_windows"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[]`, string(b), "null 清空了时段")
+	assert.Equal(t, "", task.Item["run_window_mode"])
+}

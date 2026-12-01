@@ -69,3 +69,31 @@ func TestValidateWindows(t *testing.T) {
 	assert.Equal(t, []Window{{Days: []int{0, 6}, Start: "09:00", End: "23:30"}}, NormalizeWindows([]Window{{Days: []int{6, 0}, Start: "9:00", End: "23:30"}}))
 	assert.Nil(t, NormalizeWindows([]Window{}))
 }
+
+// 夏令时切换的那一天：时段按墙上的钟点算。春天拨快时空掉的那一小时里的时段是空的，不会变成 24 小时；
+// 在零点切换的时区，那一天的星期与日期照样认得出来，当天的时段不丢
+func TestInWindowsDST(t *testing.T) {
+	london, err := time.LoadLocation("Europe/London")
+	require.NoError(t, err)
+	// 2026-03-29（星期日）01:00 GMT 直接到 02:00 BST：01:00–02:00 这一段当天不存在
+	gap := []Window{{Start: "01:00", End: "02:00"}}
+	noon := time.Date(2026, 3, 29, 12, 0, 0, 0, london)
+	in, next := InWindows(gap, noon, london)
+	assert.False(t, in)
+	assert.Equal(t, time.Date(2026, 3, 30, 1, 0, 0, 0, london), next, "下一次是次日 01:00，不是把空掉的一小时当成 24 小时")
+
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	in, _ = InWindows([]Window{{Start: "02:00", End: "03:00"}}, time.Date(2026, 3, 8, 12, 0, 0, 0, ny), ny)
+	assert.False(t, in, "空掉的 02:00–03:00 不会变成整天")
+
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	// 2026-09-06（星期日）00:00 拨到 01:00：当天的零点不存在，星期日的时段照样算
+	sunday := []Window{{Days: []int{0}, Start: "10:00", End: "18:00"}}
+	in, next = InWindows(sunday, time.Date(2026, 9, 6, 12, 0, 0, 0, santiago), santiago)
+	assert.True(t, in, "星期日 12:00 在星期日的时段里")
+	assert.Equal(t, time.Date(2026, 9, 6, 18, 0, 0, 0, santiago), next)
+	in, _ = InWindows(sunday, time.Date(2026, 9, 5, 12, 0, 0, 0, santiago), santiago)
+	assert.False(t, in, "星期六不在")
+}

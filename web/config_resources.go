@@ -289,6 +289,16 @@ func (s *Server) configResources() []*configResource {
 				"删除任务时，留下的种子交给自动删种",
 				"设了运行时段时，不加种的时段里只停加种：没下完的种子继续下载，采样与删种照常，任务开关不变",
 			},
+			// 接口里这两项没带（null）是保留原值；网关里 null 一律是清空（预览、结果都这样写），这里换成清空的写法，
+			// 免得预览写着清空、保存时却保留了
+			before: func(_ string, _, values map[string]any) error {
+				for k, empty := range map[string]any{"run_windows": []any{}, "run_window_mode": ""} {
+					if v, ok := values[k]; ok && v == nil {
+						values[k] = empty
+					}
+				}
+				return nil
+			},
 		},
 		{
 			Name: "transfer_rules", Title: "转移做种规则", Kind: configList, Path: "/api/transfer/rules", Wrap: "items",

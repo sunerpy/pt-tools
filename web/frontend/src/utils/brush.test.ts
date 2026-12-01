@@ -12,6 +12,7 @@ import {
   brushSectionFor,
   brushStepKind,
   configOf,
+  dayPreviewText,
   defaultBrushConfig,
   discountLabel,
   hasBrushSection,
@@ -228,10 +229,40 @@ describe("运行时段（#932）", () => {
     expect(day(whole, "三")).toEqual([[480, 1440]]);
     expect(day(whole, "四")).toEqual([[0, 480]]);
     expect(day(weekPreview([], "outside"), "四")).toEqual([[0, 1440]]);
-    // 空的星期（接口里的「每天」）每天都算
-    expect(day(weekPreview([{ days: [], start: "01:00", end: "02:00" }], "inside"), "日")).toEqual([
-      [60, 120],
-    ]);
+    // 编辑框里一天都没选的段不画（保存时会被拦下；「每天」在编辑框里是 7 天都选中）
+    expect(day(weekPreview([{ days: [], start: "01:00", end: "02:00" }], "inside"), "日")).toEqual(
+      [],
+    );
+  });
+
+  it("预览一天的文字（读屏用）", () => {
+    expect(
+      dayPreviewText("一", [
+        { from: 0, to: 60 },
+        { from: 1050, to: 1440 },
+      ]),
+    ).toBe("周一能加种：00:00–01:00、17:30–24:00");
+    expect(dayPreviewText("日", [])).toBe("周日不能加种");
+  });
+
+  it("下次运行：过了时段边界也会跑一轮，边界早于间隔到点时取边界", () => {
+    const base = { last_run_at: "2026-12-07T09:05:00Z", interval_min: 60 };
+    expect(nextRunAt(base)).toBe(Date.parse("2026-12-07T10:05:00Z"));
+    const paused = {
+      can_add: false,
+      reason: "暂停加种，17:30 起恢复",
+      next_change: "2026-12-07T09:30:00Z",
+    };
+    expect(nextRunAt({ ...base, run_window_state: paused })).toBe(
+      Date.parse("2026-12-07T09:30:00Z"),
+    );
+    const later = { can_add: true, next_change: "2026-12-07T18:00:00Z" };
+    expect(nextRunAt({ ...base, run_window_state: later })).toBe(
+      Date.parse("2026-12-07T10:05:00Z"),
+    );
+    expect(nextRunAt({ ...base, run_window_state: { can_add: true } })).toBe(
+      Date.parse("2026-12-07T10:05:00Z"),
+    );
   });
 
   it("列表里的「暂停加种」只给开着、现在不能加种的任务", () => {

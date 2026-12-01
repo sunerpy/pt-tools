@@ -71,7 +71,7 @@ Run windows decide when a task may add new torrents, for example only at night, 
 - **Time zone**: the server's time zone (the machine or container running pt-tools). The Docker image defaults to `Asia/Shanghai`; change it with the `TZ` environment variable.
 - The week preview below the windows draws the allowed time (green) for Monday to Sunday. **Copy from another task** (从别的任务复制) copies another task's windows and mode.
 
-When adding is not allowed, a round stops adding after sampling and removal, and the run result says 暂停加种，17:30 起恢复 (adding paused, resumes at 17:30; 明天 02:00 for tomorrow, a date for later days). Enabled tasks show the same note in the task list. When a round crosses a window boundary halfway through, the remaining torrents are not added. **Run now** follows the run windows too. After the allowed state changes, a round runs within a minute instead of waiting for the full check interval.
+When adding is not allowed, a round stops adding after sampling and removal, and the run result says 暂停加种，17:30 起恢复 (adding paused, resumes at 17:30; 明天 02:00 for tomorrow, a date for later days). Enabled tasks show the same note in the task list. When a round crosses a window boundary halfway through, the remaining torrents are not added. **Run now** follows the run windows too. Once a window boundary has passed, the next check (once a minute) runs a round instead of waiting for the full check interval, and the task list's next run shows that time; after changing the windows, click **Run now** to add by the new windows straight away.
 
 Run windows do not limit seeding uploads. To cap upload during busy hours, also use qBittorrent's alternative speed limit schedule or Transmission's alternative speed schedule.
 

@@ -867,10 +867,6 @@ describe("刷流任务页", () => {
   });
 });
 
-/*
- * 删除任务时选留下的种子怎么办（2026-11-01 用户决定）：交给自动删种（默认），或者保留（加 pt-tools-keep）。
- * 保留时有种子保留失败，接口回 502 和保留失败的种子：对话框不关，列出是哪几个。
- */
 describe("运行时段（#932）", () => {
   /** 填一个原生输入框（时间框按 aria-label 找） */
   function setInput(label: string, value: string) {
@@ -1128,6 +1124,59 @@ describe("运行时段（#932）", () => {
     expect(body.run_window_mode).toBe("inside");
   });
 
+  it("编辑过有时段的任务再新建：新建框里没有时段、模式回到时段内加种；复制列表不列正在编辑的任务", async () => {
+    await mountPage([
+      task({ run_windows: WEEKDAY_WINDOWS, run_window_mode: "outside" }),
+      task({ id: 2, name: "MT 刷流", site_name: "mteam", run_windows: WEEKDAY_WINDOWS }),
+    ]);
+    await openEditOf("HDSky 刷流");
+    expect(windowRowsEl()).toHaveLength(1);
+    const sel = document.querySelector<HTMLElement>("[data-testid=brush-window-copy]")!;
+    (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
+    const listId = sel.querySelector("input")?.getAttribute("aria-controls");
+    const items = () => [
+      ...(document
+        .getElementById(listId ?? "")
+        ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+    ];
+    await vi.waitFor(() => expect(items().length).toBeGreaterThan(0));
+    expect(items().map((o) => (o.textContent ?? "").trim())).toEqual(["MT 刷流"]);
+    expect(sel.querySelector("input")?.getAttribute("aria-label")).toBe("从别的任务复制运行时段");
+    // 预览每天一行，读屏读得到能加种的时间
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>("[data-testid=brush-week] .brush-week__bar"),
+    ];
+    expect(rows[0]!.getAttribute("role")).toBe("img");
+    expect(rows[0]!.getAttribute("aria-label")).toBe("周一能加种：00:00–17:30");
+
+    button("取消").click();
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    expect(windowRowsEl()).toHaveLength(0);
+    expect(
+      document
+        .querySelector("[data-testid=brush-window-mode] .el-radio.is-checked")
+        ?.textContent?.trim(),
+    ).toBe("时段内加种");
+  });
+
+  it("一段的星期全点掉：预览里不画这一段", async () => {
+    await mountPage([]);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    await openDialog(() => button("新建任务").click());
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-window-add]")!.click();
+    await flush();
+    for (const box of windowRowsEl()[0]!.querySelectorAll<HTMLInputElement>(
+      ".el-checkbox-button input",
+    )) {
+      box.click();
+      await flush();
+    }
+    const spans = document.querySelectorAll("[data-testid=brush-week] .brush-week__on");
+    expect(spans).toHaveLength(0);
+  });
+
   it("手机卡片：开着、不能加种时状态写「暂停加种」并写出原因", async () => {
     // 用例失败时也要还原，不然后面的用例都按手机画
     const spy = vi.spyOn(window, "matchMedia").mockImplementation(
@@ -1166,6 +1215,10 @@ describe("运行时段（#932）", () => {
   });
 });
 
+/*
+ * 删除任务时选留下的种子怎么办（2026-11-01 用户决定）：交给自动删种（默认），或者保留（加 pt-tools-keep）。
+ * 保留时有种子保留失败，接口回 502 和保留失败的种子：对话框不关，列出是哪几个。
+ */
 describe("删除刷流任务", () => {
   const dialog = () => document.querySelector<HTMLElement>("[data-testid=brush-delete-dialog]");
   const choice = (value: string) =>

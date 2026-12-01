@@ -39,6 +39,7 @@ import {
   brushSectionFor,
   configOf,
   type DaySpan,
+  dayPreviewText,
   defaultBrushConfig,
   discountLabel,
   hasBrushSection,
@@ -1266,6 +1267,7 @@ function progressText(t: BrushTorrent): string {
               v-model="copyFrom"
               size="small"
               placeholder="从别的任务复制"
+              aria-label="从别的任务复制运行时段"
               class="brush-windows__copy"
               data-testid="brush-window-copy"
               @change="copyWindowsFrom">
@@ -1286,7 +1288,10 @@ function progressText(t: BrushTorrent): string {
         <div v-if="formWindows.length" class="brush-week" data-testid="brush-week">
           <div v-for="row in formPreview" :key="row.day" class="brush-week__row">
             <span class="brush-week__day">周{{ row.label }}</span>
-            <div class="brush-week__bar" :aria-label="`周${row.label}能加种的时间`">
+            <div
+              class="brush-week__bar"
+              role="img"
+              :aria-label="dayPreviewText(row.label, row.spans)">
               <span
                 v-for="(x, j) in row.spans"
                 :key="j"
