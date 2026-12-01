@@ -1373,6 +1373,8 @@ export interface TorrentPushRequest {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  /** 搜索结果里这个种子带 H&R 标记：加进下载器以后记进种子记录，自动删种按它保护 */
+  hasHR?: boolean;
   /** 条目（按条目搜索的结果里推送时带上）：写进种子记录，整理入库按它整理 */
   mediaType?: MediaKind;
   tmdbId?: number;
@@ -1402,6 +1404,7 @@ export interface TorrentPushItem {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  hasHR?: boolean;
 }
 
 export interface BatchTorrentPushRequest {
