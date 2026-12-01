@@ -2524,6 +2524,26 @@ export const maintenanceApi = {
 
 // ---------------------------------------------------------------- 刷流（M3）
 
+/** 运行时段的模式（#932）：inside 列出的时段内加种，outside 列出的时段内不加种 */
+export type BrushWindowMode = "inside" | "outside";
+
+/**
+ * 运行时段的一段（#932，按服务器时区）：days 是星期几（0 是星期日），空数组表示每天；
+ * start、end 是 HH:MM，end 不晚于 start 表示到次日的 end，相等是整整 24 小时。
+ */
+export interface BrushRunWindow {
+  days: number[];
+  start: string;
+  end: string;
+}
+
+/** 运行时段的当前状态（只读）：现在能不能加种、不能时的原因（「暂停加种，17:30 起恢复」）、下次变化的时刻 */
+export interface BrushWindowState {
+  can_add: boolean;
+  reason?: string;
+  next_change?: string;
+}
+
 /** 刷流任务的配置（与 models.BrushTask 同名字段；体积单位 GB，时长单位见字段名） */
 export interface BrushTaskConfig {
   name: string;
@@ -2558,6 +2578,10 @@ export interface BrushTaskConfig {
   remove_inactive_h: number;
   remove_free_expired_incomplete: boolean;
   remove_with_data: boolean;
+  /** 运行时段（#932）：空 = 全天都能加种。不带时服务器保留原来的，带空数组才清空 */
+  run_windows?: BrushRunWindow[];
+  /** 运行时段的模式；空值同 inside */
+  run_window_mode?: BrushWindowMode | "";
 }
 
 export interface BrushStat {
@@ -2582,6 +2606,10 @@ export interface BrushTask extends BrushTaskConfig {
   active_size_bytes: number;
   today: BrushStat;
   total: BrushStat;
+  run_windows: BrushRunWindow[];
+  run_window_mode: BrushWindowMode | "";
+  /** 运行时段的当前状态；没有时段时不给 */
+  run_window_state?: BrushWindowState;
 }
 
 export type BrushTorrentState = "active" | "removed" | "gone";

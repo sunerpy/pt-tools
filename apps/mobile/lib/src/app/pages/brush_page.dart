@@ -371,6 +371,8 @@ class _TaskCard extends ConsumerWidget {
         subtitle: Text(
           [
             if (!b.enabled) s.brushDisabled,
+            // 运行时段让任务暂停加种时主机给的说明（「暂停加种，17:30 起恢复」），原样显示
+            if ((b.addPaused ?? '').isNotEmpty) b.addPaused!,
             s.brushActive(b.active),
             periodLine,
             s.brushTotal(

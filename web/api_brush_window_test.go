@@ -35,10 +35,10 @@ func TestBrushAPI_RunWindows(t *testing.T) {
 	path := fmt.Sprintf("/api/brush/tasks/%d", created.ID)
 	get := func() BrushTaskView {
 		t.Helper()
-		w := serveAuthed(mux, http.MethodGet, path, "")
-		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		rec := serveAuthed(mux, http.MethodGet, path, "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var v BrushTaskView
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &v))
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &v))
 		return v
 	}
 

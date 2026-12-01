@@ -5,6 +5,7 @@ import { ApiError, type BrushTask } from "@/api";
 import {
   brushDeletedText,
   brushDeleteFailure,
+  brushPausedReason,
   brushRunDuration,
   brushRunStatus,
   brushRunTrigger,
@@ -15,10 +16,17 @@ import {
   discountLabel,
   hasBrushSection,
   limitSummary,
+  MAX_RUN_WINDOWS,
   nextRunAt,
   removalSummary,
   runMessage,
+  serializeWindows,
   taskDiscounts,
+  weekPreview,
+  windowEndTag,
+  windowModeOf,
+  windowProblem,
+  windowRows,
 } from "./brush";
 
 describe("brushSectionFor", () => {
@@ -118,6 +126,125 @@ describe("brush utils", () => {
     expect(configOf(task)).not.toHaveProperty("id");
     expect(nextRunAt(task)).toBe(Date.parse("2026-10-06T10:10:00Z"));
     expect(nextRunAt({ ...task, last_run_at: undefined })).toBeNull();
+  });
+});
+
+describe("运行时段（#932）", () => {
+  const brushTask = (over: Partial<BrushTask> = {}) =>
+    ({ ...defaultBrushConfig(), id: 3, name: "x", ...over }) as BrushTask;
+
+  it("默认没有时段、按「时段内加种」；老任务的空模式也按时段内加种", () => {
+    const c = defaultBrushConfig();
+    expect(c.run_windows).toEqual([]);
+    expect(c.run_window_mode).toBe("inside");
+    expect(windowModeOf("")).toBe("inside");
+    expect(windowModeOf(undefined)).toBe("inside");
+    expect(windowModeOf("outside")).toBe("outside");
+    expect(configOf(brushTask({ run_window_mode: "" })).run_window_mode).toBe("inside");
+  });
+
+  it("取回配置时时段整份复制：改编辑框里的不动列表里的任务", () => {
+    const t = brushTask({ run_windows: [{ days: [1, 2], start: "17:30", end: "02:00" }] });
+    const c = configOf(t);
+    expect(c.run_windows).toEqual(t.run_windows);
+    c.run_windows[0]!.days.push(3);
+    c.run_windows[0]!.start = "09:00";
+    expect(t.run_windows).toEqual([{ days: [1, 2], start: "17:30", end: "02:00" }]);
+  });
+
+  it("编辑框里「每天」是 7 天都选中，保存时写回空数组；星期从小到大、去重", () => {
+    const rows = windowRows([
+      { days: [], start: "00:00", end: "08:00" },
+      { days: [6, 0], start: "17:00", end: "01:00" },
+    ]);
+    expect(rows[0]!.days).toHaveLength(7);
+    expect(serializeWindows(rows)).toEqual([
+      { days: [], start: "00:00", end: "08:00" },
+      { days: [0, 6], start: "17:00", end: "01:00" },
+    ]);
+    expect(serializeWindows([{ days: [5, 1, 1], start: "09:00", end: "10:00" }])).toEqual([
+      { days: [1, 5], start: "09:00", end: "10:00" },
+    ]);
+  });
+
+  it("结束早于开始标「次日」，相等标「24 小时」", () => {
+    expect(windowEndTag({ start: "17:30", end: "02:00" })).toBe("次日");
+    expect(windowEndTag({ start: "08:00", end: "08:00" })).toBe("24 小时");
+    expect(windowEndTag({ start: "09:00", end: "18:00" })).toBe("");
+    expect(windowEndTag({ start: "", end: "18:00" })).toBe("");
+  });
+
+  it("写得不对时说明第几段哪里不对", () => {
+    expect(windowProblem([])).toBe("");
+    expect(windowProblem([{ days: [1], start: "17:30", end: "02:00" }])).toBe("");
+    expect(
+      windowProblem([
+        { days: [1], start: "17:30", end: "02:00" },
+        { days: [], start: "1", end: "2" },
+      ]),
+    ).toBe("运行时段第 2 段至少选一天");
+    expect(windowProblem([{ days: [1], start: "", end: "02:00" }])).toBe(
+      "运行时段第 1 段要填开始和结束时间",
+    );
+    expect(windowProblem([{ days: [1], start: "24:00", end: "02:00" }])).toBe(
+      "运行时段第 1 段要填开始和结束时间",
+    );
+    const many = Array.from({ length: MAX_RUN_WINDOWS + 1 }, () => ({
+      days: [1],
+      start: "01:00",
+      end: "02:00",
+    }));
+    expect(windowProblem(many)).toBe(`运行时段最多 ${MAX_RUN_WINDOWS} 段`);
+  });
+
+  /** 预览里某一天（按周一到周日排）的段，写成 [开始分钟, 结束分钟] */
+  const day = (p: ReturnType<typeof weekPreview>, label: string) =>
+    p.find((r) => r.label === label)!.spans.map((x) => [x.from, x.to]);
+
+  it("预览：跨零点的部分落到第二天，周日的落到周一；多段取并集", () => {
+    const p = weekPreview(
+      [
+        { days: [5], start: "17:30", end: "02:00" },
+        { days: [0], start: "23:00", end: "01:00" },
+        { days: [5], start: "16:00", end: "18:00" },
+      ],
+      "inside",
+    );
+    expect(p.map((r) => r.label)).toEqual(["一", "二", "三", "四", "五", "六", "日"]);
+    expect(day(p, "五")).toEqual([[960, 1440]]);
+    expect(day(p, "六")).toEqual([[0, 120]]);
+    expect(day(p, "日")).toEqual([[1380, 1440]]);
+    expect(day(p, "一")).toEqual([[0, 60]]);
+    expect(day(p, "三")).toEqual([]);
+  });
+
+  it("预览：「时段内不加种」取反；开始等于结束是整天；没有时段时全天都能加种", () => {
+    const off = weekPreview([{ days: [1, 2, 3, 4, 5], start: "17:30", end: "02:00" }], "outside");
+    expect(day(off, "一")).toEqual([[0, 1050]]);
+    expect(day(off, "二")).toEqual([[120, 1050]]);
+    expect(day(off, "六")).toEqual([[120, 1440]]);
+    expect(day(off, "日")).toEqual([[0, 1440]]);
+    const whole = weekPreview([{ days: [3], start: "08:00", end: "08:00" }], "inside");
+    expect(day(whole, "三")).toEqual([[480, 1440]]);
+    expect(day(whole, "四")).toEqual([[0, 480]]);
+    expect(day(weekPreview([], "outside"), "四")).toEqual([[0, 1440]]);
+    // 空的星期（接口里的「每天」）每天都算
+    expect(day(weekPreview([{ days: [], start: "01:00", end: "02:00" }], "inside"), "日")).toEqual([
+      [60, 120],
+    ]);
+  });
+
+  it("列表里的「暂停加种」只给开着、现在不能加种的任务", () => {
+    const paused = { can_add: false, reason: "暂停加种，17:30 起恢复" };
+    expect(brushPausedReason({ enabled: true, run_window_state: paused })).toBe(
+      "暂停加种，17:30 起恢复",
+    );
+    expect(brushPausedReason({ enabled: false, run_window_state: paused })).toBe("");
+    expect(brushPausedReason({ enabled: true, run_window_state: { can_add: true } })).toBe("");
+    expect(brushPausedReason({ enabled: true })).toBe("");
+    expect(brushPausedReason({ enabled: true, run_window_state: { can_add: false } })).toBe(
+      "暂停加种",
+    );
   });
 });
 

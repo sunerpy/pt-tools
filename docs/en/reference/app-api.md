@@ -285,7 +285,7 @@ Each item has `id`, `site`, `torrent_id`, `title`, `size`, `category`, `tags`, `
 
 ### GET /brush/tasks
 
-One item per brush task: `id`, `name`, `enabled`, `site`, `site_enabled`, `downloader`, `active` (torrents being brushed), `downloading` (of those, the ones still downloading), `active_size`, and the results for `today` and `total` (`uploaded`, `downloaded`, `added`, `removed`).
+One item per brush task: `id`, `name`, `enabled`, `site`, `site_enabled`, `downloader`, `active` (torrents being brushed), `downloading` (of those, the ones still downloading), `active_size`, and the results for `today` and `total` (`uploaded`, `downloaded`, `added`, `removed`). When the task is enabled and its [run windows](../guide/brush.md#run-windows) pause adding right now, the item also has `add_paused`, a note for people (for example 暂停加种，17:30 起恢复, in the host's time zone); it is absent when the task may add, has no windows or is disabled.
 
 ### GET /brush/stats
 
@@ -602,7 +602,7 @@ The `features` returned by `GET /meta` include `mobile_editors`, `brush_manage` 
 
 Run records use `limit` (default 20, maximum 100) and `offset`, returning `items` and `total`.
 
-Brush create and update bodies use the web brush configuration fields. These endpoints do not grant general `app:config` access, site credential management or device administration. Writes use the existing App API audit chain. Subscription creation, editing and details also support `include_keywords` and `exclude_keywords`, with the same title matching semantics as the web UI.
+Brush create and update bodies use the web brush configuration fields, including the run windows `run_windows` and `run_window_mode` (see the brush [API](../guide/brush.md#api)); leaving them out of an update keeps the current values. These endpoints do not grant general `app:config` access, site credential management or device administration. Writes use the existing App API audit chain. Subscription creation, editing and details also support `include_keywords` and `exclude_keywords`, with the same title matching semantics as the web UI.
 
 ### Follow assistant
 
