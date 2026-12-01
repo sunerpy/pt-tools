@@ -36,12 +36,18 @@ type fakeDL struct {
 	resumed  []string
 	recheck  []string
 	listErr  error
+	// fileList 是 GetTorrentFiles 回的文件列表（按种子 ID）；没有的回空；filesErr 里有的读不出来；fileCalls 是调用次数
+	fileList  map[string][]downloader.TorrentFile
+	filesErr  map[string]error
+	fileCalls int
 	// 下面几个不为空时对应的调用失败
 	removeErr, resumeErr, recheckErr, existsErr error
 	// kind 是下载器类型（默认 qBittorrent）
 	kind downloader.DownloaderType
 	// afterRecheck 决定校验后的进度与状态（默认 1.0、暂停）
 	afterRecheck func(t *downloader.Torrent)
+	// onExists 在 CheckTorrentExists 时调用（预览的最后一步，模拟预览与建任务之间别的请求改了库）
+	onExists func()
 }
 
 func newFakeDL() *fakeDL {
@@ -98,6 +104,9 @@ func (f *fakeDL) GetTorrentsBy(filter downloader.TorrentFilter) ([]downloader.To
 func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	out := []downloader.Torrent{}
 	for _, t := range f.torrents {
 		out = append(out, *t)
@@ -105,7 +114,20 @@ func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
 	return out, nil
 }
 
+func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fileCalls++
+	if err := f.filesErr[id]; err != nil {
+		return nil, err
+	}
+	return f.fileList[id], nil
+}
+
 func (f *fakeDL) CheckTorrentExists(hash string) (bool, error) {
+	if f.onExists != nil {
+		f.onExists()
+	}
 	if f.existsErr != nil {
 		return false, f.existsErr
 	}
@@ -408,6 +430,74 @@ func TestPreview(t *testing.T) {
 	}
 	_, err = e.svc.Preview(context.Background(), dstID, many)
 	assert.ErrorIs(t, err, ErrInvalid)
+}
+
+// 和别的种子共用数据的种子不转（#933）：单独转走以后两台下载器用同一份文件，一边删种会删掉另一边的数据。
+// 内容路径相同的算共用（一起选中也不转）；qBittorrent 不建子文件夹的种子按文件判断；读不到列表时整组写原因。
+func TestPreviewSharedData(t *testing.T) {
+	e := newEnv(t)
+	shared := func(h, path string) {
+		e.src.set(h, func(t *downloader.Torrent) { t.ContentPath = path })
+	}
+	orig := e.seed(e.src.fakeDL, "Movie.A", 1<<30, true)
+	reseed := e.seed(e.src.fakeDL, "Movie.A.other", 1<<30, true)
+	shared(orig, "/downloads/movies/Movie.A")
+	shared(reseed, "/downloads/movies/Movie.A")
+	third := e.seed(e.src.fakeDL, "Movie.A.third", 1<<30, true)
+	shared(third, "/downloads/movies/Movie.A")
+	alone := e.seed(e.src.fakeDL, "Movie.B", 1<<30, true)
+
+	// 平铺：两个种子的内容路径都是保存路径 /downloads/flat
+	flat := func(name string, files ...string) string {
+		h := e.seed(e.src.fakeDL, name, 1<<30, true)
+		e.src.set(h, func(t *downloader.Torrent) { t.SavePath, t.ContentPath = "/downloads/flat", "/downloads/flat" })
+		list := []downloader.TorrentFile{}
+		for _, f := range files {
+			list = append(list, downloader.TorrentFile{Name: f, Size: 1, Progress: 1, Priority: 1})
+		}
+		e.src.mu.Lock()
+		if e.src.fileList == nil {
+			e.src.fileList = map[string][]downloader.TorrentFile{}
+		}
+		e.src.fileList[h] = list
+		e.src.mu.Unlock()
+		return h
+	}
+	flatA := flat("Flat.A", "a.mkv", "a.nfo")
+	flatB := flat("Flat.B", "b.mkv")
+	flatC := flat("Flat.C", "a.mkv")
+
+	rows, err := e.svc.Preview(context.Background(), dstID, []Item{
+		{srcID, orig}, {srcID, reseed}, {srcID, alone}, {srcID, flatA}, {srcID, flatB}, {srcID, flatC},
+	})
+	require.NoError(t, err)
+	by := map[string]PreviewItem{}
+	for _, r := range rows {
+		by[r.Hash] = r
+	}
+	assert.False(t, by[orig].OK)
+	assert.Contains(t, by[orig].Reason, "和这台下载器里的 2 个种子（「Movie.A.")
+	assert.Contains(t, by[orig].Reason, "」等）共用数据")
+	assert.Contains(t, by[orig].Reason, "一边删种会删掉另一边的数据，没有转")
+	assert.False(t, by[reseed].OK, "一起选中也不转")
+	assert.True(t, by[alone].OK)
+	assert.False(t, by[flatA].OK, "平铺的种子有文件重叠")
+	assert.Contains(t, by[flatA].Reason, "和这台下载器里的 1 个种子（「Flat.C」）共用数据")
+	assert.True(t, by[flatB].OK, "平铺在同一目录、文件不重叠的不算共用")
+	assert.False(t, by[flatC].OK)
+
+	// 共用数据的种子建任务时也跳过
+	jobs, skipped, err := e.svc.Create(context.Background(), dstID, []Item{{srcID, orig}, {srcID, alone}}, nil)
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, alone, jobs[0].InfoHash)
+	require.Len(t, skipped, 1)
+	assert.Contains(t, skipped[0].Reason, "共用数据")
+
+	e.src.listErr = errors.New("busy")
+	rows, err = e.svc.Preview(context.Background(), dstID, []Item{{srcID, alone}})
+	require.NoError(t, err)
+	assert.Equal(t, "读取源下载器的种子失败: busy", rows[0].Reason)
 }
 
 // 一路走完：导出 → 暂停加入目标（路径按映射）→ 校验 → 恢复目标 → 从源移除（不删数据）→ 种子记录改到目标。
@@ -863,6 +953,52 @@ func TestTransferFinishUpdatesSourceRecordsOnly(t *testing.T) {
 	assert.Equal(t, "tr-dst", rows[2].DownloaderName, "只有名称的旧记录按源下载器名称认")
 }
 
+// 转移收尾时，以这个种子为原种子、记在源下载器上、已经结束的辅种记录改到目标下载器：在「记录」里重试时按记录的下载器
+// 找原种子，转走以后还找得到。别的原种子、别的下载器上的记录、进行中的辅种任务的记录与辅种的种子还在源下载器里的不动，
+// 记录的更新时间不变（#974 第九轮评审）。
+func TestTransferFinishMovesFinishedReseedRecords(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.ReseedRecord{}))
+	h := e.seed(e.src.fakeDL, "Movie.A", 1<<30, true)
+	old := e.now.Add(-48 * time.Hour)
+	active := models.TorrentTransferJob{Kind: models.JobKindReseed, State: models.TransferExported, InfoHash: "eeee", TargetDownloaderID: 77}
+	require.NoError(t, e.db.Create(&active).Error)
+	recs := []models.ReseedRecord{
+		{InfoHash: "aaaa", SiteName: "hdsky", SourceHash: strings.ToUpper(h), DownloaderID: srcID, State: models.ReseedRolledBack},
+		{InfoHash: "bbbb", SiteName: "ourbits", SourceHash: h, DownloaderID: srcID, State: models.ReseedFailed, Retryable: true},
+		{InfoHash: "cccc", SiteName: "hdsky", SourceHash: h, DownloaderID: 77, State: models.ReseedCanceled},
+		{InfoHash: "dddd", SiteName: "hdsky", SourceHash: "ffff", DownloaderID: srcID, State: models.ReseedRolledBack},
+		{InfoHash: "eeee", SiteName: "hdsky", SourceHash: h, DownloaderID: srcID, State: models.ReseedQueued, JobID: &active.ID},
+		// 辅种的种子还在源下载器里（不是辅种任务加的那种）：改到目标的话重试会在目标里再加一份
+		{InfoHash: "gggg", SiteName: "hdsky", SourceHash: h, DownloaderID: srcID, State: models.ReseedFailed},
+	}
+	e.src.put(downloader.Torrent{InfoHash: "gggg", Name: "Other", TotalSize: 1 << 20, SavePath: "/downloads/other", Progress: 1, State: downloader.TorrentSeeding})
+	for i := range recs {
+		recs[i].CreatedAt, recs[i].UpdatedAt = old, old
+		require.NoError(t, e.db.Create(&recs[i]).Error)
+	}
+	require.NoError(t, e.db.Model(&models.ReseedRecord{}).Where("1 = 1").UpdateColumn("updated_at", old).Error)
+
+	id := e.create(Item{srcID, h})[0].ID
+	for range 3 {
+		e.svc.RunOnce(ctx)
+	}
+	e.dst.finishCheck(h)
+	e.svc.RunOnce(ctx)
+	e.svc.RunOnce(ctx)
+	require.Equal(t, models.TransferDone, e.job(id).State, e.job(id).Message)
+
+	dl := map[string]uint{}
+	var rows []models.ReseedRecord
+	require.NoError(t, e.db.Find(&rows).Error)
+	for _, r := range rows {
+		dl[r.InfoHash] = r.DownloaderID
+		assert.WithinDuration(t, old, r.UpdatedAt, time.Second, "不改更新时间：%s", r.InfoHash)
+	}
+	assert.Equal(t, map[string]uint{"aaaa": dstID, "bbbb": dstID, "cccc": 77, "dddd": srcID, "eeee": srcID, "gggg": srcID}, dl)
+}
+
 // 100% 但下载器报告「排队做种」：算校验完成，收尾也认它，不在 checking 与 verified 之间来回。
 // 状态说不清（unknown）时一直等，到时限回滚。
 func TestTransferQueuedOrUnknownAtFull(t *testing.T) {
@@ -946,7 +1082,8 @@ func TestTransferTransientErrors(t *testing.T) {
 		{func() { e.dst.listErr = errors.New("busy") }, func() { e.dst.listErr = nil }, "读取目标下载器的种子失败"},
 		{func() { e.dst.resumeErr = errors.New("busy") }, func() { e.dst.resumeErr = nil }, "恢复目标里的种子失败"},
 		{func() { e.down[srcID] = true }, func() { e.down[srcID] = false }, "源下载器不可用"},
-		{func() { e.src.listErr = errors.New("busy") }, func() { e.src.listErr = nil }, "读取源下载器失败"},
+		// 收尾以前先看源下载器里有没有和它共用数据的种子（#933）：读源失败在恢复目标以前就停下
+		{func() { e.src.listErr = errors.New("busy") }, func() { e.src.listErr = nil }, "读取源下载器的种子失败，下一轮再收尾"},
 		{func() { e.src.removeErr = errors.New("busy") }, func() { e.src.removeErr = nil }, "从源移除失败"},
 	}
 	for _, st := range steps {
