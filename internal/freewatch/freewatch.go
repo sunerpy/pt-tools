@@ -24,7 +24,7 @@ import (
 const (
 	// MaxWatching 是最多同时在等几条的默认值（设置里可以改，见 Settings）
 	MaxWatching = 200
-	// DefaultDays 是等多久的默认天数；MaxDays 是最长天数的默认值（设置里可以改）
+	// DefaultDays 是默认等待天数的默认值；MaxDays 是最长天数的默认值（设置里都可以改，最长一年）
 	DefaultDays = 7
 	MaxDays     = 30
 	// PerSiteRound 是默认设置下每一轮每个站点最多读几个种子：每小时 120 次摊到每 5 分钟一轮（见 Settings.RoundSlice）
@@ -196,7 +196,7 @@ type CreateInput struct {
 	MediaType string `json:"media_type"`
 	TMDBID    int    `json:"tmdb_id"`
 	Season    int    `json:"season"`
-	// Days 是等多久（1 到设置里的最长天数，默认 30；0 是 7 天，最长天数小于 7 时是最长天数）
+	// Days 是等多久（1 到设置里的最长天数，默认 30、最多 365；0 是设置里的默认等待天数，默认 7）
 	Days int `json:"days"`
 }
 

@@ -287,7 +287,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | `items`                         | 必填，每条 `site`、`torrent_id`，可选 `title`、`subtitle`、`size`、`has_hr`、`info_hash` |
 | `downloader_id`                 | 推到哪台下载器；不填时用默认下载器（同 `POST /push`）                                    |
 | `save_path`、`category`、`tags` | 推送时用的保存目录、分类与标签                                                           |
-| `days`                          | 等多久，1 到设置里的最长天数（默认 30），不填是 7 天（最长天数小于 7 时用最长天数）      |
+| `days`                          | 等多久，1 到设置里的最长天数（默认 30，最多 365），不填是设置里的默认等待天数（默认 7）  |
 | `dry_run`                       | 只算不写                                                                                 |
 
 最近搜索过的种子，标题、体积、H&R 按搜索结果补全；补不上标题的，推送时用种子文件里的名字。回应有 `created`（登记了几条，试算时是会登记几条）、`skipped`（按原因数）、`total_size`、`unknown_size`、`watching`、`limit`、`downloader_id`、`downloader`，以及逐条的 `items`：`result` 是 `created`、`would_create` 或 `skipped`，跳过时 `reason` 是下面之一，`message` 写明详情，`exists` 时 `id` 是已有那条。
