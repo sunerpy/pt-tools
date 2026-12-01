@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -229,8 +232,8 @@ func TestFileListsReader(t *testing.T) {
 }
 
 // 源里已经没有这个种子（上一轮移除了、只是没记下，或者被别处移除了）时不看同目录的种子（#974 第四轮评审：按「保存路径/名称」
-// 拼的位置会认错，平铺的种子还会一直读不到文件列表），直接收尾；还要用它数据的辅种任务没加进下载器的取消、写明原因，
-// 已经加进去的回滚（数据保留），不留下跨下载器共用数据的辅种（#974 第五轮评审）。
+// 拼的位置会认错，平铺的种子还会一直读不到文件列表），也不回滚（两台下载器里都会没有它），照常收尾；还要用它数据的辅种任务
+// 撤掉，写明原因：没加进下载器的取消，已经加进去的从下载器移除（数据保留），不留下跨下载器共用数据的辅种（#974 第六轮评审）。
 func TestTransferFinishSourceGone(t *testing.T) {
 	ctx := context.Background()
 	setup := func(t *testing.T) (*env, string, uint) {
@@ -262,15 +265,80 @@ func TestTransferFinishSourceGone(t *testing.T) {
 		assert.Equal(t, "原种子已经转移到别的下载器，取消了这次辅种", r.Message)
 		assert.Nil(t, r.TorrentData)
 	})
-	t.Run("已经加进下载器的辅种任务：回滚，数据保留", func(t *testing.T) {
+	// addedReseed 在源下载器里放上辅种任务加进去的种子（带它的标签，tagged 为 false 时不带）
+	addedReseed := func(e *env, rj models.TorrentTransferJob, tagged bool) {
+		tags := "hdsky"
+		if tagged {
+			tag := models.JobTag(models.JobKindReseed, rj.ID)
+			require.NoError(t, e.db.Model(&models.TorrentTransferJob{}).Where("id = ?", rj.ID).Update("owner_tag", tag).Error)
+			tags += "," + models.ReseedTag + "," + tag
+		}
+		e.src.put(downloader.Torrent{InfoHash: rj.InfoHash, Name: rj.Name, State: downloader.TorrentPaused, Progress: 1, Tags: tags})
+	}
+	for _, st := range []string{models.TransferAdding, models.TransferChecking, models.TransferVerified} {
+		t.Run("已经加进下载器的辅种任务（"+st+"）：撤回辅种（数据保留），转移照常收尾", func(t *testing.T) {
+			e, x, id := setup(t)
+			rj := e.pendingReseedIn(x, "Movie.X.other", st)
+			addedReseed(e, rj, true)
+			e.svc.RunOnce(ctx)
+			got := e.job(id)
+			assert.Equal(t, models.TransferDone, got.State, got.Message)
+			assert.Equal(t, []string{x}, e.dst.resumed)
+			assert.Empty(t, e.dst.removed, "转移不回滚")
+			assert.Equal(t, []string{rj.InfoHash + ":keep"}, e.src.removed, "辅种的种子从源下载器移除，数据保留")
+			r := e.job(rj.ID)
+			assert.Equal(t, models.TransferRolledBack, r.State)
+			assert.Equal(t, "原种子已经转移到别的下载器，撤回了这次辅种：已从下载器移除（数据保留）", r.Message)
+		})
+	}
+	t.Run("下载器里同一个种子不是辅种任务加的：不动它，辅种任务记为失败，转移照常收尾", func(t *testing.T) {
 		e, x, id := setup(t)
-		e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
+		addedReseed(e, rj, false)
 		e.svc.RunOnce(ctx)
 		got := e.job(id)
-		assert.Equal(t, models.TransferRolledBack, got.State)
-		assert.Contains(t, got.Message, "已经加入的辅种任务（「Movie.X.other」）")
-		assert.Equal(t, []string{x + ":keep"}, e.dst.removed)
+		assert.Equal(t, models.TransferDone, got.State, got.Message)
+		assert.Empty(t, e.src.removed)
+		r := e.job(rj.ID)
+		assert.Equal(t, models.TransferFailed, r.State)
+		assert.Contains(t, r.Message, "不是这个辅种任务加的")
+	})
+	t.Run("下载器里还没有辅种任务加的种子：取消；刚加入的等下载器列出来", func(t *testing.T) {
+		e, x, id := setup(t)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
+		started := e.now.Add(-time.Minute)
+		require.NoError(t, e.db.Model(&models.TorrentTransferJob{}).Where("id = ?", rj.ID).Update("check_started_at", started).Error)
+		e.svc.RunOnce(ctx)
+		got := e.job(id)
+		assert.Equal(t, models.TransferVerified, got.State)
+		assert.Contains(t, got.Message, "辅种的种子刚加入，下载器里还没列出来，下一轮再收尾")
+		assert.Equal(t, models.TransferChecking, e.job(rj.ID).State)
 		assert.Empty(t, e.dst.resumed)
+
+		e.now = e.now.Add(2 * time.Minute)
+		e.svc.RunOnce(ctx)
+		got = e.job(id)
+		assert.Equal(t, models.TransferDone, got.State, got.Message)
+		r := e.job(rj.ID)
+		assert.Equal(t, models.TransferCanceled, r.State)
+		assert.Equal(t, "原种子已经转移到别的下载器，取消了这次辅种", r.Message)
+		assert.Empty(t, e.src.removed)
+	})
+	t.Run("撤回辅种时下载器出错：下一轮再收尾", func(t *testing.T) {
+		e, x, id := setup(t)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
+		addedReseed(e, rj, true)
+		e.src.removeErr = errors.New("busy")
+		e.svc.RunOnce(ctx)
+		got := e.job(id)
+		assert.Equal(t, models.TransferVerified, got.State)
+		assert.Contains(t, got.Message, "从下载器移除辅种的种子失败: busy，下一轮再收尾")
+		assert.Equal(t, models.TransferChecking, e.job(rj.ID).State)
+		assert.Empty(t, e.dst.resumed)
+		e.src.removeErr = nil
+		e.svc.RunOnce(ctx)
+		assert.Equal(t, models.TransferDone, e.job(id).State)
+		assert.Equal(t, models.TransferRolledBack, e.job(rj.ID).State)
 	})
 	t.Run("读不了辅种任务：下一轮再收尾", func(t *testing.T) {
 		e, x, id := setup(t)
@@ -282,6 +350,89 @@ func TestTransferFinishSourceGone(t *testing.T) {
 		assert.Contains(t, got.Message, "读取进行中的辅种任务失败，下一轮再收尾")
 		assert.Empty(t, e.dst.resumed)
 	})
+}
+
+// 撤辅种任务时，读出来以后它的状态变了（#974 第六轮评审）：按新的状态处理。被用户取消了的不当成已经加入、不改说明；
+// 加进了下载器的照样撤回。
+func TestWithdrawReseedStateChangedMeanwhile(t *testing.T) {
+	// meanwhile 让读出辅种任务以后、取消以前，任务改成 state、说明改成 msg
+	meanwhile := func(t *testing.T, e *env, id uint, state, msg string) *bool {
+		armed := true
+		require.NoError(t, e.db.Callback().Query().After("gorm:query").Register("test:meanwhile", func(db *gorm.DB) {
+			if armed && db.Statement.Table == "torrent_transfer_jobs" {
+				armed = false
+				require.NoError(t, db.Session(&gorm.Session{NewDB: true}).Exec(
+					"UPDATE torrent_transfer_jobs SET state = ?, message = ? WHERE id = ?", state, msg, id,
+				).Error)
+			}
+		}))
+		return &armed
+	}
+	t.Run("用户取消了", func(t *testing.T) {
+		e := newEnv(t)
+		x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferExported)
+		armed := meanwhile(t, e, rj.ID, models.TransferCanceled, "已取消")
+		require.NoError(t, e.svc.withdrawReseed(context.Background(), rj.ID, e.src))
+		assert.False(t, *armed)
+		got := e.job(rj.ID)
+		assert.Equal(t, models.TransferCanceled, got.State)
+		assert.Equal(t, "已取消", got.Message)
+		assert.Empty(t, e.src.removed)
+	})
+	t.Run("加进了下载器", func(t *testing.T) {
+		e := newEnv(t)
+		x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferExported)
+		e.src.put(downloader.Torrent{InfoHash: rj.InfoHash, Name: rj.Name, State: downloader.TorrentChecking, Tags: models.ReseedTag})
+		armed := meanwhile(t, e, rj.ID, models.TransferChecking, "正在校验")
+		require.NoError(t, e.svc.withdrawReseed(context.Background(), rj.ID, e.src))
+		assert.False(t, *armed)
+		got := e.job(rj.ID)
+		assert.Equal(t, models.TransferRolledBack, got.State)
+		assert.Equal(t, []string{rj.InfoHash + ":keep"}, e.src.removed)
+	})
+	t.Run("撤回途中有了结果", func(t *testing.T) {
+		e := newEnv(t)
+		x := e.seed(e.src.fakeDL, "Movie.X", 1<<30, true)
+		rj := e.pendingReseedIn(x, "Movie.X.other", models.TransferChecking)
+		e.src.put(downloader.Torrent{InfoHash: rj.InfoHash, Name: rj.Name, State: downloader.TorrentChecking, Tags: models.ReseedTag})
+		armed := meanwhile(t, e, rj.ID, models.TransferFailed, "校验超过时限")
+		require.NoError(t, e.svc.withdrawReseed(context.Background(), rj.ID, e.src))
+		assert.False(t, *armed)
+		got := e.job(rj.ID)
+		assert.Equal(t, models.TransferFailed, got.State)
+		assert.Equal(t, "校验超过时限", got.Message)
+	})
+}
+
+// 查进行中的辅种任务先按任务状态筛（#974 第六轮评审）：结束了的辅种任务只在手动清除时删，按下载器的索引查会把
+// 这台下载器历来的辅种任务逐条过一遍。
+func TestActiveReseedsUseStateIndex(t *testing.T) {
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.ReseedRecord{}))
+	for name, q := range map[string]func(tx *gorm.DB) *gorm.DB{
+		"pendingReseedsIn": func(tx *gorm.DB) *gorm.DB {
+			var rows []struct{ SourceHash, Name string }
+			return activeReseedsOn(tx, srcID).Select("r.source_hash, r.name").Where("r.source_hash <> ''").Scan(&rows)
+		},
+		"reseedsAtFinish": func(tx *gorm.DB) *gorm.DB {
+			var ids []uint
+			return activeReseedsOn(tx, srcID).Where("LOWER(r.source_hash) = ?", "abc").Pluck("j.id", &ids)
+		},
+	} {
+		sql := e.db.ToSQL(q)
+		var plan []struct{ Detail string }
+		require.NoError(t, e.db.Raw("EXPLAIN QUERY PLAN "+sql).Scan(&plan).Error, sql)
+		var details []string
+		for _, p := range plan {
+			details = append(details, p.Detail)
+		}
+		got := strings.Join(details, "; ")
+		assert.Contains(t, got, "idx_torrent_transfer_jobs_state", name)
+		assert.NotContains(t, got, "idx_torrent_transfer_jobs_target_downloader_id", name)
+		assert.NotContains(t, got, "idx_torrent_transfer_jobs_kind", name)
+	}
 }
 
 // 收尾前的共用数据检查不看目标里那份的状态（#974 第五轮评审）：用户手动开始了它、排队、出错，或者上一轮已经恢复了

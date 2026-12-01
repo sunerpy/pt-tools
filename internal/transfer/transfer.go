@@ -299,6 +299,8 @@ func (s *Service) create(ctx context.Context, targetID uint, items []Item, ruleI
 	created := make([]models.TorrentTransferJob, 0)
 	skipped := make([]PreviewItem, 0)
 	err = s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 每台源下载器进行中的辅种任务只查一次：事务里只建转移任务，查到的不会变
+		pendingBy := map[uint]map[string]string{}
 		for _, r := range rows {
 			if !r.OK {
 				skipped = append(skipped, r)
@@ -317,12 +319,16 @@ func (s *Service) create(ctx context.Context, targetID uint, items []Item, ruleI
 			}
 			// 预览之后可能有辅种任务排进来要用它的数据：在同一个事务里再查（和建辅种任务的事务一个接一个提交，
 			// 见 CheckSourceNotTransferring）
-			name, pending, pErr := pendingReseedFor(tx, r.SourceID, r.Hash)
-			if pErr != nil {
-				return pErr
+			pending, seen := pendingBy[r.SourceID]
+			if !seen {
+				var pErr error
+				if pending, pErr = pendingReseedsIn(tx, r.SourceID); pErr != nil {
+					return pErr
+				}
+				pendingBy[r.SourceID] = pending
 			}
-			if pending {
-				r.OK, r.Reason = false, pendingReason(name)
+			if hasPending(pending, r.Hash) {
+				r.OK, r.Reason = false, pendingReason(pending[strings.ToLower(r.Hash)])
 				skipped = append(skipped, r)
 				continue
 			}
@@ -718,7 +724,7 @@ func (s *Service) finish(ctx context.Context, j *models.TorrentTransferJob) erro
 	if j.Kind != models.JobKindReseed {
 		// 建任务以后源下载器里才有了和它共用数据的种子（别的工具辅种、手动加的）：不收尾，回滚（#933）。
 		// 不看目标里那份是什么状态（用户可能手动开始了它，也可能排队、出错）：源里还有这个种子时回滚只移除目标、源不动，
-		// 不会两边都没了；源里已经没有这个种子时 sharedAtFinish 直接放行
+		// 不会两边都没了；源里已经没有这个种子时 sharedAtFinish 不回滚，只撤掉还要用它数据的辅种任务
 		why, sErr := s.sharedAtFinish(ctx, j)
 		if sErr != nil {
 			return sErr
