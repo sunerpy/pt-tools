@@ -148,8 +148,9 @@ func TestKeepTorrents_HandOverFailure(t *testing.T) {
 		{"本来就带保留标签", models.KeepTag, "刷流记录没改", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// 在下载的种子：不用先查刷流暂停（见 resumeBrushPaused），走到交还刷流记录这一步才失败
 			server, fake, dlID := setupKeepServer(t, downloader.DownloaderQBittorrent, []downloader.Torrent{
-				{ID: "hash1", InfoHash: "hash1", Tags: tc.tags},
+				{ID: "hash1", InfoHash: "hash1", Tags: tc.tags, State: downloader.TorrentDownloading},
 			})
 			fake.removeErr = tc.revertErr
 			require.NoError(t, global.GlobalDB.DB.Migrator().DropTable(&models.BrushTorrent{}))

@@ -443,8 +443,9 @@ export function runMessage(
 }
 
 /**
- * 删除任务时选了保留、有种子保留失败：接口回 502，正文是 BrushDeleteResult（带 failed）。
- * 是这种情况时返回它，别的错误（任务正在运行一轮、任务不存在、回的不是 JSON）返回 null。
+ * 删除任务没删成、接口回 502，正文是 BrushDeleteResult（带 failed）：选了保留、有种子保留失败，或者交给自动删种时
+ * 有刷流暂停的种子没能恢复下载（#932 P3）。是这种情况时返回它，别的错误（任务正在运行一轮、任务不存在、回的不是 JSON）
+ * 返回 null。
  */
 export function brushDeleteFailure(e: unknown): BrushDeleteResult | null {
   if (!(e instanceof ApiError) || e.status !== 502) return null;

@@ -21,7 +21,9 @@ import (
 func (r *brushDeleteRig) pausedRecord(t *testing.T, dl, hash string) models.BrushTorrent {
 	t.Helper()
 	bt := r.record(t, dl, hash, models.BrushTorrentActive)
-	require.NoError(t, r.repo.MarkPaused(&bt, time.Now().Add(-time.Hour)))
+	ok, err := r.repo.MarkPaused(&bt, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.True(t, ok)
 	return bt
 }
 
@@ -138,7 +140,8 @@ func TestKeepTorrents_ResumesBrushPaused(t *testing.T) {
 	})
 	repo := models.NewBrushRepository(global.GlobalDB.DB)
 	bt := addKeepBrush(t, dlID, "p1")
-	require.NoError(t, repo.MarkPaused(&bt, time.Now().Add(-time.Hour)))
+	_, err := repo.MarkPaused(&bt, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
 	addKeepBrush(t, dlID, "mine")
 
 	fake.resumeErr = errors.New("boom")
@@ -157,4 +160,41 @@ func TestKeepTorrents_ResumesBrushPaused(t *testing.T) {
 	assert.Equal(t, []string{"p1"}, fake.resumed)
 	require.NoError(t, global.GlobalDB.DB.First(&got, bt.ID).Error)
 	assert.Equal(t, models.BrushTorrentGone, got.State)
+}
+
+// 校验、出错、移动这些状态会盖住刷流的暂停（#932 P3）：保留与删除任务时，刷流暂停过、不是明确在跑的都先恢复；
+// 在下载、做种、排队的不调恢复。
+func TestBrushPaused_OverlaidStatesResumeOnHandOver(t *testing.T) {
+	t.Run("保留", func(t *testing.T) {
+		server, fake, dlID := setupKeepServer(t, downloader.DownloaderQBittorrent, []downloader.Torrent{
+			{ID: "chk", InfoHash: "chk", State: downloader.TorrentChecking},
+			{ID: "run", InfoHash: "run", State: downloader.TorrentSeeding},
+		})
+		repo := models.NewBrushRepository(global.GlobalDB.DB)
+		for _, h := range []string{"chk", "run"} {
+			bt := addKeepBrush(t, dlID, h)
+			ok, err := repo.MarkPaused(&bt, time.Now().Add(-time.Hour))
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
+		resp := runKeep(t, server, "keep", dlID, "chk", "run")
+		require.Equal(t, 2, resp.SuccessCount, resp.Results)
+		assert.Equal(t, []string{"chk"}, fake.resumed)
+	})
+	t.Run("交给自动删种", func(t *testing.T) {
+		r := newBrushDeleteRig(t)
+		qb := r.dls["qb"]
+		qb.torrents = []downloader.Torrent{
+			{ID: "err", InfoHash: "err", State: downloader.TorrentError},
+			{ID: "mov", InfoHash: "mov", State: downloader.TorrentUnknown},
+			{ID: "q", InfoHash: "q", State: downloader.TorrentQueued},
+		}
+		for _, h := range []string{"err", "mov", "q"} {
+			r.pausedRecord(t, "qb", h)
+		}
+		code, body := r.serv(http.MethodDelete, r.path(""))
+		require.Equal(t, http.StatusOK, code, body)
+		assert.Equal(t, []string{"err", "mov"}, qb.resumed)
+		assert.False(t, r.taskExists(t))
+	})
 }

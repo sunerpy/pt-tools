@@ -265,6 +265,18 @@ abstract class S {
   /// **'说明'**
   String get brushStepInfo;
 
+  /// No description provided for @brushStepPause.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂停'**
+  String get brushStepPause;
+
+  /// No description provided for @brushStepResume.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复'**
+  String get brushStepResume;
+
   /// No description provided for @mobileEnable.
   ///
   /// In zh, this message translates to:

@@ -8,6 +8,7 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/scheduler"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
@@ -68,7 +69,7 @@ func findTorrent(all []downloader.Torrent, id string) (downloader.Torrent, bool)
 // 撤回也失败时报部分失败（标签留着，刷流下一轮看到标签会交还）。种子本来就带保留标签时不改标签，只补交还。
 // 种子列表的「保留」与删除刷流任务时选了保留（见 keepBrushTorrentsAndDelete）都用它。
 func keepOne(dl downloader.Downloader, dlID uint, t downloader.Torrent, labels bool, repo *models.BrushRepository, reason string) error {
-	// 刷流在不加种的时段里暂停过、现在还停着的（#932 P3）先恢复下载：交还以后刷流不再管它，停着的就一直停着了
+	// 刷流在不加种的时段里暂停过、现在不是明确在跑的（#932 P3）先恢复下载：交还以后刷流不再管它，停着的就一直停着了
 	if err := resumeBrushPaused(dl, dlID, t, repo); err != nil {
 		return err
 	}
@@ -90,10 +91,11 @@ func keepOne(dl downloader.Downloader, dlID uint, t downloader.Torrent, labels b
 	return nil
 }
 
-// resumeBrushPaused 恢复刷流暂停着的一个种子（#932 P3）：刷流记录里记着是它暂停的、下载器里还停着才恢复，
-// 用户自己暂停的不动。不是刷流的种子、没有刷流记录时什么也不做。
+// resumeBrushPaused 恢复刷流暂停着的一个种子（#932 P3）：刷流记录里记着是它暂停的、下载器里不是明确在跑才恢复
+// （停着的，也包括校验、出错、移动这些盖住了暂停的状态，见 scheduler.BrushRunning），用户自己暂停的不动。
+// 不是刷流的种子、没有刷流记录时什么也不做。
 func resumeBrushPaused(dl downloader.Downloader, dlID uint, t downloader.Torrent, repo *models.BrushRepository) error {
-	if t.State != downloader.TorrentPaused && t.State != downloader.TorrentStopped {
+	if scheduler.BrushRunning(t) {
 		return nil
 	}
 	paused, err := repo.PausedByHash(dlID, t.InfoHash)

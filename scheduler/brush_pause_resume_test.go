@@ -101,6 +101,14 @@ func (p *pauseRig) record(t *testing.T, hash string, hr bool) *models.BrushTorre
 	return bt
 }
 
+// markPaused 记下刷流一小时前暂停了这个种子。
+func (p *pauseRig) markPaused(t *testing.T, bt *models.BrushTorrent) {
+	t.Helper()
+	ok, err := p.repo.MarkPaused(bt, p.clock.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
 func (p *pauseRig) setState(id string, st downloader.TorrentState) {
 	for i := range p.dl.torrents {
 		if p.dl.torrents[i].ID == id {
@@ -214,8 +222,7 @@ func TestBrushMonitor_ResumeTransitions(t *testing.T) {
 	setup := func(t *testing.T, mod func(*models.BrushTask)) *pauseRig {
 		p := newPauseRig(t, mod)
 		tag := models.BrushTaskTag(p.task.ID)
-		bt := p.record(t, "dl", false)
-		require.NoError(t, p.repo.MarkPaused(bt, p.clock.Now().Add(-time.Hour)))
+		p.markPaused(t, p.record(t, "dl", false))
 		p.record(t, "new", false)
 		p.dl.torrents = []downloader.Torrent{
 			{ID: "id-dl", InfoHash: "dl", Tags: tag, State: downloader.TorrentStopped, Progress: 0.4},
@@ -280,8 +287,7 @@ func TestBrushMonitor_ResumeTransitions(t *testing.T) {
 func TestBrushMonitor_HandBackResumesFirst(t *testing.T) {
 	setup := func(t *testing.T, mod func(*models.BrushTask)) *pauseRig {
 		p := newPauseRig(t, mod)
-		bt := p.record(t, "dl", false)
-		require.NoError(t, p.repo.MarkPaused(bt, p.clock.Now().Add(-time.Hour)))
+		p.markPaused(t, p.record(t, "dl", false))
 		return p
 	}
 	t.Run("打上保留标签", func(t *testing.T) {
@@ -315,4 +321,110 @@ func TestBrushMonitor_HandBackResumesFirst(t *testing.T) {
 		assert.Equal(t, []string{"id-dl"}, p.dl.resumedIDs)
 		assert.Equal(t, models.BrushTorrentGone, p.row(t, "dl").State)
 	})
+}
+
+// 暂停在删除锁里复查（#932 P3）：一轮的种子快照以后网页点了「保留」（记录交还、加上保留标签），这一轮不再暂停它；
+// 只加了保留标签、记录还没交还的也不暂停（下一轮交还）；用户这期间自己暂停了的不记。
+func TestBrushMonitor_PauseRechecksUnderLock(t *testing.T) {
+	setup := func(t *testing.T) *pauseRig {
+		p := newPauseRig(t, nil)
+		p.record(t, "dl", false)
+		p.dl.torrents = []downloader.Torrent{{ID: "id-dl", InfoHash: "dl", Tags: models.BrushTaskTag(p.task.ID), State: downloader.TorrentDownloading, Progress: 0.4}}
+		return p
+	}
+	t.Run("保留落在快照之后", func(t *testing.T) {
+		p := setup(t)
+		p.mon.beforePauseLock = func(models.BrushTorrent) {
+			// 和 keepOne 一样：加保留标签、交还刷流记录
+			p.dl.torrents[0].Tags += "," + models.KeepTag
+			_, err := p.repo.EndActiveByHash(1, "dl", "在种子列表点了「保留」，交还给用户", p.clock.Now())
+			require.NoError(t, err)
+		}
+		res := p.run(t)
+		assert.Empty(t, p.dl.pausedIDs, "交还了的不暂停")
+		assert.Zero(t, res.Paused)
+		bt := p.row(t, "dl")
+		assert.Equal(t, models.BrushTorrentGone, bt.State)
+		assert.Nil(t, bt.PausedAt)
+		assert.Equal(t, downloader.TorrentDownloading, p.dl.torrents[0].State)
+	})
+	t.Run("只加了保留标签", func(t *testing.T) {
+		p := setup(t)
+		p.mon.beforePauseLock = func(models.BrushTorrent) { p.dl.torrents[0].Tags += "," + models.KeepTag }
+		p.run(t)
+		assert.Empty(t, p.dl.pausedIDs)
+		assert.Nil(t, p.row(t, "dl").PausedAt)
+		p.mon.beforePauseLock = nil
+		p.clock.Advance(10 * time.Minute)
+		res := p.run(t)
+		assert.Equal(t, 1, res.Gone, "下一轮看到保留标签交还")
+		assert.Empty(t, p.dl.pausedIDs)
+	})
+	t.Run("用户这期间自己暂停了", func(t *testing.T) {
+		p := setup(t)
+		p.mon.beforePauseLock = func(models.BrushTorrent) { p.dl.torrents[0].State = downloader.TorrentPaused }
+		p.run(t)
+		assert.Empty(t, p.dl.pausedIDs)
+		assert.Nil(t, p.row(t, "dl").PausedAt, "不是刷流暂停的不记，能加种时也不恢复")
+	})
+	t.Run("重新读种子失败：这一轮不暂停", func(t *testing.T) {
+		p := setup(t)
+		p.dl.getErr = errors.New("下载器超时")
+		res := p.run(t)
+		assert.Empty(t, p.dl.pausedIDs)
+		require.NotEmpty(t, res.Errors)
+		assert.Contains(t, res.Errors[len(res.Errors)-1], "暂停 dl 前重新读种子失败")
+		assert.Nil(t, p.row(t, "dl").PausedAt)
+	})
+}
+
+// 能加种时，刷流暂停过的种子不是明确在跑就恢复一次：停着的之外，校验（qBittorrent 启动加载、强制校验）、出错（文件丢失）、
+// 移动这些状态盖住了暂停，过去以后种子又是停着的；在下载、做种、排队的（手动恢复了）只清掉记录。恢复以后不会马上按没有活动删。
+func TestBrushMonitor_ResumeOverlaidStates(t *testing.T) {
+	cases := []struct {
+		state  downloader.TorrentState
+		resume bool
+	}{
+		{downloader.TorrentPaused, true},
+		{downloader.TorrentStopped, true},
+		{downloader.TorrentChecking, true},
+		{downloader.TorrentError, true},
+		{downloader.TorrentUnknown, true},
+		{downloader.TorrentDownloading, false},
+		{downloader.TorrentSeeding, false},
+		{downloader.TorrentQueued, false},
+	}
+	for _, c := range cases {
+		t.Run(string(c.state), func(t *testing.T) {
+			p := newPauseRig(t, func(bt *models.BrushTask) {
+				bt.RunWindows = models.BrushRunWindows{{Start: "03:00", End: "05:00"}}
+				bt.RemoveInactiveH = 1
+			})
+			p.markPaused(t, p.record(t, "dl", false))
+			stale := p.clock.Now().Add(-10 * time.Hour).Unix()
+			p.dl.torrents = []downloader.Torrent{{ID: "id-dl", InfoHash: "dl", Tags: models.BrushTaskTag(p.task.ID), State: c.state, Progress: 0.4, LastActivity: stale}}
+			res := p.run(t)
+			if c.resume {
+				assert.Equal(t, []string{"id-dl"}, p.dl.resumedIDs)
+				assert.Equal(t, 1, res.Resumed)
+			} else {
+				assert.Empty(t, p.dl.resumedIDs)
+			}
+			bt := p.row(t, "dl")
+			assert.Nil(t, bt.PausedAt)
+			assert.NotNil(t, bt.ResumedAt)
+			assert.Empty(t, p.dl.removedSingle, "最后活动是 10 小时前，但从恢复时算还没满 1 小时")
+		})
+	}
+}
+
+// 交还给用户时，校验中的刷流暂停的种子也先恢复（qBittorrent 校验完不会再停下）。
+func TestBrushMonitor_HandBackResumesWhileChecking(t *testing.T) {
+	p := newPauseRig(t, nil)
+	p.markPaused(t, p.record(t, "dl", false))
+	p.dl.torrents = []downloader.Torrent{{ID: "id-dl", InfoHash: "dl", Tags: models.BrushTaskTag(p.task.ID) + "," + models.KeepTag, State: downloader.TorrentChecking, Progress: 0.4}}
+	res := p.run(t)
+	assert.Equal(t, []string{"id-dl"}, p.dl.resumedIDs)
+	assert.Equal(t, 1, res.Gone)
+	assert.Equal(t, models.BrushTorrentGone, p.row(t, "dl").State)
 }

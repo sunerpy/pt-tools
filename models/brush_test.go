@@ -702,9 +702,18 @@ func TestBrushRepository_PauseMarks(t *testing.T) {
 	require.NoError(t, repo.RecordAdded(ended, "2026-12-07"))
 	require.NoError(t, repo.MarkEnded(ended, BrushTorrentGone, "交还", now, ""))
 
-	require.NoError(t, repo.MarkPaused(a, now))
-	require.NoError(t, repo.MarkPaused(a, now.Add(time.Hour)))
-	require.NoError(t, repo.MarkPaused(ended, now))
+	for _, c := range []struct {
+		bt   *BrushTorrent
+		at   time.Time
+		want bool
+	}{{a, now, true}, {a, now.Add(time.Hour), true}, {ended, now, false}} {
+		ok, err := repo.MarkPaused(c.bt, c.at)
+		require.NoError(t, err)
+		assert.Equal(t, c.want, ok, "仍在做的返回 true（记过的也是），已经结束的不记、返回 false")
+	}
+	var endedRow BrushTorrent
+	require.NoError(t, db.First(&endedRow, ended.ID).Error)
+	assert.Nil(t, endedRow.PausedAt)
 	paused, err := repo.PausedTorrents(task.ID)
 	require.NoError(t, err)
 	require.Len(t, paused, 1)

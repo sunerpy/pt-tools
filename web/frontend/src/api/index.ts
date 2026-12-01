@@ -2569,17 +2569,16 @@ export interface BrushLowYieldRule {
   progress: "" | "downloading" | "completed";
 }
 
-/** 刷流任务的配置（与 models.BrushTask 同名字段；体积单位 GB，时长单位见字段名） */
 /** 刷流任务的一段停刷日期：YYYY-MM-DD，含首尾两天 */
 export interface BrushPauseRange {
   from: string;
   to: string;
 }
 
-/** 不加种的时段里没下完的种子：空继续下载、remove 删除 */
 /** 不加种的时段里没下完的种子：空是继续下载，remove 删除，pause 暂停、可以加种时恢复（#932） */
 export type BrushOffHoursIncomplete = "" | "remove" | "pause";
 
+/** 刷流任务的配置（与 models.BrushTask 同名字段；体积单位 GB，时长单位见字段名） */
 export interface BrushTaskConfig {
   name: string;
   enabled: boolean;
@@ -2621,7 +2620,7 @@ export interface BrushTaskConfig {
   low_yield_rules?: BrushLowYieldRule[];
   /** 停刷日期（#932 P1，含首尾两天，按服务器时区）：这几天整天不加种；没带时保留原来的 */
   pause_dates?: BrushPauseRange[];
-  /** 不加种的时段里没下完的种子：空继续下载、remove 删除；没带时保留原来的 */
+  /** 不加种的时段里没下完的种子：空继续下载、remove 删除、pause 暂停（可以加种时恢复）；没带时保留原来的 */
   off_hours_incomplete?: BrushOffHoursIncomplete;
 }
 
@@ -2781,8 +2780,9 @@ export interface BrushKeepFailure {
 }
 
 /**
- * 删除刷流任务的结果。选了保留时 kept 是加上保留标签并交还给你的种子数，missing 是已经不在下载器里的；
- * 有种子保留失败时任务不删，接口回 502，正文也是这个形状（success 为 false，failed 列出那几个）。
+ * 删除刷流任务的结果。选了保留时 kept 是加上保留标签并交还给你的种子数，missing 是已经不在下载器里的。
+ * 选了保留、有种子保留失败，或者交给自动删种时有刷流暂停的种子没能恢复下载（#932 P3），任务不删，接口回 502，
+ * 正文也是这个形状（success 为 false，failed 列出那几个）。
  */
 export interface BrushDeleteResult {
   success: boolean;

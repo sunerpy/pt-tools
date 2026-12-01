@@ -10,6 +10,7 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/scheduler"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
@@ -40,8 +41,8 @@ type BrushKeepFailure struct {
 }
 
 // BrushDeleteResponse 是删除刷流任务的结果。选了保留时，Kept 是加上保留标签（本来就带的也算）并交还给用户的种子数，
-// Missing 是已经不在下载器里的。有种子保留失败时任务不删、接口回 502，Error 与 Failed 写明是哪几个；
-// 已经加上标签的保持保留（它们已经交还给用户）。
+// Missing 是已经不在下载器里的。选了保留、有种子保留失败，或者交给自动删种时有刷流暂停的种子没能恢复下载（#932 P3），
+// 任务不删、接口回 502，Error 与 Failed 写明是哪几个；已经加上标签的保持保留（它们已经交还给用户）。
 type BrushDeleteResponse struct {
 	Success bool               `json:"success"`
 	Error   string             `json:"error,omitempty"`
@@ -191,7 +192,7 @@ func (s *Server) resumePausedAndDelete(ctx context.Context, repo *models.BrushRe
 		}
 		for _, bt := range groups[dlID] {
 			t, ok := findTorrent(all, bt.InfoHash)
-			if !ok || (t.State != downloader.TorrentPaused && t.State != downloader.TorrentStopped) {
+			if !ok || scheduler.BrushRunning(t) {
 				continue
 			}
 			if err := c.dl.ResumeTorrent(t.ID); err != nil {

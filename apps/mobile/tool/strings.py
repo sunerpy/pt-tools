@@ -34,6 +34,8 @@ S = [
     ('brushStepStop', '停下', 'Stopped'),
     ('brushStepError', '出错', 'Error'),
     ('brushStepInfo', '说明', 'Info'),
+    ('brushStepPause', '暂停', 'Paused'),
+    ('brushStepResume', '恢复', 'Resumed'),
     ('mobileEnable', '启用', 'Enable'),
     ('mobileDisable', '停用', 'Disable'),
     ('mobileDeleteBrush', '删除这个刷流任务？', 'Delete this brush task?'),
