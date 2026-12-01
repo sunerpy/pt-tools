@@ -162,13 +162,15 @@ A movie's Blu-ray disc (BDMV folder) or DVD (VIDEO_TS folder) goes into the movi
 
 ## When organising runs
 
-| Trigger       | Description                                                                                                                                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Automatic     | Torrents pushed by pt-tools are organised when they finish downloading. Only torrents finished after you turn it on; missed ones are picked up every 10 minutes                                                    |
-| Periodic scan | Finished torrents in the downloaders are scanned at the interval, including ones pt-tools did not push. Up to 50 per round; torrents that already have records are skipped                                         |
-| Monitoring    | Videos dropped into monitored folders that are switched on (not torrents) are organised when the folder changes (real-time monitoring) and at the scan interval, see [directory monitoring](#directory-monitoring) |
-| Manual        | The organise icon in the Status (状态) column of the task list (整理入库 on mobile cards); in the downloader web UI, select one finished torrent and click 整理入库, or use the right-click menu                   |
-| By path       | Manual organise (手动整理) on the organise history and media library pages: enter a file or folder, preview, then organise, see [organising a file or folder by hand](#organising-a-file-or-folder-by-hand)        |
+| Trigger       | Description                                                                                                                                                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Automatic     | Torrents pushed by pt-tools are organised when they finish downloading. Only torrents finished after you turn it on; missed ones are picked up every 10 minutes, and ones outside the scope are looked at again after 6 hours |
+| Periodic scan | Finished torrents in the downloaders are scanned at the interval, including ones pt-tools did not push. Up to 50 per round; torrents that already have records are skipped                                                    |
+| Monitoring    | Videos dropped into monitored folders that are switched on (not torrents) are organised when the folder changes (real-time monitoring) and at the scan interval, see [directory monitoring](#directory-monitoring)            |
+| Manual        | The organise icon in the Status (状态) column of the task list (整理入库 on mobile cards); in the downloader web UI, select one finished torrent and click 整理入库, or use the right-click menu                              |
+| By path       | Manual organise (手动整理) on the organise history and media library pages: enter a file or folder, preview, then organise, see [organising a file or folder by hand](#organising-a-file-or-folder-by-hand)                   |
+
+Records are kept per file: a torrent that shares its files with one already organised (a [cross-seed](reseed.md), for example) still has no records of its own after organising, so the check for missed torrents and the periodic scan look at it again only after 12 hours instead of every round. After you change the settings here, these torrents and the ones outside the scope are looked at again in the next round.
 
 The organise settings show when the periodic scan and directory monitoring last ran and roughly when they run next (these times start over when pt-tools restarts, and the first round after start runs within a minute).
 
