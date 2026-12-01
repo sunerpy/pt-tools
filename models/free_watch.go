@@ -47,6 +47,10 @@ type FreeWatch struct {
 	ExpiresAt  time.Time `gorm:"not null" json:"expires_at"`
 	// InfoHash 是推送成功以后的种子哈希
 	InfoHash string `gorm:"size:64;not null;default:''" json:"info_hash"`
+	// Source 是登记来源（#935）：manual 网页单条、batch 网页多选、app App API。以前的记录是空串，按 manual 算
+	Source string `gorm:"size:16;not null;default:'';index" json:"source"`
+	// KnownHash 是登记时搜索结果给的 info hash（小写的 40 或 64 位十六进制，没有时为空）；推送成功后的哈希仍记在 InfoHash
+	KnownHash string `gorm:"size:64;not null;default:''" json:"known_hash"`
 	// Message 是最近一次检查的结果说明
 	Message   string    `gorm:"size:1024;not null;default:''" json:"message"`
 	CreatedAt time.Time `json:"created_at"`

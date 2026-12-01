@@ -5579,8 +5579,70 @@ export interface FreeWatch {
   expires_at: string;
   info_hash: string;
   message: string;
+  /** 登记来源（#935）：manual 网页单条、batch 网页多选、app App API；以前的记录是空串 */
+  source: "" | FreeWatchSource;
+  /** 登记时搜索结果给的 info hash */
+  known_hash: string;
   created_at: string;
   updated_at: string;
+}
+
+export type FreeWatchSource = "manual" | "batch" | "app";
+
+/** 批量等免费跳过的原因（与后端 freewatch.Skip* 一致） */
+export type FreeWatchSkipReason =
+  | "invalid"
+  | "duplicate"
+  | "site_unsupported"
+  | "exists"
+  | "pushed"
+  | "blocked"
+  | "limit";
+
+export interface FreeWatchBatchItem {
+  site: string;
+  torrent_id: string;
+  title?: string;
+  subtitle?: string;
+  size_bytes?: number;
+  has_hr?: boolean;
+  hr_seed_time_h?: number;
+  info_hash?: string;
+}
+
+export interface FreeWatchBatchInput {
+  downloader_id: number;
+  save_path?: string;
+  category?: string;
+  tags?: string;
+  /** 等多久（天），0 是 7 天 */
+  days?: number;
+  dry_run: boolean;
+  items: FreeWatchBatchItem[];
+}
+
+export interface FreeWatchBatchItemResult {
+  site: string;
+  torrent_id: string;
+  title: string;
+  size_bytes: number;
+  result: "created" | "would_create" | "skipped";
+  reason?: FreeWatchSkipReason;
+  message?: string;
+  id?: number;
+}
+
+export interface FreeWatchBatchResult {
+  dry_run: boolean;
+  total: number;
+  /** 登记了几条（试算时是会登记几条） */
+  created: number;
+  skipped: Partial<Record<FreeWatchSkipReason, number>>;
+  total_size_bytes: number;
+  unknown_size: number;
+  watching: number;
+  limit: number;
+  items: FreeWatchBatchItemResult[];
 }
 
 export interface FreeWatchInput {
@@ -5608,6 +5670,9 @@ export const freeWatchApi = {
       `/api/free-watches${status ? `?status=${status}` : ""}`,
     ),
   create: (data: FreeWatchInput) => api.post<FreeWatch>("/api/free-watches", data),
+  /** 批量等免费（#935）：dry_run 为真时只算不写；只登记，不推送 */
+  batch: (data: FreeWatchBatchInput) =>
+    api.post<FreeWatchBatchResult>("/api/free-watches/batch", data),
   /** 能等免费的站点（启用着、能读种子详情） */
   sites: () => api.get<{ sites: string[] }>("/api/free-watches/sites"),
   setExpiry: (id: number, expiresAt: string) =>

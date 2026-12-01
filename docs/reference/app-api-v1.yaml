@@ -323,6 +323,72 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppPushResult" }
         default: { $ref: "#/components/responses/Error" }
+  /free-watches:
+    get:
+      operationId: listFreeWatches
+      tags: [App]
+      summary: 等免费的记录（新建的在前）与各状态的条数；`/meta` 的 features 含 free_watch 时才有
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [watching, pushed, expired, canceled, failed] }
+        - name: source
+          in: query
+          description: 登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API
+          schema: { type: string, enum: [manual, batch, app] }
+        - name: site
+          in: query
+          description: 站点（不分大小写）
+          schema: { type: string }
+        - name: torrent_id
+          in: query
+          schema: { type: string }
+        - $ref: "#/components/parameters/Q"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize100"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFreeWatchPage" }
+        default: { $ref: "#/components/responses/Error" }
+  /free-watches/batch:
+    post:
+      operationId: createFreeWatchBatch
+      tags: [App]
+      summary: 批量登记等免费（dry_run 只算不写）：只写记录，从不推送，免费了由后台检查照常过免费门禁与推送闸门再推
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppFreeWatchBatchRequest" }
+      responses:
+        "200":
+          description: OK（逐条结果与汇总；有条目跳过时也是 200）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFreeWatchBatchResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /free-watches/{id}/cancel:
+    post:
+      operationId: cancelFreeWatch
+      tags: [App]
+      summary: 取消一条在等的；已经不在等了回 409
+      parameters:
+        - $ref: "#/components/parameters/FreeWatchID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppFreeWatchCancel" }
+      responses:
+        "200":
+          description: OK（取消以后的样子）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFreeWatch" }
+        default: { $ref: "#/components/responses/Error" }
   /tasks:
     get:
       operationId: listTasks
@@ -1335,6 +1401,11 @@ components:
       in: path
       required: true
       schema: { type: integer, minimum: 1 }
+    FreeWatchID:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
     SubscriptionTorrentID:
       name: tid
       in: path
@@ -1994,6 +2065,9 @@ components:
         category: { type: string }
         free_only: { type: boolean }
         min_seeders: { type: integer, minimum: 0 }
+        section:
+          type: string
+          description: 只对 M-Team：normal 综合区、adult 成人区，空着等于 normal；别的站点忽略
     AppSearchResult:
       type: object
       required: [items, total, sites, errors, duration_ms]
@@ -2061,6 +2135,159 @@ components:
         info_hash: { type: string }
         downloader_id: { type: integer }
         downloader: { type: string }
+    AppFreeWatch:
+      type: object
+      required:
+        [
+          id,
+          site,
+          torrent_id,
+          title,
+          size,
+          has_hr,
+          downloader_id,
+          downloader,
+          status,
+          source,
+          check_count,
+          failures,
+          expires_at,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id: { type: integer }
+        site: { type: string }
+        torrent_id: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        size: { type: integer, format: int64, description: 字节；0 是不知道 }
+        has_hr: { type: boolean }
+        hr_seed_time_h: { type: integer }
+        downloader_id: { type: integer }
+        downloader: { type: string }
+        save_path: { type: string }
+        category: { type: string }
+        tags: { type: string }
+        media_type: { type: string }
+        tmdb_id: { type: integer }
+        season: { type: integer }
+        status: { type: string, enum: [watching, pushed, expired, canceled, failed] }
+        source:
+          type: string
+          enum: [manual, batch, app]
+          description: 登记来源；以前没有来源的记录写 manual
+        message: { type: string, description: 最近一次检查的结果说明 }
+        check_count: { type: integer }
+        failures: { type: integer, description: 连续读不到的次数 }
+        next_check_at: { type: integer, format: int64, description: Unix 秒；不在等时没有 }
+        last_check_at: { type: integer, format: int64 }
+        expires_at: { type: integer, format: int64 }
+        info_hash: { type: string, description: 推送成功以后的种子哈希 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    AppFreeWatchPage:
+      type: object
+      required: [items, total, page, page_size, counts]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AppFreeWatch" }
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+        counts:
+          type: object
+          description: 各状态的条数（不受筛选影响）
+          additionalProperties: { type: integer, format: int64 }
+    AppFreeWatchBatchRequest:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        dry_run: { type: boolean, description: 为真时只算不写 }
+        downloader_id: { type: integer, description: 0 是默认下载器（同 /push） }
+        save_path: { type: string, maxLength: 1024 }
+        category: { type: string, maxLength: 128 }
+        tags: { type: string, maxLength: 255 }
+        days: { type: integer, minimum: 0, maximum: 30, description: 等多久（天），0 是 7 天 }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { $ref: "#/components/schemas/AppFreeWatchBatchItem" }
+    AppFreeWatchBatchItem:
+      type: object
+      required: [site, torrent_id]
+      additionalProperties: false
+      properties:
+        site: { type: string, maxLength: 64 }
+        torrent_id: { type: string, description: "只能是字母、数字与 ._-，最多 128 个字符" }
+        title: { type: string }
+        subtitle: { type: string }
+        size:
+          {
+            type: integer,
+            format: int64,
+            description: 字节；不知道时不带，最近搜索过的按搜索结果补,
+          }
+        has_hr: { type: boolean }
+        info_hash:
+          { type: string, description: 40 或 64 位十六进制；种子记录里推送过同一个哈希时跳过 }
+    AppFreeWatchBatchResult:
+      type: object
+      required:
+        [
+          dry_run,
+          total,
+          created,
+          skipped,
+          total_size,
+          unknown_size,
+          watching,
+          limit,
+          downloader_id,
+          downloader,
+          items,
+        ]
+      properties:
+        dry_run: { type: boolean }
+        total: { type: integer }
+        created: { type: integer, description: 登记了几条（dry_run 时是会登记几条） }
+        skipped:
+          type: object
+          description: 按原因数的跳过条数
+          additionalProperties: { type: integer }
+        total_size: { type: integer, format: int64, description: 登记（或会登记）的合计体积 }
+        unknown_size: { type: integer, description: 其中体积不明的个数 }
+        watching:
+          { type: integer, format: int64, description: 登记以后在等的条数（dry_run 时是登记以前） }
+        limit: { type: integer, description: 最多同时在等几条 }
+        downloader_id: { type: integer }
+        downloader: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AppFreeWatchBatchItemResult" }
+    AppFreeWatchBatchItemResult:
+      type: object
+      required: [site, torrent_id, result]
+      properties:
+        site: { type: string }
+        torrent_id: { type: string }
+        result: { type: string, enum: [created, would_create, skipped] }
+        reason:
+          type: string
+          enum: [invalid, duplicate, site_unsupported, exists, pushed, blocked, limit]
+          description: >-
+            跳过的原因：invalid 站点或编号不对、duplicate 同一批里重复、site_unsupported 站点不能等免费、
+            exists 已经有一条记录（不论状态）、pushed 种子记录里推送过、blocked 拉黑了、limit 在等的满了
+        message: { type: string }
+        id: { type: integer, description: 新记录的编号；exists 时是已有的那条 }
+    AppFreeWatchCancel:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: { type: string, maxLength: 100, description: 写进说明，例如「已入库」 }
     AppTaskPage:
       type: object
       required: [items, total, page, page_size]

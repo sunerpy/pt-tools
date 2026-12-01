@@ -76,8 +76,10 @@ type Config struct {
 	Notify func(ctx context.Context, m Message)
 	// SafetyMargin 是免费剩余时间至少要有多少（为空时用 internal.DefaultSafetyMargin）
 	SafetyMargin func() time.Duration
-	Now          func() time.Time
-	Logger       *zap.SugaredLogger
+	// HR 是批量登记时站点级的 H&R（为空时按站点定义与站点设置算，同 App 推送）
+	HR     HRFunc
+	Now    func() time.Time
+	Logger *zap.SugaredLogger
 }
 
 // Service 管理等免费的记录并做定时检查。
@@ -233,7 +235,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*models.FreeWatch
 		HasHR: in.HasHR, HRSeedTimeH: in.HRSeedTimeH, DownloaderID: in.DownloaderID, SavePath: in.SavePath,
 		Category: in.Category, Tags: in.Tags, MediaType: in.MediaType, TMDBID: in.TMDBID, Season: in.Season,
 		Status: models.FreeWatchWatching, NextCheckAt: &now, ExpiresAt: now.Add(time.Duration(in.Days) * 24 * time.Hour),
-		Message: "等第一次检查", CreatedAt: now, UpdatedAt: now,
+		Message: "等第一次检查", Source: SourceManual, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := db.Create(row).Error; err != nil {
 		return nil, fmt.Errorf("保存等免费失败: %w", err)
@@ -255,16 +257,9 @@ func (s *Service) List(ctx context.Context, status string) ([]models.FreeWatch, 
 	if err := q.Order("created_at DESC, id DESC").Limit(ListLimit).Find(&rows).Error; err != nil {
 		return nil, nil, fmt.Errorf("读取等免费失败: %w", err)
 	}
-	var groups []struct {
-		Status string
-		N      int64
-	}
-	if err := db.Model(&models.FreeWatch{}).Select("status, count(*) AS n").Group("status").Scan(&groups).Error; err != nil {
-		return nil, nil, fmt.Errorf("读取等免费失败: %w", err)
-	}
-	counts := Counts{}
-	for _, g := range groups {
-		counts[g.Status] = g.N
+	counts, err := s.counts(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	if rows == nil {
 		rows = []models.FreeWatch{}
@@ -282,20 +277,14 @@ func (s *Service) watching(ctx context.Context, id uint) (models.FreeWatch, erro
 		return row, ErrNotFound
 	}
 	if row.Status != models.FreeWatchWatching {
-		return row, fmt.Errorf("%w: 这一条已经不在等了", ErrInvalid)
+		return row, ErrNotWatching
 	}
 	return row, nil
 }
 
 // Cancel 取消一条在等的。
 func (s *Service) Cancel(ctx context.Context, id uint) (*models.FreeWatch, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	row, err := s.watching(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return s.finish(ctx, row, models.FreeWatchCanceled, "取消了", "", false)
+	return s.CancelWithReason(ctx, id, "")
 }
 
 // SetExpiry 改一条在等的到期时间：要晚于现在，最多是现在起 MaxDays 天。
@@ -516,7 +505,7 @@ func (s *Service) finish(ctx context.Context, w models.FreeWatch, status, msg, h
 		return nil, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return nil, fmt.Errorf("%w: 这一条已经不在等了", ErrInvalid)
+		return nil, ErrNotWatching
 	}
 	var row models.FreeWatch
 	if err := s.cfg.DB.WithContext(ctx).Where("id = ?", w.ID).Limit(1).Find(&row).Error; err != nil {
