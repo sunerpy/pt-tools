@@ -64,6 +64,8 @@ func DownloaderFiles(files []downloader.TorrentFile) []FileEntry {
 // MatchLayout 比较种子里的文件与下载器里原种子的文件，认出原种子是按哪种内容布局放的（#933）：
 // 完全一样是原始；单文件种子被放进与文件同名（去掉扩展名）的文件夹是创建子文件夹；多文件种子的顶层文件夹被去掉是不创建子文件夹。
 // qBittorrent 加入种子时按「Torrent 内容布局」改写路径，下载器给的文件列表是改写以后的。都对不上时第三个返回值写明按原样比的第一处差别。
+// 去扩展名按最后一个点算：qBittorrent 对 .tar.gz 这类多段扩展名会去掉整段（文件夹叫 foo，不是 foo.tar），
+// 这种单文件种子认不出来，照旧记为不一致（PT 站的单文件种子基本是视频，没有这种扩展名）。
 func MatchLayout(torrent, onDisk []FileEntry) (layout string, ok bool, why string) {
 	same, why := SameFiles(torrent, onDisk)
 	if same {

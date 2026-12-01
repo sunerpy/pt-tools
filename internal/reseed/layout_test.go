@@ -29,6 +29,8 @@ func TestMatchLayout(t *testing.T) {
 		{"大小不同", single, []FileEntry{{Path: "Demo.Movie.2026/Demo.Movie.2026.mkv", Size: 99}}, "", false},
 		{"文件名不同", multi, []FileEntry{{Path: "Other/S01E01.mkv", Size: 100}, {Path: "Other/Subs/S01E01.srt", Size: 1}}, "", false},
 		{"单文件套了别的文件夹名", single, []FileEntry{{Path: "Other/Demo.Movie.2026.mkv", Size: 100}}, "", false},
+		// 常见的电影种子：多文件模式、文件夹里只有一个文件；「不创建子文件夹」时下载器列出的只有那个文件
+		{"文件夹里只有一个文件、去掉了顶层文件夹", []FileEntry{{Path: "Demo.Movie.2026/Demo.Movie.2026.mkv", Size: 100}}, single, downloader.ContentLayoutNoSubfolder, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,4 +59,39 @@ func TestRunDetectsContentLayout(t *testing.T) {
 	var job models.TorrentTransferJob
 	require.NoError(t, e.db.First(&job).Error)
 	assert.Equal(t, downloader.ContentLayoutNoSubfolder, job.ContentLayout)
+}
+
+// Transmission 不认内容布局（加入时一律按原样放）：原种子和候选的结构不同时照旧记为不一致，不建注定校验不过的任务
+func TestRunLayoutOnlyForQBittorrent(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.enable(nil)
+	e.dl.kind = downloader.DownloaderTransmission
+	e.dl.files[e.srcHash] = []downloader.TorrentFile{{Name: "a.mkv", Size: 100}, {Name: "sub\\b.srt", Size: 1}}
+	cand := e.candidate("21", map[string]int64{"a.mkv": 100, "sub/b.srt": 1})
+	e.setResults(map[string]any{"sid": 1, "torrent_id": 21, "info_hash": cand})
+
+	res, err := e.svc.Run(ctx, RunOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.Created, res.Summary())
+	var n int64
+	require.NoError(t, e.db.Model(&models.TorrentTransferJob{}).Count(&n).Error)
+	assert.Zero(t, n, "Transmission 上不建任务")
+	var rec models.ReseedRecord
+	require.NoError(t, e.db.First(&rec).Error)
+	assert.Equal(t, models.ReseedFailed, rec.State)
+	assert.Contains(t, rec.Message, "文件列表与原种子不一致")
+
+	// 结构相同时 Transmission 照常辅种
+	e2 := newEnv(t)
+	e2.enable(nil)
+	e2.dl.kind = downloader.DownloaderTransmission
+	same := e2.candidate("22", map[string]int64{"a.mkv": 100, "sub/b.srt": 1})
+	e2.setResults(map[string]any{"sid": 1, "torrent_id": 22, "info_hash": same})
+	res, err = e2.svc.Run(ctx, RunOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created, res.Summary())
+	var job models.TorrentTransferJob
+	require.NoError(t, e2.db.First(&job).Error)
+	assert.Equal(t, downloader.ContentLayoutOriginal, job.ContentLayout)
 }

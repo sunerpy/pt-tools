@@ -625,8 +625,14 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		retryLater("读取原种子的文件列表失败: " + err.Error())
 		return
 	}
-	// 原种子可能被 qBittorrent 按「Torrent 内容布局」套了子文件夹或去掉了顶层文件夹：认出来，辅种照同样的布局加入
-	layout, same, why := MatchLayout(newFiles, DownloaderFiles(oldFiles))
+	// 原种子可能被 qBittorrent 按「Torrent 内容布局」套了子文件夹或去掉了顶层文件夹：认出来，辅种照同样的布局加入。
+	// 只有 qBittorrent 认这项设置；Transmission 一律按种子原样放，结构不同的候选加进去也校验不到 100%，照旧记为不一致
+	onDisk := DownloaderFiles(oldFiles)
+	layout, same, why := MatchLayout(newFiles, onDisk)
+	if same && layout != downloader.ContentLayoutOriginal && src.dl.GetType() != downloader.DownloaderQBittorrent {
+		_, why = SameFiles(newFiles, onDisk)
+		same = false
+	}
 	if !same {
 		fail("文件列表与原种子不一致：" + why)
 		return

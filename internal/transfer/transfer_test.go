@@ -1109,6 +1109,28 @@ func TestReseedJob(t *testing.T) {
 	assert.Contains(t, got2.Message, "不是这个辅种任务加的")
 }
 
+// #933 P0：辅种任务记下的内容布局原样传给推送（qB 照它放文件），也照保存路径放
+func TestReseedJobPassesStoredLayout(t *testing.T) {
+	ctx := context.Background()
+	for _, layout := range []string{downloader.ContentLayoutSubfolder, downloader.ContentLayoutNoSubfolder} {
+		t.Run(layout, func(t *testing.T) {
+			e := newEnv(t)
+			data := torrentFile(t, "Movie.Layout."+layout)
+			h, err := qbit.ComputeTorrentHash(data)
+			require.NoError(t, err)
+			j := models.TorrentTransferJob{
+				TargetDownloaderID: dstID, InfoHash: h, Name: "Movie.Layout", TotalSize: 1 << 30, SiteName: "hdsky", TorrentID: "77",
+				TargetSavePath: "/data/movies", SourceSavePath: "/data/movies", TorrentData: data, ContentLayout: layout,
+			}
+			require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
+			e.svc.RunOnce(ctx) // 加入
+			require.Len(t, e.pushes, 1)
+			assert.Equal(t, layout, e.pushes[0].ContentLayout)
+			assert.True(t, e.pushes[0].ForceSavePath)
+		})
+	}
+}
+
 // 辅种开始做种后写种子记录失败：任务留在 verified，下一轮再写，写成了才算完成。
 func TestReseedJobRetriesRecord(t *testing.T) {
 	ctx := context.Background()
