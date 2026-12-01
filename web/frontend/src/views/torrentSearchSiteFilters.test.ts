@@ -4,11 +4,17 @@
  * M-Team 的类别跟着分区走；没有筛选时请求和以前一样不带 siteParams。保存的搜索记住筛选，点开时换成它存的。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMemoryHistory, createRouter } from "vue-router";
 
 import type { SiteCategoriesConfig } from "@/api";
 import { type MountedView, mountView } from "@/test-mount";
 
-const api = vi.hoisted(() => ({ multiSite: vi.fn(), getSites: vi.fn(), categories: vi.fn() }));
+const api = vi.hoisted(() => ({
+  multiSite: vi.fn(),
+  getSites: vi.fn(),
+  categories: vi.fn(),
+  searchMedia: vi.fn(),
+}));
 
 vi.mock("@/api", async (orig) => {
   const real = await orig<typeof import("@/api")>();
@@ -20,6 +26,17 @@ vi.mock("@/api", async (orig) => {
     downloaderDirectoriesApi: { listAll: vi.fn(() => Promise.resolve({})) },
     siteCategoriesApi: { getAll: api.categories },
     torrentPushApi: { push: vi.fn(), batchPush: vi.fn() },
+    // 按条目搜索（EntrySearch）用到的：只给空的结果
+    mediaApi: { ...real.mediaApi, settings: vi.fn(() => Promise.resolve({ image_base_url: "" })) },
+    subscribeApi: {
+      ...real.subscribeApi,
+      searchMedia: api.searchMedia,
+      explore: vi.fn(() => Promise.resolve({ items: [], page: 1, total_pages: 1 })),
+      profiles: vi.fn(() =>
+        Promise.resolve({ items: [], resolutions: [], sources: [], codecs: [] }),
+      ),
+      settings: vi.fn(() => Promise.resolve({ subdir_enabled: false, subdir_template: "" })),
+    },
   };
 });
 
@@ -42,6 +59,7 @@ const CONFIG: Record<string, SiteCategoriesConfig> = {
         name: "显示断种/活种",
         cross: false,
         notes: "不选时按你在站点上的设置，多数站点默认只看活种",
+        placeholder: "按站点设置",
         options: [{ value: 1, name: "仅活种" }],
       },
       { key: "spstate", name: "促销种子", cross: false, options: [{ value: 2, name: "免费" }] },
@@ -90,6 +108,23 @@ function remember(
       timestamp: Date.now(),
     }),
   );
+}
+
+/** 带路由打开这一页（关键字模式），等它恢复上一次的选择；返回路由，用来切到按条目搜索 */
+async function mountWithRouter() {
+  const TorrentSearch = (await import("./TorrentSearch.vue")).default;
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/:p(.*)*", component: { render: () => null } }],
+  });
+  await router.push("/search");
+  await router.isReady();
+  view = mountView(TorrentSearch, { router });
+  const sel = "input[placeholder='输入关键词，回车即搜']";
+  await vi.waitFor(() =>
+    expect(document.querySelector<HTMLInputElement>(sel)?.value).toBe("上一次"),
+  );
+  return router;
 }
 
 async function mount() {
@@ -260,5 +295,142 @@ describe("种子搜索：分类筛选发给站点", () => {
     await vi.waitFor(() => expect(api.multiSite).toHaveBeenCalledTimes(2));
     expect(api.multiSite.mock.calls[1]![0]).not.toHaveProperty("siteParams");
     expect(badge("hdsky")).toBe("");
+  });
+  it("按条目搜索时点「最近搜索」：请求不带分区，也不带成人区的类别（不然接口回 400）", async () => {
+    api.getSites.mockResolvedValue(["mteam"]);
+    api.categories.mockResolvedValue(CONFIG);
+    api.multiSite.mockResolvedValue(empty);
+    api.searchMedia.mockResolvedValue({
+      item: { media_type: "tv", tmdb_id: 1, title: "演示", year: 2025 },
+      keywords: ["演示"],
+      groups: [],
+      episodes: [],
+    });
+    remember(["mteam"], { mteam: { categories_adult: "410", standards: "6" } });
+    const cache = JSON.parse(sessionStorage.getItem("pt-tools-search-cache")!);
+    sessionStorage.setItem(
+      "pt-tools-search-cache",
+      JSON.stringify({ ...cache, mteamSection: "adult" }),
+    );
+    localStorage.setItem(
+      "pt-tools-search-history-v1",
+      JSON.stringify([{ keyword: "以前搜过", hits: 3, ms: 10, at: Date.now() }]),
+    );
+    const router = await mountWithRouter();
+    expect(document.querySelector(SECTION)!.textContent).toContain("M-Team 成人区");
+    // 选一个条目，转成按条目搜索
+    await router.push("/search?media_type=tv&tmdb_id=1");
+    await vi.waitFor(() => expect(document.querySelector(".es-q input")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>("button[aria-label='最近搜索']")!.click();
+    let item: HTMLElement | undefined;
+    await vi.waitFor(() => {
+      item = [...document.querySelectorAll<HTMLElement>(".el-dropdown-menu__item")].find((e) =>
+        (e.textContent ?? "").includes("以前搜过"),
+      );
+      expect(item).toBeTruthy();
+    });
+    item!.click();
+    await vi.waitFor(() => expect(api.multiSite).toHaveBeenCalledTimes(1));
+    const req = api.multiSite.mock.calls[0]![0];
+    expect(req).not.toHaveProperty("section");
+    expect(req.siteParams).toEqual({ mteam: { standards: ["6"] } });
+  });
+
+  it("分类配置还在加载时点开保存的搜索：等配置回来，筛选换回选项原样", async () => {
+    api.getSites.mockResolvedValue(["hdsky"]);
+    let resolveConfig: (v: Record<string, SiteCategoriesConfig>) => void = () => {};
+    api.categories.mockImplementation(
+      () => new Promise<Record<string, SiteCategoriesConfig>>((r) => (resolveConfig = r)),
+    );
+    api.multiSite.mockResolvedValue(empty);
+    localStorage.setItem(
+      "pt-tools-search-saved-v2",
+      JSON.stringify([
+        {
+          name: "剧集",
+          keyword: "剧集",
+          sites: ["hdsky"],
+          sortBy: "seeders",
+          orderDesc: true,
+          category: "",
+          freeOnly: false,
+          siteFilters: { hdsky: { cat: ["402"] } },
+        },
+      ]),
+    );
+    await mount();
+    await vi.waitFor(() => expect(savedRow("剧集")).toBeTruthy());
+    savedRow("剧集")!.querySelector<HTMLButtonElement>("button")!.click();
+    await Promise.resolve();
+    expect(api.multiSite, "配置没回来以前不搜").not.toHaveBeenCalled();
+    resolveConfig(CONFIG);
+    await vi.waitFor(() => expect(api.multiSite).toHaveBeenCalledTimes(1));
+    expect(api.multiSite.mock.calls[0]![0].siteParams).toEqual({ hdsky: { cat: ["402"] } });
+    expect(api.categories, "和页面打开时共用一次请求").toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(
+        JSON.parse(sessionStorage.getItem("pt-tools-search-cache") ?? "{}").categoryFilters,
+      ).toEqual({
+        hdsky: { cat: 402 },
+      }),
+    );
+  });
+
+  it("分类配置读不出来时点开保存的搜索：说明这次没带分类筛选", async () => {
+    api.getSites.mockResolvedValue(["hdsky"]);
+    api.categories.mockRejectedValue(new Error("boom"));
+    api.multiSite.mockResolvedValue(empty);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    localStorage.setItem(
+      "pt-tools-search-saved-v2",
+      JSON.stringify([
+        {
+          name: "剧集",
+          keyword: "剧集",
+          sites: ["hdsky"],
+          sortBy: "seeders",
+          orderDesc: true,
+          category: "",
+          freeOnly: false,
+          siteFilters: { hdsky: { cat: ["402"] } },
+        },
+      ]),
+    );
+    await mount();
+    await vi.waitFor(() => expect(savedRow("剧集")).toBeTruthy());
+    savedRow("剧集")!.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.waitFor(() => expect(api.multiSite).toHaveBeenCalledTimes(1));
+    expect(api.categories, "点开时又读了一次").toHaveBeenCalledTimes(2);
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "分类筛选的配置没读出来，这次搜索没带保存的分类筛选",
+      ),
+    );
+    err.mockRestore();
+  });
+
+  it("「显示断种/活种」没选时写「按站点设置」，不是「全部」", async () => {
+    api.getSites.mockResolvedValue(["hdsky"]);
+    api.categories.mockResolvedValue(CONFIG);
+    api.multiSite.mockResolvedValue(empty);
+    remember(["hdsky"]);
+    await mount();
+    const btn = await vi.waitFor(() => {
+      const b = [...document.querySelectorAll<HTMLButtonElement>("button")].find((x) =>
+        (x.textContent ?? "").trim().startsWith("hdsky"),
+      );
+      expect(b).toBeTruthy();
+      return b!;
+    });
+    btn.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='HDSky 显示断种/活种']")).not.toBeNull(),
+    );
+    const item = document
+      .querySelector("[aria-label='HDSky 显示断种/活种']")!
+      .closest(".el-form-item")!;
+    expect(item.querySelector(".el-select__placeholder")?.textContent).toContain("按站点设置");
+    const cat = document.querySelector("[aria-label='HDSky 类别']")!.closest(".el-form-item")!;
+    expect(cat.querySelector(".el-select__placeholder")?.textContent).toContain("全部");
   });
 });

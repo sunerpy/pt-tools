@@ -288,7 +288,7 @@ function rememberSearch(keyword: string, hits: number, ms: number) {
 
 /**
  * 保存搜索 —— 画板 search-head 的 ha-1。
- * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费 + M-Team 分区」这一组条件，不存结果本体；
+ * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费 + M-Team 分区 + 分类筛选」这一组条件，不存结果本体；
  * 点一下就把条件恢复并重搜。同样只落 localStorage，后端没有这份数据。
  */
 /**
@@ -330,7 +330,14 @@ function saveCurrentSearch() {
   ElMessage.success("已保存这组搜索条件");
 }
 
-function applySaved(item: SavedSearch) {
+async function applySaved(item: SavedSearch) {
+  /* 存的分类筛选要按配置换回选项原样（选择框才认得出），配置还在加载就等它；加载失败时说一声，不悄悄丢掉 */
+  if (item.siteFilters && Object.keys(item.siteFilters).length > 0) {
+    await ensureSiteCategories();
+    if (Object.keys(siteCategories.value).length === 0) {
+      ElMessage.warning("分类筛选的配置没读出来，这次搜索没带保存的分类筛选");
+    }
+  }
   searchKeyword.value = item.keyword;
   selectedSites.value = [...item.sites];
   sortBy.value = item.sortBy as typeof sortBy.value;
@@ -350,6 +357,14 @@ function sectionParam(): { section?: "adult" } {
   return !entry.value && mteamSelected.value && mteamSection.value === "adult"
     ? { section: "adult" }
     : {};
+}
+
+/**
+ * 分类筛选按请求实际带的分区取 M-Team 的类别：按条目搜索时点「最近搜索」不带 section，
+ * 再按页面上选的成人区发成人区的类别，后端会回 400
+ */
+function filterSection(): "normal" | "adult" {
+  return sectionParam().section ?? "normal";
 }
 
 function removeSaved(name: string) {
@@ -392,7 +407,7 @@ function getSiteFilterCount(siteId: string): number {
     selectedCategoryFilters.value,
     siteCategories.value,
     [siteId],
-    mteamSection.value,
+    filterSection(),
   )[siteId];
   return filters ? Object.keys(filters).length : 0;
 }
@@ -423,7 +438,7 @@ function siteParamsFor(sites: string[]): Record<string, SiteSearchParams> | unde
     selectedCategoryFilters.value,
     siteCategories.value,
     sites,
-    mteamSection.value,
+    filterSection(),
   );
   return Object.keys(params).length > 0 ? params : undefined;
 }
@@ -697,7 +712,7 @@ onMounted(async () => {
   await Promise.all([
     loadAvailableSites(),
     loadDownloaders(),
-    loadSiteCategories(),
+    ensureSiteCategories(),
     loadWatchSites(),
   ]);
   // 尝试从缓存加载
@@ -731,6 +746,16 @@ async function loadSiteCategories() {
   } catch (e: unknown) {
     console.error("加载站点分类配置失败:", e);
   }
+}
+
+/** 正在进行的分类配置加载（页面打开时与点开保存的搜索时共用一次请求）；没读到时下次再读 */
+let categoriesLoading: Promise<void> | null = null;
+function ensureSiteCategories(): Promise<void> {
+  if (Object.keys(siteCategories.value).length > 0) return Promise.resolve();
+  categoriesLoading ??= loadSiteCategories().finally(() => {
+    categoriesLoading = null;
+  });
+  return categoriesLoading;
 }
 
 async function doSearch() {
@@ -2187,7 +2212,7 @@ onUnmounted(() => {
                   :label="category.name">
                   <el-select
                     :model-value="selectedCategoryFilters[siteId]?.[category.key]"
-                    placeholder="全部"
+                    :placeholder="category.placeholder || '全部'"
                     clearable
                     style="width: 100%"
                     :aria-label="`${getSiteCategoriesConfig(siteId)?.site_name || siteId} ${category.name}`"
@@ -2774,7 +2799,7 @@ onUnmounted(() => {
             </li>
           </ul>
           <p class="hist__foot">
-            存的是搜索条件（关键词、站点、排序、分类、仅免费、M-Team 分区），不含结果。
+            存的是搜索条件（关键词、站点、排序、分类、仅免费、M-Team 分区、分类筛选），不含结果。
           </p>
         </PtPanel>
       </div>

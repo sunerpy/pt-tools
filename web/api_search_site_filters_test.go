@@ -79,18 +79,17 @@ func TestApiMultiSiteSearch_SiteFilters(t *testing.T) {
 
 	t.Run("校验不过回 400，不问任何站点", func(t *testing.T) {
 		bad := map[string]struct{ body, msg string }{
-			"不认识的站点":        {`{"keyword":"a1","sites":["hdsky","nosuch"],"siteParams":{"nosuch":{"cat":["1"]}}}`, "没有分类筛选"},
-			"不认识的筛选项":       {`{"keyword":"a2","sites":["hdsky"],"siteParams":{"hdsky":{"foo":["1"]}}}`, "请刷新"},
-			"不认识的选项":        {`{"keyword":"a3","sites":["hdsky"],"siteParams":{"hdsky":{"cat":["999"]}}}`, "请刷新"},
-			"先不列的媒介 1":      {`{"keyword":"a4","sites":["hdsky"],"siteParams":{"hdsky":{"medium":["1"]}}}`, "没有"},
-			"去掉的优惠 0":       {`{"keyword":"a5","sites":["hdsky"],"siteParams":{"hdsky":{"spstate":["0"]}}}`, "没有"},
-			"单选项给了两个值":      {`{"keyword":"a6","sites":["hdsky"],"siteParams":{"hdsky":{"spstate":["2","3"]}}}`, "只能选一个"},
-			"成人区的类别搜综合区":    {`{"keyword":"a7","sites":["mteam"],"siteParams":{"mteam":{"categories_adult":["410"]}}}`, "成人区"},
-			"综合区的类别搜成人区":    {`{"keyword":"a8","sites":["mteam"],"section":"adult","siteParams":{"mteam":{"categories":["401"]}}}`, "综合区"},
-			"旧页面的 M-Team 键": {`{"keyword":"a9","sites":["mteam"],"siteParams":{"mteam":{"cat":"401"}}}`, "请刷新"},
-			"category 一起带":  {`{"keyword":"a10","sites":["hdsky"],"category":"401","siteParams":{"hdsky":{"cat":["401"]}}}`, "category"},
-			"值是对象":          {`{"keyword":"a11","sites":["hdsky"],"siteParams":{"hdsky":{"cat":{"v":1}}}}`, "分类筛选的值"},
-			"数组里有 null":     {`{"keyword":"a12","sites":["hdsky"],"siteParams":{"hdsky":{"cat":[null]}}}`, "分类筛选的值"},
+			"不认识的站点":       {`{"keyword":"a1","sites":["hdsky","nosuch"],"siteParams":{"nosuch":{"cat":["1"]}}}`, "没有分类筛选"},
+			"不认识的筛选项":      {`{"keyword":"a2","sites":["hdsky"],"siteParams":{"hdsky":{"foo":["1"]}}}`, "请刷新"},
+			"不认识的选项":       {`{"keyword":"a3","sites":["hdsky"],"siteParams":{"hdsky":{"cat":["999"]}}}`, "请刷新"},
+			"先不列的媒介 1":     {`{"keyword":"a4","sites":["hdsky"],"siteParams":{"hdsky":{"medium":["1"]}}}`, "没有"},
+			"去掉的优惠 0":      {`{"keyword":"a5","sites":["hdsky"],"siteParams":{"hdsky":{"spstate":["0"]}}}`, "没有"},
+			"单选项给了两个值":     {`{"keyword":"a6","sites":["hdsky"],"siteParams":{"hdsky":{"spstate":["2","3"]}}}`, "只能选一个"},
+			"成人区的类别搜综合区":   {`{"keyword":"a7","sites":["mteam"],"siteParams":{"mteam":{"categories_adult":["410"]}}}`, "成人区"},
+			"综合区的类别搜成人区":   {`{"keyword":"a8","sites":["mteam"],"section":"adult","siteParams":{"mteam":{"categories":["401"]}}}`, "综合区"},
+			"category 一起带": {`{"keyword":"a10","sites":["hdsky"],"category":"401","siteParams":{"hdsky":{"cat":["401"]}}}`, "category"},
+			"值是对象":         {`{"keyword":"a11","sites":["hdsky"],"siteParams":{"hdsky":{"cat":{"v":1}}}}`, "分类筛选的值"},
+			"数组里有 null":    {`{"keyword":"a12","sites":["hdsky"],"siteParams":{"hdsky":{"cat":[null]}}}`, "分类筛选的值"},
 		}
 		for name, c := range bad {
 			t.Run(name, func(t *testing.T) {
@@ -103,7 +102,7 @@ func TestApiMultiSiteSearch_SiteFilters(t *testing.T) {
 	})
 
 	t.Run("值规整后交给站点", func(t *testing.T) {
-		code, _, _ := post(t, `{"keyword":"b1","sites":["hdsky"],"siteParams":{"hdsky":{"cat":["402"," 401","401",""],"spstate":2,"incldead":"1","medium":[]}}}`)
+		code, _, _ := post(t, `{"keyword":"b1","sites":["hdsky"],"siteParams":{"hdsky":{"cat":["402"," 401","401",""],"spstate":[2],"incldead":["1"],"medium":[]}}}`)
 		require.Equal(t, http.StatusOK, code)
 		_, got := hd.snapshot()
 		assert.Equal(t, v2.SearchFilters{"cat": {"401", "402"}, "spstate": {"2"}, "incldead": {"1"}}, got)
@@ -137,6 +136,24 @@ func TestApiMultiSiteSearch_SiteFilters(t *testing.T) {
 		assert.Nil(t, got, "不指定站点时不带筛选")
 	})
 
+	// 升级前打开、没刷新的页面每项发一个字符串，搜全部时还会带上没选中站点的筛选（按钮已经不显示）：
+	// 和升级前一样不生效，不悄悄筛掉结果，旧的筛选项也不回 400（#968 评审）
+	t.Run("升级前的页面发的筛选不生效", func(t *testing.T) {
+		for _, body := range []string{
+			`{"keyword":"g1","sites":["hdsky","mteam","hddolby"],"siteParams":{"hdsky":{"spstate":"2"},"mteam":{"cat":"401","standard":"5"},"hddolby":{"medium":"1"}}}`,
+			`{"keyword":"g2","sites":["hdsky"],"siteParams":{"hdsky":{"spstate":"0","cat":"401"}}}`,
+		} {
+			code, text, _ := post(t, body)
+			require.Equal(t, http.StatusOK, code, text)
+			_, got := hd.snapshot()
+			assert.Nil(t, got, body)
+		}
+		_, got := mt.snapshot()
+		assert.Nil(t, got)
+		_, got = dolby.snapshot()
+		assert.Nil(t, got)
+	})
+
 	t.Run("没带分类筛选时站点拿到空的", func(t *testing.T) {
 		code, _, _ := post(t, `{"keyword":"d1","sites":["hdsky"]}`)
 		require.Equal(t, http.StatusOK, code)
@@ -149,7 +166,7 @@ func TestApiMultiSiteSearch_SiteFilters(t *testing.T) {
 		for _, body := range []string{
 			`{"keyword":"e1","sites":["hdsky"]}`,
 			`{"keyword":"e1","sites":["hdsky"],"siteParams":{"hdsky":{"cat":["401"]}}}`,
-			`{"keyword":"e1","sites":["hdsky"],"siteParams":{"hdsky":{"cat":"401"}}}`,
+			`{"keyword":"e1","sites":["hdsky"],"siteParams":{"hdsky":{"cat":[401]}}}`,
 			`{"keyword":"e1","sites":["hdsky"]}`,
 		} {
 			code, _, _ := post(t, body)
@@ -176,12 +193,13 @@ func TestApiMultiSiteSearch_SiteFilters(t *testing.T) {
 
 func TestSiteFilterValues_Unmarshal(t *testing.T) {
 	ok := map[string]SiteFilterValues{
-		`"401"`:          {"401"},
-		`401`:            {"401"},
-		`[401,"402"]`:    {"401", "402"},
-		`[]`:             {},
-		`null`:           nil,
-		`12345678901234`: {"12345678901234"},
+		`[401,"402"]`:        {Values: []string{"401", "402"}},
+		`["12345678901234"]`: {Values: []string{"12345678901234"}},
+		`[]`:                 {Values: []string{}},
+		`null`:               {},
+		// 升级前的页面每项发一个值：记成 Legacy，不用
+		`"401"`: {Values: []string{"401"}, Legacy: true},
+		`401`:   {Values: []string{"401"}, Legacy: true},
 	}
 	for in, want := range ok {
 		var v SiteFilterValues
@@ -280,6 +298,7 @@ func TestSiteCategories_Shape(t *testing.T) {
 	for _, site := range []string{"hdsky", "springsunday"} {
 		assert.NotContains(t, options[site]["spstate"], "0", "spstate 不发和发 0 一样")
 		assert.Equal(t, "活种和断种", options[site]["incldead"]["0"], "incldead 不发是按站点设置，0 是活种和断种都看")
+		assert.Equal(t, "按站点设置", findSiteCategory(all[site], "incldead").Placeholder, "没选时框里不能写「全部」")
 	}
 	assert.NotContains(t, options["hdsky"]["inclbookmarked"], "0")
 	assert.NotContains(t, options["hdsky"]["medium"], "1", "编号 1 是 UHD Blu-ray 还是 Blu-ray 没核实")

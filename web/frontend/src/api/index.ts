@@ -1263,6 +1263,8 @@ export interface SiteCategory {
   section?: "normal" | "adult";
   /** 写在选择框下面的说明 */
   notes?: string;
+  /** 没选时选择框里的字，不写时是「全部」 */
+  placeholder?: string;
 }
 
 export interface SiteCategoriesConfig {

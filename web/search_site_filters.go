@@ -11,9 +11,13 @@ import (
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
-// SiteFilterValues 是网页搜索里一项分类筛选选中的值。接受字符串数组、数字数组、单个字符串、单个数字与 null：
-// 升级前打开的页面每项发一个字符串，这样也能解出来。数字按原样转成字符串（401 → "401"）。
-type SiteFilterValues []string
+// SiteFilterValues 是网页搜索里一项分类筛选选中的值。现在的页面发数组（字符串或数字，数字按原样转成字符串：
+// 401 → "401"）。升级前打开、还没刷新的页面每项发一个字符串，而且没选站点（搜全部）时会把没选中站点的筛选也带上，
+// 这种写法解出来记成 Legacy、不用：和升级前一样不生效，不会悄悄筛掉结果，也不会因为旧的筛选项回 400。
+type SiteFilterValues struct {
+	Values []string
+	Legacy bool
+}
 
 var errSiteFilterValue = errors.New("分类筛选的值只能是字符串、数字或它们的数组")
 
@@ -36,10 +40,10 @@ func (v *SiteFilterValues) UnmarshalJSON(b []byte) error {
 	}
 	switch x := raw.(type) {
 	case nil:
-		*v = nil
+		*v = SiteFilterValues{}
 		return nil
 	case []any:
-		out := make(SiteFilterValues, 0, len(x))
+		out := make([]string, 0, len(x))
 		for _, e := range x {
 			s, ok := one(e)
 			if !ok {
@@ -47,11 +51,11 @@ func (v *SiteFilterValues) UnmarshalJSON(b []byte) error {
 			}
 			out = append(out, s)
 		}
-		*v = out
+		*v = SiteFilterValues{Values: out}
 		return nil
 	}
 	if s, ok := one(raw); ok {
-		*v = SiteFilterValues{s}
+		*v = SiteFilterValues{Values: []string{s}, Legacy: true}
 		return nil
 	}
 	return errSiteFilterValue
@@ -96,7 +100,10 @@ func siteSearchFilters(params map[string]map[string]SiteFilterValues, sites []st
 		slices.Sort(keys)
 		var groups v2.SearchFilters
 		for _, key := range keys {
-			vals := normalizeFilterValues(params[id][key])
+			if params[id][key].Legacy {
+				continue // 升级前的页面发的，见 SiteFilterValues
+			}
+			vals := normalizeFilterValues(params[id][key].Values)
 			if len(vals) == 0 {
 				continue
 			}
@@ -155,7 +162,7 @@ func keepSiteFilters(filters map[string]v2.SearchFilters, sites []string) map[st
 }
 
 // normalizeFilterValues 去掉两头空白与空串、去重、排序：同样的筛选不管怎么发都是同一个缓存键。
-func normalizeFilterValues(vals SiteFilterValues) []string {
+func normalizeFilterValues(vals []string) []string {
 	out := make([]string, 0, len(vals))
 	for _, v := range vals {
 		if v = strings.TrimSpace(v); v != "" {

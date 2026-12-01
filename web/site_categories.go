@@ -19,6 +19,8 @@ type SiteCategory struct {
 	Notes   string               `json:"notes,omitempty"`
 	// Section 不为空时这一组只用于 M-Team 的这个分区（normal 综合区、adult 成人区）：另一个分区搜索时不显示、不发
 	Section string `json:"section,omitempty"`
+	// Placeholder 是没选时选择框里的字，空的时候页面写「全部」
+	Placeholder string `json:"placeholder,omitempty"`
 }
 
 // SiteCategoriesConfig 站点分类配置集合
@@ -39,8 +41,9 @@ var categoryIncldead = SiteCategory{
 		{Value: 1, Name: "仅活种"},
 		{Value: 2, Name: "仅断种"},
 	},
-	Cross: false,
-	Notes: "不选时按你在站点上的设置，多数站点默认只看活种",
+	Cross:       false,
+	Notes:       "不选时按你在站点上的设置，多数站点默认只看活种",
+	Placeholder: "按站点设置",
 }
 
 var categorySpstate = SiteCategory{
