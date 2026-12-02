@@ -167,6 +167,8 @@ type fakeDL struct {
 	files    map[string][]downloader.TorrentFile
 	listErr  error
 	getErr   error
+	// hashOnly 为真时 GetTorrent 只认 info hash（同 Transmission：任务编号是会话里的数字，按它找不到）
+	hashOnly bool
 	// diskPath 是 GetDiskInfo 回的默认保存路径；diskBlock 让它等着
 	diskPath  string
 	diskBlock chan struct{}
@@ -189,24 +191,30 @@ func (f *fakeDL) GetDiskInfo() (downloader.DiskInfo, error) {
 func (f *fakeDL) GetTorrent(id string) (downloader.Torrent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.findLocked(id, !f.hashOnly)
+}
+
+// findLocked 按 info hash 找种子，byID 为真时也认任务编号。
+func (f *fakeDL) findLocked(id string, byID bool) (downloader.Torrent, error) {
 	if f.getErr != nil {
 		return downloader.Torrent{}, f.getErr
 	}
 	for _, t := range f.torrents {
-		if t.ID == id || strings.EqualFold(t.InfoHash, id) {
+		if (byID && t.ID == id) || strings.EqualFold(t.InfoHash, id) {
 			return t, nil
 		}
 	}
 	return downloader.Torrent{}, downloader.ErrTorrentNotFound
 }
 
+// GetTorrentFiles 任务编号与 info hash 都认（Transmission 的 torrent-get 两种都认，hashOnly 也一样）。
 func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
-	t, err := f.GetTorrent(id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, err := f.findLocked(id, true)
 	if err != nil {
 		return nil, err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	return f.files[t.InfoHash], nil
 }
 

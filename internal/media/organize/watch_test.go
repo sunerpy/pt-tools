@@ -422,7 +422,7 @@ func TestTorrentAtFlags(t *testing.T) {
 	assert.False(t, hit.ByName)
 	assert.Equal(t, e.dls.setting.ID, hit.DownloaderID)
 	assert.Equal(t, "qb", hit.DownloaderName)
-	assert.Equal(t, "h1", hit.TaskID)
+	assert.Equal(t, "h1", hit.Hash)
 	assert.Equal(t, name, hit.Name)
 
 	for _, p := range []string{filepath.Join(content, name+".mkv"), e.dlDir} {
@@ -451,7 +451,7 @@ func TestTorrentAtFlags(t *testing.T) {
 	assert.True(t, hit.ByName)
 	assert.False(t, hit.Exact)
 	assert.Equal(t, "Some.Show.S01", hit.Name)
-	assert.Equal(t, "h2", hit.TaskID)
+	assert.Equal(t, "h2", hit.Hash)
 
 	hit, err = e.svc.torrentAt(e.ctx, filepath.Join(e.root, "incoming", "Other"), "Other")
 	require.NoError(t, err)

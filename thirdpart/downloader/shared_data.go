@@ -14,7 +14,7 @@ import "strings"
 type DataSharing struct {
 	all   []Torrent
 	files func(Torrent) ([]TorrentFile, error)
-	cache map[string]map[string]bool // TorrentKey → 文件的完整路径；nil 表示读不到
+	cache map[string]*fileSets // TorrentKey → 文件列表；nil 表示读不到
 	// byPath 是数据路径 → all 里的下标（第一次用时建）：每次只看同一路径的那几个，不用每次扫一遍全部种子
 	byPath map[string][]int
 }
@@ -22,7 +22,7 @@ type DataSharing struct {
 // NewDataSharing 用下载器里的全部种子建一个 DataSharing。files 读一个种子的文件列表（见 FilesOf），
 // 为 nil 时平铺的多文件种子与同目录同大小的种子一律当作共用。
 func NewDataSharing(all []Torrent, files func(Torrent) ([]TorrentFile, error)) *DataSharing {
-	return &DataSharing{all: all, files: files, cache: map[string]map[string]bool{}}
+	return &DataSharing{all: all, files: files, cache: map[string]*fileSets{}}
 }
 
 // WithTorrents 返回按 all（重新读到的全部种子）判断、沿用已经读到的文件列表的 DataSharing：同一个种子的文件不会变，
@@ -69,6 +69,22 @@ func (s *DataSharing) Check(t Torrent) (shared, unsure []Torrent) {
 		}
 	}
 	return shared, unsure
+}
+
+// Covers 报告 t 下完了的文件（进度到 100%）o 也都下完了（完整路径相同）：o 没选、没下完的文件不算 o 有。
+// 读不到哪一个的文件列表时为 false。和 Shares 不同，这里总要读文件列表：数据路径相同、都有自己文件夹的两个种子
+// 也可能一个文件多、一个文件少。
+func (s *DataSharing) Covers(o, t Torrent) bool {
+	fo, ft := s.sets(o), s.sets(t)
+	if fo == nil || ft == nil {
+		return false
+	}
+	for f := range ft.done {
+		if !fo.done[f] {
+			return false
+		}
+	}
+	return true
 }
 
 // candidates 是和 t 数据路径相同的别的种子（按下载器列出的顺序）。
@@ -120,23 +136,40 @@ func (s *DataSharing) compare(a, b Torrent) int {
 	return dataDiffer
 }
 
-// fileSet 是种子文件的完整路径（规范化后），读不到时返回 nil。
-func (s *DataSharing) fileSet(t Torrent) map[string]bool {
+// fileSets 是一个种子的文件（规范化后的完整路径）：all 是全部文件，done 是下完了的（进度到 100%）。
+type fileSets struct {
+	all, done map[string]bool
+}
+
+// sets 读一个种子的文件列表（读过的记住）；读不到时返回 nil。
+func (s *DataSharing) sets(t Torrent) *fileSets {
 	k := TorrentKey(t)
-	if set, ok := s.cache[k]; ok {
-		return set
+	if fs, ok := s.cache[k]; ok {
+		return fs
 	}
-	var set map[string]bool
+	var out *fileSets
 	if s.files != nil {
 		if fs, err := s.files(t); err == nil && len(fs) > 0 {
-			set = make(map[string]bool, len(fs))
+			out = &fileSets{all: make(map[string]bool, len(fs)), done: map[string]bool{}}
 			for _, f := range fs {
-				set[normPath(strings.TrimRight(t.SavePath, "/\\")+"/"+f.Name)] = true
+				p := normPath(strings.TrimRight(t.SavePath, "/\\") + "/" + f.Name)
+				out.all[p] = true
+				if f.Progress >= 1 {
+					out.done[p] = true
+				}
 			}
 		}
 	}
-	s.cache[k] = set
-	return set
+	s.cache[k] = out
+	return out
+}
+
+// fileSet 是种子文件的完整路径（规范化后），读不到时返回 nil。
+func (s *DataSharing) fileSet(t Torrent) map[string]bool {
+	if fs := s.sets(t); fs != nil {
+		return fs.all
+	}
+	return nil
 }
 
 // flat 报告是不是 qBittorrent 不建子文件夹的多文件种子：内容路径就是保存路径。
