@@ -70,6 +70,21 @@ func TestPush_RecheckAfterGatesRejectsAndReleases(t *testing.T) {
 }
 
 // 承诺到期暂停、结束时间可信：先暂停加入、登记监控，记账成功后才开始；记账失败时保持暂停并如实返回。
+// 推送成功加进一个种子以后，推送前辅种丢掉那台下载器的种子列表缓存，下一次检查（例如紧接着的另一个刷流任务）现读，
+// 看得到刚加的这份数据；没加进去（失败、已经有了）时不丢（#933 刷流评审）。
+func TestPush_ForgetsPushReseedListAfterAdd(t *testing.T) {
+	r := pushRig(t)
+	f := &forgetReseeder{}
+	withReseeder(t, f)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "fl1", TorrentData: roundTorrentBytes("fl1"), DownloaderID: r.dlID("qb"),
+		Policy: AdmissionPolicy{SourceKind: SourceKindManual},
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusPushed, res.Status)
+	assert.Equal(t, []uint{r.dlID("qb")}, f.forgot)
+}
+
 func TestPush_PausePromisedBookkeeping(t *testing.T) {
 	t.Run("记账成功后开始", func(t *testing.T) {
 		r := pushRig(t)

@@ -83,6 +83,22 @@ func (p pushReseeder) PushReseedState(ctx context.Context, k ptinternal.PushRese
 	return p.svc.PushReseedState(ctx, k)
 }
 
+// ForgetPushList 与 PushReseedEnabled 转给辅种服务（推送前辅种的可选能力）。
+func (p pushReseeder) ForgetPushList(downloaderID uint) {
+	if f, ok := p.svc.(interface{ ForgetPushList(uint) }); ok {
+		f.ForgetPushList(downloaderID)
+	}
+}
+
+func (p pushReseeder) PushReseedEnabled(ctx context.Context, source string) bool {
+	if c, ok := p.svc.(interface {
+		PushReseedEnabled(context.Context, string) bool
+	}); ok {
+		return c.PushReseedEnabled(ctx, source)
+	}
+	return true
+}
+
 // reseedReportLine 是每日战报里今天的辅种那一行：战报任务比辅种后台先接线，到发战报时才取辅种服务；
 // 辅种没有启动或读不到统计时不写这一行。
 func reseedReportLine(mgr *scheduler.Manager) func(ctx context.Context, day, label string) string {

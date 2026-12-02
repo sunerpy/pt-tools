@@ -155,6 +155,36 @@ func pushReseeder() PushReseeder {
 	return pushReseederR
 }
 
+// pushListForgetter 是推送前辅种的可选能力：推送成功加进一个种子以后，让那台下载器的种子列表缓存失效，
+// 下一次检查（例如紧接着的另一个刷流任务）现读，看得到刚加的这份数据。
+type pushListForgetter interface {
+	ForgetPushList(downloaderID uint)
+}
+
+// forgetPushList 让推送前辅种下一次现读这台下载器的种子列表；没接上或不支持时什么也不做。
+func forgetPushList(downloaderID uint) {
+	if f, ok := pushReseeder().(pushListForgetter); ok {
+		f.ForgetPushList(downloaderID)
+	}
+}
+
+// pushReseedSourceChecker 是推送前辅种的可选能力：这个入口现在查不查推送前辅种（设置开着、来源里选了它）。
+type pushReseedSourceChecker interface {
+	PushReseedEnabled(ctx context.Context, source string) bool
+}
+
+// PushReseedEnabledFor 报告这个入口现在查不查推送前辅种：没接上时为假；接上了、但说不清（不支持）时为真。
+func PushReseedEnabledFor(ctx context.Context, source string) bool {
+	r := pushReseeder()
+	if r == nil {
+		return false
+	}
+	if c, ok := r.(pushReseedSourceChecker); ok {
+		return c.PushReseedEnabled(ctx, source)
+	}
+	return true
+}
+
 // PushReseedStateOf 是一个种子推送前辅种现在的情况；没接上时返回零值。
 func PushReseedStateOf(ctx context.Context, k PushReseedKey) PushReseedState {
 	r := pushReseeder()
@@ -235,7 +265,11 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 		}
 		return nil, false, nil
 	}
-	recordPushDiskProtectError(req.SiteID, req.TorrentID, res.Message)
+	// 只查不辅种（刷流）不写：刷流没有自己的种子记录（推过的已经挡在前面），同一个站内编号的记录是别的入口的，
+	// 原因写进刷流自己的运行记录（#933 刷流评审）
+	if req.ReseedCheck != ReseedCheckSkip {
+		recordPushDiskProtectError(req.SiteID, req.TorrentID, res.Message)
+	}
 	sLogger().Infof("[推送前辅种] site=%s torrent_id=%s source_kind=%s status=%s: %s",
 		req.SiteID, req.TorrentID, req.Policy.SourceKind, out.Status, res.Message)
 	return out, true, nil

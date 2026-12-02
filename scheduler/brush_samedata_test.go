@@ -13,10 +13,35 @@ import (
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
+// brushReseedSwitch 是只回答「推送前辅种现在查不查刷流」的假钩子（检查本身由各测试的假推送决定）。
+type brushReseedSwitch struct{ on bool }
+
+func (b *brushReseedSwitch) CheckPushReseed(context.Context, ptinternal.PushReseedQuery) (ptinternal.PushReseedResult, error) {
+	return ptinternal.PushReseedResult{}, nil
+}
+
+func (b *brushReseedSwitch) PushReseedState(context.Context, ptinternal.PushReseedKey) ptinternal.PushReseedState {
+	return ptinternal.PushReseedState{}
+}
+
+func (b *brushReseedSwitch) PushReseedEnabled(_ context.Context, source string) bool {
+	return b.on && source == ptinternal.SourceKindBrush
+}
+
+func withBrushReseed(t *testing.T, on bool) *brushReseedSwitch {
+	t.Helper()
+	sw := &brushReseedSwitch{on: on}
+	ptinternal.SetPushReseeder(sw)
+	t.Cleanup(func() { ptinternal.SetPushReseeder(nil) })
+	return sw
+}
+
 // 推送前辅种只查不辅种（#933 P2）：刷流的推送请求带 Skip；推送回下载器里已有这份数据、或者同一个种子在别的下载器里时
-// 记跳过，接着下一个；之后 24 小时挑候选时跳过它，不再下它的种子文件，运行记录里写有几个。
+// 记跳过，接着下一个；之后 24 小时挑候选时跳过它，不再下它的种子文件，运行记录里写有几个。推送前辅种关掉、或者来源里
+// 去掉了刷流以后，记下的不再跳过（#933 刷流评审）。
 func TestBrushSkipsSameData(t *testing.T) {
 	for _, status := range []ptinternal.PushStatus{ptinternal.PushStatusSkippedSameData, ptinternal.PushStatusSkippedElsewhere} {
+		sw := withBrushReseed(t, true)
 		r := newBrushRig(t)
 		task := r.task(t, func(bt *models.BrushTask) { bt.MaxDownloading = 5 })
 		r.addItem(t, "1", func(i *v2.TorrentItem) { i.Leechers = 90 })
@@ -50,6 +75,13 @@ func TestBrushSkipsSameData(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, rows)
 		assert.Contains(t, stepTexts(rows[0], brushStepInfo), "以前加过的 1 个、别处已有相同数据 1 个、符合条件 0 个")
+
+		// 推送前辅种不再查刷流：记下的不再跳过，又下 1 的种子文件、再推一次
+		sw.on = false
+		r.clock.Advance(10 * time.Minute)
+		_, err = r.mon.RunTask(context.Background(), task.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1", "2", "1"}, r.site.downloads, "关掉以后照常挑")
 	}
 }
 

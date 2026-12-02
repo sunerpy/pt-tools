@@ -326,12 +326,12 @@ func (s *Service) pushDownloader(ctx context.Context, row models.DownloaderSetti
 	}
 	dctx, cancel := context.WithTimeout(ctx, pushListTimeout)
 	defer cancel()
-	start := s.cfg.Now()
+	start, gen := s.cfg.Now(), s.pushListGen(row.ID)
 	dl, set, err := s.downloader(dctx, row.ID)
 	if err != nil {
 		if dctx.Err() != nil && ctx.Err() == nil {
 			// 等这台下载器（例如在等重连）超时：和读种子列表超时一样缓存，下一次检查不再等它
-			s.storePushList(row.ID, pushList{at: start, err: fmt.Errorf("等下载器超时: %w", err)})
+			s.storePushList(row.ID, pushList{at: start, err: fmt.Errorf("等下载器超时: %w", err)}, gen)
 		}
 		s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
 		return nil
@@ -356,10 +356,20 @@ func (s *Service) cachedPushList(id uint) (pushList, bool) {
 	return l, true
 }
 
-// storePushList 缓存一次读的结果；已经有更新的结果（at 更晚）时不盖掉它。
-func (s *Service) storePushList(id uint, l pushList) {
+// pushListGen 是这台下载器的列表缓存现在的代数（见 Service.pushGen）。
+func (s *Service) pushListGen(id uint) uint64 {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
+	return s.pushGen[id]
+}
+
+// storePushList 缓存一次读的结果；已经有更新的结果（at 更晚）、或者这次读开始以后缓存被丢掉过（gen 变了）时不存。
+func (s *Service) storePushList(id uint, l pushList, gen uint64) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	if s.pushGen[id] != gen {
+		return
+	}
 	if s.pushLists == nil {
 		s.pushLists = map[uint]pushList{}
 	}
@@ -376,7 +386,7 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 	if l, ok := s.cachedPushList(id); ok {
 		return l.torrents, l.err
 	}
-	start := s.cfg.Now()
+	start, gen := s.cfg.Now(), s.pushListGen(id)
 	type result struct {
 		torrents []downloader.Torrent
 		err      error
@@ -384,7 +394,7 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 	ch := make(chan result, 1)
 	go func() {
 		torrents, err := dl.GetAllTorrents()
-		s.storePushList(id, pushList{at: s.cfg.Now(), torrents: torrents, err: err})
+		s.storePushList(id, pushList{at: s.cfg.Now(), torrents: torrents, err: err}, gen)
 		ch <- result{torrents, err}
 	}()
 	select {
@@ -393,7 +403,7 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 	case <-dctx.Done():
 		err := fmt.Errorf("等下载器超时: %w", dctx.Err())
 		if ctx.Err() == nil {
-			s.storePushList(id, pushList{at: start, err: err})
+			s.storePushList(id, pushList{at: start, err: err}, gen)
 		}
 		return nil, err
 	}
@@ -419,10 +429,26 @@ func withCtx[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	}
 }
 
-// dropPushList 让这台下载器下一次重读种子列表（建了任务以后）。
+// ForgetPushList 让这台下载器下一次重读种子列表（推送成功加进了一个种子以后，见 internal.forgetPushList）。
+func (s *Service) ForgetPushList(downloaderID uint) { s.dropPushList(downloaderID) }
+
+// PushReseedEnabled 报告这个入口现在查不查推送前辅种：设置开着、来源里选了它。读不到设置时按查（宁可不重下）。
+func (s *Service) PushReseedEnabled(ctx context.Context, source string) bool {
+	r, err := s.row(ctx)
+	if err != nil {
+		return true
+	}
+	return r.PushEnabled && slices.Contains(pushSourcesOf(r), source)
+}
+
+// dropPushList 让这台下载器下一次重读种子列表（建了任务以后、推送加进了种子以后）；已经开始的读的结果也不再存。
 func (s *Service) dropPushList(id uint) {
 	s.pushMu.Lock()
 	delete(s.pushLists, id)
+	if s.pushGen == nil {
+		s.pushGen = map[uint]uint64{}
+	}
+	s.pushGen[id]++
 	s.pushMu.Unlock()
 }
 
