@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,40 +40,73 @@ func TestReseedRecordKeepsLiveRecordOnOtherDownloader(t *testing.T) {
 		{name: "没有编号、名字是这台、还没下完", seed: existing(nil, "tr-dst", false), taken: true},
 		{name: "没有记录", seed: func(*env) {}, taken: true},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newEnv(t)
-			tc.seed(e)
-			data := torrentFile(t, "Movie.Takeover")
-			h, err := qbit.ComputeTorrentHash(data)
-			require.NoError(t, err)
-			j := models.TorrentTransferJob{
-				TargetDownloaderID: dstID, InfoHash: h, Name: "Movie.Takeover", TotalSize: 1 << 30,
-				SiteName: "hdsky", TorrentID: "321", TargetSavePath: "/data/movies", SourceSavePath: "/data/movies", TorrentData: data,
-			}
-			require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
-			e.svc.RunOnce(ctx) // 加入
-			e.svc.RunOnce(ctx) // 校验
-			e.dst.finishCheck(h)
-			e.svc.RunOnce(ctx)
-			e.svc.RunOnce(ctx)
-			require.Equal(t, models.TransferDone, e.job(j.ID).State, e.job(j.ID).Message)
+	for _, origin := range []string{"", models.JobOriginPush} {
+		for _, tc := range cases {
+			t.Run(origin+"/"+tc.name, func(t *testing.T) {
+				runTakeover(t, ctx, origin, tc.seed, tc.taken)
+			})
+		}
+	}
+}
 
-			var rec models.TorrentInfo
-			require.NoError(t, e.db.Where("site_name = ? AND torrent_id = ?", "hdsky", "321").First(&rec).Error)
-			require.NotNil(t, rec.TorrentHash)
-			if tc.taken {
-				assert.Equal(t, h, *rec.TorrentHash)
-				require.NotNil(t, rec.DownloaderID)
-				assert.Equal(t, target, *rec.DownloaderID)
-				assert.True(t, rec.IsCompleted)
-				assert.Equal(t, ReseedSource, rec.DownloadSource)
-				return
-			}
-			assert.Equal(t, "1111111111111111111111111111111111111111", *rec.TorrentHash, "那边的记录不动")
-			assert.Equal(t, "qb-src", rec.DownloaderName)
-			assert.False(t, rec.IsCompleted, "那边还没下完，免费结束的监控照旧")
-			assert.Equal(t, "RSS 推的", rec.Title)
-		})
+// runTakeover 建一个辅种任务（origin 是任务的来源：空串是 IYUU 辅种，push 是推送前辅种），跑到收尾，核对 hdsky 321 那条种子记录。
+func runTakeover(t *testing.T, ctx context.Context, origin string, seed func(e *env), taken bool) {
+	t.Helper()
+	e := newEnv(t)
+	seed(e)
+	data := torrentFile(t, "Movie.Takeover")
+	h, err := qbit.ComputeTorrentHash(data)
+	require.NoError(t, err)
+	j := models.TorrentTransferJob{
+		TargetDownloaderID: dstID, InfoHash: h, Name: "Movie.Takeover", TotalSize: 1 << 30,
+		SiteName: "hdsky", TorrentID: "321", TargetSavePath: "/data/movies", SourceSavePath: "/data/movies", TorrentData: data,
+		Origin: origin,
+	}
+	require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
+	e.svc.RunOnce(ctx) // 加入
+	e.svc.RunOnce(ctx) // 校验
+	e.dst.finishCheck(h)
+	e.svc.RunOnce(ctx)
+	e.svc.RunOnce(ctx)
+	require.Equal(t, models.TransferDone, e.job(j.ID).State, e.job(j.ID).Message)
+
+	var rec models.TorrentInfo
+	require.NoError(t, e.db.Where("site_name = ? AND torrent_id = ?", "hdsky", "321").First(&rec).Error)
+	require.NotNil(t, rec.TorrentHash)
+	if taken {
+		assert.Equal(t, h, *rec.TorrentHash)
+		require.NotNil(t, rec.DownloaderID)
+		assert.Equal(t, uint(dstID), *rec.DownloaderID)
+		assert.True(t, rec.IsCompleted)
+		assert.False(t, rec.IsPausedBySystem, "记录说的是开始做种的辅种，不是以前那份的系统暂停")
+		assert.Nil(t, rec.PausedAt)
+		assert.Empty(t, rec.PauseReason)
+		return
+	}
+	assert.Equal(t, "1111111111111111111111111111111111111111", *rec.TorrentHash, "那边的记录不动")
+	assert.Equal(t, "qb-src", rec.DownloaderName)
+	assert.False(t, rec.IsCompleted, "那边还没下完，免费结束的监控照旧")
+	assert.Equal(t, "RSS 推的", rec.Title)
+}
+
+// 以前那份在免费结束时被系统暂停或删掉的记录（暂停标记还在）被辅种接管时，暂停标记清掉：不然暂停任务页会列出这个辅种，
+// 在那里连数据删就删掉了原种子在用的文件。同一台下载器上暂停着的、别的下载器上免费结束时删掉的（任务编号已清空）都算。
+func TestReseedRecordClearsSystemPause(t *testing.T) {
+	ctx := context.Background()
+	pushed := true
+	paused := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	other, target := uint(srcID), uint(dstID)
+	seed := func(dlID *uint, taskID string) func(e *env) {
+		return func(e *env) {
+			h := "2222222222222222222222222222222222222222"
+			require.NoError(t, e.db.Create(&models.TorrentInfo{
+				SiteName: "hdsky", TorrentID: "321", TorrentHash: &h, IsPushed: &pushed, DownloaderID: dlID, DownloaderTaskID: taskID,
+				IsPausedBySystem: true, PausedAt: &paused, PauseReason: "免费期结束",
+			}).Error)
+		}
+	}
+	for _, origin := range []string{"", models.JobOriginPush} {
+		t.Run(origin+"/同一台暂停着", func(t *testing.T) { runTakeover(t, ctx, origin, seed(&target, "2222"), true) })
+		t.Run(origin+"/别的下载器删掉了", func(t *testing.T) { runTakeover(t, ctx, origin, seed(&other, ""), true) })
 	}
 }

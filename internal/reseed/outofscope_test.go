@@ -88,3 +88,70 @@ func TestRunSkipsTorrentInOutOfScopeDownloader(t *testing.T) {
 		}
 	})
 }
+
+// 在「记录」里重试时也看全部启用的下载器：别的下载器里已经有同一个种子时跳过，不下种子文件、不辅种。
+// 记录所在的下载器只读一次。
+func TestRetrySkipsTorrentInOtherDownloader(t *testing.T) {
+	setup := func(t *testing.T, other *fakeDL) (*env, models.ReseedRecord) {
+		t.Helper()
+		e := newEnv(t)
+		require.NoError(t, e.db.Create(&models.DownloaderSetting{ID: 2, Name: "dl2", Type: "qbittorrent", URL: "http://y", Enabled: true}).Error)
+		e.others = map[uint]*fakeDL{2: other}
+		e.enable(nil)
+		good := e.candidate("31", map[string]int64{"a.mkv": 100, "sub/b.srt": 1})
+		rec := models.ReseedRecord{
+			InfoHash: good, SiteName: "hdsky", TorrentID: "31", SourceHash: strings.ToLower(e.srcHash), DownloaderID: 1,
+			Name: "Movie", State: models.ReseedFailed, Retryable: true,
+		}
+		require.NoError(t, e.db.Create(&rec).Error)
+		return e, rec
+	}
+
+	other := &fakeDL{}
+	e, rec := setup(t, other)
+	other.torrents = []downloader.Torrent{{ID: rec.InfoHash, InfoHash: rec.InfoHash, Progress: 0.3, State: downloader.TorrentDownloading}}
+	res, err := e.svc.Retry(context.Background(), RunOptions{}, []uint{rec.ID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Skipped[SkipExists])
+	assert.Zero(t, res.Created)
+	assert.Zero(t, e.site.downloads["31"], "不下种子文件")
+	steps := stepsOf(res)
+	assert.Contains(t, steps, "读取下载器 dl2（只看里面已经有哪些种子）：1 个种子")
+	qb := 0
+	for _, st := range steps {
+		if strings.HasPrefix(st, "读取下载器 qb") {
+			qb++
+		}
+	}
+	assert.Equal(t, 1, qb, "记录所在的下载器只读一次")
+
+	// 别的下载器里没有：照常重试
+	e, rec = setup(t, &fakeDL{})
+	res, err = e.svc.Retry(context.Background(), RunOptions{}, []uint{rec.ID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created)
+}
+
+// 重试几条在不同下载器上的记录：前面读过的下载器里已有的也算（不只看没读过的那几台）。
+func TestRetryCountsDownloadersReadEarlier(t *testing.T) {
+	e := newEnv(t)
+	require.NoError(t, e.db.Create(&models.DownloaderSetting{ID: 2, Name: "dl2", Type: "qbittorrent", URL: "http://y", Enabled: true}).Error)
+	e.enable(nil)
+	src := e.dl.torrents[0]
+	files := map[string]int64{"a.mkv": 100, "sub/b.srt": 1}
+	good1 := e.candidate("31", files)
+	good2 := e.candidate("32", files)
+	// dl2 里也有一份原种子；good2 已经在 dl1 里
+	e.others = map[uint]*fakeDL{2: {torrents: []downloader.Torrent{src}, files: map[string][]downloader.TorrentFile{src.ID: e.dl.files[src.ID]}}}
+	e.dl.torrents = append(e.dl.torrents, downloader.Torrent{ID: good2, InfoHash: good2, Progress: 0.5, State: downloader.TorrentDownloading})
+	r1 := models.ReseedRecord{InfoHash: good1, SiteName: "hdsky", TorrentID: "31", SourceHash: strings.ToLower(e.srcHash), DownloaderID: 1, State: models.ReseedFailed, Retryable: true}
+	r2 := models.ReseedRecord{InfoHash: good2, SiteName: "hdsky", TorrentID: "32", SourceHash: strings.ToLower(e.srcHash), DownloaderID: 2, State: models.ReseedFailed, Retryable: true}
+	require.NoError(t, e.db.Create(&r1).Error)
+	require.NoError(t, e.db.Create(&r2).Error)
+
+	res, err := e.svc.Retry(context.Background(), RunOptions{}, []uint{r1.ID, r2.ID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created, "r1 照常重试")
+	assert.Equal(t, 1, res.Skipped[SkipExists], "r2 的种子已经在 dl1 里")
+	assert.Zero(t, e.site.downloads["32"])
+}

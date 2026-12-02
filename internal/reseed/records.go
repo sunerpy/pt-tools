@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -360,6 +361,7 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 		return res, err
 	}
 	dls := map[uint]*retryDownloader{}
+	var elsewhere map[string]bool // 启用的下载器里已经有的种子：第一次要辅种时读（见 presentElsewhere）
 	for _, id := range ids {
 		if p.wait(ctx) != nil {
 			res.endWith(ctx)
@@ -406,11 +408,37 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			skip(SkipDailyLimit)
 			continue
 		}
+		if elsewhere == nil {
+			elsewhere = s.presentElsewhere(ctx, dls, &res)
+		}
+		if elsewhere[hash] {
+			skip(SkipExists)
+			continue
+		}
 		d.present[hash] = true
 		s.attempt(ctx, p, src, iyuu.Candidate{InfoHash: hash, TorrentID: v.TorrentID}, v.SiteName, v.Origin)
 		p.progress()
 	}
 	return res, nil
+}
+
+// presentElsewhere 是全部启用的下载器里已经有的种子：重试同普通轮次，别的下载器里已经有同一个种子时也不辅种
+// （辅种收尾按站点与站内编号写种子记录，会接管那边的记录，见 addOutOfScope）。这一轮已经读过的下载器用读到的，别的只读一次。
+func (s *Service) presentElsewhere(ctx context.Context, dls map[uint]*retryDownloader, res *RunResult) map[string]bool {
+	out := map[string]bool{}
+	read := make([]uint, 0, len(dls))
+	for id, d := range dls {
+		read = append(read, id)
+		if d != nil {
+			maps.Copy(out, d.present)
+		}
+	}
+	var rows []models.DownloaderSetting
+	if err := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&rows).Error; err != nil {
+		res.addError("读取下载器失败: " + err.Error())
+	}
+	s.addOutOfScope(ctx, rows, read, out, res, "只看里面已经有哪些种子")
+	return out
 }
 
 // retryDownloader 读出一台下载器里的种子（每轮每台只读一次）；读不到时返回 nil，并在结果里记一次错误。
