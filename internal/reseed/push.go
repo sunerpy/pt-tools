@@ -486,12 +486,14 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 	case r := <-ch:
 		return r.torrents, r.err
 	case <-dctx.Done():
+		if ctx.Err() == nil {
+			timedOut.Store(true)
+		}
 		if hasCached && cached.err == nil {
-			return cached.torrents, nil // 现读超时：用缓存里的
+			return cached.torrents, nil // 现读超时：用缓存里的，不拿超时盖掉它
 		}
 		err := fmt.Errorf("等下载器超时: %w", dctx.Err())
 		if ctx.Err() == nil {
-			timedOut.Store(true)
 			s.storePushList(id, pushList{at: start, err: err, timedOut: true}, gen)
 		}
 		return nil, err

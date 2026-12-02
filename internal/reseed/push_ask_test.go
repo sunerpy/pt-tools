@@ -257,7 +257,6 @@ func TestPushReseedFreshReadSlowDownloader(t *testing.T) {
 	f.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
 	require.Equal(t, ptinternal.PushReseedFound, f.check(f.modeQuery(ptinternal.ReseedCheckAsk)).Action)
 	hold := make(chan struct{})
-	t.Cleanup(func() { close(hold) })
 	f.dls[2].mu.Lock()
 	f.dls[2].block = hold
 	f.dls[2].mu.Unlock()
@@ -265,6 +264,11 @@ func TestPushReseedFreshReadSlowDownloader(t *testing.T) {
 	l, ok := f.svc.cachedPushList(2)
 	require.True(t, ok)
 	assert.NoError(t, l.err, "缓存里还是那份列表")
+	close(hold)
+	require.Eventually(t, func() bool {
+		l, ok := f.svc.cachedPushList(2)
+		return ok && l.late
+	}, 5*time.Second, 5*time.Millisecond, "这次读完的算晚到（这台自己超时了）")
 
 	// 刷流（只查不辅种）缓存期里用缓存
 	b := brushEnv(t)
