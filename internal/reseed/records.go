@@ -13,6 +13,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/iyuu"
 	"github.com/sunerpy/pt-tools/internal/transfer"
 	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // ---------- 记录 ----------
@@ -361,7 +362,8 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 		return res, err
 	}
 	dls := map[uint]*retryDownloader{}
-	var elsewhere map[string]bool // 启用的下载器里已经有的种子：第一次要辅种时读（见 presentElsewhere）
+	lists := map[uint][]downloader.Torrent{} // presentElsewhere 读到的种子列表：后面的记录在那台下载器上时用它，不再读一次
+	var elsewhere map[string]bool            // 启用的下载器里已经有的种子：第一次要辅种时读（见 presentElsewhere）
 	for _, id := range ids {
 		if p.wait(ctx) != nil {
 			res.endWith(ctx)
@@ -387,7 +389,7 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			continue
 		}
 		res.Candidates++
-		d := s.retryDownloader(ctx, dls, v.DownloaderID, &res, moving)
+		d := s.retryDownloader(ctx, dls, lists, v.DownloaderID, &res, moving)
 		if d == nil {
 			skip(SkipNoDownloader)
 			continue
@@ -409,7 +411,7 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			continue
 		}
 		if elsewhere == nil {
-			elsewhere = s.presentElsewhere(ctx, dls, &res)
+			elsewhere = s.presentElsewhere(ctx, dls, lists, &res)
 		}
 		if elsewhere[hash] {
 			skip(SkipExists)
@@ -423,8 +425,11 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 }
 
 // presentElsewhere 是全部启用的下载器里已经有的种子：重试同普通轮次，别的下载器里已经有同一个种子时也不辅种
-// （辅种收尾按站点与站内编号写种子记录，会接管那边的记录，见 addOutOfScope）。这一轮已经读过的下载器用读到的，别的只读一次。
-func (s *Service) presentElsewhere(ctx context.Context, dls map[uint]*retryDownloader, res *RunResult) map[string]bool {
+// （辅种收尾按站点与站内编号写种子记录，会接管那边的记录，见 addOutOfScope）。这一轮已经读过的下载器用读到的，别的读一次，
+// 读到的种子列表记进 lists（后面的记录在那台下载器上时 retryDownloader 用它）。
+func (s *Service) presentElsewhere(ctx context.Context, dls map[uint]*retryDownloader, lists map[uint][]downloader.Torrent,
+	res *RunResult,
+) map[string]bool {
 	out := map[string]bool{}
 	read := make([]uint, 0, len(dls))
 	for id, d := range dls {
@@ -437,13 +442,14 @@ func (s *Service) presentElsewhere(ctx context.Context, dls map[uint]*retryDownl
 	if err := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&rows).Error; err != nil {
 		res.addError("读取下载器失败: " + err.Error())
 	}
-	s.addOutOfScope(ctx, rows, read, out, res, "只看里面已经有哪些种子")
+	s.addOutOfScope(ctx, rows, read, out, res, "只看里面已经有哪些种子", lists)
 	return out
 }
 
-// retryDownloader 读出一台下载器里的种子（每轮每台只读一次）；读不到时返回 nil，并在结果里记一次错误。
-func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDownloader, id uint, res *RunResult,
-	moving map[transferKey]bool,
+// retryDownloader 读出一台下载器里的种子（每轮每台只读一次；presentElsewhere 读过的用 lists 里的）；读不到时返回 nil，
+// 并在结果里记一次错误。
+func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDownloader, lists map[uint][]downloader.Torrent,
+	id uint, res *RunResult, moving map[transferKey]bool,
 ) *retryDownloader {
 	if d, ok := cache[id]; ok {
 		return d
@@ -454,10 +460,12 @@ func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDown
 		res.addError(fmt.Sprintf("下载器 %d 不可用: %v", id, err))
 		return nil
 	}
-	torrents, err := dl.GetAllTorrents()
-	if err != nil {
-		res.addError(fmt.Sprintf("读取 %s 的种子失败: %v", set.Name, err))
-		return nil
+	torrents, ok := lists[id]
+	if !ok {
+		if torrents, err = dl.GetAllTorrents(); err != nil {
+			res.addError(fmt.Sprintf("读取 %s 的种子失败: %v", set.Name, err))
+			return nil
+		}
 	}
 	d := &retryDownloader{sources: map[string]source{}, present: map[string]bool{}}
 	done, busy := addTorrents(id, dl, torrents, d.sources, d.present, moving)

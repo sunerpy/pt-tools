@@ -13,12 +13,12 @@ import (
 )
 
 // 辅种收尾写种子记录时，不接管同一个站内编号推到别的下载器、还没下完的记录：那边还要靠它做免费结束的监控与进度
-// （改到这台的话，过了免费期那边接着下，计费）。这个辅种就不写记录。下完了的、本来就是这台下载器的、没有编号但名字是这台的，
-// 照常改到辅种上。
+// （改到这台的话，过了免费期那边接着下，计费）。这个辅种就不写记录；那台下载器停用了也一样（可能再启用）。
+// 下完了的、本来就是这台下载器的、没有编号但名字是这台的、那台下载器已经删掉了的，照常改到辅种上。
 func TestReseedRecordKeepsLiveRecordOnOtherDownloader(t *testing.T) {
 	ctx := context.Background()
 	pushed := true
-	other, target := uint(srcID), uint(dstID)
+	other, target, gone := uint(srcID), uint(dstID), uint(99)
 	existing := func(dlID *uint, name string, completed bool) func(e *env) {
 		return func(e *env) {
 			h := "1111111111111111111111111111111111111111"
@@ -39,6 +39,12 @@ func TestReseedRecordKeepsLiveRecordOnOtherDownloader(t *testing.T) {
 		{name: "这台下载器、还没下完", seed: existing(&target, "tr-dst", false), taken: true},
 		{name: "没有编号、名字是这台、还没下完", seed: existing(nil, "tr-dst", false), taken: true},
 		{name: "没有记录", seed: func(*env) {}, taken: true},
+		{name: "别的下载器删掉了、还没下完", seed: existing(&gone, "qb-gone", false), taken: true},
+		{name: "没有编号、名字对不上任何下载器、还没下完", seed: existing(nil, "qb-gone", false), taken: true},
+		{name: "别的下载器停用了、还没下完", seed: func(e *env) {
+			existing(&other, "qb-src", false)(e)
+			require.NoError(t, e.db.Model(&models.DownloaderSetting{}).Where("id = ?", srcID).Update("enabled", false).Error)
+		}},
 	}
 	for _, origin := range []string{"", models.JobOriginPush} {
 		for _, tc := range cases {
@@ -53,6 +59,10 @@ func TestReseedRecordKeepsLiveRecordOnOtherDownloader(t *testing.T) {
 func runTakeover(t *testing.T, ctx context.Context, origin string, seed func(e *env), taken bool) {
 	t.Helper()
 	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.DownloaderSetting{}))
+	for id, name := range map[uint]string{srcID: "qb-src", dstID: "tr-dst"} {
+		require.NoError(t, e.db.Create(&models.DownloaderSetting{ID: id, Name: name, Type: "qbittorrent", URL: "http://x", Enabled: true}).Error)
+	}
 	seed(e)
 	data := torrentFile(t, "Movie.Takeover")
 	h, err := qbit.ComputeTorrentHash(data)
@@ -90,7 +100,8 @@ func runTakeover(t *testing.T, ctx context.Context, origin string, seed func(e *
 }
 
 // 以前那份在免费结束时被系统暂停或删掉的记录（暂停标记还在）被辅种接管时，暂停标记清掉：不然暂停任务页会列出这个辅种，
-// 在那里连数据删就删掉了原种子在用的文件。同一台下载器上暂停着的、别的下载器上免费结束时删掉的（任务编号已清空）都算。
+// 在那里连数据删就删掉了原种子在用的文件。同一台下载器上暂停着的、别的下载器上免费结束时删掉的（任务编号已清空）、
+// 别的下载器上暂停着的（任务编号还在；进度跟踪与免费结束的监控不看它，用户在下载器里删掉以后也一直是这样）都接管。
 func TestReseedRecordClearsSystemPause(t *testing.T) {
 	ctx := context.Background()
 	pushed := true
@@ -108,5 +119,6 @@ func TestReseedRecordClearsSystemPause(t *testing.T) {
 	for _, origin := range []string{"", models.JobOriginPush} {
 		t.Run(origin+"/同一台暂停着", func(t *testing.T) { runTakeover(t, ctx, origin, seed(&target, "2222"), true) })
 		t.Run(origin+"/别的下载器删掉了", func(t *testing.T) { runTakeover(t, ctx, origin, seed(&other, ""), true) })
+		t.Run(origin+"/别的下载器暂停着", func(t *testing.T) { runTakeover(t, ctx, origin, seed(&other, "2222"), true) })
 	}
 }

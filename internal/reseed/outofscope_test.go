@@ -30,7 +30,7 @@ func TestRunSkipsTorrentInOutOfScopeDownloader(t *testing.T) {
 		e.setResults(map[string]any{"sid": 1, "torrent_id": 11, "info_hash": good})
 		return e, good
 	}
-	jobs := func(e *env) int64 {
+	jobs := func(t *testing.T, e *env) int64 {
 		var n int64
 		require.NoError(t, e.db.Model(&models.TorrentTransferJob{}).Count(&n).Error)
 		return n
@@ -44,7 +44,7 @@ func TestRunSkipsTorrentInOutOfScopeDownloader(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, res.Skipped[SkipExists])
 		assert.Zero(t, res.Created)
-		assert.Zero(t, jobs(e))
+		assert.Zero(t, jobs(t, e))
 		assert.Equal(t, 1, res.Downloaders, "范围外的不算参与辅种的下载器")
 		assert.Contains(t, stepsOf(res), "读取下载器 dl2（不在辅种范围里，只看里面已经有哪些种子）：1 个种子")
 		outside := 0
@@ -130,6 +130,24 @@ func TestRetrySkipsTorrentInOtherDownloader(t *testing.T) {
 	res, err = e.svc.Retry(context.Background(), RunOptions{}, []uint{rec.ID})
 	require.NoError(t, err)
 	assert.Equal(t, 1, res.Created)
+
+	// 别的下载器读不到：写进步骤，不算出错，照常重试
+	e, rec = setup(t, &fakeDL{listErr: errors.New("boom")})
+	res, err = e.svc.Retry(context.Background(), RunOptions{}, []uint{rec.ID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created)
+	assert.Empty(t, res.Errors, "不算出错")
+	assert.Equal(t, 1, res.Downloaders, "只看有哪些种子的不算")
+	assert.Contains(t, stepsOf(res), "读不到下载器 dl2 的种子（只看里面已经有哪些种子），这一轮不知道它里面有什么: boom")
+
+	// 走到辅种以前就跳过的（找不到原种子）不读别的下载器
+	other = &fakeDL{}
+	e, rec = setup(t, other)
+	require.NoError(t, e.db.Model(&models.ReseedRecord{}).Where("id = ?", rec.ID).Update("source_hash", "ffff").Error)
+	res, err = e.svc.Retry(context.Background(), RunOptions{}, []uint{rec.ID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Skipped[SkipNoSource])
+	assert.Zero(t, other.lists, "不读别的下载器")
 }
 
 // 重试几条在不同下载器上的记录：前面读过的下载器里已有的也算（不只看没读过的那几台）。
@@ -154,4 +172,6 @@ func TestRetryCountsDownloadersReadEarlier(t *testing.T) {
 	assert.Equal(t, 1, res.Created, "r1 照常重试")
 	assert.Equal(t, 1, res.Skipped[SkipExists], "r2 的种子已经在 dl1 里")
 	assert.Zero(t, e.site.downloads["32"])
+	assert.Equal(t, 1, e.dl.lists, "dl1 只读一次")
+	assert.Equal(t, 1, e.others[2].lists, "dl2 只读一次：r2 用找别处已有的种子时读到的")
 }

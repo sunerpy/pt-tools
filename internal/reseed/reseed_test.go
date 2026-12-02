@@ -109,8 +109,9 @@ type fakeDL struct {
 	files    map[string][]downloader.TorrentFile
 	// kind 是下载器类型，空着按 qBittorrent
 	kind downloader.DownloaderType
-	// listErr 不为空时读全部种子失败
+	// listErr 不为空时读全部种子失败；lists 是读全部种子的次数
 	listErr error
+	lists   int
 	// checks、lockedChecks、checkErr、beforeCheck 见 CheckTorrentExists
 	checks, lockedChecks int
 	checkErr             error
@@ -118,6 +119,7 @@ type fakeDL struct {
 }
 
 func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
+	f.lists++
 	if f.listErr != nil {
 		return nil, f.listErr
 	}

@@ -366,7 +366,7 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 		done, busy := addTorrents(id, dl, torrents, sources, present, moving)
 		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	}
-	s.addOutOfScope(ctx, rows, ids, present, res, "不在辅种范围里，只看里面已经有哪些种子")
+	s.addOutOfScope(ctx, rows, ids, present, res, "不在辅种范围里，只看里面已经有哪些种子", nil)
 	return sources, present
 }
 
@@ -374,9 +374,9 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 // 辅种收尾时按站点与站内编号写种子记录，同一个种子推到了范围外的下载器时会接管那边的记录（那边还没下完时就没了
 // 免费结束的监控，过了免费期接着下）。读不到的写进这一轮的步骤，不算出错：收尾时也不接管别的下载器里还没下完的记录
 // （见 transfer 的 recordReseed）。
-// note 是写进步骤里、下载器名字后面括号里的说明。
+// note 是写进步骤里、下载器名字后面括号里的说明；lists 不为 nil 时把读到的种子列表按下载器编号记进去。
 func (s *Service) addOutOfScope(ctx context.Context, rows []models.DownloaderSetting, scope []uint, present map[string]bool, res *RunResult,
-	note string,
+	note string, lists map[uint][]downloader.Torrent,
 ) {
 	in := make(map[uint]bool, len(scope))
 	for _, id := range scope {
@@ -390,6 +390,9 @@ func (s *Service) addOutOfScope(ctx context.Context, rows []models.DownloaderSet
 		if err == nil {
 			var torrents []downloader.Torrent
 			if torrents, err = dl.GetAllTorrents(); err == nil {
+				if lists != nil {
+					lists[d.ID] = torrents
+				}
 				for _, t := range torrents {
 					if h := strings.ToLower(t.InfoHash); h != "" {
 						present[h] = true
