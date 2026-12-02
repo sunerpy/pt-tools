@@ -42,7 +42,7 @@ func TestReseedAPI_PushSettings(t *testing.T) {
 	assert.Equal(t, []string{"free_watch"}, got.PushSources)
 
 	for _, body := range []string{
-		`{"push_sources":["brush"]}`, `{"push_incomplete":"later"}`, `{"push_sources":[]}`, `{"push_enabled":"yes"}`,
+		`{"push_sources":["bogus"]}`, `{"push_incomplete":"later"}`, `{"push_sources":[]}`, `{"push_enabled":"yes"}`,
 	} {
 		assert.Equal(t, http.StatusBadRequest, serveAuthed(mux, http.MethodPut, "/api/reseed/settings", body).Code, body)
 	}

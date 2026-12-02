@@ -172,10 +172,13 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		snap = snapshotFromMeta(req.Meta)
 	}
 
+	// 刷流在这次写种子记录以前被拒绝时不写原因：推过的已经挡在前面，同一个站内编号的记录是别的入口（等免费、订阅等）的，
+	// 原因写进刷流自己的运行记录（#933 刷流评审）
+	recordReject := record && req.Policy.SourceKind != SourceKindBrush
 	// 门禁先于连接下载器：被拒绝的推送不用登录下载器
 	decision := CheckAdmission(req.Policy, snap, req.Policy.Now())
 	if !decision.Allow {
-		return rejectPush(req, record, bestEffortHash(req.TorrentData), decision.Status, decision.Reason), nil
+		return rejectPush(req, recordReject, bestEffortHash(req.TorrentData), decision.Status, decision.Reason), nil
 	}
 	if record {
 		hash := bestEffortHash(req.TorrentData)
@@ -184,7 +187,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		unlock := placementLocks.lock(req.SiteID + "|" + cmp.Or(hash, "id:"+req.TorrentID))
 		defer unlock()
 		if other := monitoredElsewhere(req.SiteID, req.TorrentID, hash, target.ID); other != "" {
-			return rejectPush(req, record, hash, PushStatusRejectedPlacement,
+			return rejectPush(req, recordReject, hash, PushStatusRejectedPlacement,
 				fmt.Sprintf("这个种子已在下载器 %s 里并受免费结束监控，不再推到另一个下载器", other)), nil
 		}
 	}
@@ -207,9 +210,10 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Warnf("检查种子存在失败: %v", err)
 	}
-	if exists && req.ReseedCheck != ReseedCheckOff {
+	if exists && req.ReseedCheck == ReseedCheckAuto {
 		// 推送前辅种（#933）的任务正在把这个种子加进这台下载器（暂停加入，校验到 100% 才开始做种）：不当成已经有了、
-		// 不认领（数据就在目标下载器里时会这样）；辅种撤回以后照常推送
+		// 不认领（数据就在目标下载器里时会这样）；辅种撤回以后照常推送。只查不辅种（刷流）不看：它不改为辅种，
+		// 下载器里已有就照旧是已经有了（跳过这个种子；回 reseed_queued 刷流会当成推送被拒绝、停下这一轮）
 		key := PushReseedKey{Site: req.SiteID, Hash: torrentHash, TorrentID: cmp.Or(req.DetailID, req.TorrentID)}
 		if st := PushReseedStateOf(ctx, key); st.Result == "active" && st.DownloaderID == target.ID {
 			msg := cmp.Or(st.Message, "已在下载器 "+target.Name+" 里辅种，这次没有推送")
@@ -438,6 +442,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	} else {
 		result, err = dl.AddTorrentFileEx(req.TorrentData, opts)
 	}
+	// 推送前辅种缓存的这台下载器的种子列表里没有刚加的这个：下一次检查（例如紧接着的另一个刷流任务）现读。报错时也丢：
+	// 响应超时但其实加进去了（#933 刷流评审）
+	ForgetPushList(target.ID)
 	if err != nil {
 		// 推送失败：归还预留配额，避免 budget 永久占用。标记留着：响应超时但其实加进去了时，对账按哈希找回（任务是暂停加入的）
 		release()

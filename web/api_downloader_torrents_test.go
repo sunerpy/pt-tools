@@ -2,12 +2,14 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -200,6 +203,7 @@ func TestApiAddDownloaderTorrent_TorrentFileSuccess(t *testing.T) {
 	server, _ := setupServerWithFakeDownloader(t, fake)
 	require.NoError(t, global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
 		Where("1 = 1").Update("cleanup_disk_protect", false).Error)
+	f := withForgetReseeder(t)
 
 	req := AddDownloaderTorrentRequest{
 		DownloaderIDs: []uint{1},
@@ -217,6 +221,41 @@ func TestApiAddDownloaderTorrent_TorrentFileSuccess(t *testing.T) {
 	var resp AddDownloaderTorrentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, 1, resp.SuccessCount)
+	assert.Equal(t, []uint{1}, f.forgotIDs(), "推送前辅种丢掉这台下载器的种子列表缓存（#933 刷流评审）")
+}
+
+// forgetPushReseeder 是只记下「丢掉哪台下载器的种子列表缓存」的假推送前辅种。
+type forgetPushReseeder struct {
+	mu     sync.Mutex
+	forgot []uint
+}
+
+func (f *forgetPushReseeder) CheckPushReseed(context.Context, internal.PushReseedQuery) (internal.PushReseedResult, error) {
+	return internal.PushReseedResult{}, nil
+}
+
+func (f *forgetPushReseeder) PushReseedState(context.Context, internal.PushReseedKey) internal.PushReseedState {
+	return internal.PushReseedState{}
+}
+
+func (f *forgetPushReseeder) ForgetPushList(id uint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgot = append(f.forgot, id)
+}
+
+func (f *forgetPushReseeder) forgotIDs() []uint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]uint(nil), f.forgot...)
+}
+
+func withForgetReseeder(t *testing.T) *forgetPushReseeder {
+	t.Helper()
+	f := &forgetPushReseeder{}
+	internal.SetPushReseeder(f)
+	t.Cleanup(func() { internal.SetPushReseeder(nil) })
+	return f
 }
 
 func TestApiAddDownloaderTorrent_AddErrorReleasesBudget(t *testing.T) {
@@ -236,6 +275,24 @@ func TestApiAddDownloaderTorrent_AddErrorReleasesBudget(t *testing.T) {
 	var resp AddDownloaderTorrentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, 1, resp.FailedCount)
+}
+
+// 下载器页面加种子报错时也让推送前辅种丢掉这台下载器的种子列表缓存：响应超时但其实加进去了（#933 刷流评审）。
+func TestApiAddDownloaderTorrent_AddErrorForgetsPushList(t *testing.T) {
+	fake := &fakeDownloader{addErr: assertErr("timeout"), freSpace: 1 << 40}
+	server, _ := setupServerWithFakeDownloader(t, fake)
+	f := withForgetReseeder(t)
+	body, _ := json.Marshal(AddDownloaderTorrentRequest{
+		DownloaderIDs: []uint{1}, TorrentBase64: base64.StdEncoding.EncodeToString(minimalTorrentBytes(1024)),
+	})
+	w := httptest.NewRecorder()
+	server.apiAddDownloaderTorrent(w, httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/add", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp AddDownloaderTorrentResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Results, 1)
+	assert.Equal(t, "timeout", resp.Results[0].Message, "走到了加入这一步")
+	assert.Equal(t, []uint{1}, f.forgotIDs())
 }
 
 // ==== merged from api_downloader_torrents_cov3_test.go ====

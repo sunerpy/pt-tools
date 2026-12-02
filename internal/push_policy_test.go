@@ -70,6 +70,43 @@ func TestPush_RecheckAfterGatesRejectsAndReleases(t *testing.T) {
 }
 
 // 承诺到期暂停、结束时间可信：先暂停加入、登记监控，记账成功后才开始；记账失败时保持暂停并如实返回。
+// 推送往下载器里加了种子以后，推送前辅种丢掉那台下载器的种子列表缓存，下一次检查（例如紧接着的另一个刷流任务）现读，
+// 看得到刚加的这份数据；加入报错时也丢（响应超时但其实加进去了）。门禁拒绝、预检就发现已经有了时没有加入，不丢（#933 刷流评审）。
+func TestPush_ForgetsPushReseedListAfterAdd(t *testing.T) {
+	r := pushRig(t)
+	f := &forgetReseeder{}
+	withReseeder(t, f)
+	req := func(id string) PushTorrentRequest {
+		return PushTorrentRequest{
+			SiteID: "springsunday", TorrentID: id, TorrentData: roundTorrentBytes(id), DownloaderID: r.dlID("qb"),
+			Policy: AdmissionPolicy{SourceKind: SourceKindManual},
+		}
+	}
+	res, err := PushTorrentToDownloader(context.Background(), req("fl1"))
+	require.NoError(t, err)
+	require.Equal(t, PushStatusPushed, res.Status)
+	assert.Equal(t, []uint{r.dlID("qb")}, f.forgot)
+
+	res, err = PushTorrentToDownloader(context.Background(), req("fl1"))
+	require.NoError(t, err)
+	require.Equal(t, PushStatusDuplicate, res.Status)
+	assert.Len(t, f.forgot, 1, "预检就发现已经有了：没有加入")
+
+	t.Cleanup(SwapPushDownloaderFactory(func(s models.DownloaderSetting) (downloader.Downloader, error) {
+		return &addTimeoutDL{fakeDL: r.dls[s.Name]}, nil
+	}))
+	_, err = PushTorrentToDownloader(context.Background(), req("fl2"))
+	require.ErrorContains(t, err, "推送种子失败")
+	assert.Equal(t, []uint{r.dlID("qb"), r.dlID("qb")}, f.forgot, "加入报错也丢")
+}
+
+// addTimeoutDL 加入时报超时（下载器可能其实收下了）。
+type addTimeoutDL struct{ *fakeDL }
+
+func (d *addTimeoutDL) AddTorrentFileEx([]byte, downloader.AddTorrentOptions) (downloader.AddTorrentResult, error) {
+	return downloader.AddTorrentResult{}, context.DeadlineExceeded
+}
+
 func TestPush_PausePromisedBookkeeping(t *testing.T) {
 	t.Run("记账成功后开始", func(t *testing.T) {
 		r := pushRig(t)
@@ -376,4 +413,56 @@ func TestStagedPolicy_FreeEndDelete(t *testing.T) {
 		assert.Equal(t, c.pause, p.PauseOnFreeEnd)
 		assert.Equal(t, c.want, p.FreeEndDelete, "pause=%v del=%v", c.pause, c.del)
 	}
+}
+
+// 刷流推送被门禁拒绝（这里是同一个种子在另一个下载器里受到期监控）：原因不写进同一个站内编号的记录（那是别的入口的），
+// 别的入口照旧写（#933 刷流评审）。
+func TestPush_BrushRejectionKeepsOtherRecord(t *testing.T) {
+	r := pushRig(t, "qb-a", "qb-b")
+	idA, idB := r.dlID("qb-a"), r.dlID("qb-b")
+	data := roundTorrentBytes("bp1")
+	now := time.Now()
+	_, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idA,
+		Policy:   AdmissionPolicy{PauseOnFreeEnd: true, SourceKind: SourceKindFreeWatch, AttemptStart: now},
+		Snapshot: untilSnap(now, now.Add(3*time.Hour)),
+	})
+	require.NoError(t, err)
+	require.Len(t, r.dls["qb-a"].addCalls(), 1)
+
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idB,
+		Policy: AdmissionPolicy{SourceKind: SourceKindBrush}, ReseedCheck: ReseedCheckSkip,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedPlacement, res.Status)
+	assert.Empty(t, r.record("88").LastError, "刷流不写别的入口的记录")
+
+	res, err = PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idB,
+		Policy: AdmissionPolicy{SourceKind: SourceKindManual},
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedPlacement, res.Status)
+	assert.Equal(t, res.Message, r.record("88").LastError, "别的入口照旧写")
+}
+
+// 刷流推送写了自己的种子记录以后才被拒绝（加入前复查免费跨过了边界）：原因照常写进这条记录（是刷流自己的，#933 刷流评审）。
+func TestPush_BrushRecheckRejectWritesOwnRecord(t *testing.T) {
+	r := pushRig(t)
+	require.NoError(t, core.NewConfigStore(r.db).SaveGlobalSettings(models.SettingsGlobal{
+		DownloadDir: r.base, DefaultIntervalMinutes: 10, CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 10,
+	}))
+	start := time.Now()
+	clock := &stepClock{now: start, step: 2 * time.Minute}
+	end := start.Add(6 * time.Minute)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "rc2", TorrentData: roundTorrentBytes("rc2"), DownloaderID: r.dlID("qb"),
+		Policy:      AdmissionPolicy{RequireFree: true, SafetyMargin: 5 * time.Minute, SourceKind: SourceKindBrush, AttemptStart: start, Clock: clock.Now},
+		Snapshot:    untilSnap(start, end),
+		ReseedCheck: ReseedCheckSkip,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedExpired, res.Status)
+	assert.Equal(t, res.Message, r.record("rc2").LastError)
 }

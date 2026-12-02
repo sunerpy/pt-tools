@@ -205,6 +205,48 @@ type BrushMonitor struct {
 	beforeRemoveLock func(bt models.BrushTorrent)
 	// beforePauseLock 是测试钩子：决定暂停一个种子以后、拿删除锁以前调用（模拟这期间网页点了保留）
 	beforePauseLock func(bt models.BrushTorrent)
+
+	// sameData 是推送前辅种（#933）查到下载器里已有这份数据、没收的种子（键是「站点|编号」，值是记下的时间）：
+	// sameDataTTL 内挑候选时跳过，不再每轮重新下它的种子文件。只在内存里，重启后清空
+	sameMu   sync.Mutex
+	sameData map[string]time.Time
+}
+
+// sameDataTTL 是下载器里已有这份数据、没收的种子多久以内不再挑。
+const sameDataTTL = 24 * time.Hour
+
+// noteSameData 记下这个种子下载器里已有这份数据（不收）。
+func (m *BrushMonitor) noteSameData(site, id string) {
+	m.sameMu.Lock()
+	defer m.sameMu.Unlock()
+	if m.sameData == nil {
+		m.sameData = map[string]time.Time{}
+	}
+	now := m.cfg.Clock.Now()
+	for k, at := range m.sameData {
+		if now.Sub(at) >= sameDataTTL {
+			delete(m.sameData, k)
+		}
+	}
+	m.sameData[strings.ToLower(site)+"|"+id] = now
+}
+
+// forgetSameData 清掉记下的全部「别处已有相同数据」（推送前辅种不再查刷流时）。
+func (m *BrushMonitor) forgetSameData() {
+	m.sameMu.Lock()
+	defer m.sameMu.Unlock()
+	clear(m.sameData)
+}
+
+// sameDataSkip 是挑候选时用的：这个站点的种子 sameDataTTL 以内查到过下载器里已有这份数据。
+func (m *BrushMonitor) sameDataSkip(site string) func(id string) bool {
+	site = strings.ToLower(site)
+	return func(id string) bool {
+		m.sameMu.Lock()
+		defer m.sameMu.Unlock()
+		at, ok := m.sameData[site+"|"+id]
+		return ok && m.cfg.Clock.Now().Sub(at) < sameDataTTL
+	}
 }
 
 // ErrBrushStopped 表示刷流监控已经停止（进程正在退出）。
@@ -866,6 +908,13 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 		task: task, def: def, siteHR: def != nil && def.HREnabled, byHash: byHash,
 		hrSettingH: ptinternal.SiteHRSeedTimeH(task.SiteName), hrRatio: ptinternal.SiteHRUploadRatio(task.SiteName),
 	}
+	// 记下的「别处已有相同数据」只在推送前辅种现在还查刷流时用：关掉或者来源里去掉刷流以后，这些种子照常收，记下的清掉
+	// （再打开时从头记，#933 刷流评审）
+	if ptinternal.PushReseedEnabledFor(ctx, ptinternal.SourceKindBrush) {
+		picker.skipSame = m.sameDataSkip(task.SiteName)
+	} else {
+		m.forgetSameData()
+	}
 	plan := brushListPlan(*task, site.Kind(), v2.BrushListOf(site))
 	var need *brushNeed
 	if brushPlanPages(plan) {
@@ -905,6 +954,9 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 	}
 	if picked.inDLCount > 0 {
 		counts = append(counts, fmt.Sprintf("下载器里已有 %d 个", picked.inDLCount))
+	}
+	if picked.sameDataCount > 0 {
+		counts = append(counts, fmt.Sprintf("别处已有相同数据 %d 个", picked.sameDataCount))
 	}
 	if picked.rejectCount > 0 {
 		counts = append(counts, fmt.Sprintf("不符合条件 %d 个", picked.rejectCount))
@@ -1009,6 +1061,8 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 				Clock:        m.cfg.Clock.Now,
 			},
 			Snapshot: brushSnapshot(it, searchAt),
+			// 推送前辅种（#933）只查不辅种：设置里选了刷流时，别处已有这份数据就不收
+			ReseedCheck: ptinternal.ReseedCheckSkip,
 		})
 		if err != nil {
 			// 推送出错（下载器不可达等）：这一轮不再继续，免得对着同一个错误把列表里的种子全下一遍
@@ -1017,6 +1071,9 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			return nil
 		}
 		if pushRes.Skipped {
+			if pushRes.Status == ptinternal.PushStatusSkippedSameData || pushRes.Status == ptinternal.PushStatusSkippedElsewhere {
+				m.noteSameData(task.SiteName, it.ID)
+			}
 			res.addSkip(it.Title, pushRes.Message)
 			continue
 		}
@@ -1024,6 +1081,14 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			switch {
 			case pushRes.Status.IsFreeRejection():
 				// 这个种子的免费资格不够（快到期、结束时间未知）：跳过它，后面的种子不受影响
+				res.addSkip(it.Title, pushRes.Message)
+				continue
+			case pushRes.Status == ptinternal.PushStatusRejectedPlacement:
+				// 同一个种子已在别的下载器里并受免费结束监控：跳过它，后面的种子不受影响（以前整轮停下，每一轮都停在它这里，
+				// 直到那边的监控结束，#933 刷流评审）；推送前辅种查刷流时记下（同别处已有相同数据）
+				if picker.skipSame != nil {
+					m.noteSameData(task.SiteName, it.ID)
+				}
 				res.addSkip(it.Title, pushRes.Message)
 				continue
 			case pushRes.Status == ptinternal.PushStatusRejectedTooLarge:

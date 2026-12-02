@@ -10,8 +10,8 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 )
 
-// 推送前辅种（#933）：RSS、等免费推送新种子以前，先在下载器里找同一个种子，或者文件完全相同、已经下完的种子；
-// 找到时不再下载，把新种子加进数据所在的那台下载器辅种（暂停加入、校验到 100% 才开始做种）。
+// 推送前辅种（#933）：RSS、等免费、订阅推送新种子以前，先在下载器里找同一个种子，或者文件完全相同、已经下完的种子；
+// 找到时不再下载，把新种子加进数据所在的那台下载器辅种（暂停加入、校验到 100% 才开始做种）。刷流只查不辅种：别处已有时不收。
 // 查找与建任务在 internal/reseed，由 cmd 用 SetPushReseeder 接上；没接上、设置里没开时推送和以前完全一样。
 
 // ReseedCheckMode 是一次推送要不要先查推送前辅种。
@@ -20,8 +20,11 @@ type ReseedCheckMode string
 const (
 	// ReseedCheckOff 不查，推送和以前完全一样
 	ReseedCheckOff ReseedCheckMode = ""
-	// ReseedCheckAuto 命中就辅种（RSS、等免费）
+	// ReseedCheckAuto 命中就辅种（RSS、等免费、订阅）
 	ReseedCheckAuto ReseedCheckMode = "auto"
+	// ReseedCheckSkip 只查不辅种：同一个种子在别处、有文件完全相同的种子（下完没下完都算）或者已有进行中的辅种任务时
+	// 不推（刷流：别处已有的数据不用再刷）
+	ReseedCheckSkip ReseedCheckMode = "skip"
 )
 
 // PushReseedAction 是推送前辅种查到的结果。
@@ -36,6 +39,8 @@ const (
 	PushReseedQueued PushReseedAction = "queued"
 	// PushReseedWaiting 是文件完全相同的原种子还没下完，在等它
 	PushReseedWaiting PushReseedAction = "waiting"
+	// PushReseedSameData 是只查不辅种（ReseedCheckSkip）时下载器里已有这份数据：不推送
+	PushReseedSameData PushReseedAction = "same_data"
 )
 
 // PushReseedQuery 是推送前辅种要查的种子。
@@ -117,6 +122,37 @@ func pushReseeder() PushReseeder {
 	return pushReseederR
 }
 
+// pushListForgetter 是推送前辅种的可选能力：推送成功加进一个种子以后，让那台下载器的种子列表缓存失效，
+// 下一次检查（例如紧接着的另一个刷流任务）现读，看得到刚加的这份数据。
+type pushListForgetter interface {
+	ForgetPushList(downloaderID uint)
+}
+
+// ForgetPushList 让推送前辅种下一次现读这台下载器的种子列表（往它里面加了种子以后调用，包括下载器页面直接加的）；
+// 没接上或不支持时什么也不做。
+func ForgetPushList(downloaderID uint) {
+	if f, ok := pushReseeder().(pushListForgetter); ok {
+		f.ForgetPushList(downloaderID)
+	}
+}
+
+// pushReseedSourceChecker 是推送前辅种的可选能力：这个入口现在查不查推送前辅种（设置开着、来源里选了它）。
+type pushReseedSourceChecker interface {
+	PushReseedEnabled(ctx context.Context, source string) bool
+}
+
+// PushReseedEnabledFor 报告这个入口现在查不查推送前辅种：没接上时为假；接上了、但说不清（不支持）时为真。
+func PushReseedEnabledFor(ctx context.Context, source string) bool {
+	r := pushReseeder()
+	if r == nil {
+		return false
+	}
+	if c, ok := r.(pushReseedSourceChecker); ok {
+		return c.PushReseedEnabled(ctx, source)
+	}
+	return true
+}
+
 // PushReseedStateOf 是一个种子推送前辅种现在的情况；没接上时返回零值。
 func PushReseedStateOf(ctx context.Context, k PushReseedKey) PushReseedState {
 	r := pushReseeder()
@@ -162,6 +198,8 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	switch res.Action {
 	case PushReseedElsewhere:
 		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedElsewhere
+	case PushReseedSameData:
+		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedSameData
 	case PushReseedQueued:
 		// 等免费、订阅这类入口的 H&R、体积、条目要记下来：辅种成了以后按这条记录认种子。写不进去时只记日志、照常回改为辅种：
 		// 任务已经建好（或认领了进行中的），报错的话入口会当成推送失败、再去推送（#973 第八轮评审）；辅种收尾时记录不在
@@ -178,7 +216,11 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	default:
 		return nil, false, nil
 	}
-	recordPushDiskProtectError(req.SiteID, req.TorrentID, res.Message)
+	// 只查不辅种（刷流）不写：刷流没有自己的种子记录（推过的已经挡在前面），同一个站内编号的记录是别的入口的，
+	// 原因写进刷流自己的运行记录（#933 刷流评审）
+	if req.ReseedCheck != ReseedCheckSkip {
+		recordPushDiskProtectError(req.SiteID, req.TorrentID, res.Message)
+	}
 	sLogger().Infof("[推送前辅种] site=%s torrent_id=%s source_kind=%s status=%s: %s",
 		req.SiteID, req.TorrentID, req.Policy.SourceKind, out.Status, res.Message)
 	return out, true, nil

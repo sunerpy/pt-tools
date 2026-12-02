@@ -612,11 +612,41 @@ func TestPushReseedStuckDownloaderLookup(t *testing.T) {
 	q := p.query(2)
 	q.TorrentID, q.DetailID = "guid-2", "78"
 	q.TorrentData, q.InfoHash = torrentWith(t, "Other", map[string]int64{"z.mkv": 5}, "z")
+	p.svc.ForgetPushList(1) // 推送往卡住的那台加了种子：等它超时的结果照样留着
 	start = time.Now()
 	_, err = p.svc.CheckPushReseed(ctx, q)
 	require.NoError(t, err)
 	assert.Less(t, time.Since(start), pushListTimeout/2, "卡住的那台不再等")
 	assert.EqualValues(t, 1, lookups.Load(), "缓存期里不再取那台下载器")
+}
+
+// 读得慢的下载器缓存过期以后重读，读到一半推送往它里面加了种子（缓存失效、代数变了）：这次读超时的结果照样存，下一次检查
+// 不再等满时限（以前代数一变就不存，两个入口交替往它里面推时每次检查都等满，#933 刷流评审）。
+func TestPushReseedTimeoutStoredAcrossForget(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	p := brushEnv(t)
+	entered := make(chan *pushDLFake, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	p.dls[2].mu.Lock()
+	p.dls[2].block, p.dls[2].entered = release, entered
+	p.dls[2].mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = p.svc.CheckPushReseed(p.ctx, p.skipQuery())
+	}()
+	<-entered
+	p.svc.ForgetPushList(2)
+	<-done
+	l, ok := p.svc.cachedPushList(2)
+	require.True(t, ok, "超时的结果存下了")
+	assert.True(t, l.timedOut)
+	start := time.Now()
+	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.skipQuery()).Action)
+	assert.Less(t, time.Since(start), pushListTimeout, "不再等满时限")
 }
 
 // 读种子列表比 pushListTimeout 慢、但读得完的下载器：这次超时，读完以后结果存进缓存，下一次检查用它找到数据
@@ -645,19 +675,152 @@ func TestPushReseedSlowListCachedLate(t *testing.T) {
 	assert.Equal(t, 1, p.dls[2].lists, "用的是晚到的那次，不重读")
 }
 
+// 读得慢的下载器这次超时以后，推送往它里面加了种子：超时的结果不丢，下一次检查不再等它；那次读晚到的列表照旧存、照旧用
+// （以前推送一加种子就丢掉，每次检查都要等满时限、这台一直查不到，#933 刷流评审）。
+func TestPushReseedSlowListSurvivesForget(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	release := make(chan struct{})
+	p.dls[2].mu.Lock()
+	p.dls[2].block = release
+	p.dls[2].mu.Unlock()
+
+	require.Equal(t, ptinternal.PushReseedNone, p.check(p.query(1)).Action, "这次没等到 2 号的列表")
+	p.svc.ForgetPushList(2) // 推送往 2 号里加了别的种子
+	start := time.Now()
+	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query(1)).Action)
+	assert.Less(t, time.Since(start), pushListTimeout, "缓存期里不再等它")
+	close(release)
+	require.Eventually(t, func() bool {
+		l, ok := p.svc.cachedPushList(2)
+		return ok && l.err == nil && len(l.torrents) == 1
+	}, 5*time.Second, 5*time.Millisecond, "晚到的列表存进缓存")
+	p.svc.ForgetPushList(2) // 又往 2 号里加了一个：晚到的列表留着
+	res := p.check(p.query(1))
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Equal(t, 1, p.dls[2].lists, "用的是晚到的那次")
+}
+
+// 按时读完的列表：推送往这台加了种子以后丢掉，下一次检查重读、看得到刚加的（只查不辅种不收）。调用方自己结束了（取消）
+// 才读完的列表不算晚到，加了种子以后照常丢（#933 刷流评审）。
+func TestPushReseedForgetDropsOnTimeList(t *testing.T) {
+	p := brushEnv(t)
+	require.Equal(t, ptinternal.PushReseedNone, p.check(p.skipQuery()).Action)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.5, downloader.TorrentDownloading)
+	p.svc.ForgetPushList(2)
+	assert.Equal(t, ptinternal.PushReseedSameData, p.check(p.skipQuery()).Action)
+	assert.Equal(t, 2, p.dls[2].lists)
+
+	old := pushListTimeout
+	pushListTimeout = 5 * time.Second
+	t.Cleanup(func() { pushListTimeout = old })
+	c := brushEnv(t)
+	entered := make(chan *pushDLFake, 1)
+	release := make(chan struct{})
+	c.dls[2].mu.Lock()
+	c.dls[2].block, c.dls[2].entered = release, entered
+	c.dls[2].mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = c.svc.CheckPushReseed(ctx, c.skipQuery())
+	}()
+	<-entered
+	cancel()
+	<-done
+	close(release)
+	require.Eventually(t, func() bool {
+		l, ok := c.svc.cachedPushList(2)
+		return ok && l.err == nil
+	}, 5*time.Second, 5*time.Millisecond)
+	l, _ := c.svc.cachedPushList(2)
+	assert.False(t, l.late, "调用方取消的不算晚到")
+	c.dls[2].mu.Lock()
+	c.dls[2].block, c.dls[2].entered = nil, nil
+	c.dls[2].mu.Unlock()
+	c.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.5, downloader.TorrentDownloading)
+	c.svc.ForgetPushList(2)
+	assert.Equal(t, ptinternal.PushReseedSameData, c.check(c.skipQuery()).Action, "加了种子以后重读")
+}
+
+// PushReseedEnabled：设置开着、来源里选了这个入口才算查（刷流用它决定记下的「别处已有相同数据」还用不用）。
+func TestPushReseedEnabled(t *testing.T) {
+	p := newPushEnv(t)
+	assert.True(t, p.svc.PushReseedEnabled(p.ctx, ptinternal.SourceKindRSS), "默认的来源里有 RSS")
+	assert.False(t, p.svc.PushReseedEnabled(p.ctx, ptinternal.SourceKindBrush), "默认不选刷流")
+	_, err := p.svc.SaveSettings(p.ctx, SettingsUpdate{PushSources: &[]string{ptinternal.SourceKindBrush}})
+	require.NoError(t, err)
+	assert.True(t, p.svc.PushReseedEnabled(p.ctx, ptinternal.SourceKindBrush))
+	off := false
+	_, err = p.svc.SaveSettings(p.ctx, SettingsUpdate{PushEnabled: &off})
+	require.NoError(t, err)
+	assert.False(t, p.svc.PushReseedEnabled(p.ctx, ptinternal.SourceKindBrush), "关掉推送前辅种")
+}
+
 // 缓存不被更早开始的那次读盖掉：一次读超时记下的失败（时间是开始读的时候）晚于另一次读完的列表写进来时，留着列表。
 func TestStorePushListKeepsNewer(t *testing.T) {
 	p := newPushEnv(t)
 	list := pushList{at: p.now, torrents: []downloader.Torrent{{InfoHash: "aaaa"}}}
-	p.svc.storePushList(2, list)
-	p.svc.storePushList(2, pushList{at: p.now.Add(-time.Second), err: errors.New("等下载器超时")})
+	p.svc.storePushList(2, list, 0)
+	p.svc.storePushList(2, pushList{at: p.now.Add(-time.Second), err: errors.New("等下载器超时")}, 0)
 	got, ok := p.svc.cachedPushList(2)
 	require.True(t, ok)
 	assert.NoError(t, got.err)
 	assert.Len(t, got.torrents, 1)
-	p.svc.storePushList(2, pushList{at: p.now, err: errors.New("读不了")})
+	p.svc.storePushList(2, pushList{at: p.now, err: errors.New("读不了")}, 0)
 	got, _ = p.svc.cachedPushList(2)
 	assert.Error(t, got.err, "一样新的照常盖")
+
+	// 读开始以后缓存被丢掉过（推送刚加了种子）：这次读的结果不存，下一次现读
+	p.svc.dropPushList(2)
+	p.svc.storePushList(2, list, p.svc.pushListGen(2))
+	gen := p.svc.pushListGen(2)
+	p.svc.ForgetPushList(2)
+	_, ok = p.svc.cachedPushList(2)
+	assert.False(t, ok, "推送加了种子：丢掉缓存的列表")
+	p.svc.storePushList(2, list, gen)
+	_, ok = p.svc.cachedPushList(2)
+	assert.False(t, ok, "丢掉以前开始的读不存")
+	p.svc.storePushList(2, list, p.svc.pushListGen(2))
+	_, ok = p.svc.cachedPushList(2)
+	assert.True(t, ok)
+
+	// 缓存的是等这台超时：推送加了种子也不动（那台读得慢，丢掉的话下一次又要等满时限），以前开始的读晚到的列表照旧存
+	p.svc.storePushList(2, pushList{at: p.now, err: errors.New("等下载器超时"), timedOut: true}, p.svc.pushListGen(2))
+	gen = p.svc.pushListGen(2)
+	p.svc.ForgetPushList(2)
+	got, ok = p.svc.cachedPushList(2)
+	require.True(t, ok, "读失败的结果留着")
+	assert.Error(t, got.err)
+	p.svc.storePushList(2, pushList{at: p.now, torrents: list.torrents, late: true}, gen)
+	got, ok = p.svc.cachedPushList(2)
+	require.True(t, ok)
+	assert.NoError(t, got.err, "晚到的列表照旧存")
+	p.svc.ForgetPushList(2)
+	_, ok = p.svc.cachedPushList(2)
+	assert.True(t, ok, "晚到的列表也不丢")
+
+	// 很快就报错的失败（连不上等）照常丢：加得进种子说明好了，下一次检查重读
+	p.svc.storePushList(2, pushList{at: p.now, err: errors.New("connection refused")}, p.svc.pushListGen(2))
+	got, ok = p.svc.cachedPushList(2)
+	require.True(t, ok)
+	require.Error(t, got.err)
+	p.svc.ForgetPushList(2)
+	_, ok = p.svc.cachedPushList(2)
+	assert.False(t, ok, "很快报错的失败照常丢")
+
+	// 过了缓存期的超时、晚到的照常丢，加代数：这时正在读的那次按时读完也不存（读开始时还没有刚加的种子）
+	p.svc.storePushList(2, pushList{at: p.now, torrents: list.torrents, late: true}, p.svc.pushListGen(2))
+	p.now = p.now.Add(pushListTTL + time.Second)
+	gen = p.svc.pushListGen(2)
+	p.svc.ForgetPushList(2)
+	p.svc.storePushList(2, pushList{at: p.now, torrents: list.torrents}, gen)
+	_, ok = p.svc.cachedPushList(2)
+	assert.False(t, ok, "过期的晚到列表不挡失效")
 }
 
 // 各台下载器同时读：两台都卡住时同时在等，不是一台等完再读下一台（一台卡住会把整次检查的时限用完）。
@@ -819,9 +982,13 @@ func TestPushReseedSettings(t *testing.T) {
 	assert.Equal(t, []string{"free_watch"}, got.PushSources)
 	assert.Equal(t, []uint{2, 1}, got.PushDownloaderIDs)
 
-	bad := []string{"brush"}
+	bad := []string{"bogus"}
 	_, err = e.svc.SaveSettings(ctx, SettingsUpdate{PushSources: &bad})
 	assert.ErrorIs(t, err, ErrInvalid)
+	all := []string{"rss", "free_watch", "subscribe", "brush"}
+	got, err = e.svc.SaveSettings(ctx, SettingsUpdate{PushSources: &all})
+	require.NoError(t, err, "订阅、刷流也能选")
+	assert.Equal(t, all, got.PushSources)
 	empty := []string{}
 	_, err = e.svc.SaveSettings(ctx, SettingsUpdate{PushSources: &empty})
 	assert.ErrorIs(t, err, ErrInvalid, "开着时至少一个来源")
