@@ -306,6 +306,33 @@ func TestPushReseedWaitEndsWhenSourceUnusableAtEnqueue(t *testing.T) {
 		st := p.svc.PushReseedState(p.ctx, ptinternal.PushReseedKey{Site: "hdsky", Hash: p.hash})
 		assert.NotEqual(t, "waiting", st.Result)
 	}
+
+	// 用户选了改为辅种（不带弹窗里的原种子、直接调接口）时不推，也不动 RSS 在等的记录
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+	require.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+	p.dls[2].set("aaaa", func(t *downloader.Torrent, files []downloader.TorrentFile) {
+		t.Progress, t.IsCompleted, t.State = 1, true, downloader.TorrentSeeding
+		for i := range files {
+			files[i].Progress = 1
+		}
+	})
+	p.expire()
+	f := p.dls[2]
+	f.beforeExists = func(string) {
+		f.mu.Lock()
+		f.torrents = nil
+		f.mu.Unlock()
+	}
+	q := p.query()
+	q.Mode, q.Source = ptinternal.ReseedCheckForce, ptinternal.SourceKindManual
+	_, err := p.svc.SaveSettings(p.ctx, SettingsUpdate{PushSources: &[]string{ptinternal.SourceKindRSS, ptinternal.SourceKindManual}})
+	require.NoError(t, err)
+	res := p.check(q)
+	assert.Contains(t, res.Message, "这次没有推送")
+	rec := p.record()
+	assert.Equal(t, models.ReseedWaiting, rec.State, "RSS 在等的记录不动")
+	assert.Equal(t, ptinternal.SourceKindRSS, rec.Origin)
 }
 
 // 网页上选了改为辅种（Force），弹窗里的原种子在建任务时刚被删、或者问不了：不推，写明原因。
