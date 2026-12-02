@@ -10,6 +10,7 @@ Which automatic deletion handles which torrents:
 
 - Torrents pt-tools pushed follow the auto-delete rules (with a tag or all-torrents scope, the torrents in that scope too).
 - Torrents a brush task is managing follow the brush task's own rules; see [Brushing](./brush.md#relation-to-auto-cleanup).
+- Torrents pt-tools added by cross-seeding follow their original torrent: they are not deleted on their own while the original is there, and are deleted together with it when auto-delete deletes the original; see [Cross-seeds follow the original torrent](#cross-seeds-follow-the-original-torrent).
 - Torrents with `pt-tools-keep` or a protected tag, and torrents that have not met their H&R requirement, are not deleted by any automatic feature.
 
 **Key features**:
@@ -37,6 +38,17 @@ Configure it on the Rules → Auto cleanup (规则 → 自动清理) page of the
 | **Delete the data files too (删除时连数据文件一起删)** | On         | Whether a deleted torrent's downloaded data is deleted as well |
 
 When another torrent in the downloader still uses the data (a torrent added by [IYUU cross-seeding](reseed.md) uses the same files as the original torrent, for example), only the torrent is deleted and the data stays, even with Delete the data files too turned on, so that the other torrent keeps its data. pt-tools compares the paths where the torrents keep their data: the same path counts as shared (for a qBittorrent multi-file torrent without a subfolder it compares the files, and only a common file counts). When all the torrents sharing the data are deleted together, the data is deleted as usual.
+
+### Cross-seeds follow the original torrent
+
+A torrent added by [IYUU cross-seeding](reseed.md) or [reseed before push](reseed.md#reseed-before-push) uses the same files as its original torrent. Deleting it alone frees no space, and deleting it right after its check means the disk was read for nothing. So auto-delete looks only at the original torrent:
+
+- While the original torrent is in the same downloader, the deletion conditions (Delete other free torrents still unfinished after freeleech included), seeding competition and emergency cleanup never pick the cross-seed on its own.
+- When auto-delete deletes the original torrent, the cross-seeds following it are deleted too (and their own cross-seeds), whatever their minimum keep time and even while they are downloading or being checked; when no other torrent uses the shared data, the data is deleted with them. To keep one cross-seed on its own, give it the keep tag or a protected tag.
+- A cross-seed with the keep tag or a protected tag, or with its H&R requirement not met, is not deleted along, and neither is a cross-seed outside the managed scope (auto-delete never touches torrents outside it): the original torrent is then removed without its data. Emergency cleanup does not pick such an original, as deleting it would free no space.
+- While the original torrent has a cross-seeding task in progress (the new torrent is still waiting to be added to the downloader, or being checked), that round does not delete the original; the preview lists it among the protected torrents and names the cross-seed. The rules apply again once the task ends. Deleting the original would leave the task without data, so the cross-seed would fail and [reseed before push](reseed.md#reseed-before-push) would then download everything in full.
+- Once the original torrent is gone (deleted by hand in the downloader, by a brush task, or at the end of its free period), the cross-seed stays and the normal rules apply to it. While the original is outside the managed scope, auto-delete does not delete it, and the cross-seeds following it stay too.
+- pt-tools recognises cross-seeds by its own cross-seeding records: the ones that succeeded and the ones whose task is still running, in the same downloader and at the same location as the original torrent (not when the data was moved, or when the same torrent was later downloaded separately). Torrents cross-seeded by other tools are not recognised and are handled as normal torrents. When the cross-seeding records cannot be read, that round deletes nothing.
 
 ### Management scope
 
@@ -111,7 +123,7 @@ Disk space protection works in **two ways**:
 
 > **Note**: emergency cleanup strictly respects the management scope. If the deletable torrents within the scope cannot free enough space, nothing outside the scope is deleted; push blocking then keeps new torrents out, so the disk fills no further.
 
-Emergency cleanup deletes extra torrents only when deleting the data files is turned on: removing a task from the downloader alone frees no disk space. When working out how much space is still missing, it counts the torrents the deletion conditions already selected, so it does not delete more than needed. Deleting one of several torrents that share data frees no space: when all of them can be deleted, emergency cleanup picks them together and counts the space once; when one of them is protected or outside the managed scope, it picks none of them.
+Emergency cleanup deletes extra torrents only when deleting the data files is turned on: removing a task from the downloader alone frees no disk space. When working out how much space is still missing, it counts the torrents the deletion conditions already selected, so it does not delete more than needed. Deleting one of several torrents that share data frees no space: when all of them can be deleted, emergency cleanup picks them together and counts the space once; when one of them is protected or outside the managed scope, it picks none of them (a cross-seed following its original that only hits the minimum keep time or Protect downloading torrents does not count; see [Cross-seeds follow the original torrent](#cross-seeds-follow-the-original-torrent)).
 
 ### Protection rules
 
@@ -125,11 +137,13 @@ These torrents are not deleted, even when they meet the deletion conditions:
 | **Minimum keep time (最短保种时间（小时）)**        | 24 hours | Torrents added to the downloader less than N hours ago are not deleted                                                 |
 | **Protected tags (保护标签)**                       | Empty    | Torrents with these tags are not deleted (type a tag and press Enter; add as many as you like)                         |
 
+The minimum keep time and Protect downloading torrents do not stop a cross-seed from being deleted together with its original torrent; see [Cross-seeds follow the original torrent](#cross-seeds-follow-the-original-torrent).
+
 The keep tag, the protected tags and H&R (when Protect H&R torrents is on) are not only for the regular deletion conditions: emergency cleanup, seeding competition and the deletion when the free period ends (for subscriptions set to Delete) skip these torrents too, and a torrent the free-period end would have deleted is paused instead, with the reason shown on the Paused torrents page. Brush tasks skip torrents with the keep tag or a protected tag when deleting, and judge H&R by the task's own rules. When the H&R information cannot be read (a database error), pt-tools cannot tell which torrents are protected: that round deletes nothing, and a deletion at the end of the free period becomes a pause.
 
 Title details use the same protection rules: whether a torrent in Torrents for this season can be deleted, and which torrents are protected when [deleting a title](media-detail.md#deleting-a-title), follow the settings here, so a change here applies there too. In the delete dialog each protected torrent needs its own Delete anyway (仍然删除) tick.
 
-Protection rules win over the deletion conditions, and emergency cleanup does not delete protected torrents either; Delete other free torrents still unfinished after freeleech is the exception, stopped only by the keep tag, the protected tags and H&R protection. For example, with a minimum keep time of 24 hours and low-efficiency seeding set to 3 hours with a ratio below 0.5, a torrent added to the downloader less than 24 hours ago is kept however low its ratio is, and is deleted only once it has been there for 24 hours. To have such torrents deleted sooner, lower the minimum keep time. Preview what would be deleted (预览会删哪些) lists the protected torrents and the rule each one hits (for example how many hours of the minimum keep time are left).
+Protection rules win over the deletion conditions, and emergency cleanup does not delete protected torrents either; Delete other free torrents still unfinished after freeleech is the exception, stopped only by the keep tag, the protected tags and H&R protection, and so is a cross-seed deleted together with its original torrent. For example, with a minimum keep time of 24 hours and low-efficiency seeding set to 3 hours with a ratio below 0.5, a torrent added to the downloader less than 24 hours ago is kept however low its ratio is, and is deleted only once it has been there for 24 hours. To have such torrents deleted sooner, lower the minimum keep time. Preview what would be deleted (预览会删哪些) lists the protected torrents and the rule each one hits (for example how many hours of the minimum keep time are left).
 
 ### Keeping torrents
 
@@ -162,19 +176,19 @@ To hold on to a torrent (for example a free torrent an RSS feed pushed that you 
 1. Go through every configured downloader
 2. Get the downloader's list of torrents
 3. Keep the "manageable" torrents according to the management scope (strictly)
-4. Leave out protected torrents (keep tag / protected tags / H&R / downloading / minimum keep time; for free torrents still unfinished after freeleech only the first three), and leave the torrents a brush task is managing to the brush task
-5. Evaluate the deletion conditions: free period ended → regular conditions (in AND or OR mode) → seeding competition
+4. Leave out protected torrents (keep tag / protected tags / H&R / downloading / minimum keep time; for free torrents still unfinished after freeleech only the first three) and torrents whose data a cross-seeding task in progress needs, leave the torrents a brush task is managing to the brush task, and let the cross-seeds whose original torrent is there follow it instead of judging them
+5. Evaluate the deletion conditions: free period ended → regular conditions (in AND or OR mode) → seeding competition; an original torrent to delete takes the cross-seeds following it along
 6. Check disk space (when protection and emergency cleanup are on):
    - enough space → delete only the torrents that meet the conditions
-   - not enough space → force-delete within the scope by score until space recovers
-7. Read the torrent list again; torrents that are gone or have just got the keep tag or a protected tag are not deleted, and a torrent to pause that is no longer seeding is not paused
+   - not enough space → force-delete within the scope by score until space recovers (an original torrent and the cross-seeds following it are picked together)
+7. Read the torrent list and the cross-seeding tasks in progress again; torrents that are gone, have just got the keep tag or a protected tag, or whose data a new cross-seeding task now needs are not deleted (nor the cross-seeds that were to follow them), and a torrent to pause that is no longer seeding is not paused
 8. Delete and pause, update the database and write the log
 ```
 
 ### Preview and the last run
 
 - Preview what would be deleted (预览会删哪些) runs the flow above with the rules on the page (unsaved ones too) without deleting anything. For each downloader it shows how many torrents the downloader has in total, how many are in scope, how many are protected, which ones would be deleted or paused, and why (the condition it meets, or low disk space and emergency cleanup; seeding competition shows the seeder and leecher counts). Torrents whose data other torrents still use are marked as deleting the torrent only and keeping the data, and torrents that competition would pause are marked as pause only. An actual run works with the torrents in the downloader at that time.
-- The protected torrents this round keeps can be expanded in the preview, each with the protection rule it hits: the keep tag, the protected tag it carries, the H&R seeding time required and done so far (with H&R upload target (H&R 上传量达标) filled in, also the upload multiple required and uploaded so far; always protected when the site gives no requirement), downloading or being checked, or how many hours of the minimum keep time are left. Torrents a brush task is managing (recognised by the brush task's records, not by the `pt-tools-brush` tag) are deleted by the brush task's own rules; the preview shows how many there are.
+- The protected torrents this round keeps can be expanded in the preview, each with the protection rule it hits: the keep tag, the protected tag it carries, the H&R seeding time required and done so far (with H&R upload target (H&R 上传量达标) filled in, also the upload multiple required and uploaded so far; always protected when the site gives no requirement), downloading or being checked, how many hours of the minimum keep time are left, or that a cross-seeding task in progress needs its data (naming the cross-seed). Torrents a brush task is managing (recognised by the brush task's records, not by the `pt-tools-brush` tag) are deleted by the brush task's own rules; the preview shows how many there are. It also shows how many cross-seeds follow an original torrent that is still there; when the original is deleted this round, they are listed among the torrents to delete, with the reason that they follow the original.
 - Below the card is the last run's result (how many each downloader deleted and paused, and why a downloader couldn't be checked or a deletion or pause failed) and roughly when the next run is. These start over when pt-tools restarts.
 
 ## H&R protection
@@ -192,7 +206,7 @@ H&R (Hit and Run) is a rule on some private trackers: after downloading a torren
 
 > **Note**: a wrong H&R upload target lets H&R torrents be deleted too early, and the site records an H&R. Leave it at 0 unless the site's rules say H&R can be met by upload.
 
-> **Note**: not every site provides H&R information. When a site returns no H&R flag and its built-in definition has no H&R rules either, pt-tools cannot recognise H&R torrents. Set a reasonable minimum keep time as an extra safeguard.
+> **Note**: not every site provides H&R information. When a site returns no H&R flag and its built-in definition has no H&R rules either, pt-tools cannot recognise H&R torrents. Set a reasonable minimum keep time as an extra safeguard. Cross-seeds deleted together with their original torrent are not protected by the minimum keep time: if a site counts cross-seeds towards H&R too, give those cross-seeds the keep tag or a protected tag.
 
 ## Several downloaders
 

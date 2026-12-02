@@ -87,6 +87,12 @@ func (s *Service) pendingReseeds(ctx context.Context, dlID uint) (map[string]str
 	return pendingReseedsIn(s.cfg.DB.WithContext(ctx), dlID)
 }
 
+// PendingReseedSources 是 pendingReseedsIn 给别的包用的版本：自动删种在辅种任务结束以前不删这些原种子
+// （删了任务就没有数据，校验不过会撤回，推送前辅种的入口接着整份下载）。
+func PendingReseedSources(db *gorm.DB, dlID uint) (map[string]string, error) {
+	return pendingReseedsIn(db, dlID)
+}
+
 // pendingReseedsIn 是 pendingReseeds 可以在事务里用的版本（db 可以是事务）。
 func pendingReseedsIn(db *gorm.DB, dlID uint) (map[string]string, error) {
 	var rows []struct {

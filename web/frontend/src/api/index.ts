@@ -2500,6 +2500,8 @@ export interface CleanupResult {
   protected_items?: CleanupItem[] | null;
   /** 候选里刷流任务的种子：按刷流任务的规则删，自动删种的删除条件都不碰 */
   brush?: number;
+  /** 跟着原种子的辅种：原种子还在就不单独删，原种子这一轮删的时候一起删（不算在受保护与候选里） */
+  reseed?: number;
   /** 剩余空间低于下限、按紧急清理多挑了种子 */
   emergency?: boolean;
   free_gb?: number;
@@ -3199,7 +3201,7 @@ export interface ReseedStatsCounts {
   failed: number;
   /** 站点上已经删了 */
   gone: number;
-  /** 已有进行中的任务（下载、核对以后才发现，算跳过） */
+  /** 核对以后跳过：已有进行中的任务，或者原种子正在转移、刚删掉、确认不了还在（下载、核对以后才发现） */
   active: number;
   /** 校验通过、开始做种 */
   succeeded: number;

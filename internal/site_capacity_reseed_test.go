@@ -186,3 +186,28 @@ func TestPushTorrent_ReseedTorrentsDoNotFillSiteCapacity(t *testing.T) {
 	assert.False(t, res.Success)
 	assert.Contains(t, res.Message, "当前 5.0 GB")
 }
+
+// ReseedLinks 带下载器编号时只认加进这台下载器的辅种（自动删种的辅种跟着原种子按它认）；为 0 时全部下载器（站点做种容量）。
+func TestReseedLinks_ByDownloader(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	for _, r := range []models.ReseedRecord{
+		{InfoHash: "BBB", SiteName: "siteb", SourceHash: "AAA", DownloaderID: 1, State: models.ReseedDone},
+		{InfoHash: "ccc", SiteName: "siteb", SourceHash: "aaa", DownloaderID: 2, State: models.ReseedDone},
+		{InfoHash: "ddd", SiteName: "siteb", SourceHash: "aaa", DownloaderID: 1, State: models.ReseedFailed},
+	} {
+		require.NoError(t, db.DB.Create(&r).Error)
+	}
+
+	links, err := ReseedLinks(db.DB, 1)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"bbb": "aaa"}, links)
+
+	links, err = ReseedLinks(db.DB, 0)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"bbb": "aaa", "ccc": "aaa"}, links)
+
+	require.NoError(t, db.DB.Migrator().DropTable(&models.ReseedRecord{}))
+	_, err = ReseedLinks(db.DB, 1)
+	assert.ErrorContains(t, err, "读取辅种记录失败")
+}

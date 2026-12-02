@@ -34,7 +34,8 @@ type StatsQuery struct {
 // StatsCounts 是一段时间里的各项计数。
 type StatsCounts struct {
 	// Created 是建成的辅种任务，Failed 是下载或核对没通过，Gone 是站点上已经删了，
-	// Active 是种子已经下载、核对过，但这个种子已有进行中的任务（算跳过）。按开始尝试的那一天。
+	// Active 是种子已经下载、核对过，但没建任务（算跳过）：已有进行中的任务，或者原种子正在转移、刚删掉、确认不了还在。
+	// 按开始尝试的那一天。
 	Created int `json:"created"`
 	Failed  int `json:"failed"`
 	Gone    int `json:"gone"`

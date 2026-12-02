@@ -313,7 +313,8 @@ const (
 	ReseedAttemptFailed = "failed"
 	// ReseedAttemptGone 是站点上已经没有这个种子
 	ReseedAttemptGone = "gone"
-	// ReseedAttemptActive 是种子下载、核对过了，但这个 info hash 已有进行中的任务（统计里算跳过）
+	// ReseedAttemptActive 是种子下载、核对过了，但没建任务、算跳过：这个 info hash 已有进行中的任务，或者原种子正在转移、
+	// 刚从下载器里删掉、确认不了还在（原因写在 Message 里）
 	ReseedAttemptActive = "active"
 	// ReseedAttemptInterrupted 是这一轮被停止、超时或 pt-tools 退出打断了（不改辅种记录，以后照常再试）
 	ReseedAttemptInterrupted = "interrupted"
