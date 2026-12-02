@@ -987,6 +987,8 @@ func (s *Server) apiAddDownloaderTorrent(w http.ResponseWriter, r *http.Request)
 		} else {
 			result, err = dl.AddTorrentEx(source, opt)
 		}
+		// 推送前辅种缓存的这台下载器的种子列表里没有刚加的这个（报错时也丢：可能其实加进去了，#933 刷流评审）
+		ptinternal.ForgetPushList(rec.ID)
 		if err != nil || !result.Success {
 			release()
 		}
