@@ -3201,7 +3201,7 @@ export interface ReseedStatsCounts {
   failed: number;
   /** 站点上已经删了 */
   gone: number;
-  /** 已有进行中的任务（下载、核对以后才发现，算跳过） */
+  /** 核对以后跳过：已有进行中的任务，或者原种子正在转移、刚删掉、确认不了还在（下载、核对以后才发现） */
   active: number;
   /** 校验通过、开始做种 */
   succeeded: number;

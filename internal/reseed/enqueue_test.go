@@ -102,8 +102,9 @@ func TestRunChecksSourceUnderRemovalLock(t *testing.T) {
 	}
 }
 
-// 核对完以后原种子被删了：这一轮另一个文件相同的原种子还可以拿同一个候选去辅种（不记成已经有、已经试过）。
-func TestRunSourceGoneTriesOtherSource(t *testing.T) {
+// 核对完以后原种子被删了：这一轮不换别的原种子再试（同一个种子文件不在一轮里下好几次），也不记失败；
+// 下一轮另一个文件相同的原种子照常拿它辅种。
+func TestRunSourceGoneNextRoundOtherSource(t *testing.T) {
 	e := newEnv(t)
 	e.enable(nil)
 	good := e.candidate("11", map[string]int64{"a.mkv": 100, "sub/b.srt": 1})
@@ -124,13 +125,39 @@ func TestRunSourceGoneTriesOtherSource(t *testing.T) {
 
 	res, err := e.svc.Run(context.Background(), RunOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, 1, res.Created, "换另一个原种子建成了")
+	assert.Zero(t, res.Created)
 	assert.Equal(t, 1, res.Skipped[SkipSourceGone])
-	assert.Zero(t, res.Skipped[SkipExists])
+	assert.Equal(t, 1, e.site.downloads["11"], "一轮里只下一次")
+	assert.Empty(t, e.records(RecordFilter{}), "不记失败")
+
+	e.now = e.now.Add(time.Hour)
+	res, err = e.svc.Run(context.Background(), RunOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Created, "下一轮拿另一个原种子建成了")
 	recs := e.records(RecordFilter{})
 	require.Len(t, recs, 1)
 	assert.NotEqual(t, gone, recs[0].SourceHash)
-	assert.Equal(t, 2, e.site.downloads["11"], "种子文件下了两次")
+	assert.Equal(t, 2, e.site.downloads["11"])
+}
+
+// 等删除锁、问下载器的时候这一轮被停止：记成被打断（不算跳过），不写记录。
+func TestRunInterruptedWhileConfirmingSource(t *testing.T) {
+	e := newEnv(t)
+	e.enable(nil)
+	good := e.candidate("11", map[string]int64{"a.mkv": 100, "sub/b.srt": 1})
+	e.setResults(map[string]any{"sid": 1, "torrent_id": 11, "info_hash": good})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.dl.beforeCheck = func(string) { cancel() }
+
+	res, _ := e.svc.Run(ctx, RunOptions{})
+	assert.Zero(t, res.Created)
+	assert.Zero(t, res.Skipped[SkipSourceUnknown], "被打断的不算跳过")
+	assert.Equal(t, 1, res.Interrupted)
+	var att models.ReseedAttempt
+	require.NoError(t, e.db.First(&att).Error)
+	assert.Equal(t, models.ReseedAttemptInterrupted, att.Outcome)
+	assert.Empty(t, e.records(RecordFilter{}))
 }
 
 func slicesWithout(ts []downloader.Torrent, hash string) []downloader.Torrent {
@@ -203,16 +230,20 @@ func TestPushReseedSourceGoneBeforeEnqueue(t *testing.T) {
 		return &gone
 	}
 
+	// aaaa 先加进下载器、先被挑上；bbbb 是 qBittorrent 去掉了顶层文件夹的同一份数据：换上它时照它的布局辅种
 	p := newPushEnv(t)
 	locks := jobCreateLocks(t, p.db)
 	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
-	p.dls[2].add("bbbb", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.dls[2].add("bbbb", "Movie", onDisk(""), 1, downloader.TorrentSeeding)
 	gone := goneOnCheck(p.dls[2])
 	res := p.check(p.query())
 	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Equal(t, "aaaa", *gone)
 	rec := p.record()
-	assert.NotEqual(t, *gone, rec.SourceHash, "换了另一个原种子")
-	assert.Contains(t, []string{"aaaa", "bbbb"}, rec.SourceHash)
+	assert.Equal(t, "bbbb", rec.SourceHash, "换了另一个原种子")
+	var job models.TorrentTransferJob
+	require.NoError(t, p.db.First(&job, res.JobID).Error)
+	assert.Equal(t, downloader.ContentLayoutNoSubfolder, job.ContentLayout, "照换上的原种子的布局")
 	assert.Equal(t, []bool{true}, locks(), "任务在删除锁里建")
 
 	p = newPushEnv(t)
@@ -229,9 +260,52 @@ func TestPushReseedSourceGoneBeforeEnqueue(t *testing.T) {
 	p.dls[2].existsErr = errors.New("boom")
 	res = p.check(p.query())
 	assert.Equal(t, ptinternal.PushReseedNone, res.Action, "照常推送，不报错")
-	assert.Contains(t, res.Message, "确认不了下载器 保种 里还有「Movie」")
-	assert.Contains(t, res.Message, "boom")
+	assert.Equal(t, "确认不了下载器 保种 里还有「Movie」（boom），这次没有改为辅种", res.Message)
 	assert.Zero(t, jobs(p))
+
+	// 用户选了改为辅种、却没带弹窗里的原种子（直接调接口）：不推，写明这次没有推送
+	p = newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	goneOnCheck(p.dls[2])
+	q := p.query()
+	q.Mode = ptinternal.ReseedCheckForce
+	res = p.check(q)
+	assert.Equal(t, ptinternal.PushReseedNone, res.Action)
+	assert.Equal(t, "下载器 保种 里的「Movie」刚删掉了，这次没有推送；可以再推一次重新找", res.Message)
+}
+
+// 在等原种子下完的记录：下完以后再推时原种子刚被删、或者确认不了还在，照常推送，并结束等待（不留着「在等」）。
+func TestPushReseedWaitEndsWhenSourceUnusableAtEnqueue(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		p := newPushEnv(t)
+		p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+		require.Equal(t, ptinternal.PushReseedWaiting, p.check(p.query()).Action)
+		p.dls[2].set("aaaa", func(t *downloader.Torrent, files []downloader.TorrentFile) {
+			t.Progress, t.IsCompleted, t.State = 1, true, downloader.TorrentSeeding
+			for i := range files {
+				files[i].Progress = 1
+			}
+		})
+		p.expire()
+		f := p.dls[2]
+		f.beforeExists = func(string) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if gone {
+				f.torrents = nil
+			} else {
+				f.existsErr = errors.New("boom")
+			}
+		}
+		res := p.check(p.query())
+		assert.Equal(t, ptinternal.PushReseedNone, res.Action, "照常推送")
+		rec := p.record()
+		assert.Equal(t, models.ReseedFailed, rec.State, "不再在等")
+		assert.True(t, rec.Retryable)
+		assert.Contains(t, rec.Message, "照常推送")
+		st := p.svc.PushReseedState(p.ctx, ptinternal.PushReseedKey{Site: "hdsky", Hash: p.hash})
+		assert.NotEqual(t, "waiting", st.Result)
+	}
 }
 
 // 网页上选了改为辅种（Force），弹窗里的原种子在建任务时刚被删、或者问不了：不推，写明原因。
@@ -260,7 +334,7 @@ func TestPushReseedForceSourceGoneAtEnqueue(t *testing.T) {
 				f.existsErr = errors.New("boom")
 				f.mu.Unlock()
 			}
-		}, "确认不了下载器 保种 里还有「Movie」"},
+		}, "确认不了下载器 保种 里还有「Movie」（boom），这次没有推送；可以再推一次重新找"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

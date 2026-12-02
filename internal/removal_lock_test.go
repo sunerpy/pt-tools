@@ -44,8 +44,11 @@ func TestLockRemoval(t *testing.T) {
 	assert.True(t, freeNow(), "放弃以后锁不会留在半路")
 	afterAbandonedLock = nil
 
-	// 等的时候别人放了锁：拿到
+	// 等的时候别人放了锁：拿到（确认已经在等了才放锁，走的是等锁这一支）
 	globalRemovalMutex.Lock()
+	waiting := make(chan struct{})
+	beforeRemovalWait = func() { close(waiting) }
+	t.Cleanup(func() { beforeRemovalWait = nil })
 	got := make(chan func(), 1)
 	go func() {
 		u, lerr := LockRemoval(context.Background())
@@ -53,13 +56,18 @@ func TestLockRemoval(t *testing.T) {
 			got <- u
 		}
 	}()
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有开始等锁")
+	}
 	globalRemovalMutex.Unlock()
 	select {
 	case u := <-got:
-		assert.False(t, freeNow())
+		assert.False(t, freeNow(), "拿到的锁还拿着")
 		u()
 	case <-time.After(5 * time.Second):
 		t.Fatal("等到锁放了也没拿到")
 	}
-	assert.True(t, freeNow())
+	assert.True(t, freeNow(), "放锁的函数真的放了锁")
 }

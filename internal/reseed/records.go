@@ -407,7 +407,7 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			continue
 		}
 		d.present[hash] = true
-		s.attempt(ctx, p, src, iyuu.Candidate{InfoHash: hash, TorrentID: v.TorrentID}, v.SiteName, v.Origin, nil)
+		s.attempt(ctx, p, src, iyuu.Candidate{InfoHash: hash, TorrentID: v.TorrentID}, v.SiteName, v.Origin)
 		p.progress()
 	}
 	return res, nil

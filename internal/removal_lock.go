@@ -26,14 +26,18 @@ func LockRemoval(ctx context.Context) (func(), error) {
 		globalRemovalMutex.Lock()
 		close(got)
 	}()
+	if hook := beforeRemovalWait; hook != nil {
+		hook()
+	}
 	select {
 	case <-got:
 		return globalRemovalMutex.Unlock, nil
 	case <-ctx.Done():
+		hook := afterAbandonedLock
 		go func() {
 			<-got
 			globalRemovalMutex.Unlock()
-			if hook := afterAbandonedLock; hook != nil {
+			if hook != nil {
 				hook()
 			}
 		}()
@@ -41,5 +45,6 @@ func LockRemoval(ctx context.Context) (func(), error) {
 	}
 }
 
-// afterAbandonedLock 是测试钩子：LockRemoval 放弃以后，等着的那一下拿到锁、马上放掉之后调用。
-var afterAbandonedLock func()
+// 测试钩子：beforeRemovalWait 在 LockRemoval 开始等锁（没能直接拿到）时调用；afterAbandonedLock 在放弃以后，
+// 等着的那一下拿到锁、马上放掉之后调用（放弃时就读出来，之后改它不影响这一次）。
+var beforeRemovalWait, afterAbandonedLock func()

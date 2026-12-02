@@ -208,12 +208,18 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 			}
 		}
 		if errors.Is(err, errSourceGone) || errors.Is(err, errSourceUnknown) {
-			// 照常推送（用户选了改为辅种时不推，写明原因）
+			// 照常推送（用户选了改为辅种时不推，写明原因）；在等原种子下完的记录结束等待
 			msg := fmt.Sprintf("下载器 %s 里的「%s」刚删掉了", full.d.name, full.t.Name)
 			if errors.Is(err, errSourceUnknown) {
-				msg = fmt.Sprintf("确认不了下载器 %s 里还有「%s」（%v）", full.d.name, full.t.Name, err)
+				msg = fmt.Sprintf("确认不了下载器 %s 里还有「%s」（%s）", full.d.name, full.t.Name, unknownCause(err))
 			}
 			s.cfg.Logger.Infof("[推送前辅种] %s %s：%s，这次没有改为辅种", site, q.TorrentID, msg)
+			if waiting {
+				s.endPushWait(ctx, rec.ID, msg+"，照常推送")
+			}
+			if q.Mode == ptinternal.ReseedCheckForce {
+				return ptinternal.PushReseedResult{Message: msg + "，这次没有推送；可以再推一次重新找"}, nil
+			}
 			return ptinternal.PushReseedResult{Message: msg + "，这次没有改为辅种"}, nil
 		}
 		return res, err
@@ -319,7 +325,7 @@ func (s *Service) forceChosen(ctx context.Context, q ptinternal.PushReseedQuery,
 	case errors.Is(err, errSourceGone):
 		return missed("下载器 %s 里已经没有弹窗里的那个种子", d.name)
 	case errors.Is(err, errSourceUnknown):
-		return missed("确认不了下载器 %s 里还有「%s」（%v）", d.name, t.Name, err)
+		return missed("确认不了下载器 %s 里还有「%s」（%s）", d.name, t.Name, unknownCause(err))
 	}
 	return res, err
 }

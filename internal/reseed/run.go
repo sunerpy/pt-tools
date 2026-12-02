@@ -74,7 +74,7 @@ const (
 	SkipActive      = "已有进行中的任务"
 	// SkipNoSource 是重试时原种子已经不在下载器里了（或者还没下完）
 	SkipNoSource = "原种子不在下载器里"
-	// SkipSourceGone 是核对完、建任务以前原种子被删了（这一轮可以换别的原种子试，以后的轮次照常再试）
+	// SkipSourceGone 是核对完、建任务以前原种子被删了（以后的轮次照常再试）
 	SkipSourceGone = "原种子刚从下载器里删掉了"
 	// SkipSourceUnknown 是建任务以前确认不了原种子还在（问不了下载器、等删除锁超时）：以后的轮次照常再试
 	SkipSourceUnknown = "确认不了原种子还在下载器里"
@@ -564,7 +564,7 @@ func (s *Service) handle(ctx context.Context, p *pass, found map[string][]iyuu.C
 				continue
 			}
 			present[c.InfoHash] = true
-			s.attempt(ctx, p, src, c, site, "", present)
+			s.attempt(ctx, p, src, c, site, "")
 			p.progress()
 		}
 	}
@@ -587,10 +587,7 @@ func (s *Service) tried(ctx context.Context, hash, site string) bool {
 // attempt 下载一个可辅种的种子，核对 info hash 与文件列表，通过就建任务。开始时写一行尝试（占今天这个站点的名额），
 // 结束时写结局；结果也记进 ReseedRecord（被打断时不改记录）。origin 不为空时是重试推送前辅种的记录（#933）：
 // 任务的来源是 push，收尾时改入口建的那条种子记录。
-//
-// present 是这一轮已经有或者已经试过的 info hash（重试时为 nil）：原种子这时用不了（刚被删、确认不了）时去掉这一个，
-// 这一轮后面别的原种子还可以试它。
-func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candidate, site, origin string, present map[string]bool) {
+func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candidate, site, origin string) {
 	res := p.res
 	db := s.cfg.DB.WithContext(context.WithoutCancel(ctx))
 	att := models.ReseedAttempt{
@@ -728,8 +725,9 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		case errors.Is(err, transfer.ErrInvalid):
 			fail(err.Error())
 		case errors.Is(err, errSourceGone), errors.Is(err, errSourceUnknown):
-			// 原种子这时用不了（核对完以后被删了、问不了下载器）：同转移中，不写记录，名额照占；这一轮别的原种子还可以试，
-			// 以后的轮次照常再试（记成失败的话 7 天里拿别的原种子也不试了）
+			// 原种子这时用不了（核对完以后被删了、问不了下载器）：同转移中，不写记录，名额照占，以后的轮次照常再试
+			// （那时还有文件相同的种子就拿它辅种）。记成失败的话 7 天里拿别的原种子也不试了；这一轮不换别的原种子再试，
+			// 免得同一个种子文件一轮里下好几次
 			why := SkipSourceGone
 			if errors.Is(err, errSourceUnknown) {
 				why = SkipSourceUnknown
@@ -737,9 +735,6 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 			res.skip(why)
 			finish(models.ReseedAttemptActive, err.Error())
 			res.log.add(stepSkip, "%s：%v", label, err)
-			if present != nil {
-				delete(present, c.InfoHash)
-			}
 		default:
 			retryLater("建辅种任务失败: " + err.Error()) // 写库失败等暂时的问题
 		}

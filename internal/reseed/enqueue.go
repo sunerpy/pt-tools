@@ -21,6 +21,11 @@ var (
 	errSourceUnknown = errors.New("确认不了原种子还在下载器里")
 )
 
+// unknownCause 是 errSourceUnknown 后面的那半句原因（给人看的提示里不再重复「确认不了」）。
+func unknownCause(err error) string {
+	return strings.TrimPrefix(err.Error(), errSourceUnknown.Error()+": ")
+}
+
 // sourceCheckTimeout 是建辅种任务以前问下载器「原种子还在不在」最多等多久：拿着删除锁问，别的删除都在等。测试里改小。
 var sourceCheckTimeout = 10 * time.Second
 
@@ -34,7 +39,7 @@ func (s *Service) enqueueHeld(ctx context.Context, dl downloader.Downloader, src
 ) error {
 	unlock, err := ptinternal.LockRemoval(ctx)
 	if err != nil {
-		return fmt.Errorf("%w（等删除锁超时）: %w", errSourceUnknown, err)
+		return fmt.Errorf("%w: 等删除锁超时（%w）", errSourceUnknown, err)
 	}
 	defer unlock()
 	dctx, cancel := context.WithTimeout(ctx, sourceCheckTimeout)

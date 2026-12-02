@@ -155,7 +155,7 @@ describe("reseed utils", () => {
     expect(reseedRunProgress({ ...cur, trigger: "retry", batches: 0 })).toBe(
       "重试 10 条 · 加入 1 · 失败 1",
     );
-    expect(reseedAttemptResult({ outcome: "active" }).label).toBe("已有任务");
+    expect(reseedAttemptResult({ outcome: "active" }).label).toBe("核对后跳过");
     expect(reseedAttemptResult({ outcome: "created", job_state: "checking" }).label).toBe("校验中");
     expect(reseedAttemptResult({ outcome: "created", job_missing: true }).label).toBe("任务已删除");
     expect(reseedAttemptResult({ outcome: "created" }).label).toBe("已建任务");
