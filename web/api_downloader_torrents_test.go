@@ -280,8 +280,14 @@ func TestApiAddDownloaderTorrent_AddErrorReleasesBudget(t *testing.T) {
 			fake := &fakeDownloader{addResult: tc.result, addErr: tc.err, freSpace: 1 << 40}
 			fake.onAdd = func() { during = internal.GetDiskBudget().Reserved() }
 			server, _ := setupServerWithFakeDownloader(t, fake)
-			require.NoError(t, global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
-				Where("1 = 1").Updates(map[string]any{"cleanup_disk_protect": true, "cleanup_min_disk_space_gb": 10}).Error)
+			// 先写下全局设置这一行（测试库里本来没有，没有时按默认值），再打开磁盘保护
+			gs, err := server.store.GetGlobalSettings()
+			require.NoError(t, err)
+			require.NoError(t, server.store.SaveGlobalSettings(gs))
+			upd := global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
+				Where("1 = 1").Updates(map[string]any{"cleanup_disk_protect": true, "cleanup_min_disk_space_gb": 10})
+			require.NoError(t, upd.Error)
+			require.Equal(t, int64(1), upd.RowsAffected, "开着磁盘保护，保底 10 GB")
 
 			body, _ := json.Marshal(AddDownloaderTorrentRequest{
 				DownloaderIDs: []uint{1}, TorrentBase64: base64.StdEncoding.EncodeToString(minimalTorrentBytes(1024)),
