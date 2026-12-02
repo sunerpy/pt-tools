@@ -84,6 +84,30 @@ func TestDataSharingFlat(t *testing.T) {
 	assert.Empty(t, unsure)
 }
 
+// Covers：o 的文件包含 t 的全部文件才算；文件多的、少的、读不到的都不算。
+func TestDataSharingCovers(t *testing.T) {
+	small := Torrent{ID: "s", InfoHash: "s", SavePath: "/data", ContentPath: "/data/Show"}
+	big := Torrent{ID: "b", InfoHash: "b", SavePath: "/data", ContentPath: "/data/Show"}
+	same := Torrent{ID: "m", InfoHash: "m", SavePath: "/data/", ContentPath: "/data/Show"}
+	ghost := Torrent{ID: "g", InfoHash: "g", SavePath: "/data", ContentPath: "/data/Show"}
+	files := map[string][]TorrentFile{
+		"s": {{Name: "Show/E01.mkv"}},
+		"b": {{Name: "Show/E01.mkv"}, {Name: "Show/E02.mkv"}},
+		"m": {{Name: "Show/E01.mkv"}},
+	}
+	s := NewDataSharing([]Torrent{small, big, same, ghost}, func(t Torrent) ([]TorrentFile, error) {
+		if fs, ok := files[t.ID]; ok {
+			return fs, nil
+		}
+		return nil, errors.New("读不到")
+	})
+	assert.True(t, s.Covers(big, small), "大的包含小的")
+	assert.False(t, s.Covers(small, big), "小的不包含大的：E02 不在里面")
+	assert.True(t, s.Covers(same, small), "文件一样（保存路径末尾的斜杠不同）")
+	assert.False(t, s.Covers(ghost, small), "读不到文件列表")
+	assert.False(t, s.Covers(small, ghost))
+}
+
 // 按数据路径建索引：每次只比同一路径的种子，路径不同的不读文件列表（#974 评审：全部种子两两比较太慢）。
 func TestDataSharingIndex(t *testing.T) {
 	var all []Torrent

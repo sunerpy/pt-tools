@@ -2,10 +2,12 @@ package organize
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // 定期扫描按 info hash 排队：Transmission 的任务编号是会话里的数字，整理按 hash 找种子，按编号排的话永远找不到。
@@ -87,4 +89,60 @@ func TestScanSkipsTorrentSharingOrganizedData(t *testing.T) {
 	e.lastOfUs()
 	e.svc.scan(e.ctx, set)
 	assert.Equal(t, 1, e.drain())
+}
+
+// 和整理过的种子在同一位置、文件更多的种子（例如更新后的完整包）照常排：多出的文件要整理。
+func TestScanQueuesSharerWithMoreFiles(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	set := e.settings(SettingsInput{ScanEnabled: true, MinVideoMB: 1})
+	e.oppenheimer()
+	e.svc.scan(e.ctx, set)
+	require.Equal(t, 1, e.drain())
+	require.Positive(t, e.historyCount(oppHash))
+
+	more := "dddddddddddddddddddddddddddddddddddddddd"
+	e.addTorrent(more, oppName, map[string]int{
+		oppName + "/" + oppName + ".mkv":          5,
+		oppName + "/" + oppName + ".Extended.mkv": 5,
+	}, nil)
+	e.svc.scan(e.ctx, set)
+	assert.Equal(t, 1, e.drain(), "多出的文件要整理")
+}
+
+// 整理记录里的任务编号是下载器里的编号（Transmission 是会话里的数字）：重试、按路径认出的种子都按 info hash 找。
+func TestOrganizeFindsTorrentByInfoHash(t *testing.T) {
+	setup := func(t *testing.T) *env {
+		e := newEnv(t)
+		e.defaultLibraries()
+		e.settings(SettingsInput{MinVideoMB: 1})
+		e.oppenheimer()
+		e.dl.mu.Lock()
+		e.dl.hashOnly = true
+		tr := e.dl.torrents[oppHash]
+		tr.ID = "7"
+		e.dl.torrents[oppHash] = tr
+		e.dl.mu.Unlock()
+		return e
+	}
+	t.Run("重试", func(t *testing.T) {
+		e := setup(t)
+		_, err := e.svc.Organize(e.ctx, Request{DownloaderID: 1, Hash: oppHash})
+		require.NoError(t, err)
+		rows := e.history()
+		require.NotEmpty(t, rows)
+		assert.Equal(t, "7", rows[0].TaskID)
+		assert.Equal(t, oppHash, requestOf(rows[0]).Hash)
+		_, err = e.svc.Retry(e.ctx, rows[0].ID)
+		require.NoError(t, err, "按 hash 找到了种子")
+	})
+	t.Run("按路径认出的种子", func(t *testing.T) {
+		e := setup(t)
+		res, err := e.svc.Organize(e.ctx, Request{SourcePath: filepath.Join(e.dlDir, oppName)})
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Created)
+		rows := e.history()
+		require.Len(t, rows, 1)
+		assert.Equal(t, oppHash, rows[0].InfoHash)
+	})
 }

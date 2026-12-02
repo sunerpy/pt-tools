@@ -65,6 +65,21 @@ func (s *DataSharing) Check(t Torrent) (shared, unsure []Torrent) {
 	return shared, unsure
 }
 
+// Covers 报告 o 的文件包含 t 的全部文件（完整路径相同）：t 的每一个文件 o 里都有。读不到哪一个的文件列表时为 false。
+// 和 Shares 不同，这里总要读文件列表：数据路径相同、都有自己文件夹的两个种子也可能一个文件多、一个文件少。
+func (s *DataSharing) Covers(o, t Torrent) bool {
+	fo, ft := s.fileSet(o), s.fileSet(t)
+	if fo == nil || ft == nil {
+		return false
+	}
+	for f := range ft {
+		if !fo[f] {
+			return false
+		}
+	}
+	return true
+}
+
 // candidates 是和 t 数据路径相同的别的种子（按下载器列出的顺序）。
 func (s *DataSharing) candidates(t Torrent) []Torrent {
 	p := DataPath(t)
