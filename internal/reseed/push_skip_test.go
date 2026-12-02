@@ -83,8 +83,8 @@ func TestPushReseedSkipMode(t *testing.T) {
 	assert.Zero(t, n.dls[2].lists, "没选时不读下载器")
 }
 
-// 这个种子以前改为辅种没成（撤回、取消、核对没过）：自动的入口照常推送、不再找原种子；只查不辅种（刷流）不建任务，照样查，
-// 同一个种子在别处、有文件相同的种子时照样不收（#933 刷流评审）。
+// 这个种子以前改为辅种没成（撤回、取消、核对没过）：自动的入口照常推送、不再找原种子；只查不辅种（刷流）照样看同一个种子在
+// 不在别处（在就不收），不再找文件相同的种子（多半也对不上，#933 刷流评审）。
 func TestPushReseedSkipAfterEndedRecord(t *testing.T) {
 	for _, st := range []string{models.ReseedRolledBack, models.ReseedCanceled, models.ReseedFailed} {
 		p := brushEnv(t)
@@ -96,6 +96,6 @@ func TestPushReseedSkipAfterEndedRecord(t *testing.T) {
 		f := brushEnv(t)
 		require.NoError(t, f.db.Create(&models.ReseedRecord{InfoHash: f.hash, SiteName: "hdsky", TorrentID: "77", State: st}).Error)
 		f.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
-		assert.Equal(t, ptinternal.PushReseedSameData, f.check(f.skipQuery()).Action, st)
+		assert.Equal(t, ptinternal.PushReseedNone, f.check(f.skipQuery()).Action, "不再找文件相同的种子："+st)
 	}
 }

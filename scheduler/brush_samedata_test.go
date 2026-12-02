@@ -106,3 +106,31 @@ func TestBrushSameDataTTL(t *testing.T) {
 	m.sameMu.Unlock()
 	assert.False(t, kept, "过期的清掉")
 }
+
+// 同一个种子已在别的下载器里并受免费结束监控（放置闸门拒绝）：刷流跳过它、接着下一个，不再整轮停下；推送前辅种查刷流时
+// 和别处已有相同数据一样记下，之后 24 小时不再下它的种子文件（#933 刷流评审）。
+func TestBrushSkipsPlacementRejection(t *testing.T) {
+	withBrushReseed(t, true)
+	r := newBrushRig(t)
+	task := r.task(t, func(bt *models.BrushTask) { bt.MaxDownloading = 5 })
+	r.addItem(t, "1", func(i *v2.TorrentItem) { i.Leechers = 90 })
+	r.addItem(t, "2", func(i *v2.TorrentItem) { i.Leechers = 50 })
+	push := r.mon.cfg.Push
+	r.mon.cfg.Push = func(ctx context.Context, req ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+		if req.TorrentID == "1" {
+			return &ptinternal.PushTorrentResult{Status: ptinternal.PushStatusRejectedPlacement, Message: "这个种子已在下载器 qb2 里并受免费结束监控，不再推到另一个下载器"}, nil
+		}
+		return push(ctx, req)
+	}
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Added, "接着推下一个")
+	require.Len(t, res.Skipped, 1)
+	assert.Contains(t, res.Skipped[0], "并受免费结束监控")
+	assert.Empty(t, res.Stopped, "不整轮停下")
+
+	r.clock.Advance(10 * time.Minute)
+	_, err = r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1", "2"}, r.site.downloads, "24 小时内不再下它的种子文件")
+}
