@@ -396,6 +396,13 @@ func (c *CleanupMonitor) decideOn(cfg *models.SettingsGlobal, dl downloader.Down
 		res.Error = err.Error() + "，这一轮不删"
 		return res, cleanupPlan{}
 	}
+	// 有进行中的辅种任务要用它数据的种子这一轮不删（任务结束以后再判断）；读不到时也不删，免得删掉任务要用的数据
+	busy, err := c.busySourcesOn(dlName)
+	if err != nil {
+		res.Error = err.Error() + "，这一轮不删"
+		return res, cleanupPlan{}
+	}
+	holdBusy(busy, &protected, &candidates)
 	sharing := downloader.NewDataSharing(allTorrents, downloader.FilesOf(dl))
 	followers := splitFollowers(allTorrents, managed, reseedFollows(allTorrents, links, sharing), &protected, &candidates, brushOwned)
 	res.Protected, res.Candidates, res.Reseed = len(protected), len(candidates), len(followers.list)
@@ -573,16 +580,28 @@ func (c *CleanupMonitor) processDownloader(cfg *models.SettingsGlobal, dl downlo
 		c.logger.Errorf("[自动删种] %s: %s", dlName, res.Error)
 		return res
 	}
-	plan, skipped, skippedPause := c.recheck(cfg, dl, plan, fresh)
-	if skipped > 0 {
-		note := fmt.Sprintf("%d 个种子删除前不在下载器里了，或者带上了保留、保护标签，没有删", skipped)
-		res.Notes = append(res.Notes, note)
-		c.logger.Infof("[自动删种] %s: %s", dlName, note)
+	// 判断以后刚建的辅种任务也要用原种子的数据：删除锁里再读一次
+	busy, err := c.busySourcesOn(dlName)
+	if err != nil {
+		res.Error = "删除前" + err.Error() + "，这一轮不删"
+		c.logger.Errorf("[自动删种] %s: %s", dlName, res.Error)
+		return res
 	}
-	if skippedPause > 0 {
-		note := fmt.Sprintf("%d 个种子暂停前不在下载器里了、不在做种了，或者带上了保留、保护标签，没有暂停", skippedPause)
-		res.Notes = append(res.Notes, note)
-		c.logger.Infof("[自动删种] %s: %s", dlName, note)
+	plan, skips := c.recheck(cfg, dl, plan, fresh, busy)
+	for _, s := range []struct {
+		n    int
+		text string
+	}{
+		{skips.gone, "%d 个种子删除前不在下载器里了，或者带上了保留、保护标签，没有删"},
+		{skips.busy, "%d 个种子删除前有了进行中的辅种任务要用它的数据，没有删"},
+		{skips.follow, "%d 个辅种跟着的原种子这一轮没有删，它们也没有删"},
+		{skips.pause, "%d 个种子暂停前不在下载器里了、不在做种了，或者带上了保留、保护标签，没有暂停"},
+	} {
+		if s.n > 0 {
+			note := fmt.Sprintf(s.text, s.n)
+			res.Notes = append(res.Notes, note)
+			c.logger.Infof("[自动删种] %s: %s", dlName, note)
+		}
 	}
 	res.Items = itemsOfPlan(res.Items, plan)
 
@@ -625,21 +644,36 @@ func (c *CleanupMonitor) processDownloader(cfg *models.SettingsGlobal, dl downlo
 	return res
 }
 
+// recheckSkips 是删除前复查去掉的个数：不在下载器里了或带上了保留、保护标签的（gone），刚有了进行中的辅种任务要用它数据的（busy），
+// 跟着的原种子没删、自己也不删的辅种（follow），与不暂停的（pause）。
+type recheckSkips struct{ gone, busy, follow, pause int }
+
 // recheck 在删除锁里按重新读到的种子列表 fresh 复查要删、要暂停的种子：不在下载器里的、带上了保留或保护标签的不处理，
+// 有了进行中的辅种任务要用它数据的（busy 见 busySourcesOn）不删，跟着原种子删的辅种在原种子不删时也不删，
 // 要暂停的不在做种了也不暂停。要删的剩下的重新按共用数据分成连数据删与只删种子：复查去掉的种子可能正和要删的共用数据，
-// 不能连它的数据一起删。返回新的计划，以及去掉的要删、要暂停的个数。
-func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downloader, plan cleanupPlan, fresh []downloader.Torrent) (cleanupPlan, int, int) {
+// 不能连它的数据一起删。返回新的计划，以及去掉了几个。
+func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downloader, plan cleanupPlan, fresh []downloader.Torrent,
+	busy map[string]string,
+) (cleanupPlan, recheckSkips) {
 	byID := make(map[string]downloader.Torrent, len(fresh))
 	for _, t := range fresh {
 		byID[t.ID] = t
 	}
 	protectTags := splitTags(cfg.CleanupProtectTags)
 	all := append(append([]downloader.Torrent{}, plan.withData...), plan.keepData...)
+	var n recheckSkips
 	drop := map[string]bool{}
 	for _, t := range all {
-		if ft, ok := byID[t.ID]; !ok || tagProtection(ft, protectTags) != "" {
-			drop[t.ID] = true
+		ft, ok := byID[t.ID]
+		switch {
+		case !ok || tagProtection(ft, protectTags) != "":
+			n.gone++
+		case isBusy(busy, ft):
+			n.busy++
+		default:
+			continue
 		}
+		drop[t.ID] = true
 	}
 	// 跟着原种子删的辅种：原种子不删了，它也不删（一层层跟）
 	for changed := true; changed; {
@@ -647,24 +681,21 @@ func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downl
 		for id, src := range plan.follows {
 			if !drop[id] && drop[src] {
 				drop[id], changed = true, true
+				n.follow++
 			}
 		}
 	}
 	var keep []downloader.Torrent
-	skipped := 0
 	for _, t := range all {
-		if drop[t.ID] {
-			skipped++
-			continue
+		if !drop[t.ID] {
+			keep = append(keep, byID[t.ID])
 		}
-		keep = append(keep, byID[t.ID])
 	}
 	var pause []downloader.Torrent
-	skippedPause := 0
 	for _, t := range plan.pause {
 		ft, ok := byID[t.ID]
 		if !ok || ft.State != downloader.TorrentSeeding || tagProtection(ft, protectTags) != "" {
-			skippedPause++
+			n.pause++
 			continue
 		}
 		pause = append(pause, ft)
@@ -673,7 +704,7 @@ func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downl
 	if cfg.CleanupRemoveData && len(keep) > 0 {
 		out.withData, out.keepData = downloader.NewDataSharing(fresh, downloader.FilesOf(dl)).KeepSharedData(keep)
 	}
-	return out, skipped, skippedPause
+	return out, n
 }
 
 // itemsOfPlan 是复查以后还要删、要暂停的条目：去掉复查拿掉的种子，按新的计划重新标「只删种子、保留数据」。
@@ -797,8 +828,9 @@ func (c *CleanupMonitor) splitProtected(cfg *models.SettingsGlobal, torrents []d
 type protectedTorrent struct {
 	t   downloader.Torrent
 	why string
-	// hard 是命中的是 hard 保护（见 protection.go）：跟着原种子的辅种只有它挡得住
-	hard bool
+	// firm 是这个原因跟着原种子删时也挡得住：hard 保护（见 protection.go），或者有进行中的辅种任务要用它的数据（见 holdBusy）。
+	// 跟着原种子的辅种只命中 soft 保护时照样跟着删
+	firm bool
 }
 
 // splitProtectedWhy 把种子分成受保护的（带命中的第一条保护规则，先 hard 后 soft，见 protection.go）与剩下的候选。
@@ -817,7 +849,7 @@ func (c *CleanupMonitor) splitProtectedWhy(cfg *models.SettingsGlobal, torrents 
 			p = guard.Check(t)
 		}
 		if why := p.Text; why != "" {
-			protected = append(protected, protectedTorrent{t: t, why: why, hard: hard})
+			protected = append(protected, protectedTorrent{t: t, why: why, firm: hard})
 			continue
 		}
 		candidates = append(candidates, t)

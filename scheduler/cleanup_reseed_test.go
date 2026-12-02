@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -39,7 +40,9 @@ func dataAt(tor downloader.Torrent, path string) downloader.Torrent {
 // addReseed 写一条辅种记录：hash 是辅种的种子、src 是原种子。jobState 不为空时记录是 queued、带一个这个状态的任务。
 func addReseed(t *testing.T, db *gorm.DB, dlID uint, hash, src, state, jobState string) {
 	t.Helper()
-	rec := models.ReseedRecord{InfoHash: hash, SiteName: "site-" + hash, TorrentID: "1", SourceHash: src, DownloaderID: dlID, State: state}
+	rec := models.ReseedRecord{
+		InfoHash: hash, SiteName: "site-" + hash, TorrentID: "1", SourceHash: src, DownloaderID: dlID, Name: "R-" + hash, State: state,
+	}
 	if jobState != "" {
 		j := models.TorrentTransferJob{
 			Kind: models.JobKindReseed, SourceDownloaderID: dlID, TargetDownloaderID: dlID, InfoHash: hash, State: jobState,
@@ -338,7 +341,10 @@ func TestCleanup_ReseedRecheckKeepsFollower(t *testing.T) {
 
 	res := cm.processDownloader(reseedCfg(), fake, "qb1")
 	assert.Equal(t, []string{"solo"}, removed(fake))
-	assert.Contains(t, res.Notes, "2 个种子删除前不在下载器里了，或者带上了保留、保护标签，没有删")
+	assert.Equal(t, []string{
+		"1 个种子删除前不在下载器里了，或者带上了保留、保护标签，没有删",
+		"1 个辅种跟着的原种子这一轮没有删，它们也没有删",
+	}, res.Notes, "辅种不是因为标签没删的，分开写")
 	require.Len(t, res.Items, 1)
 	assert.Equal(t, "hash-solo", res.Items[0].InfoHash)
 }
@@ -364,7 +370,10 @@ func TestCleanup_ReseedRecheckKeepsChain(t *testing.T) {
 
 	res := cm.processDownloader(reseedCfg(), fake, "qb1")
 	assert.Empty(t, fake.removedBatch)
-	assert.Contains(t, res.Notes, "6 个种子删除前不在下载器里了，或者带上了保留、保护标签，没有删")
+	assert.Equal(t, []string{
+		"1 个种子删除前不在下载器里了，或者带上了保留、保护标签，没有删",
+		"5 个辅种跟着的原种子这一轮没有删，它们也没有删",
+	}, res.Notes)
 }
 
 // 设置里查不到这台下载器时认不出哪些辅种是加进它的：都按普通种子管。
@@ -536,4 +545,152 @@ func TestReseedFollowersTogether(t *testing.T) {
 	assert.True(t, f.together([]downloader.Torrent{seed, src}, map[string]bool{}))
 	assert.True(t, f.together([]downloader.Torrent{seed}, map[string]bool{"src": true}), "原种子已经要删")
 	assert.True(t, reseedFollowers{}.together([]downloader.Torrent{seed}, nil))
+}
+
+// 原种子有进行中的辅种任务（新种子在校验，或者还没加进下载器）时这一轮不删它：删了任务就没有数据，
+// 推送前辅种的入口会接着整份下载。在校验的新种子跟着原种子，也不单独删。任务结束以后照常一起删。
+func TestCleanup_ReseedBusySourceHeld(t *testing.T) {
+	cases := []struct {
+		name     string
+		jobState string
+		present  bool
+		deleted  []string
+		reseed   int
+	}{
+		{name: "新种子在校验", jobState: models.TransferChecking, present: true, reseed: 1},
+		{name: "新种子还没加进下载器", jobState: models.TransferExported},
+		{name: "任务完成了", jobState: models.TransferDone, present: true, deleted: []string{"src", "seed"}, reseed: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cm, fake, dlID := newReseedCleanupRig(t)
+			cfg := reseedCfg()
+			cfg.CleanupMinRetainH, cfg.CleanupProtectDL = 24, true
+			src := dataAt(seedingTorrent("src", "hash-src", "Movie", 100, 3), "/data/Movie")
+			fake.torrents = []downloader.Torrent{src}
+			if tc.present {
+				seed := dataAt(seedingTorrent("seed", "hash-seed", "Movie", 0, 0), "/data/Movie")
+				seed.State, seed.Progress, seed.DateAdded = downloader.TorrentChecking, 0.4, time.Now().Unix()
+				fake.torrents = append(fake.torrents, seed)
+			}
+			addReseed(t, cm.db, dlID, "hash-seed", "hash-src", "", tc.jobState)
+
+			res := cm.processDownloader(cfg, fake, "qb1")
+			assert.ElementsMatch(t, tc.deleted, removed(fake))
+			assert.Equal(t, tc.reseed, res.Reseed)
+			if tc.deleted != nil {
+				return
+			}
+			assert.Equal(t, 1, res.Protected)
+			require.Len(t, res.ProtectedItems, 1)
+			assert.Equal(t, "hash-src", res.ProtectedItems[0].InfoHash)
+			assert.Equal(t, []string{"有进行中的辅种任务（「R-hash-seed」）要用它的数据，任务结束以后再判断"}, res.ProtectedItems[0].Reasons)
+		})
+	}
+}
+
+// 有进行中的辅种任务要用它数据的辅种不跟着它的原种子删：原种子只删种子、保留数据；只命中 soft 保护的原因改成辅种任务，
+// hard 保护的原因照旧。
+func TestCleanup_ReseedBusyFollowerStays(t *testing.T) {
+	cases := []struct {
+		name string
+		mod  func(*downloader.Torrent)
+		why  string
+	}{
+		{"只命中最短保种时间", func(tor *downloader.Torrent) { tor.DateAdded = time.Now().Unix() }, "有进行中的辅种任务（「R-hash-new」）要用它的数据，任务结束以后再判断"},
+		{"候选", func(*downloader.Torrent) {}, "有进行中的辅种任务（「R-hash-new」）要用它的数据，任务结束以后再判断"},
+		{"带保留标签", func(tor *downloader.Torrent) { tor.Tags = models.KeepTag }, "带保留标签（pt-tools-keep）"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cm, fake, dlID := newReseedCleanupRig(t)
+			cfg := reseedCfg()
+			cfg.CleanupMinRetainH = 24
+			root := dataAt(seedingTorrent("root", "hash-root", "Movie", 100, 3), "/data/Movie")
+			mid := dataAt(seedingTorrent("mid", "hash-mid", "Movie", 50, 0.1), "/data/Movie")
+			tc.mod(&mid)
+			fake.torrents = []downloader.Torrent{root, mid}
+			addReseed(t, cm.db, dlID, "hash-mid", "hash-root", models.ReseedDone, "")
+			addReseed(t, cm.db, dlID, "hash-new", "hash-mid", "", models.TransferExported)
+
+			res := cm.processDownloader(cfg, fake, "qb1")
+			assert.Equal(t, []string{"root"}, removed(fake))
+			assert.Equal(t, []bool{false}, fake.removeDataFlags, "辅种任务要用的数据留着")
+			assert.Equal(t, 0, res.Reseed)
+			require.Len(t, res.ProtectedItems, 1)
+			assert.Equal(t, []string{tc.why}, res.ProtectedItems[0].Reasons)
+		})
+	}
+}
+
+// 紧急清理不挑有进行中的辅种任务要用它数据的种子那一组。
+func TestCleanup_ReseedBusyEmergency(t *testing.T) {
+	cm, fake, dlID := newReseedCleanupRig(t)
+	src := dataAt(seedingTorrent("src", "hash-src", "Movie", 100, 0.5), "/data/Movie")
+	other := dataAt(seedingTorrent("other", "hash-other", "Other", 50, 0.1), "/data/Other")
+	src.TotalSize, other.TotalSize = 100<<30, 100<<30
+	fake.torrents = []downloader.Torrent{src, other}
+	fake.diskInfo = downloader.DiskInfo{FreeSpace: 10 << 30}
+	addReseed(t, cm.db, dlID, "hash-new", "hash-src", "", models.TransferExported)
+	cfg := reseedCfg()
+	cfg.CleanupMinRatio, cfg.CleanupMaxSeedTimeH = 0, 1000
+	cfg.CleanupDiskProtect, cfg.CleanupMinDiskSpaceGB = true, 50
+
+	res := cm.processDownloader(cfg, fake, "qb1")
+	assert.Equal(t, []string{"other"}, removed(fake))
+	assert.True(t, res.Emergency)
+}
+
+// 判断以后、删除以前刚建的辅种任务要用原种子的数据：删除锁里再读一次，原种子和跟着它的辅种都不删，别的照删。
+func TestCleanup_ReseedBusyAtRecheck(t *testing.T) {
+	cm, fake, dlID := newReseedCleanupRig(t)
+	src := dataAt(seedingTorrent("src", "hash-src", "Movie", 100, 3), "/data/Movie")
+	seed := dataAt(seedingTorrent("seed", "hash-seed", "Movie", 1, 0.1), "/data/Movie")
+	solo := dataAt(seedingTorrent("solo", "hash-solo", "Solo", 100, 3), "/data/Solo")
+	fake.torrents = []downloader.Torrent{src, seed, solo}
+	addReseed(t, cm.db, dlID, "hash-seed", "hash-src", models.ReseedDone, "")
+	fake.beforeSecondList = func() { addReseed(t, cm.db, dlID, "hash-new", "hash-src", "", models.TransferExported) }
+
+	res := cm.processDownloader(reseedCfg(), fake, "qb1")
+	assert.Equal(t, []string{"solo"}, removed(fake))
+	assert.Equal(t, []string{
+		"1 个种子删除前有了进行中的辅种任务要用它的数据，没有删",
+		"1 个辅种跟着的原种子这一轮没有删，它们也没有删",
+	}, res.Notes)
+	require.Len(t, res.Items, 1)
+	assert.Equal(t, "hash-solo", res.Items[0].InfoHash)
+	assert.Equal(t, 1, res.Deleted)
+}
+
+// 读不到进行中的辅种任务时分不清哪些数据还要用：这一轮不删（判断时与删除前都一样）。
+func TestCleanup_ReseedBusyErrorSkipsRound(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		t.Run(map[int]string{1: "判断时", 2: "删除前"}[failAt], func(t *testing.T) {
+			cm, fake, _ := newReseedCleanupRig(t)
+			fake.torrents = []downloader.Torrent{dataAt(seedingTorrent("solo", "hash-solo", "Solo", 100, 3), "/data/Solo")}
+			orig := pendingReseedSources
+			t.Cleanup(func() { pendingReseedSources = orig })
+			calls := 0
+			pendingReseedSources = func(db *gorm.DB, id uint) (map[string]string, error) {
+				calls++
+				if calls == failAt {
+					return nil, errors.New("读取进行中的辅种任务失败: boom")
+				}
+				return orig(db, id)
+			}
+
+			res := cm.processDownloader(reseedCfg(), fake, "qb1")
+			assert.Empty(t, fake.removedBatch)
+			want := map[int]string{
+				1: "读取进行中的辅种任务失败: boom，这一轮不删",
+				2: "删除前读取进行中的辅种任务失败: boom，这一轮不删",
+			}[failAt]
+			assert.Equal(t, want, res.Error)
+		})
+	}
+}
+
+func TestBusyWhy(t *testing.T) {
+	assert.Equal(t, "有进行中的辅种任务（「Movie」）要用它的数据，任务结束以后再判断", busyWhy("Movie"))
+	assert.Equal(t, "有进行中的辅种任务要用它的数据，任务结束以后再判断", busyWhy(""), "辅种记录没有名字时不写空括号")
 }
