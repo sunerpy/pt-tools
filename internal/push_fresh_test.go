@@ -80,6 +80,8 @@ func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
 		SiteName: "springsunday", TorrentID: "again-2", IsPausedBySystem: true, PausedAt: &paused, PauseReason: "免费期结束，自动删除（未完成）",
 	}).Error)
 
+	require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Where("torrent_id = ?", "again-2").Update("free_end_alerted_at", paused).Error)
+
 	srv := fakeQbitServer(t, false, 500*gb)
 	dlID := seedQbitDownloader(t, srv.URL)
 	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
@@ -94,6 +96,7 @@ func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
 	assert.False(t, ti.IsPausedBySystem)
 	assert.Nil(t, ti.PausedAt)
 	assert.Empty(t, ti.PauseReason)
+	assert.Nil(t, ti.FreeEndAlertedAt, "上一次到期处理的告警不带到这一次")
 }
 
 // 下载器里本来就有的（补记账）：暂停标记不动，它在下载器里还是暂停着的。

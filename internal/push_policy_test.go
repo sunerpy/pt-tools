@@ -203,13 +203,15 @@ func TestPush_AdoptExisting(t *testing.T) {
 		markAfterAdd time.Duration
 		resumes      int
 		untilEnd     time.Duration // 免费还剩多久；为零时 3 小时
+		// ours 是这个任务是上一次自己加的：记账按新加的写（不算系统暂停、还没下完）
+		ours bool
 	}{
-		{"上次加入、记账没写成", true, -time.Second, 1, 0},
-		{"下载器里原本就有", false, 0, 0, 0},
-		{"旧标记、任务早就在了", true, 10 * time.Minute, 0, 0},
-		{"旧标记、任务在标记前半分钟加入", true, 30 * time.Second, 0, 0},
-		{"任务与标记在同一秒、分不清先后", true, sameSecondLater, 0, 0},
-		{"上次加入、记账没写成，计划暂停时刻马上就到", true, -time.Second, 0, 30 * time.Second},
+		{"上次加入、记账没写成", true, -time.Second, 1, 0, true},
+		{"下载器里原本就有", false, 0, 0, 0, false},
+		{"旧标记、任务早就在了", true, 10 * time.Minute, 0, 0, false},
+		{"旧标记、任务在标记前半分钟加入", true, 30 * time.Second, 0, 0, false},
+		{"任务与标记在同一秒、分不清先后", true, sameSecondLater, 0, 0, false},
+		{"上次加入、记账没写成，计划暂停时刻马上就到", true, -time.Second, 0, 30 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := pushRig(t)
@@ -220,7 +222,11 @@ func TestPush_AdoptExisting(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.True(t, res.Success)
-			cols := map[string]any{"is_pushed": false, "downloader_task_id": ""}
+			// 上一份在免费结束时被系统暂停过、告警过：标记都还在
+			cols := map[string]any{
+				"is_pushed": false, "downloader_task_id": "", "is_paused_by_system": true, "pause_reason": "免费期结束",
+				"is_completed": true, "free_end_alerted_at": time.Now().Add(-time.Hour),
+			}
 			if tc.pending {
 				h := hashOfBytes(t, data)
 				at := r.dls["qb"].addedAt[h]
@@ -251,6 +257,14 @@ func TestPush_AdoptExisting(t *testing.T) {
 			assert.True(t, pushedOf(ti))
 			assert.Nil(t, ti.PushPendingAt)
 			assert.True(t, ti.PauseOnFreeEnd)
+			assert.Nil(t, ti.FreeEndAlertedAt, "重新登记到期处理：告警重新算")
+			if tc.ours {
+				assert.False(t, ti.IsPausedBySystem, "上一次自己加的：和新加的一样，免费结束的监控看它")
+				assert.False(t, ti.IsCompleted)
+				return
+			}
+			assert.True(t, ti.IsPausedBySystem, "下载器里原本就有的：暂停标记不动")
+			assert.True(t, ti.IsCompleted)
 		})
 	}
 }

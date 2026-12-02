@@ -534,7 +534,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		taskID = torrentHash
 	}
 	cols := pushedColumns(target, taskID, req.Policy, snap, decision)
-	maps.Copy(cols, freshAddColumns())
+	maps.Copy(cols, FreshAddColumns())
 	err = global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
 		Updates(cols).Error
@@ -710,9 +710,14 @@ func addedByEarlierAttempt(dl downloader.Downloader, req PushTorrentRequest, tar
 // adoptExistingTorrent 处理下载器里已经有这个种子的 RSS 推送：记账、按策略登记监控。
 // ours 为真（上次暂停加入后记账失败）时补上记账并按设置开始；否则是下载器里原本就有的，不改它的运行状态。
 func adoptExistingTorrent(dl downloader.Downloader, target pushTarget, req PushTorrentRequest, hash string, snap *v2.PromotionSnapshot, decision AdmissionDecision, ours bool) (*PushTorrentResult, error) {
+	cols := pushedColumns(target, hash, req.Policy, snap, decision)
+	if ours {
+		// 是上一次自己加进去的：和新加进下载器的一样（见 FreshAddColumns），不然下面开始下载以后免费结束的监控不看它
+		maps.Copy(cols, FreshAddColumns())
+	}
 	if err := global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
-		Updates(pushedColumns(target, hash, req.Policy, snap, decision)).Error; err != nil {
+		Updates(cols).Error; err != nil {
 		return nil, fmt.Errorf("更新数据库状态失败: %w", err)
 	}
 	res := &PushTorrentResult{Success: true, Skipped: true, TorrentHash: hash, Message: "种子已存在于下载器中，已记账", Status: PushStatusDuplicate}
@@ -728,11 +733,11 @@ func adoptExistingTorrent(dl downloader.Downloader, target pushTarget, req PushT
 	return res, nil
 }
 
-// freshAddColumns 是新加进下载器的种子另外要写的列：还没下完，也不算系统暂停。以前下完过、删掉以后再推的也要等这一次下完——
+// FreshAddColumns 是新加进下载器的种子另外要写的列：还没下完，也不算系统暂停。以前下完过、删掉以后再推的也要等这一次下完——
 // 不清掉的话进度监控不再看它，完成事件不发，整理入库不整理这一次下的文件。免费结束时被系统删掉（或者暂停以后被删掉）、
 // 再推进来的同理：暂停标记不清的话免费结束的监控不看它，过了免费期接着下，暂停任务页还把它当暂停的列出。
-// 下载器里本来就有的（补记账）不清。
-func freshAddColumns() map[string]any {
+// 上一次自己暂停加入、记账没写成的（补记账、对账补上）也算新加的；下载器里本来就有的不清。
+func FreshAddColumns() map[string]any {
 	return map[string]any{
 		"is_completed": false, "completed_at": nil, "progress": 0,
 		"is_paused_by_system": false, "paused_at": nil, "pause_reason": "",
@@ -744,18 +749,19 @@ func pushedColumns(target pushTarget, taskID string, policy AdmissionPolicy, sna
 	pushed := true
 	dlID := target.ID
 	cols := map[string]any{
-		"is_pushed":          &pushed,
-		"push_time":          time.Now(),
-		"last_error":         nil,
-		"downloader_id":      &dlID,
-		"downloader_name":    target.Name,
-		"downloader_task_id": taskID,
-		"push_pending_at":    nil,
-		"pause_on_free_end":  policy.PauseOnFreeEnd,
-		"free_end_delete":    policy.freeEndDelete(),
-		"require_free":       policy.RequireFree,
-		"pause_planned_at":   nil,
-		"free_end_failures":  0,
+		"is_pushed":           &pushed,
+		"push_time":           time.Now(),
+		"last_error":          nil,
+		"downloader_id":       &dlID,
+		"downloader_name":     target.Name,
+		"downloader_task_id":  taskID,
+		"push_pending_at":     nil,
+		"pause_on_free_end":   policy.PauseOnFreeEnd,
+		"free_end_delete":     policy.freeEndDelete(),
+		"require_free":        policy.RequireFree,
+		"pause_planned_at":    nil,
+		"free_end_failures":   0,
+		"free_end_alerted_at": nil,
 	}
 	if policy.SourceRSSID != nil {
 		// 已经有所有者 RSS 的不改（通知按钮推的是另一条 RSS 暂存过的种子时，暂存文件仍由所有者清理）

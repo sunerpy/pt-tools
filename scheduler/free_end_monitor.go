@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -1047,6 +1048,11 @@ func (m *FreeEndMonitor) finishPendingPush(row models.TorrentInfo, info download
 		"downloader_task_id": taskID,
 		"push_pending_at":    nil,
 		"last_error":         "加入下载器以后的记账由对账补上：任务保持暂停，需要时请手动开始",
+	}
+	// 任务的加入时间晚于推送标记所在的那一秒：是这一次推送加进去的，还没下完、不算系统暂停（见 internal.FreshAddColumns），
+	// 用户手动开始以后免费结束的监控照常看它。分不清先后（同一秒、下载器没给加入时间）时按下载器里本来就有的算，不清
+	if row.PushPendingAt != nil && info.DateAdded > row.PushPendingAt.Unix() {
+		maps.Copy(cols, ptinternal.FreshAddColumns())
 	}
 	if row.PauseOnFreeEnd && row.IsFree && row.FreeEndTime != nil {
 		cols["pause_planned_at"] = dbTime(row.FreeEndTime.Add(-m.advanceDuration()))
