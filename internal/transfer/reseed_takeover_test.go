@@ -45,6 +45,18 @@ func TestReseedRecordKeepsLiveRecordOnOtherDownloader(t *testing.T) {
 			existing(&other, "qb-src", false)(e)
 			require.NoError(t, e.db.Model(&models.DownloaderSetting{}).Where("id = ?", srcID).Update("enabled", false).Error)
 		}},
+		// 下载器删掉以后同名重新添加（编号变了）：监控按名字照样找得到它
+		{name: "别的下载器同名重新添加了、还没下完", seed: existing(&gone, "qb-src", false)},
+		{name: "这台下载器同名重新添加了、还没下完", seed: existing(&gone, "tr-dst", false), taken: true},
+		{name: "别的下载器上记账等对账补上的推送", seed: func(e *env) {
+			h := "1111111111111111111111111111111111111111"
+			notPushed := false
+			pending := time.Now().Add(-10 * time.Minute)
+			require.NoError(t, e.db.Create(&models.TorrentInfo{
+				SiteName: "hdsky", TorrentID: "321", Title: "RSS 推的", TorrentHash: &h, IsPushed: &notPushed,
+				DownloaderID: &other, DownloaderName: "qb-src", PauseOnFreeEnd: true, PushPendingAt: &pending,
+			}).Error)
+		}},
 	}
 	for _, origin := range []string{"", models.JobOriginPush} {
 		for _, tc := range cases {

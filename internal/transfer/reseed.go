@@ -145,16 +145,18 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 }
 
 // liveElsewhere 是同一个站内编号推到别的下载器、那边还没下完的种子记录（已推送、没完成、有任务编号：下载中、暂停着、
-// 在等免费结束处理）；没有时为 nil。接管它的话那边就没了进度跟踪与免费结束的监控，过了免费期接着下（计费），所以辅种不改它、
+// 在等免费结束处理；还有推到了某台下载器、记账等对账补上的推送，同推送的放置闸门）；没有时为 nil。接管它的话那边就没了进度跟踪与免费结束的监控，过了免费期接着下（计费），所以辅种不改它、
 // 自己不写记录。会走到这里的：IYUU 辅种查重时读不到那台下载器（或者它停用了）、在「记录」里重试、建任务以后才推到别处的。
 // 免费结束时被系统暂停的不算：进度跟踪与免费结束的监控本来就不看它，用户在下载器里删掉以后它还一直是这个样子；那边真还暂停着时
 // （读不到那台下载器才会走到这里）暂停着的不会自己接着下，接管以后只是暂停任务页不再列出那一份。那台下载器已经删掉了的也不算
-// （没有谁再跟它的进度）。这两种留着只会让辅种一直没有记录。停用的还算，可能再启用。
+// （没有谁再跟它的进度；编号和名字都对不上现有的下载器才算删掉：同名重新添加的，监控按名字照样找得到它）。
+// 这两种留着只会让辅种一直没有记录。停用的还算，可能再启用。
 func liveElsewhere(db *gorm.DB, j *models.TorrentTransferJob, target models.DownloaderSetting) (*models.TorrentInfo, error) {
 	var cur models.TorrentInfo
 	if err := db.Select("id", "downloader_id", "downloader_name").
-		Where("site_name = ? AND torrent_id = ? AND is_pushed = ? AND is_completed = ? AND is_paused_by_system = ? AND downloader_task_id != ''",
-			j.SiteName, j.TorrentID, true, false, false).
+		Where("site_name = ? AND torrent_id = ?", j.SiteName, j.TorrentID).
+		Where("((is_pushed = ? AND is_completed = ? AND is_paused_by_system = ? AND downloader_task_id != '') OR (push_pending_at IS NOT NULL AND downloader_id IS NOT NULL))",
+			true, false, false).
 		Limit(1).Find(&cur).Error; err != nil {
 		return nil, fmt.Errorf("写种子记录失败: %w", err)
 	}
@@ -163,7 +165,7 @@ func liveElsewhere(db *gorm.DB, j *models.TorrentTransferJob, target models.Down
 	}
 	q := db.Model(&models.DownloaderSetting{})
 	if cur.DownloaderID != nil {
-		q = q.Where("id = ?", *cur.DownloaderID)
+		q = q.Where("id = ? OR name = ?", *cur.DownloaderID, cur.DownloaderName)
 	} else {
 		q = q.Where("name = ?", cur.DownloaderName)
 	}
@@ -177,10 +179,11 @@ func liveElsewhere(db *gorm.DB, j *models.TorrentTransferJob, target models.Down
 	return &cur, nil
 }
 
-// recordOn 报告种子记录是不是推到这台下载器的（按编号认；没有编号的旧记录按名字）。
+// recordOn 报告种子记录是不是推到这台下载器的：编号相同，或者名字相同（没有编号的旧记录；下载器删掉以后同名重新添加、
+// 编号变了的，免费结束的监控与进度跟踪也按名字找下载器）。
 func recordOn(r models.TorrentInfo, target models.DownloaderSetting) bool {
-	if r.DownloaderID != nil {
-		return *r.DownloaderID == target.ID
+	if r.DownloaderID != nil && *r.DownloaderID == target.ID {
+		return true
 	}
 	return r.DownloaderName == target.Name
 }
