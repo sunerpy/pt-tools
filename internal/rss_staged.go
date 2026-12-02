@@ -703,6 +703,17 @@ func soleRSSForSite(siteName string) bool {
 	return err == nil && n == 1
 }
 
+// freeEndedAtExpr 是读到不免费时写的 free_ended_at：库里原来免费、还没记过的记下，取原来的结束时间与 ended 里早的那个；
+// 别的不改。按库里这一刻的值判断，不按读详情以前读出的记录：读详情（可能要等站点限速）的工夫里种子可能又推了一次，记账已经
+// 按新加的写下不免费、清掉了 free_ended_at，按旧记录写会把以前那一份的免费结束记到这一次头上，「免费到期没下完就删」随后
+// 删掉这次还没下完的种子（#986 第 5 轮评审）。UPDATE 里 CASE 读到的是改以前的值。
+func freeEndedAtExpr(ended time.Time) clause.Expr {
+	at := DBTime(ended)
+	return gorm.Expr("CASE WHEN free_ended_at IS NULL AND is_free THEN "+
+		"(CASE WHEN free_end_time IS NOT NULL AND julianday(free_end_time) < julianday(?) THEN free_end_time ELSE ? END) "+
+		"ELSE free_ended_at END", at, at)
+}
+
 // monitoredPushed 报告这是已推送、正受到期监控的种子：刷新资格时还要改计划暂停（见 refreshPushedRecord）。
 func monitoredPushed(t *models.TorrentInfo) bool {
 	return t != nil && isPushed(t) && t.PauseOnFreeEnd && !t.IsCompleted && !t.IsPausedBySystem && t.DownloaderTaskID != ""
@@ -718,18 +729,14 @@ func refreshPushedRecord(rec *models.TorrentInfo, snap v2.PromotionSnapshot, now
 	cols := SnapshotColumns(snap)
 	cols["is_expired"] = promotionEnded(snap)
 	cols["last_check_time"] = now
-	switch {
-	case snap.Validity != v2.FreeNotFree:
+	if snap.Validity != v2.FreeNotFree {
 		cols["free_ended_at"] = nil
-	case rec.FreeEndedAt == nil && rec.IsFree:
+	} else {
 		ended := snap.VerifiedAt
 		if ended.IsZero() {
 			ended = now
 		}
-		if rec.FreeEndTime != nil && rec.FreeEndTime.Before(ended) {
-			ended = *rec.FreeEndTime
-		}
-		cols["free_ended_at"] = DBTime(ended)
+		cols["free_ended_at"] = freeEndedAtExpr(ended)
 	}
 	monitored := monitoredPushed(rec)
 	q := global.GlobalDB.DB.Model(&models.TorrentInfo{}).Where("id = ?", rec.ID)

@@ -145,7 +145,9 @@ func TestPushTorrent_FreshAddKeepsFutureFreeEnd(t *testing.T) {
 	GetDiskBudget().Reset()
 	t.Cleanup(func() { GetDiskBudget().Reset() })
 	end := time.Now().Add(5 * time.Hour).Truncate(time.Second)
-	require.NoError(t, db.DB.Create(&models.TorrentInfo{SiteName: "springsunday", TorrentID: "again-3", IsFree: true, FreeEndTime: &end}).Error)
+	require.NoError(t, db.DB.Create(&models.TorrentInfo{
+		SiteName: "springsunday", TorrentID: "again-3", IsFree: true, FreeEndTime: &end, FreeValidity: string(v2.FreeUntil),
+	}).Error)
 
 	srv := fakeQbitServer(t, false, 500*gb)
 	dlID := seedQbitDownloader(t, srv.URL)
@@ -159,4 +161,48 @@ func TestPushTorrent_FreshAddKeepsFutureFreeEnd(t *testing.T) {
 	require.NotNil(t, ti.FreeEndTime)
 	assert.True(t, end.Equal(*ti.FreeEndTime))
 	assert.True(t, ti.IsFree, "还在免费期里")
+	// 不然推到第二台下载器的推送不再被拒绝（受监控要求 free_until），原来那一处失去到期监控
+	assert.Equal(t, string(v2.FreeUntil), ti.FreeValidity, "资格照旧")
+}
+
+// RSS 刷新用的是读详情以前读出的记录：读详情的工夫里种子在免费结束时被删以后又推了一次（记账按新加的写下不免费），
+// 刷新读到不免费时按库里这一刻的值判断，不把以前那一份的免费结束记到这一次头上（不然「免费到期没下完就删」删掉它，
+// #986 第 5 轮评审）。没再推的照旧记下，取原来的结束时间与读到的时间里早的那个。
+func TestRefreshPushedRecord_FreeEndedAtUsesStoredRow(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	GetDiskBudget().Reset()
+	t.Cleanup(func() { GetDiskBudget().Reset() })
+	ended := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	pushed := true
+	for _, id := range []string{"race-1", "plain-1"} {
+		require.NoError(t, db.DB.Create(&models.TorrentInfo{
+			SiteName: "springsunday", TorrentID: id, IsPushed: &pushed, IsPausedBySystem: true, PauseReason: "免费期结束，自动删除（未完成）",
+			IsFree: true, FreeLevel: "free", FreeValidity: string(v2.FreeUntil), FreeEndTime: &ended,
+		}).Error)
+	}
+	notFree := v2.PromotionSnapshot{Level: v2.DiscountNone, Validity: v2.FreeNotFree, VerifiedAt: time.Now()}
+
+	stale, err := db.GetTorrentBySiteAndID("springsunday", "race-1")
+	require.NoError(t, err)
+	srv := fakeQbitServer(t, false, 500*gb)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "race-1", TorrentData: makeSizedTorrentBytes(t, "race1", gb), DownloaderID: seedQbitDownloader(t, srv.URL),
+	})
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	_, err = refreshPushedRecord(stale, notFree, time.Now())
+	require.NoError(t, err)
+	ti, err := db.GetTorrentBySiteAndID("springsunday", "race-1")
+	require.NoError(t, err)
+	assert.Nil(t, ti.FreeEndedAt, "这一次推进来时已经不免费：不记免费结束")
+
+	plain, err := db.GetTorrentBySiteAndID("springsunday", "plain-1")
+	require.NoError(t, err)
+	_, err = refreshPushedRecord(plain, notFree, time.Now())
+	require.NoError(t, err)
+	ti, err = db.GetTorrentBySiteAndID("springsunday", "plain-1")
+	require.NoError(t, err)
+	require.NotNil(t, ti.FreeEndedAt, "原来免费、现在不免费：记下免费结束")
+	assert.True(t, ended.Equal(*ti.FreeEndedAt), "取原来的结束时间（比读到的早）")
 }
