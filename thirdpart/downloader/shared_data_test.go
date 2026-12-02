@@ -101,6 +101,25 @@ func TestDataSharingIndex(t *testing.T) {
 	assert.Zero(t, calls, "都有自己的文件夹：不读文件列表")
 }
 
+// WithTorrents 换成重新读到的种子列表，沿用已经读到的文件列表：后来加进来的种子照样算，读过的不再读。
+func TestDataSharingWithTorrents(t *testing.T) {
+	pack := Torrent{ID: "p", InfoHash: "p", SavePath: "/data", ContentPath: "/data"}
+	unrelated := Torrent{ID: "u", InfoHash: "u", SavePath: "/data", ContentPath: "/data"}
+	late := Torrent{ID: "l", InfoHash: "l", SavePath: "/data", ContentPath: "/data"}
+	files := map[string][]TorrentFile{
+		"p": {{Name: "a.mkv"}}, "u": {{Name: "x.mkv"}}, "l": {{Name: "a.mkv"}},
+	}
+	calls := map[string]int{}
+	lister := func(t Torrent) ([]TorrentFile, error) { calls[t.ID]++; return files[t.ID], nil }
+	s := NewDataSharing([]Torrent{pack, unrelated}, lister)
+	assert.False(t, s.Shares(pack, nil))
+
+	again := s.WithTorrents([]Torrent{pack, unrelated, late})
+	assert.Equal(t, []Torrent{late}, again.Sharers(pack), "后来加进来的种子也算")
+	assert.Equal(t, map[string]int{"p": 1, "u": 1, "l": 1}, calls, "读过的不再读")
+	assert.False(t, s.WithTorrents([]Torrent{pack}).Shares(pack, nil), "别的种子不在了就不算")
+}
+
 func TestKeepSharedData(t *testing.T) {
 	a := Torrent{InfoHash: "A", ContentPath: "/d/Movie"}
 	b := Torrent{InfoHash: "B", ContentPath: "/d/Movie"}

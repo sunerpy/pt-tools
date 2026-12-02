@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
@@ -36,8 +37,9 @@ type schedFakeDownloader struct {
 
 	// per-torrent GetTorrent override keyed by id
 	torrentByID map[string]downloader.Torrent
-	// files 是 GetTorrentFiles 按任务编号返回的文件列表（没有时是空列表）
-	files map[string][]downloader.TorrentFile
+	// files 是 GetTorrentFiles 按任务编号返回的文件列表（没有时是空列表）；lockedFileCalls 是删除锁拿着时读文件列表的次数
+	files           map[string][]downloader.TorrentFile
+	lockedFileCalls int
 	// beforeSecondList 在第二次读种子列表前调用一次（自动删种判断以后、删除锁里复查以前），模拟这期间种子变了
 	beforeSecondList func()
 	listCalls        int
@@ -186,6 +188,11 @@ func (f *schedFakeDownloader) SetTorrentSavePath(_, _ string) error { return nil
 func (f *schedFakeDownloader) RecheckTorrent(_ string) error { return nil }
 
 func (f *schedFakeDownloader) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
+	if mu := ptinternal.RemovalMutex(); mu.TryLock() {
+		mu.Unlock()
+	} else {
+		f.lockedFileCalls++
+	}
 	return f.files[id], nil
 }
 

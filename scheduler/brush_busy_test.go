@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -123,7 +124,9 @@ func TestBrushKeepsTorrentWhenRecheckFails(t *testing.T) {
 	t.Run("读不到进行中的辅种任务", func(t *testing.T) {
 		r, task := brushDoneRig(t)
 		orig := pendingReseedSources
-		pendingReseedSources = func(*gorm.DB, uint) (map[string]string, error) { return nil, errors.New("boom") }
+		pendingReseedSources = func(*gorm.DB, uint) (map[string]string, error) {
+			return nil, fmt.Errorf("读取进行中的辅种任务失败: %w", errors.New("boom"))
+		}
 		t.Cleanup(func() { pendingReseedSources = orig })
 
 		res, err := r.mon.RunTask(context.Background(), task.ID)
@@ -131,14 +134,14 @@ func TestBrushKeepsTorrentWhenRecheckFails(t *testing.T) {
 		assert.Empty(t, r.dl.removedSingle)
 		assert.Contains(t, res.Errors, "删除 T-done 前读取进行中的辅种任务失败: boom")
 	})
-	t.Run("重新读种子列表失败", func(t *testing.T) {
+	t.Run("重新读种子失败", func(t *testing.T) {
 		r, task := brushDoneRig(t)
 		r.mon.beforeRemoveLock = func(models.BrushTorrent) { r.dl.getAllErr = errors.New("boom") }
 
 		res, err := r.mon.RunTask(context.Background(), task.ID)
 		require.NoError(t, err)
 		assert.Empty(t, r.dl.removedSingle)
-		assert.Contains(t, res.Errors, "删除 T-done 前重新读种子列表失败: boom")
+		assert.Contains(t, res.Errors, "删除 T-done 前重新读种子失败: boom")
 	})
 }
 
@@ -183,4 +186,56 @@ func TestBrushPlacedPerDownloader(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, res.Added, "推往 1 号下载器的任务不看推往 9 号时记下的")
 	assert.Equal(t, []string{"1"}, r.site.downloads)
+}
+
+// 一轮开头和别的种子共用数据、进删除锁以前那个种子被删了：按锁里重新读到的列表判断，连数据删（不然这份数据谁也不删）。
+func TestBrushRemovesDataWhenSharerGoneBeforeLock(t *testing.T) {
+	r, task := brushDoneRig(t)
+	r.dl.torrents = append(r.dl.torrents, downloader.Torrent{ID: "id-other", InfoHash: "other", Tags: "other-tool", Progress: 1, ContentPath: "/dl/Movie"})
+	r.mon.beforeRemoveLock = func(models.BrushTorrent) { r.dl.torrents = r.dl.torrents[:1] }
+
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id-done"}, r.dl.removedSingle)
+	assert.Equal(t, []bool{true}, r.dl.removeDataFlags)
+	rows, _, err := models.NewBrushRepository(r.db.DB).ListRuns(task.ID, 10, 0)
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	for _, s := range stepTexts(rows[0], brushStepRemove) {
+		assert.NotContains(t, s, "保留数据")
+	}
+	assert.Equal(t, 1, res.Removed)
+}
+
+// 按删除锁里重新读到的任务编号删：Transmission 重启以后编号会变，一轮开头读到的编号可能已经是别的种子。
+func TestBrushRemovesByFreshID(t *testing.T) {
+	r, task := brushDoneRig(t)
+	r.mon.beforeRemoveLock = func(models.BrushTorrent) { r.dl.torrents[0].ID = "id-after-restart" }
+
+	_, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id-after-restart"}, r.dl.removedSingle)
+}
+
+// 删除锁里只读一次整张列表，判断共用沿用锁外读好的文件列表：qBittorrent 不建子文件夹的种子放在同一目录时，
+// 锁里不再把同目录的种子的文件列表读一遍。
+func TestBrushRecheckReusesFileLists(t *testing.T) {
+	r, task := brushDoneRig(t)
+	flatTag := models.BrushTaskTag(task.ID)
+	r.dl.torrents = []downloader.Torrent{
+		{ID: "id-done", InfoHash: "done", Tags: flatTag, Progress: 1, Ratio: 2.5, SavePath: "/dl", ContentPath: "/dl"},
+		{ID: "id-u1", InfoHash: "u1", Tags: "other", Progress: 1, SavePath: "/dl", ContentPath: "/dl"},
+		{ID: "id-u2", InfoHash: "u2", Tags: "other", Progress: 1, SavePath: "/dl", ContentPath: "/dl"},
+	}
+	r.dl.files = map[string][]downloader.TorrentFile{
+		"id-done": {{Name: "a.mkv"}}, "id-u1": {{Name: "x.mkv"}}, "id-u2": {{Name: "y.mkv"}},
+	}
+	lists := 0
+	r.mon.beforeRemoveLock = func(models.BrushTorrent) { lists = r.dl.listCalls }
+
+	_, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true}, r.dl.removeDataFlags, "同目录的种子文件都不一样，连数据删")
+	assert.Equal(t, 1, r.dl.listCalls-lists, "锁里只读一次整张列表")
+	assert.Zero(t, r.dl.lockedFileCalls, "锁里不再读文件列表")
 }

@@ -702,12 +702,11 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 			kept = append(kept, withProgress(bt, t))
 			continue
 		}
-		// 数据还被别的种子用着（如给它加的辅种）时只删种子、保留数据
-		withData := task.RemoveWithData && !sharing.Shares(t, removed)
-		if task.RemoveWithData && !withData {
-			reason += "；数据还被别的种子用着，保留数据"
+		// 要连数据删时先在锁外读好同一位置的种子的文件列表：锁里按重新读到的列表判断共用时沿用，只读后来才加进来的
+		if task.RemoveWithData {
+			sharing.Sharers(t)
 		}
-		done, keep := m.removeLocked(task, dl, &bt, t, withData, reason, protectTags, removed, res)
+		done, keep := m.removeLocked(task, dl, &bt, t, reason, protectTags, sharing, removed, res)
 		if done {
 			removed[downloader.TorrentKey(t)] = true
 		}
@@ -830,11 +829,14 @@ func (m *BrushMonitor) endGone(bt *models.BrushTorrent, why string, now time.Tim
 }
 
 // removeLocked 在删除锁里删一个刷流种子（见 internal.RemovalMutex）。一轮开头读进内存的记录可能已经被「保留」交还，
-// 所以先按编号重新读刷流记录，已经不是 active 就不删；再重新读下载器里的种子，刚摘掉任务标签、带上保留或保护标签的交还给用户，
-// 不删；有进行中的辅种任务要用它的数据（它是原种子）时这一轮不删；要连数据删时重新看一遍下载器里有没有别的种子用着这份数据
-// （一轮开头读的列表里还没有、后来才加进来的辅种；deleting 是这一轮已经删掉的，不算），有就只删种子；最后才删，记成刷流删掉的。
-// 返回 done（删掉了）与 keep（仍归这个任务管、记录不变，下一轮再看）。
-func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, withData bool, reason string, protectTags []string, deleting map[string]bool, res *BrushRunResult) (done, keep bool) {
+// 所以先按编号重新读刷流记录，已经不是 active 就不删；再重新读一次下载器里的全部种子（qBittorrent、Transmission 按 hash 找
+// 一个种子也是读整张列表），刚摘掉任务标签、带上保留或保护标签的交还给用户，不删；有进行中的辅种任务要用它的数据（它是原种子）时
+// 这一轮不删；要连数据删时按重新读到的列表判断有没有别的种子用着这份数据（后来才加进来的辅种算，一轮开头还在、后来删掉了的不算；
+// deleting 是这一轮已经删掉的，也不算；文件列表沿用 sharing 读到的），有就只删种子；最后按重新读到的任务编号删
+// （Transmission 重启以后编号会变），记成刷流删掉的。返回 done（删掉了）与 keep（仍归这个任务管、记录不变，下一轮再看）。
+func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent,
+	reason string, protectTags []string, sharing *downloader.DataSharing, deleting map[string]bool, res *BrushRunResult,
+) (done, keep bool) {
 	if m.beforeRemoveLock != nil {
 		m.beforeRemoveLock(*bt)
 	}
@@ -852,14 +854,16 @@ func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downlo
 		res.step(brushStepSkip, "%s：已经交还给用户，不删", bt.Title)
 		return false, false
 	}
-	fresh, err := dl.GetTorrent(t.InfoHash)
-	switch {
-	case errors.Is(err, downloader.ErrTorrentNotFound):
-		m.endGone(bt, "下载器里已经没有这个种子", now, res)
-		return false, false
-	case err != nil:
+	all, err := dl.GetAllTorrents()
+	if err != nil {
 		res.addError(fmt.Sprintf("删除 %s 前重新读种子失败: %v", bt.Title, err))
 		return false, true
+	}
+	fresh, ok := torrentByHash(all, t.InfoHash)
+	switch {
+	case !ok:
+		m.endGone(bt, "下载器里已经没有这个种子", now, res)
+		return false, false
 	case !hasTag(fresh, models.BrushTaskTag(task.ID)):
 		return false, !m.handBack(dl, bt, fresh, "种子不再带任务标签，交还给用户", now, res)
 	}
@@ -874,24 +878,19 @@ func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downlo
 	}
 	busy, err := pendingReseedSources(m.cfg.DB, dlID)
 	if err != nil {
-		res.addError(fmt.Sprintf("删除 %s 前读取进行中的辅种任务失败: %v", bt.Title, err))
+		res.addError(fmt.Sprintf("删除 %s 前%v", bt.Title, err))
 		return false, true
 	}
 	if name, ok := busy[strings.ToLower(fresh.InfoHash)]; ok {
 		res.step(brushStepSkip, "%s：%s", bt.Title, busyWhy(name))
 		return false, true
 	}
-	if withData {
-		all, lerr := dl.GetAllTorrents()
-		if lerr != nil {
-			res.addError(fmt.Sprintf("删除 %s 前重新读种子列表失败: %v", bt.Title, lerr))
-			return false, true
-		}
-		if downloader.NewDataSharing(all, downloader.FilesOf(dl)).Shares(fresh, deleting) {
-			withData, reason = false, reason+"；数据还被别的种子用着，保留数据"
-		}
+	// 数据还被别的种子用着（如给它加的辅种）时只删种子、保留数据
+	withData := task.RemoveWithData && !sharing.WithTorrents(all).Shares(fresh, deleting)
+	if task.RemoveWithData && !withData {
+		reason += "；数据还被别的种子用着，保留数据"
 	}
-	if err := dl.RemoveTorrent(t.ID, withData); err != nil {
+	if err := dl.RemoveTorrent(fresh.ID, withData); err != nil {
 		res.addError(fmt.Sprintf("删除 %s 失败: %v", bt.Title, err))
 		return false, true
 	}
@@ -902,6 +901,16 @@ func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downlo
 		res.addError(err.Error())
 	}
 	return true, false
+}
+
+// torrentByHash 在 all 里按 info hash 找种子（不分大小写）。
+func torrentByHash(all []downloader.Torrent, hash string) (downloader.Torrent, bool) {
+	for _, t := range all {
+		if strings.EqualFold(t.InfoHash, hash) {
+			return t, true
+		}
+	}
+	return downloader.Torrent{}, false
 }
 
 // protectTags 是全局设置里的保护标签（自动删种的「保护标签」）；还没有全局设置时为空。读库出错时返回错误。
