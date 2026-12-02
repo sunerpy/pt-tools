@@ -210,10 +210,17 @@ type BrushMonitor struct {
 	// sameDataTTL 内挑候选时跳过，不再每轮重新下它的种子文件。只在内存里，重启后清空
 	sameMu   sync.Mutex
 	sameData map[string]time.Time
+	// placed 是推送时被放置闸门拒绝（同一个种子已在别的下载器里并受免费结束监控）的种子（键是小写站点|推往的下载器编号|站内编号，
+	// 值是记下的时间，也由 sameMu 保护）：placedTTL 内这个站点推往同一台下载器的任务挑候选时跳过，不再每轮重新下它的种子文件。
+	// 闸门只拦推往别的下载器的，推往另一台下载器的任务不受影响。不管推送前辅种开没开都记，只在内存里，重启后清空
+	placed map[string]time.Time
 }
 
 // sameDataTTL 是下载器里已有这份数据、没收的种子多久以内不再挑。
 const sameDataTTL = 24 * time.Hour
+
+// placedTTL 是已在别的下载器里受免费结束监控、没收的种子多久以内不再挑。
+const placedTTL = 24 * time.Hour
 
 // noteSameData 记下这个种子下载器里已有这份数据（不收）。
 func (m *BrushMonitor) noteSameData(site, id string) {
@@ -231,7 +238,38 @@ func (m *BrushMonitor) noteSameData(site, id string) {
 	m.sameData[strings.ToLower(site)+"|"+id] = now
 }
 
-// forgetSameData 清掉记下的全部「别处已有相同数据」（推送前辅种不再查刷流时）。
+// placedKey 是 placed 的键。
+func placedKey(site string, dlID uint, id string) string {
+	return fmt.Sprintf("%s|%d|%s", strings.ToLower(site), dlID, id)
+}
+
+// notePlaced 记下这个种子推往 dlID 号下载器时被放置闸门拒绝（已在别的下载器里受免费结束监控，不收）。
+func (m *BrushMonitor) notePlaced(site string, dlID uint, id string) {
+	m.sameMu.Lock()
+	defer m.sameMu.Unlock()
+	if m.placed == nil {
+		m.placed = map[string]time.Time{}
+	}
+	now := m.cfg.Clock.Now()
+	for k, at := range m.placed {
+		if now.Sub(at) >= placedTTL {
+			delete(m.placed, k)
+		}
+	}
+	m.placed[placedKey(site, dlID, id)] = now
+}
+
+// placedSkip 是挑候选时用的：这个站点的种子推往 dlID 号下载器时 placedTTL 以内被放置闸门拒绝过。
+func (m *BrushMonitor) placedSkip(site string, dlID uint) func(id string) bool {
+	return func(id string) bool {
+		m.sameMu.Lock()
+		defer m.sameMu.Unlock()
+		at, ok := m.placed[placedKey(site, dlID, id)]
+		return ok && m.cfg.Clock.Now().Sub(at) < placedTTL
+	}
+}
+
+// forgetSameData 清掉记下的全部「别处已有相同数据」（推送前辅种不再查刷流时）；放置闸门拒绝的不清（见 placed）。
 func (m *BrushMonitor) forgetSameData() {
 	m.sameMu.Lock()
 	defer m.sameMu.Unlock()
@@ -664,12 +702,11 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 			kept = append(kept, withProgress(bt, t))
 			continue
 		}
-		// 数据还被别的种子用着（如给它加的辅种）时只删种子、保留数据
-		withData := task.RemoveWithData && !sharing.Shares(t, removed)
-		if task.RemoveWithData && !withData {
-			reason += "；数据还被别的种子用着，保留数据"
+		// 要连数据删时先在锁外读好同一位置的种子的文件列表：锁里按重新读到的列表判断共用时沿用，只读后来才加进来的
+		if task.RemoveWithData {
+			sharing.Sharers(t)
 		}
-		done, keep := m.removeLocked(task, dl, &bt, t, withData, reason, protectTags, res)
+		done, keep := m.removeLocked(task, dl, &bt, t, reason, protectTags, sharing, removed, res)
 		if done {
 			removed[downloader.TorrentKey(t)] = true
 		}
@@ -792,9 +829,14 @@ func (m *BrushMonitor) endGone(bt *models.BrushTorrent, why string, now time.Tim
 }
 
 // removeLocked 在删除锁里删一个刷流种子（见 internal.RemovalMutex）。一轮开头读进内存的记录可能已经被「保留」交还，
-// 所以先按编号重新读刷流记录，已经不是 active 就不删；再重新读下载器里的种子，刚摘掉任务标签、带上保留或保护标签的交还给用户，
-// 不删；最后才删，记成刷流删掉的。返回 done（删掉了）与 keep（仍归这个任务管、记录不变，下一轮再看）。
-func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, withData bool, reason string, protectTags []string, res *BrushRunResult) (done, keep bool) {
+// 所以先按编号重新读刷流记录，已经不是 active 就不删；再重新读一次下载器里的全部种子（qBittorrent、Transmission 按 hash 找
+// 一个种子也是读整张列表），刚摘掉任务标签、带上保留或保护标签的交还给用户，不删；有进行中的辅种任务要用它的数据（它是原种子）时
+// 这一轮不删；要连数据删时按重新读到的列表判断有没有别的种子用着这份数据（后来才加进来的辅种算，一轮开头还在、后来删掉了的不算；
+// deleting 是这一轮已经删掉的，也不算；文件列表沿用 sharing 读到的），有就只删种子；最后按重新读到的任务编号删
+// （Transmission 重启以后编号会变），记成刷流删掉的。返回 done（删掉了）与 keep（仍归这个任务管、记录不变，下一轮再看）。
+func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent,
+	reason string, protectTags []string, sharing *downloader.DataSharing, deleting map[string]bool, res *BrushRunResult,
+) (done, keep bool) {
 	if m.beforeRemoveLock != nil {
 		m.beforeRemoveLock(*bt)
 	}
@@ -812,21 +854,43 @@ func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downlo
 		res.step(brushStepSkip, "%s：已经交还给用户，不删", bt.Title)
 		return false, false
 	}
-	fresh, err := dl.GetTorrent(t.InfoHash)
-	switch {
-	case errors.Is(err, downloader.ErrTorrentNotFound):
-		m.endGone(bt, "下载器里已经没有这个种子", now, res)
-		return false, false
-	case err != nil:
+	all, err := dl.GetAllTorrents()
+	if err != nil {
 		res.addError(fmt.Sprintf("删除 %s 前重新读种子失败: %v", bt.Title, err))
 		return false, true
+	}
+	fresh, ok := torrentByHash(all, t.InfoHash)
+	switch {
+	case !ok:
+		m.endGone(bt, "下载器里已经没有这个种子", now, res)
+		return false, false
 	case !hasTag(fresh, models.BrushTaskTag(task.ID)):
 		return false, !m.handBack(dl, bt, fresh, "种子不再带任务标签，交还给用户", now, res)
 	}
 	if why := tagProtection(fresh, protectTags); why != "" {
 		return false, !m.handBack(dl, bt, fresh, "种子"+why+"，交还给用户", now, res)
 	}
-	if err := dl.RemoveTorrent(t.ID, withData); err != nil {
+	// 建辅种任务也拿删除锁、确认原种子还在才建：这里读到以后才建的任务会看到原种子已经删了。
+	// 看种子所在的下载器（任务换了下载器以后，旧下载器里的种子照样在这里删）
+	dlID := bt.DownloaderID
+	if dlID == 0 {
+		dlID = task.DownloaderID
+	}
+	busy, err := pendingReseedSources(m.cfg.DB, dlID)
+	if err != nil {
+		res.addError(fmt.Sprintf("删除 %s 前%v", bt.Title, err))
+		return false, true
+	}
+	if name, ok := busy[strings.ToLower(fresh.InfoHash)]; ok {
+		res.step(brushStepSkip, "%s：%s", bt.Title, busyWhy(name))
+		return false, true
+	}
+	// 数据还被别的种子用着（如给它加的辅种）时只删种子、保留数据
+	withData := task.RemoveWithData && !sharing.WithTorrents(all).Shares(fresh, deleting)
+	if task.RemoveWithData && !withData {
+		reason += "；数据还被别的种子用着，保留数据"
+	}
+	if err := dl.RemoveTorrent(fresh.ID, withData); err != nil {
 		res.addError(fmt.Sprintf("删除 %s 失败: %v", bt.Title, err))
 		return false, true
 	}
@@ -837,6 +901,16 @@ func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downlo
 		res.addError(err.Error())
 	}
 	return true, false
+}
+
+// torrentByHash 在 all 里按 info hash 找种子（不分大小写）。
+func torrentByHash(all []downloader.Torrent, hash string) (downloader.Torrent, bool) {
+	for _, t := range all {
+		if strings.EqualFold(t.InfoHash, hash) {
+			return t, true
+		}
+	}
+	return downloader.Torrent{}, false
 }
 
 // protectTags 是全局设置里的保护标签（自动删种的「保护标签」）；还没有全局设置时为空。读库出错时返回错误。
@@ -907,6 +981,7 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 	picker := brushPicker{
 		task: task, def: def, siteHR: def != nil && def.HREnabled, byHash: byHash,
 		hrSettingH: ptinternal.SiteHRSeedTimeH(task.SiteName), hrRatio: ptinternal.SiteHRUploadRatio(task.SiteName),
+		skipPlaced: m.placedSkip(task.SiteName, task.DownloaderID),
 	}
 	// 记下的「别处已有相同数据」只在推送前辅种现在还查刷流时用：关掉或者来源里去掉刷流以后，这些种子照常收，记下的清掉
 	// （再打开时从头记，#933 刷流评审）
@@ -957,6 +1032,9 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 	}
 	if picked.sameDataCount > 0 {
 		counts = append(counts, fmt.Sprintf("别处已有相同数据 %d 个", picked.sameDataCount))
+	}
+	if picked.placedCount > 0 {
+		counts = append(counts, fmt.Sprintf("已在别的下载器里受免费结束监控 %d 个", picked.placedCount))
 	}
 	if picked.rejectCount > 0 {
 		counts = append(counts, fmt.Sprintf("不符合条件 %d 个", picked.rejectCount))
@@ -1085,10 +1163,8 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 				continue
 			case pushRes.Status == ptinternal.PushStatusRejectedPlacement:
 				// 同一个种子已在别的下载器里并受免费结束监控：跳过它，后面的种子不受影响（以前整轮停下，每一轮都停在它这里，
-				// 直到那边的监控结束，#933 刷流评审）；推送前辅种查刷流时记下（同别处已有相同数据）
-				if picker.skipSame != nil {
-					m.noteSameData(task.SiteName, it.ID)
-				}
+				// 直到那边的监控结束，#933 刷流评审）；记下来，之后 24 小时不再下它的种子文件（不管推送前辅种开没开）
+				m.notePlaced(task.SiteName, task.DownloaderID, it.ID)
 				res.addSkip(it.Title, pushRes.Message)
 				continue
 			case pushRes.Status == ptinternal.PushStatusRejectedTooLarge:

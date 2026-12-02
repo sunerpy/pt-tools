@@ -165,6 +165,8 @@ type brushPicker struct {
 	byHash map[string]downloader.Torrent
 	// skipSame 报告这个种子最近查到过别处已有这份数据（推送前辅种只查不辅种，#933）：不再挑它；为空时不看
 	skipSame func(id string) bool
+	// skipPlaced 报告这个种子最近被放置闸门拒绝过（已在别的下载器里受免费结束监控）：不再挑它；为空时不看
+	skipPlaced func(id string) bool
 }
 
 // brushPicked 是从列表里挑的结果。
@@ -173,8 +175,9 @@ type brushPicked struct {
 	// rejected 是不符合条件的原因与个数；rejectSteps 是逐个列出的（最多 brushRunMaxRejects 个）
 	rejected    map[string]int
 	rejectSteps []string
-	// seenCount 是以前加过的，inDLCount 是下载器里已有的，sameDataCount 是最近查到别处已有这份数据的，rejectCount 是不符合条件的
-	seenCount, inDLCount, sameDataCount, rejectCount int
+	// seenCount 是以前加过的，inDLCount 是下载器里已有的，sameDataCount 是最近查到别处已有这份数据的，
+	// placedCount 是最近被放置闸门拒绝的，rejectCount 是不符合条件的
+	seenCount, inDLCount, sameDataCount, placedCount, rejectCount int
 }
 
 // pick 挑出 items 里的候选：去掉 seen 里的（任何刷流任务在这个站点加过的）、下载器里已有的、不符合入场条件的。
@@ -193,6 +196,10 @@ func (p brushPicker) pick(items []v2.TorrentItem, seen map[string]bool, now time
 		}
 		if p.skipSame != nil && p.skipSame(it.ID) {
 			out.sameDataCount++
+			continue
+		}
+		if p.skipPlaced != nil && p.skipPlaced(it.ID) {
+			out.placedCount++
 			continue
 		}
 		hr := brushHR{UploadRatio: p.hrRatio}

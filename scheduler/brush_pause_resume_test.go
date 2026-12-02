@@ -315,7 +315,7 @@ func TestBrushMonitor_HandBackResumesFirst(t *testing.T) {
 		p := setup(t, func(bt *models.BrushTask) { bt.OffHoursIncomplete = models.BrushOffHoursRemove })
 		tag := models.BrushTaskTag(p.task.ID)
 		p.dl.torrents = []downloader.Torrent{{ID: "id-dl", InfoHash: "dl", Tags: tag, State: downloader.TorrentStopped, Progress: 0.4}}
-		p.dl.torrentByID["dl"] = downloader.Torrent{ID: "id-dl", InfoHash: "dl", Tags: tag + "," + models.KeepTag, State: downloader.TorrentStopped, Progress: 0.4}
+		p.mon.beforeRemoveLock = func(models.BrushTorrent) { p.dl.torrents[0].Tags = tag + "," + models.KeepTag }
 		p.run(t)
 		assert.Empty(t, p.dl.removedSingle)
 		assert.Equal(t, []string{"id-dl"}, p.dl.resumedIDs)

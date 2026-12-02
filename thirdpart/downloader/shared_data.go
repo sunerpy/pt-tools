@@ -25,6 +25,12 @@ func NewDataSharing(all []Torrent, files func(Torrent) ([]TorrentFile, error)) *
 	return &DataSharing{all: all, files: files, cache: map[string]map[string]bool{}}
 }
 
+// WithTorrents 返回按 all（重新读到的全部种子）判断、沿用已经读到的文件列表的 DataSharing：同一个种子的文件不会变，
+// 删除前在锁里复查时不用把同一目录的种子再读一遍，只读后来才加进来的。
+func (s *DataSharing) WithTorrents(all []Torrent) *DataSharing {
+	return &DataSharing{all: all, files: s.files, cache: s.cache}
+}
+
 // FilesOf 按下载器读种子的文件列表。
 func FilesOf(dl Downloader) func(Torrent) ([]TorrentFile, error) {
 	return func(t Torrent) ([]TorrentFile, error) { return dl.GetTorrentFiles(t.ID) }
