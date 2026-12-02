@@ -68,3 +68,55 @@ func TestPushTorrent_AdoptExistingKeepsCompletion(t *testing.T) {
 	require.NotNil(t, ti.IsPushed, "照样记账")
 	assert.True(t, *ti.IsPushed)
 }
+
+// 免费结束时被系统删掉（或者暂停以后在下载器里删掉）的种子再推：记录不再算系统暂停，免费结束的监控照常看它。
+func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	GetDiskBudget().Reset()
+	t.Cleanup(func() { GetDiskBudget().Reset() })
+	paused := time.Now().Add(-time.Hour)
+	require.NoError(t, db.DB.Create(&models.TorrentInfo{
+		SiteName: "springsunday", TorrentID: "again-2", IsPausedBySystem: true, PausedAt: &paused, PauseReason: "免费期结束，自动删除（未完成）",
+	}).Error)
+
+	srv := fakeQbitServer(t, false, 500*gb)
+	dlID := seedQbitDownloader(t, srv.URL)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "again-2", TorrentData: makeSizedTorrentBytes(t, "again2", gb), DownloaderID: dlID,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	require.False(t, res.Skipped)
+
+	ti, err := db.GetTorrentBySiteAndID("springsunday", "again-2")
+	require.NoError(t, err)
+	assert.False(t, ti.IsPausedBySystem)
+	assert.Nil(t, ti.PausedAt)
+	assert.Empty(t, ti.PauseReason)
+}
+
+// 下载器里本来就有的（补记账）：暂停标记不动，它在下载器里还是暂停着的。
+func TestPushTorrent_AdoptExistingKeepsSystemPause(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	paused := time.Now().Add(-time.Hour)
+	require.NoError(t, db.DB.Create(&models.TorrentInfo{
+		SiteName: "springsunday", TorrentID: "kept-2", IsPausedBySystem: true, PausedAt: &paused, PauseReason: "免费期结束",
+	}).Error)
+
+	srv := fakeQbitServer(t, true, 500*gb)
+	dlID := seedQbitDownloader(t, srv.URL)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "kept-2", TorrentData: makeSizedTorrentBytes(t, "kept2", gb), DownloaderID: dlID,
+		AdoptExisting: true,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	require.True(t, res.Skipped)
+
+	ti, err := db.GetTorrentBySiteAndID("springsunday", "kept-2")
+	require.NoError(t, err)
+	assert.True(t, ti.IsPausedBySystem)
+	assert.Equal(t, "免费期结束", ti.PauseReason)
+}

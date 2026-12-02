@@ -728,10 +728,15 @@ func adoptExistingTorrent(dl downloader.Downloader, target pushTarget, req PushT
 	return res, nil
 }
 
-// freshAddColumns 是新加进下载器的种子另外要写的列：还没下完。以前下完过、删掉以后再推的也要等这一次下完——
-// 不清掉的话进度监控不再看它，完成事件不发，整理入库不整理这一次下的文件。下载器里本来就有的（补记账）不清。
+// freshAddColumns 是新加进下载器的种子另外要写的列：还没下完，也不算系统暂停。以前下完过、删掉以后再推的也要等这一次下完——
+// 不清掉的话进度监控不再看它，完成事件不发，整理入库不整理这一次下的文件。免费结束时被系统删掉（或者暂停以后被删掉）、
+// 再推进来的同理：暂停标记不清的话免费结束的监控不看它，过了免费期接着下，暂停任务页还把它当暂停的列出。
+// 下载器里本来就有的（补记账）不清。
 func freshAddColumns() map[string]any {
-	return map[string]any{"is_completed": false, "completed_at": nil, "progress": 0}
+	return map[string]any{
+		"is_completed": false, "completed_at": nil, "progress": 0,
+		"is_paused_by_system": false, "paused_at": nil, "pause_reason": "",
+	}
 }
 
 // pushedColumns 是加入成功后写进种子记录的列：下载器与任务编号、策略、资格快照与暂停计划。
