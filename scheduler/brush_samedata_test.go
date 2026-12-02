@@ -133,4 +133,18 @@ func TestBrushSkipsPlacementRejection(t *testing.T) {
 	_, err = r.mon.RunTask(context.Background(), task.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"1", "2"}, r.site.downloads, "24 小时内不再下它的种子文件")
+
+	// 推送前辅种不查刷流时照样跳过、不停轮，但不记（记下的只在查刷流时用）
+	sw := withBrushReseed(t, false)
+	o := newBrushRig(t)
+	otask := o.task(t, func(bt *models.BrushTask) { bt.MaxDownloading = 5 })
+	o.addItem(t, "1", func(i *v2.TorrentItem) { i.Leechers = 90 })
+	o.mon.cfg.Push = func(context.Context, ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+		return &ptinternal.PushTorrentResult{Status: ptinternal.PushStatusRejectedPlacement, Message: "受免费结束监控"}, nil
+	}
+	ores, err := o.mon.RunTask(context.Background(), otask.ID)
+	require.NoError(t, err)
+	assert.Len(t, ores.Skipped, 1)
+	sw.on = true
+	assert.False(t, o.mon.sameDataSkip(otask.SiteName)("1"), "没查刷流时不记")
 }

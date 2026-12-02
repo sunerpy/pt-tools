@@ -172,10 +172,13 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		snap = snapshotFromMeta(req.Meta)
 	}
 
+	// 刷流在这次写种子记录以前被拒绝时不写原因：推过的已经挡在前面，同一个站内编号的记录是别的入口（等免费、订阅等）的，
+	// 原因写进刷流自己的运行记录（#933 刷流评审）
+	recordReject := record && req.Policy.SourceKind != SourceKindBrush
 	// 门禁先于连接下载器：被拒绝的推送不用登录下载器
 	decision := CheckAdmission(req.Policy, snap, req.Policy.Now())
 	if !decision.Allow {
-		return rejectPush(req, record, bestEffortHash(req.TorrentData), decision.Status, decision.Reason), nil
+		return rejectPush(req, recordReject, bestEffortHash(req.TorrentData), decision.Status, decision.Reason), nil
 	}
 	if record {
 		hash := bestEffortHash(req.TorrentData)
@@ -184,7 +187,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		unlock := placementLocks.lock(req.SiteID + "|" + cmp.Or(hash, "id:"+req.TorrentID))
 		defer unlock()
 		if other := monitoredElsewhere(req.SiteID, req.TorrentID, hash, target.ID); other != "" {
-			return rejectPush(req, record, hash, PushStatusRejectedPlacement,
+			return rejectPush(req, recordReject, hash, PushStatusRejectedPlacement,
 				fmt.Sprintf("这个种子已在下载器 %s 里并受免费结束监控，不再推到另一个下载器", other)), nil
 		}
 	}
@@ -655,9 +658,7 @@ func bestEffortHash(data []byte) string {
 
 // rejectPush 记下拒绝原因（不累加推送重试次数，拒绝不是种子本身的问题）并返回结果。
 func rejectPush(req PushTorrentRequest, record bool, hash string, status PushStatus, reason string) *PushTorrentResult {
-	// 刷流不写：推过的已经挡在前面，同一个站内编号的记录是别的入口（等免费、订阅等）的，原因写进刷流自己的运行记录
-	// （#933 刷流评审）
-	if record && req.Policy.SourceKind != SourceKindBrush {
+	if record {
 		recordPushDiskProtectError(req.SiteID, req.TorrentID, reason)
 	}
 	rssID := "-"

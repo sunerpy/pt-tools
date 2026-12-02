@@ -446,3 +446,23 @@ func TestPush_BrushRejectionKeepsOtherRecord(t *testing.T) {
 	require.Equal(t, PushStatusRejectedPlacement, res.Status)
 	assert.Equal(t, res.Message, r.record("88").LastError, "别的入口照旧写")
 }
+
+// 刷流推送写了自己的种子记录以后才被拒绝（加入前复查免费跨过了边界）：原因照常写进这条记录（是刷流自己的，#933 刷流评审）。
+func TestPush_BrushRecheckRejectWritesOwnRecord(t *testing.T) {
+	r := pushRig(t)
+	require.NoError(t, core.NewConfigStore(r.db).SaveGlobalSettings(models.SettingsGlobal{
+		DownloadDir: r.base, DefaultIntervalMinutes: 10, CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 10,
+	}))
+	start := time.Now()
+	clock := &stepClock{now: start, step: 2 * time.Minute}
+	end := start.Add(6 * time.Minute)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "rc2", TorrentData: roundTorrentBytes("rc2"), DownloaderID: r.dlID("qb"),
+		Policy:      AdmissionPolicy{RequireFree: true, SafetyMargin: 5 * time.Minute, SourceKind: SourceKindBrush, AttemptStart: start, Clock: clock.Now},
+		Snapshot:    untilSnap(start, end),
+		ReseedCheck: ReseedCheckSkip,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedExpired, res.Status)
+	assert.Equal(t, res.Message, r.record("rc2").LastError)
+}

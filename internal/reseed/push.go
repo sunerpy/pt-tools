@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -39,12 +40,13 @@ const (
 // 读这一台超时按读失败缓存（pushListTTL），下一次检查不再等它（刷流、订阅每推一个种子都要查，#933 评审）。测试里改小。
 var pushListTimeout = 15 * time.Second
 
-// pushList 是一台下载器缓存的种子列表；读失败也缓存（err 不为空），这段时间里不再等它。late 是那次检查超时以后才读完的列表
-// （读得慢的下载器）。
+// pushList 是一台下载器缓存的种子列表；读失败也缓存（err 不为空），这段时间里不再等它。timedOut 是等这台超时记下的失败，
+// late 是这台超时以后才读完的列表（读得慢的下载器）；调用方自己结束了（取消、到期）的不算。
 type pushList struct {
 	at       time.Time
 	torrents []downloader.Torrent
 	err      error
+	timedOut bool
 	late     bool
 }
 
@@ -314,7 +316,7 @@ func (s *Service) pushDownloader(ctx context.Context, row models.DownloaderSetti
 	if err != nil {
 		if dctx.Err() != nil && ctx.Err() == nil {
 			// 等这台下载器（例如在等重连）超时：和读种子列表超时一样缓存，下一次检查不再等它
-			s.storePushList(row.ID, pushList{at: start, err: fmt.Errorf("等下载器超时: %w", err)}, gen)
+			s.storePushList(row.ID, pushList{at: start, err: fmt.Errorf("等下载器超时: %w", err), timedOut: true}, gen)
 		}
 		s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
 		return nil
@@ -333,10 +335,15 @@ func (s *Service) cachedPushList(id uint) (pushList, bool) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
 	l, ok := s.pushLists[id]
-	if !ok || now.Sub(l.at) >= pushListTTL || now.Before(l.at) {
+	if !ok || !listFresh(l, now) {
 		return pushList{}, false
 	}
 	return l, true
+}
+
+// listFresh 报告缓存的这一条还在缓存期里。
+func listFresh(l pushList, now time.Time) bool {
+	return now.Sub(l.at) < pushListTTL && !now.Before(l.at)
 }
 
 // pushListGen 是这台下载器的列表缓存现在的代数（见 Service.pushGen）。
@@ -375,9 +382,10 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 		err      error
 	}
 	ch := make(chan result, 1)
+	var timedOut atomic.Bool // 这台自己超时了（调用方还没结束）：读完的列表算晚到
 	go func() {
 		torrents, err := dl.GetAllTorrents()
-		s.storePushList(id, pushList{at: s.cfg.Now(), torrents: torrents, err: err, late: dctx.Err() != nil}, gen)
+		s.storePushList(id, pushList{at: s.cfg.Now(), torrents: torrents, err: err, late: timedOut.Load()}, gen)
 		ch <- result{torrents, err}
 	}()
 	select {
@@ -386,7 +394,8 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 	case <-dctx.Done():
 		err := fmt.Errorf("等下载器超时: %w", dctx.Err())
 		if ctx.Err() == nil {
-			s.storePushList(id, pushList{at: start, err: err}, gen)
+			timedOut.Store(true)
+			s.storePushList(id, pushList{at: start, err: err, timedOut: true}, gen)
 		}
 		return nil, err
 	}
@@ -413,12 +422,14 @@ func withCtx[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 }
 
 // ForgetPushList 让这台下载器下一次重读种子列表（推送往它里面加了种子以后，见 internal.ForgetPushList）；已经开始的读的结果
-// 也不再存。缓存的是读失败、超时的结果，或者超时以后才读完的列表时不动：加得进种子说明连得上，是那台读得慢，丢掉的话下一次
-// 检查又要等满时限、还是读不到；晚到的列表照旧存、照旧用（缺刚加的这几个，和以前一样，#933 刷流评审）。
+// 也不再存。缓存期里是等这台超时的结果、或者超时以后才读完的列表时不动：那台读得慢，丢掉的话下一次检查又要等满时限、
+// 还是读不到；晚到的列表照旧存、照旧用（缺刚加的这几个，和以前一样）。很快就报错的失败（连不上等）、过了缓存期的照常丢
+// （#933 刷流评审）。
 func (s *Service) ForgetPushList(downloaderID uint) {
+	now := s.cfg.Now()
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
-	if l, ok := s.pushLists[downloaderID]; ok && (l.err != nil || l.late) {
+	if l, ok := s.pushLists[downloaderID]; ok && (l.timedOut || l.late) && listFresh(l, now) {
 		return
 	}
 	s.dropPushListLocked(downloaderID)

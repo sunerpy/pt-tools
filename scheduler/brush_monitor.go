@@ -1084,9 +1084,11 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 				res.addSkip(it.Title, pushRes.Message)
 				continue
 			case pushRes.Status == ptinternal.PushStatusRejectedPlacement:
-				// 同一个种子已在别的下载器里并受免费结束监控：跳过它、记下（同别处已有相同数据），后面的种子不受影响
-				// （以前整轮停下，每一轮都停在它这里，直到那边的监控结束，#933 刷流评审）
-				m.noteSameData(task.SiteName, it.ID)
+				// 同一个种子已在别的下载器里并受免费结束监控：跳过它，后面的种子不受影响（以前整轮停下，每一轮都停在它这里，
+				// 直到那边的监控结束，#933 刷流评审）；推送前辅种查刷流时记下（同别处已有相同数据）
+				if picker.skipSame != nil {
+					m.noteSameData(task.SiteName, it.ID)
+				}
 				res.addSkip(it.Title, pushRes.Message)
 				continue
 			case pushRes.Status == ptinternal.PushStatusRejectedTooLarge:
