@@ -164,9 +164,28 @@ export function defaultChoice(
 
 /** 连数据删时，同一台下载器里还用着这份数据、这次又不删的种子（名字）：有的话只删种子，保留数据 */
 export function sharedBy(t: DeleteTorrent, c: DeleteChoice): string[] {
-  return t.shares
-    .filter((s) => !c.torrents[torrentKey({ downloader_id: t.downloader_id, hash: s.hash })]?.on)
-    .map((s) => s.name || s.hash);
+  return keptShares(t, c).map((s) => s.name || s.hash);
+}
+
+function keptShares(t: DeleteTorrent, c: DeleteChoice) {
+  return t.shares.filter(
+    (s) => !c.torrents[torrentKey({ downloader_id: t.downloader_id, hash: s.hash })]?.on,
+  );
+}
+
+/**
+ * 只删种子的原因（sharedBy 不为空时）：确实共用的写「数据还有别的种子在用」；只有读不到文件列表、没法确认的写没法确认
+ * （照样只删种子，#933）。都没有时为空。
+ */
+export function sharedNote(t: DeleteTorrent, c: DeleteChoice): string {
+  const kept = keptShares(t, c);
+  const name = (s: { hash: string; name: string }) => s.name || s.hash;
+  const sure = kept.filter((s) => !s.unsure).map(name);
+  const unsure = kept.filter((s) => s.unsure).map(name);
+  if (sure.length > 0) return `数据还有别的种子在用（${sure.join("、")}），只删种子`;
+  if (unsure.length > 0)
+    return `读不到文件列表，没法确认数据有没有别的种子（${unsure.join("、")}）在用，只删种子`;
+  return "";
 }
 
 /** 彻底删除的请求要带的：做完的查找与查找到的关联种子 */

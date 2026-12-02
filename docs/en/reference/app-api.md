@@ -216,7 +216,7 @@ Each item has `downloader_id`, `downloader`, `task_id`, `info_hash`, `title`, `p
 { "action": "pause", "targets": [{ "downloader_id": 1, "task_id": "task_id from /torrents" }] }
 ```
 
-`action` is `pause`, `resume`, `delete` (removes the torrent and keeps its data) or `delete_with_files` (removes the data too); `targets` holds 1 to 100 torrents. The response has `succeeded`, `failed` and per-torrent `results` (`downloader_id`, `task_id`, `success`, `message`).
+`action` is `pause`, `resume`, `delete` (removes the torrent and keeps its data) or `delete_with_files` (removes the data too; when other torrents outside the batch in the same downloader still use the data, such as a cross-seed, or when the file list cannot be read to confirm it, only the torrent is removed and the data kept, and the result's `message` says so; when the downloader's torrents cannot be read, nothing is removed and the result is a failure); `targets` holds 1 to 100 torrents. The response has `succeeded`, `failed` and per-torrent `results` (`downloader_id`, `task_id`, `success`, `message`).
 
 ### Deleting a torrent completely
 

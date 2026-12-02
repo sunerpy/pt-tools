@@ -2892,6 +2892,8 @@ export interface AssistantApplyResult {
   failed: AssistantItemError[];
   /** 要删数据、但数据还被别的种子用着（如辅种），所以只删了种子的个数（算在 done 里） */
   kept_data?: number;
+  /** kept_data 里读不到文件列表、没法确认有没有别的种子用着的个数（照样只删了种子） */
+  kept_unsure?: number;
 }
 
 /** 扫描检查了多少种子：scanned 小于 total 时说明种子太多，只检查了一部分 */
@@ -3129,7 +3131,7 @@ export interface ReseedSettings {
   push_wait_hours: number;
 }
 
-export type ReseedPushSource = "rss" | "free_watch";
+export type ReseedPushSource = "rss" | "free_watch" | "subscribe";
 export type ReseedPushIncomplete = "wait" | "download";
 
 export type ReseedNotifyMode = "off" | "always" | "changes";
@@ -5294,7 +5296,8 @@ export interface DeleteTorrent extends ItemTorrent {
   why?: string;
   covers_more: boolean;
   more?: string;
-  shares: { hash: string; name: string }[];
+  /** unsure：读不到文件列表、没法确认是不是共用（照样只删种子） */
+  shares: { hash: string; name: string; unsure?: boolean }[];
 }
 
 /** 删除预览（POST /api/media/items/delete/preview） */

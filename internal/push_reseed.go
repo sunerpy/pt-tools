@@ -82,6 +82,8 @@ type PushReseedState struct {
 	DownloaderID   uint
 	DownloaderName string
 	Message        string
+	// Origin 是记录的来源：空串是 IYUU 辅种，推送前辅种是推送的入口（SourceKind*）
+	Origin string
 	// WaitUntil 是等原种子下完最晚等到的时间（等过才有；结束了以后也留着）
 	WaitUntil *time.Time
 }

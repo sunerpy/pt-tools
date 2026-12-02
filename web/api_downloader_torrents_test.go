@@ -1461,3 +1461,86 @@ func TestApiDownloaderTorrents_ReportsPerDownloaderFailures(t *testing.T) {
 		assert.False(t, present, "没有失败时不该多出一个空数组字段，响应体应保持干净")
 	})
 }
+
+// 连数据删时，数据还被这一批以外的种子用着（辅种和原种子共用一份数据）：只删种子、留下数据，结果里写明；
+// 一起删的照常连数据删；读不到种子列表时不删（#933 订阅评审：追剧「不要这个种子」连数据删会删掉原种子的数据）。
+func TestApiDownloaderTorrentActions_KeepSharedData(t *testing.T) {
+	shared := []downloader.Torrent{
+		{ID: "a", InfoHash: "aaaa", Name: "Movie", SavePath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+		{ID: "b", InfoHash: "bbbb", Name: "Movie", SavePath: "/data", State: downloader.TorrentSeeding, Progress: 1}, // 辅种：同一份数据
+		{ID: "c", InfoHash: "cccc", Name: "Other", SavePath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+	}
+	act := func(t *testing.T, server *Server, ids ...string) BatchTorrentActionResponse {
+		t.Helper()
+		targets := make([]TorrentActionTarget, 0, len(ids))
+		for _, id := range ids {
+			targets = append(targets, TorrentActionTarget{DownloaderID: 1, TaskID: id})
+		}
+		body, _ := json.Marshal(BatchTorrentActionRequest{Action: "delete_with_files", Targets: targets})
+		w := httptest.NewRecorder()
+		server.apiDownloaderTorrentActions(w, httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/batch-action", bytes.NewReader(body)))
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp BatchTorrentActionResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		return resp
+	}
+	t.Run("别的种子还用着：只删种子", func(t *testing.T) {
+		fake := &fakeDownloader{torrents: shared}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "b", "c")
+		assert.Equal(t, 2, resp.SuccessCount)
+		assert.Equal(t, []string{"b data=false", "c data=true"}, fake.removed)
+		for _, r := range resp.Results {
+			if r.TaskID == "b" {
+				assert.Equal(t, sharedDataKeptNote, r.Message)
+			} else {
+				assert.Empty(t, r.Message)
+			}
+		}
+	})
+	t.Run("一起删：连数据删", func(t *testing.T) {
+		fake := &fakeDownloader{torrents: shared}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		act(t, server, "a", "b")
+		assert.Equal(t, []string{"a,b data=true"}, fake.removed)
+	})
+	t.Run("读不到平铺种子的文件列表：只删种子，写明没法确认", func(t *testing.T) {
+		// qBittorrent 不建子文件夹的多文件种子（内容路径就是保存路径）要比对文件列表才知道共不共用
+		flat := []downloader.Torrent{
+			{ID: "f1", InfoHash: "f1f1", Name: "Pack1", SavePath: "/data", ContentPath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "f2", InfoHash: "f2f2", Name: "Pack2", SavePath: "/data", ContentPath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+		}
+		fake := &fakeDownloader{torrents: flat, filesErr: errors.New("读不了")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "f1")
+		assert.Equal(t, 1, resp.SuccessCount)
+		assert.Equal(t, []string{"f1 data=false"}, fake.removed)
+		require.Len(t, resp.Results, 1)
+		assert.Equal(t, unsureDataKeptNote, resp.Results[0].Message)
+	})
+	t.Run("一起删的互相共用、外面只有读不到文件列表的：写没法确认", func(t *testing.T) {
+		// a、b 是同一份数据、一起删；c 是保存在同一目录里的平铺种子，读不到文件列表
+		list := []downloader.Torrent{
+			{ID: "a", InfoHash: "aaaa", Name: "X", SavePath: "/data", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "b", InfoHash: "bbbb", Name: "X", SavePath: "/data", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "c", InfoHash: "cccc", Name: "Pack", SavePath: "/data/X", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+		}
+		fake := &fakeDownloader{torrents: list, filesErr: errors.New("读不了")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "a", "b")
+		assert.Equal(t, 2, resp.SuccessCount)
+		assert.Equal(t, []string{"a,b data=false"}, fake.removed)
+		require.Len(t, resp.Results, 2)
+		for _, r := range resp.Results {
+			assert.Equal(t, unsureDataKeptNote, r.Message, r.TaskID)
+		}
+	})
+	t.Run("读不到种子列表：不删", func(t *testing.T) {
+		fake := &fakeDownloader{torrents: shared, listErr: errors.New("连不上")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "b")
+		assert.Equal(t, 1, resp.FailedCount)
+		assert.Contains(t, resp.Results[0].Message, "没法确认数据有没有别的种子用着")
+		assert.Empty(t, fake.removed)
+	})
+}

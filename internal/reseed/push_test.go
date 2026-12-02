@@ -746,6 +746,7 @@ func TestPushReseedStateAndExpire(t *testing.T) {
 	st := p.svc.PushReseedState(p.ctx, key)
 	assert.Equal(t, "active", st.Result)
 	assert.Equal(t, "保种", st.DownloaderName)
+	assert.Equal(t, ptinternal.SourceKindRSS, st.Origin, "记下是哪个入口推的")
 	assert.True(t, st.Pending())
 	assert.Equal(t, "active", p.svc.PushReseedState(p.ctx, ptinternal.PushReseedKey{Site: "hdsky", TorrentID: "77"}).Result, "按站内编号也找得到")
 	require.NoError(t, p.db.Model(&models.TorrentTransferJob{}).Where("id = ?", res.JobID).Update("state", models.TransferDone).Error)

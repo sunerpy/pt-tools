@@ -47,6 +47,7 @@ export const RECORD_RESULT_OPTIONS: { label: string; value: ReseedRecordResult }
 export const PUSH_SOURCES: { label: string; value: ReseedPushSource }[] = [
   { label: "RSS 订阅", value: "rss" },
   { label: "等免费", value: "free_watch" },
+  { label: "订阅", value: "subscribe" },
 ];
 
 /** 记录来源的筛选选项 */

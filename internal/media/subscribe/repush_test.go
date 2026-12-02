@@ -104,6 +104,8 @@ func TestRepushSkippedEpisodeStillInDownloader(t *testing.T) {
 	assert.Contains(t, msg, "下载了 "+nhRange+"（再下一次，只下 E01）")
 	require.Len(t, e.gotPushes(), pushes+1)
 	assert.True(t, e.gotPushes()[pushes].AdoptExisting, "下载器里还有：按这次的策略与优惠记账")
+	assert.Equal(t, ptinternal.ReseedCheckOff, e.gotPushes()[pushes].ReseedCheck, "再推的不查推送前辅种（#933）")
+	assert.Equal(t, ptinternal.ReseedCheckAuto, e.gotPushes()[0].ReseedCheck, "第一次推送要求查")
 	assert.Equal(t, []prioCall{{ID: rh, Indexes: []int{0}, Priority: 1}}, e.dl.prioCalls()[calls:])
 	assert.Contains(t, runSteps(e, sub.ID), nhRange+" 还在下载器里：把 E01 的文件改回下载")
 	row := e.linkOf(sub.ID, "803")

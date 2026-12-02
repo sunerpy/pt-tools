@@ -783,8 +783,8 @@ onBeforeUnmount(() => {
               <el-switch v-model="form.push_enabled" data-testid="rs-push-enabled" />
               <div class="field-tip">
                 推送新种子以前先在下载器里找同一个种子，或者文件完全一样的种子：同一个种子就不推；文件一样就把新种子加进数据所在的那台下载器辅种，保存路径用那份数据的，校验到
-                100% 才开始做种，不再下载。命中时种子不进 RSS 或等免费选的下载器。不要 IYUU
-                token，和上面的定时辅种各自开关。
+                100% 才开始做种，不再下载。命中时种子不进入口（RSS、等免费、订阅）选的下载器。不要
+                IYUU token，和上面的定时辅种各自开关。
               </div>
             </el-form-item>
             <div class="rs-row">

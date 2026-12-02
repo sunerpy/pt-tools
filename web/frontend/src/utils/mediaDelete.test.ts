@@ -44,6 +44,7 @@ import {
   scanProgress,
   scopeText,
   sharedBy,
+  sharedNote,
   stepKindLabel,
   subscriptionOptions,
   torrentKey,
@@ -317,6 +318,25 @@ describe("种子行", () => {
     c.torrents["1|ccc"]!.on = true;
     expect(sharedBy(a, c), "E07 这次一起删").toEqual(["别的种子"]);
     expect(sharedBy(torrent({ shares: [{ hash: "fff", name: "" }] }), c)).toEqual(["fff"]);
+  });
+
+  it("只删种子的原因：确实共用的写共用；只剩读不到文件列表的写没法确认", () => {
+    const a = torrent({
+      hash: "aaa",
+      shares: [
+        { hash: "ccc", name: "E07" },
+        { hash: "ddd", name: "整季包", unsure: true },
+      ],
+    });
+    const p = preview({ torrents: [a, dl] });
+    const c = defaultChoice(p, { kind: "item" }, "tv");
+    expect(sharedNote(a, c)).toBe("数据还有别的种子在用（E07），只删种子");
+    c.torrents["1|ccc"]!.on = true;
+    expect(sharedNote(a, c), "E07 这次一起删").toBe(
+      "读不到文件列表，没法确认数据有没有别的种子（整季包）在用，只删种子",
+    );
+    expect(sharedBy(a, c), "没法确认的照样只删种子").toEqual(["整季包"]);
+    expect(sharedNote(torrent({ shares: [] }), c)).toBe("");
   });
 });
 

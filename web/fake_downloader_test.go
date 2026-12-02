@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -40,6 +42,8 @@ type fakeDownloader struct {
 	statusBlock chan struct{}
 	// listBlock 不为空时 GetAllTorrents 等它关掉才回
 	listBlock chan struct{}
+	// removed 记下删种子的调用（"编号,编号 data=true"）
+	removed []string
 	// paths、pathsErr 是 GetClientPaths 回的（默认保存路径）
 	paths    []string
 	pathsErr error
@@ -129,9 +133,12 @@ func (f *fakeDownloader) ResumeTorrents(_ []string) error {
 	return f.resumeErr
 }
 
-func (f *fakeDownloader) RemoveTorrents(_ []string, _ bool) error {
+func (f *fakeDownloader) RemoveTorrents(ids []string, data bool) error {
 	if f.batchRemoveErr != nil {
 		return f.batchRemoveErr
+	}
+	if f.removeErr == nil {
+		f.removed = append(f.removed, fmt.Sprintf("%s data=%t", strings.Join(ids, ","), data))
 	}
 	return f.removeErr
 }

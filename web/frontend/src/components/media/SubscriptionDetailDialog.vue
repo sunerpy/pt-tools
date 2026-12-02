@@ -394,9 +394,11 @@ async function confirmBlock(choice: BlockChoice) {
           targets: [{ downloader_id: t.downloader_id, task_id: t.info_hash }],
         });
         const failed = (resp.results ?? []).find((r) => !r.success);
+        // 数据还被别的种子用着（例如改为辅种的种子和它的原种子）：后端只删种子、留下数据，说明里写明
+        const note = (resp.results ?? []).find((r) => r.success && r.message)?.message;
         if (resp.failed_count > 0)
           ElMessage.warning(`种子没有删掉${failed?.message ? `：${failed.message}` : ""}`);
-        else ElMessage.success("已从下载器删掉这个种子");
+        else ElMessage.success(note ? `已从下载器删掉这个种子：${note}` : "已从下载器删掉这个种子");
       } catch (e) {
         ElMessage.error((e as Error)?.message || "从下载器删除失败");
       }

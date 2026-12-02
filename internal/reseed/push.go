@@ -20,7 +20,7 @@ import (
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
-// 推送前辅种（#933）：RSS、等免费推送新种子以前，在下载器里找同一个种子，或者文件完全相同、已经下完的种子 A。
+// 推送前辅种（#933）：RSS、等免费、订阅推送新种子以前，在下载器里找同一个种子，或者文件完全相同、已经下完的种子 A。
 // 找到 A 就在 A 所在的下载器里建一个辅种任务（复用 IYUU 辅种的状态机：暂停加入、校验到 100% 才开始做种），
 // 这次不推送；记录复用辅种记录，来源写入口。不下载额外的种子文件，不占 IYUU「每站每天」的名额，也不进统计。
 
@@ -623,6 +623,7 @@ func (s *Service) PushReseedState(ctx context.Context, k ptinternal.PushReseedKe
 	}
 	st := ptinternal.PushReseedState{
 		DownloaderID: rec.DownloaderID, DownloaderName: s.downloaderName(ctx, rec.DownloaderID), Message: rec.Message,
+		Origin:    rec.Origin,
 		WaitUntil: rec.WaitUntil,
 	}
 	switch result {
