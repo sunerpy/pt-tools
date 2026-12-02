@@ -3,6 +3,7 @@ package organize
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,13 +102,46 @@ func TestScanQueuesSharerWithMoreFiles(t *testing.T) {
 	require.Equal(t, 1, e.drain())
 	require.Positive(t, e.historyCount(oppHash))
 
+	// 原种子的全部文件，再多一个视频
 	more := "dddddddddddddddddddddddddddddddddddddddd"
 	e.addTorrent(more, oppName, map[string]int{
 		oppName + "/" + oppName + ".mkv":          5,
+		oppName + "/" + oppName + ".chs.ass":      0,
+		oppName + "/Sample/sample.mkv":            3,
+		oppName + "/" + oppName + ".nfo":          0,
+		oppName + "/Featurettes/Making Of.mkv":    4,
 		oppName + "/" + oppName + ".Extended.mkv": 5,
 	}, nil)
 	e.svc.scan(e.ctx, set)
 	assert.Equal(t, 1, e.drain(), "多出的文件要整理")
+}
+
+// 整理过的种子里没选、没下的文件，另一个种子下全了：照常排（不能拿没下的文件当原种子有）。
+func TestScanQueuesSharerHoldingFilesTheOrganizedOneSkipped(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	set := e.settings(SettingsInput{ScanEnabled: true, MinVideoMB: 1})
+	files := map[string]int{
+		oppName + "/" + oppName + ".mkv":          5,
+		oppName + "/" + oppName + ".Extended.mkv": 5,
+	}
+	e.addTorrent(oppHash, oppName, files, nil)
+	// 原种子只选了正片，Extended 没下（进度 0）
+	e.dl.mu.Lock()
+	for i, f := range e.dl.files[oppHash] {
+		if strings.HasSuffix(f.Name, ".Extended.mkv") {
+			e.dl.files[oppHash][i].Progress = 0
+		}
+	}
+	e.dl.mu.Unlock()
+	e.svc.scan(e.ctx, set)
+	require.Equal(t, 1, e.drain())
+	require.Positive(t, e.historyCount(oppHash))
+
+	full := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	e.addTorrent(full, oppName, files, nil)
+	e.svc.scan(e.ctx, set)
+	assert.Equal(t, 1, e.drain(), "Extended 只有它下了")
 }
 
 // 整理记录里的任务编号是下载器里的编号（Transmission 是会话里的数字）：重试、按路径认出的种子都按 info hash 找。
