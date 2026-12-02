@@ -28,6 +28,18 @@ func TestReseedRecordKeepsLiveRecordOnOtherDownloader(t *testing.T) {
 			}).Error)
 		}
 	}
+	// pendingSeed 是推到 dlID 号下载器、记账等对账补上的推送（还没算已推送）
+	pendingSeed := func(dlID *uint, name string) func(e *env) {
+		return func(e *env) {
+			h := "1111111111111111111111111111111111111111"
+			notPushed := false
+			pending := time.Now().Add(-10 * time.Minute)
+			require.NoError(t, e.db.Create(&models.TorrentInfo{
+				SiteName: "hdsky", TorrentID: "321", Title: "RSS 推的", TorrentHash: &h, IsPushed: &notPushed,
+				DownloaderID: dlID, DownloaderName: name, PauseOnFreeEnd: true, PushPendingAt: &pending,
+			}).Error)
+		}
+	}
 	cases := []struct {
 		name  string
 		seed  func(e *env)
@@ -48,6 +60,9 @@ func TestReseedRecordKeepsLiveRecordOnOtherDownloader(t *testing.T) {
 		// 下载器删掉以后同名重新添加（编号变了）：监控按名字照样找得到它
 		{name: "别的下载器同名重新添加了、还没下完", seed: existing(&gone, "qb-src", false)},
 		{name: "这台下载器同名重新添加了、还没下完", seed: existing(&gone, "tr-dst", false), taken: true},
+		// 推送标记在这台下载器上、或者那台下载器已经删掉了：照常接管，标记一起清掉
+		{name: "这台下载器上记账等对账补上的推送", seed: pendingSeed(&target, "tr-dst"), taken: true},
+		{name: "删掉的下载器上记账等对账补上的推送", seed: pendingSeed(&gone, "qb-gone"), taken: true},
 		{name: "别的下载器上记账等对账补上的推送", seed: func(e *env) {
 			h := "1111111111111111111111111111111111111111"
 			notPushed := false
@@ -103,6 +118,7 @@ func runTakeover(t *testing.T, ctx context.Context, origin string, seed func(e *
 		assert.False(t, rec.IsPausedBySystem, "记录说的是开始做种的辅种，不是以前那份的系统暂停")
 		assert.Nil(t, rec.PausedAt)
 		assert.Empty(t, rec.PauseReason)
+		assert.Nil(t, rec.PushPendingAt, "推送标记清掉：对账不再把做种的辅种当成刚暂停加入的推送")
 		return
 	}
 	assert.Equal(t, "1111111111111111111111111111111111111111", *rec.TorrentHash, "那边的记录不动")

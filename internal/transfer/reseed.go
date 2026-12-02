@@ -129,11 +129,12 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 	}
 	// completed_at 也覆盖（新建的这条没有）：同一个种子以前推过、下完过时留着旧的完成时间，整理入库的补查会按它反复排这个辅种。
 	// 系统暂停的三列也覆盖成没暂停：以前那份在免费结束时被暂停、删掉的，记录留着标记的话暂停任务页会列出这个辅种，
-	// 在那里连数据删就删掉了原种子在用的文件
+	// 在那里连数据删就删掉了原种子在用的文件。推送标记也清掉（同推送前辅种那条）：留着的话对账会把这个做种的辅种
+	// 当成刚暂停加入的推送，写上「保持暂停」、改回没下完
 	cols := []string{
 		"torrent_hash", "title", "is_downloaded", "is_pushed", "push_time", "last_check_time", "download_source",
 		"downloader_id", "downloader_name", "downloader_task_id", "torrent_size", "is_completed", "progress", "completed_at",
-		"is_paused_by_system", "paused_at", "pause_reason",
+		"is_paused_by_system", "paused_at", "pause_reason", "push_pending_at",
 	}
 	if err := db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},
@@ -145,8 +146,8 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 }
 
 // liveElsewhere 是同一个站内编号推到别的下载器、那边还没下完的种子记录（已推送、没完成、有任务编号：下载中、暂停着、
-// 在等免费结束处理；还有推到了某台下载器、记账等对账补上的推送，同推送的放置闸门）；没有时为 nil。接管它的话那边就没了进度跟踪与免费结束的监控，过了免费期接着下（计费），所以辅种不改它、
-// 自己不写记录。会走到这里的：IYUU 辅种查重时读不到那台下载器（或者它停用了）、在「记录」里重试、建任务以后才推到别处的。
+// 在等免费结束处理；还有推到了某台下载器、记账等对账补上的推送，同推送的放置闸门）；没有时为 nil。
+// 接管它的话那边就没了进度跟踪与免费结束的监控，过了免费期接着下（计费），所以辅种不改它、自己不写记录。会走到这里的：IYUU 辅种查重时读不到那台下载器（或者它停用了）、在「记录」里重试、建任务以后才推到别处的。
 // 免费结束时被系统暂停的不算：进度跟踪与免费结束的监控本来就不看它，用户在下载器里删掉以后它还一直是这个样子；那边真还暂停着时
 // （读不到那台下载器才会走到这里）暂停着的不会自己接着下，接管以后只是暂停任务页不再列出那一份。那台下载器已经删掉了的也不算
 // （没有谁再跟它的进度；编号和名字都对不上现有的下载器才算删掉：同名重新添加的，监控按名字照样找得到它）。
