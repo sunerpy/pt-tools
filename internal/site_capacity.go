@@ -6,7 +6,10 @@ package internal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+
+	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
@@ -68,21 +71,31 @@ func siteSeedingUsage(ctx context.Context, siteName string, dl downloader.Downlo
 	return u, nil
 }
 
-// reseedLinks 返回 pt-tools 辅种加进下载器的种子与它的原种子（核对过文件、放在原种子的位置）：
-// 辅种的种子 info hash → 原种子 info hash，都是小写。只取辅种成了的记录，和任务还在、没有撤回失败取消的记录；
-// 失败、站点已删除、撤回与取消的辅种没有留下种子（撤回以后同一个种子照常下载的，自己占一份数据，照常计入）。
+// reseedLinks 是全部下载器的辅种记录（见 ReseedLinks）。
 func reseedLinks() (map[string]string, error) {
 	if global.GlobalDB == nil {
 		return nil, nil
 	}
-	var rows []models.ReseedRecord
-	if err := global.GlobalDB.DB.Table("reseed_records AS rr").Select("rr.info_hash", "rr.source_hash").
+	return ReseedLinks(global.GlobalDB.DB, 0)
+}
+
+// ReseedLinks 返回 pt-tools 辅种加进下载器的种子与它的原种子（核对过文件、放在原种子的位置）：
+// 辅种的种子 info hash → 原种子 info hash，都是小写。只取辅种成了的记录，和任务还在、没有撤回失败取消的记录；
+// 失败、站点已删除、撤回与取消的辅种没有留下种子（撤回以后同一个种子照常下载的，自己占一份数据，照常计入）。
+// downloaderID 不为 0 时只取加进这台下载器的（辅种和原种子在同一台）。站点做种容量（同一份数据只算一次）和
+// 自动删种（辅种跟着原种子）都按它认辅种。
+func ReseedLinks(db *gorm.DB, downloaderID uint) (map[string]string, error) {
+	q := db.Table("reseed_records AS rr").Select("rr.info_hash", "rr.source_hash").
 		Joins("LEFT JOIN torrent_transfer_jobs j ON j.id = rr.job_id").
 		Where("rr.source_hash != ''").
 		Where("(rr.state = ? OR (rr.state = ? AND j.id IS NOT NULL AND j.state NOT IN ?))", models.ReseedDone, models.ReseedQueued,
-			[]string{models.TransferRolledBack, models.TransferFailed, models.TransferCanceled}).
-		Scan(&rows).Error; err != nil {
-		return nil, err
+			[]string{models.TransferRolledBack, models.TransferFailed, models.TransferCanceled})
+	if downloaderID != 0 {
+		q = q.Where("rr.downloader_id = ?", downloaderID)
+	}
+	var rows []models.ReseedRecord
+	if err := q.Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取辅种记录失败: %w", err)
 	}
 	links := make(map[string]string, len(rows))
 	for _, r := range rows {

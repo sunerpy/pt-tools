@@ -111,7 +111,7 @@ func TestEmergencyCleanupSkipsHardlinkedTorrents(t *testing.T) {
 	cfg := baseCfg()
 	cfg.CleanupRemoveData = true
 	cfg.CleanupMinDiskSpaceGB = 100
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(all, nil), cm.withoutLinked(all, "qb1"), nil, 60)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(all, nil), cm.withoutLinked(all, "qb1"), reseedFollowers{}, nil, 60)
 	for _, r := range result {
 		assert.NotEqual(t, "a", r.ID, "硬链接入库的删了也腾不出空间")
 	}

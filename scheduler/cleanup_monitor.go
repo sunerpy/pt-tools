@@ -82,6 +82,9 @@ type CleanupResult struct {
 	ProtectedItems []CleanupItem `json:"protected_items"`
 	// Brush 是候选里刷流任务的种子（由刷流任务自己的删种规则管），自动删种的删除条件都不碰
 	Brush int `json:"brush"`
+	// Reseed 是跟着原种子的辅种（见 cleanup_reseed.go）：原种子还在，不单独删；原种子这一轮删的时候一起删。
+	// 不算在 Protected 与 Candidates 里（带 hard 保护的辅种算受保护，不算在这里）
+	Reseed int `json:"reseed"`
 	// Emergency 是剩余空间低于下限、按紧急清理多挑了种子；FreeGB 是当时的剩余空间
 	Emergency bool          `json:"emergency,omitempty"`
 	FreeGB    float64       `json:"free_gb,omitempty"`
@@ -346,6 +349,8 @@ type cleanupPlan struct {
 	withData, keepData []downloader.Torrent
 	pause              []downloader.Torrent
 	peers              map[string]swarmCount
+	// follows 是跟着原种子删的辅种 → 原种子（任务编号）：删除前复查拿掉了原种子时，辅种也不删
+	follows map[string]string
 }
 
 // decide 算出这台下载器这一轮要删、要暂停哪些种子与为什么，不删、不改库（预览走这里）。
@@ -380,14 +385,22 @@ func (c *CleanupMonitor) decideOn(cfg *models.SettingsGlobal, dl downloader.Down
 		res.Error = err.Error() + "，这一轮不删"
 		return res, cleanupPlan{}
 	}
-	res.Protected, res.Candidates = len(protected), len(candidates)
-	for _, p := range protected {
-		res.ProtectedItems = append(res.ProtectedItems, itemOf(p.t, []string{p.why}))
-	}
 	brushOwned, err := c.brushOwned(dlName)
 	if err != nil {
 		res.Error = err.Error() + "，这一轮不删"
 		return res, cleanupPlan{}
+	}
+	// 分不清哪些是跟着原种子的辅种时也不删：辅种会被当成普通种子单独删掉
+	links, err := c.reseedLinksOn(dlName)
+	if err != nil {
+		res.Error = err.Error() + "，这一轮不删"
+		return res, cleanupPlan{}
+	}
+	sharing := downloader.NewDataSharing(allTorrents, downloader.FilesOf(dl))
+	followers := splitFollowers(allTorrents, managed, reseedFollows(allTorrents, links, sharing), &protected, &candidates, brushOwned)
+	res.Protected, res.Candidates, res.Reseed = len(protected), len(candidates), len(followers.list)
+	for _, p := range protected {
+		res.ProtectedItems = append(res.ProtectedItems, itemOf(p.t, []string{p.why}))
 	}
 	var peer *peerJudge
 	if cfg.PeerRatioEnabled {
@@ -428,8 +441,9 @@ func (c *CleanupMonitor) decideOn(cfg *models.SettingsGlobal, dl downloader.Down
 	if peer != nil && peer.unknown > 0 {
 		res.Notes = append(res.Notes, fmt.Sprintf("%d 个种子读不到整个种子群的做种与下载人数，这一轮没判断做种竞争度", peer.unknown))
 	}
+	// 先跟上按条件要删的原种子：紧急清理算腾出的空间时，原种子与跟着它的辅种都删了才算数
+	toDelete = followers.withFollowers(toDelete, reasons)
 
-	sharing := downloader.NewDataSharing(allTorrents, downloader.FilesOf(dl))
 	if cfg.CleanupDiskProtect && cfg.CleanupEmergency && cfg.CleanupMinDiskSpaceGB > 0 {
 		if diskInfo, derr := dl.GetDiskInfo(); derr == nil {
 			freeGB := float64(diskInfo.FreeSpace) / (1024 * 1024 * 1024)
@@ -439,11 +453,17 @@ func (c *CleanupMonitor) decideOn(cfg *models.SettingsGlobal, dl downloader.Down
 					res.Notes = append(res.Notes, "剩余空间低于下限，但没打开「删除时连数据文件一起删」：紧急清理腾不出空间，没有多删")
 				}
 				before := len(toDelete)
-				toDelete = c.emergencyCleanup(cfg, sharing, c.withoutLinked(candidates, dlName), toDelete, freeGB)
+				toDelete = c.emergencyCleanup(cfg, sharing, c.withoutLinked(candidates, dlName),
+					followers.limitTo(c.withoutLinked(followers.list, dlName)), toDelete, freeGB)
 				why := fmt.Sprintf("剩余空间不足（剩 %.1f GB，下限 %.1f GB），紧急清理", freeGB, cfg.CleanupMinDiskSpaceGB)
 				for _, t := range toDelete[before:] {
+					if src, ok := followers.of[downloader.TorrentKey(t)]; ok {
+						reasons[t.ID] = followReason(followers.byKey[src])
+						continue
+					}
 					reasons[t.ID] = []string{why}
 				}
+				toDelete = followers.withFollowers(toDelete, reasons)
 			}
 		}
 	}
@@ -454,7 +474,7 @@ func (c *CleanupMonitor) decideOn(cfg *models.SettingsGlobal, dl downloader.Down
 	}
 
 	// 数据还被别的种子用着（如辅种与原种子共用同一份文件）的只删种子、保留数据，否则另一个种子就坏了
-	plan := cleanupPlan{withData: toDelete, pause: toPause, peers: peers}
+	plan := cleanupPlan{withData: toDelete, pause: toPause, peers: peers, follows: followers.sources(toDelete)}
 	if cfg.CleanupRemoveData {
 		plan.withData, plan.keepData = sharing.KeepSharedData(toDelete)
 	}
@@ -614,15 +634,30 @@ func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downl
 		byID[t.ID] = t
 	}
 	protectTags := splitTags(cfg.CleanupProtectTags)
+	all := append(append([]downloader.Torrent{}, plan.withData...), plan.keepData...)
+	drop := map[string]bool{}
+	for _, t := range all {
+		if ft, ok := byID[t.ID]; !ok || tagProtection(ft, protectTags) != "" {
+			drop[t.ID] = true
+		}
+	}
+	// 跟着原种子删的辅种：原种子不删了，它也不删（一层层跟）
+	for changed := true; changed; {
+		changed = false
+		for id, src := range plan.follows {
+			if !drop[id] && drop[src] {
+				drop[id], changed = true, true
+			}
+		}
+	}
 	var keep []downloader.Torrent
 	skipped := 0
-	for _, t := range append(append([]downloader.Torrent{}, plan.withData...), plan.keepData...) {
-		ft, ok := byID[t.ID]
-		if !ok || tagProtection(ft, protectTags) != "" {
+	for _, t := range all {
+		if drop[t.ID] {
 			skipped++
 			continue
 		}
-		keep = append(keep, ft)
+		keep = append(keep, byID[t.ID])
 	}
 	var pause []downloader.Torrent
 	skippedPause := 0
@@ -634,7 +669,7 @@ func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downl
 		}
 		pause = append(pause, ft)
 	}
-	out := cleanupPlan{withData: keep, pause: pause, peers: plan.peers}
+	out := cleanupPlan{withData: keep, pause: pause, peers: plan.peers, follows: plan.follows}
 	if cfg.CleanupRemoveData && len(keep) > 0 {
 		out.withData, out.keepData = downloader.NewDataSharing(fresh, downloader.FilesOf(dl)).KeepSharedData(keep)
 	}
@@ -762,6 +797,8 @@ func (c *CleanupMonitor) splitProtected(cfg *models.SettingsGlobal, torrents []d
 type protectedTorrent struct {
 	t   downloader.Torrent
 	why string
+	// hard 是命中的是 hard 保护（见 protection.go）：跟着原种子的辅种只有它挡得住
+	hard bool
 }
 
 // splitProtectedWhy 把种子分成受保护的（带命中的第一条保护规则，先 hard 后 soft，见 protection.go）与剩下的候选。
@@ -775,11 +812,12 @@ func (c *CleanupMonitor) splitProtectedWhy(cfg *models.SettingsGlobal, torrents 
 	var candidates []downloader.Torrent
 	for _, t := range torrents {
 		p := guard.Hard(t)
-		if p.Rule == "" && (hardOnly == nil || !hardOnly(t)) {
+		hard := p.Rule != ""
+		if !hard && (hardOnly == nil || !hardOnly(t)) {
 			p = guard.Check(t)
 		}
 		if why := p.Text; why != "" {
-			protected = append(protected, protectedTorrent{t: t, why: why})
+			protected = append(protected, protectedTorrent{t: t, why: why, hard: hard})
 			continue
 		}
 		candidates = append(candidates, t)
@@ -893,7 +931,9 @@ func (c *CleanupMonitor) isFreeExpiredIncomplete(t downloader.Torrent, dlName st
 
 // 数据还被别的种子用着时，删了也腾不出空间（只删种子、保留数据）：共用这份数据的种子都在候选里时整组一起挑、空间只算一次；
 // 其中有不能删的（受保护、不在管理范围）时整组不挑。sharing 由下载器里的全部种子建。
-func (c *CleanupMonitor) emergencyCleanup(cfg *models.SettingsGlobal, sharing *downloader.DataSharing, candidates, alreadyMarked []downloader.Torrent, currentFreeGB float64) []downloader.Torrent {
+func (c *CleanupMonitor) emergencyCleanup(cfg *models.SettingsGlobal, sharing *downloader.DataSharing, candidates []downloader.Torrent,
+	followers reseedFollowers, alreadyMarked []downloader.Torrent, currentFreeGB float64,
+) []downloader.Torrent {
 	if !cfg.CleanupRemoveData {
 		// 只从下载器移除任务、不删数据文件，磁盘空间一点也不会释放；
 		// 继续按体积挑种子只会一轮轮删掉任务和做种状态，空间照样不够。
@@ -930,7 +970,11 @@ func (c *CleanupMonitor) emergencyCleanup(cfg *models.SettingsGlobal, sharing *d
 		score   float64
 	}
 
-	candidateKeys := make(map[string]bool, len(candidates))
+	candidateKeys := make(map[string]bool, len(candidates)+len(followers.list))
+	// 跟着原种子的辅种只跟着它挑（见 cleanup_reseed.go），不单独挑
+	for _, t := range followers.list {
+		candidateKeys[downloader.TorrentKey(t)] = true
+	}
 	var extras []scored
 	for _, t := range candidates {
 		candidateKeys[downloader.TorrentKey(t)] = true
@@ -979,7 +1023,7 @@ func (c *CleanupMonitor) emergencyCleanup(cfg *models.SettingsGlobal, sharing *d
 			}
 			group = append(group, o)
 		}
-		if !ok {
+		if !ok || !followers.together(group, deleting) {
 			continue
 		}
 		for _, g := range group {

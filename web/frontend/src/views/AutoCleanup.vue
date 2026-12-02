@@ -955,6 +955,9 @@ async function executeClean() {
           <div v-if="r.brush" class="pt-foot-note">
             {{ r.brush }} 个刷流任务的种子按刷流任务的规则删
           </div>
+          <div v-if="r.reseed" class="pt-foot-note">
+            {{ r.reseed }} 个辅种跟着原种子：原种子还在就不删，原种子删的时候一起删
+          </div>
           <div v-if="r.emergency" class="pt-note pt-note--warn">
             <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
             <span>剩余空间 {{ r.free_gb?.toFixed(1) }} GB，低于下限：按紧急清理多挑了种子</span>
