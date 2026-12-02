@@ -694,7 +694,7 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 	}
 	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」。
 	// 这一轮读完下载器以后原种子才开始转移的，在这里再挡一次（建转移任务时也在事务里查排队的辅种任务）
-	err = s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {
+	err = s.enqueueHeld(ctx, src.dl, src.torrent.InfoHash, &job, func(tx *gorm.DB) error {
 		if terr := transfer.CheckSourceNotTransferring(tx, src.dlID, src.torrent.InfoHash); terr != nil {
 			return terr
 		}
@@ -720,8 +720,11 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 			res.log.add(stepSkip, "%s：%s", label, SkipTransferring)
 		case errors.Is(err, transfer.ErrInvalid):
 			fail(err.Error())
+		case errors.Is(err, errSourceGone):
+			// 核对完以后原种子被删了（自动删种、手动）：这次不建，过一段时间再试（那时原种子还不在就跳过）
+			retryLater("原种子已经不在下载器里了，没有建辅种任务")
 		default:
-			retryLater("建辅种任务失败: " + err.Error()) // 写库失败等暂时的问题
+			retryLater("建辅种任务失败: " + err.Error()) // 写库失败、确认不了原种子还在等暂时的问题
 		}
 		return
 	}

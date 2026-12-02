@@ -268,4 +268,18 @@ describe("自动删种：预览与上次运行", () => {
     expect(slow).toContain("加进下载器不满 24 小时的受「最短保种时间」保护，不删");
     expect(document.body.textContent).toContain("做种中的种子连续这么久没有上传或下载就删");
   });
+
+  it("写明辅种跟着原种子：最短保种时间与「保护下载中」挡不住跟着原种子删的辅种", async () => {
+    api.status.mockResolvedValue({ enabled: true, interval_min: 30 });
+    await mountPage();
+    await vi.waitFor(() => expect(q("ac-rules")).not.toBeNull());
+    expect(q("ac-rules")!.textContent).toContain(
+      "辅种跟着原种子：原种子还在就不单独删，自动删种删原种子的时候一起删，不看辅种的最短保种时间与「保护下载中」。",
+    );
+    const body = document.body.textContent ?? "";
+    expect(body).toContain("正在下载或校验中的种子不会被删（跟着原种子删的辅种除外）");
+    expect(body).toContain(
+      "加进下载器还不够这么久的种子不删，删除条件对上了也不删（跟着原种子删的辅种除外）",
+    );
+  });
 });

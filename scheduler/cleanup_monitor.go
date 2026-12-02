@@ -580,7 +580,8 @@ func (c *CleanupMonitor) processDownloader(cfg *models.SettingsGlobal, dl downlo
 		c.logger.Errorf("[自动删种] %s: %s", dlName, res.Error)
 		return res
 	}
-	// 判断以后刚建的辅种任务也要用原种子的数据：删除锁里再读一次
+	// 判断以后刚建的辅种任务也要用原种子的数据：删除锁里再读一次。建辅种任务也拿这把锁、确认原种子还在才建
+	// （见 internal.RemovalMutex），这里读到以后才建的任务会看到原种子已经删了，不会再建
 	busy, err := c.busySourcesOn(dlName)
 	if err != nil {
 		res.Error = "删除前" + err.Error() + "，这一轮不删"

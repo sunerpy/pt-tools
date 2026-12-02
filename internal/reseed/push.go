@@ -794,7 +794,7 @@ func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseed
 	}
 	msg := fmt.Sprintf("已改为辅种：下载器 %s 里有文件完全相同的种子「%s」，新种子加进 %s，校验到 100%% 才开始做种，不再下载",
 		a.d.name, src.Name, a.d.name)
-	err := s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {
+	err := s.enqueueHeld(ctx, a.d.dl, src.InfoHash, &job, func(tx *gorm.DB) error {
 		// 查完候选以后原种子才开始转移的，在建任务的事务里再挡一次（同 IYUU 辅种）
 		if terr := transfer.CheckSourceNotTransferring(tx, a.d.id, src.InfoHash); terr != nil {
 			return terr
@@ -815,6 +815,10 @@ func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseed
 	case errors.Is(err, transfer.ErrSourceTransferring):
 		// 原种子正在转移：拿它辅种，新种子会和转走或撤回的那份跨下载器共用数据。照常推送
 		s.cfg.Logger.Infof("[推送前辅种] %s %s：原种子「%s」正在转移，照常推送", site, q.TorrentID, src.Name)
+		return ptinternal.PushReseedResult{}, nil
+	case errors.Is(err, errSourceGone):
+		// 查完候选以后原种子被删了（自动删种、手动），数据也可能没了：照常推送
+		s.cfg.Logger.Infof("[推送前辅种] %s %s：原种子「%s」已经不在下载器 %s 里了，照常推送", site, q.TorrentID, src.Name, a.d.name)
 		return ptinternal.PushReseedResult{}, nil
 	case err != nil:
 		return ptinternal.PushReseedResult{}, err
