@@ -110,6 +110,19 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 			return nil
 		}
 	}
+	// 同一个种子推到别的下载器、还没下完的记录不接管（IYUU 辅种查重时读不到那台下载器才会走到这里）：改到这台，
+	// 那边就没了免费结束的监控与进度，过了免费期接着下（计费）。这个辅种就不写记录，自动删种不管它（不会删它）
+	var cur models.TorrentInfo
+	if err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Select("id", "downloader_id", "downloader_name").
+		Where("site_name = ? AND torrent_id = ? AND is_pushed = ? AND is_completed = ? AND downloader_task_id != ''", j.SiteName, j.TorrentID, true, false).
+		Limit(1).Find(&cur).Error; err != nil {
+		return fmt.Errorf("写种子记录失败: %w", err)
+	}
+	if cur.ID != 0 && !recordOn(cur, target) {
+		s.cfg.Logger.Infof("[辅种] 任务 %d：%s 站内编号 %s 的种子记录还在下载器 %s 用着（没下完），没有改到 %s；这个辅种不归自动删种管",
+			j.ID, j.SiteName, j.TorrentID, cur.DownloaderName, target.Name)
+		return nil
+	}
 	row := models.TorrentInfo{
 		SiteName: j.SiteName, TorrentID: j.TorrentID, TorrentHash: &hash, Title: j.Name, Category: j.Category, Tag: j.Tags,
 		IsDownloaded: true, IsPushed: &pushed, PushTime: &now, LastCheckTime: &now, DownloadSource: ReseedSource,
@@ -128,4 +141,12 @@ func (s *Service) recordReseed(ctx context.Context, j *models.TorrentTransferJob
 		return fmt.Errorf("写种子记录失败: %w", err)
 	}
 	return nil
+}
+
+// recordOn 报告种子记录是不是推到这台下载器的（按编号认；没有编号的旧记录按名字）。
+func recordOn(r models.TorrentInfo, target models.DownloaderSetting) bool {
+	if r.DownloaderID != nil {
+		return *r.DownloaderID == target.ID
+	}
+	return r.DownloaderName == target.Name
 }

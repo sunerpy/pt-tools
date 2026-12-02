@@ -327,14 +327,15 @@ func (s *Service) Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	return res, nil
 }
 
-// collect 读出范围内各下载器里已经下完的种子（按小写 info hash），以及全部下载器里已经有的 info hash。
+// collect 读出范围内各下载器里已经下完的种子（按小写 info hash），以及全部启用的下载器里已经有的 info hash：
+// 范围外的下载器里已经有同一个种子时也不辅种（见 addOutOfScope）。
 func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunResult) (map[string]source, map[string]bool) {
+	var rows []models.DownloaderSetting
+	if err := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&rows).Error; err != nil {
+		res.addError("读取下载器失败: " + err.Error())
+	}
 	ids := decodeUints(r.DownloaderIDs)
 	if len(ids) == 0 {
-		var rows []models.DownloaderSetting
-		if err := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&rows).Error; err != nil {
-			res.addError("读取下载器失败: " + err.Error())
-		}
 		for _, d := range rows {
 			ids = append(ids, d.ID)
 		}
@@ -361,7 +362,38 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 		done, busy := addTorrents(id, dl, torrents, sources, present, moving)
 		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	}
+	s.addOutOfScope(ctx, rows, ids, present, res)
 	return sources, present
+}
+
+// addOutOfScope 把不在辅种范围里、启用着的下载器里的种子记进 present：只用来跳过已经有的种子，不拿来当原种子。
+// 辅种收尾时按站点与站内编号写种子记录，同一个种子推到了范围外的下载器时会接管那边的记录（那边还没下完时就没了
+// 免费结束的监控，过了免费期接着下）。读不到的写进这一轮的步骤，不算出错：收尾时也不接管别的下载器里还没下完的记录
+// （见 transfer 的 recordReseed）。
+func (s *Service) addOutOfScope(ctx context.Context, rows []models.DownloaderSetting, scope []uint, present map[string]bool, res *RunResult) {
+	in := make(map[uint]bool, len(scope))
+	for _, id := range scope {
+		in[id] = true
+	}
+	for _, d := range rows {
+		if in[d.ID] || ctx.Err() != nil {
+			continue
+		}
+		dl, set, err := s.downloader(ctx, d.ID)
+		if err == nil {
+			var torrents []downloader.Torrent
+			if torrents, err = dl.GetAllTorrents(); err == nil {
+				for _, t := range torrents {
+					if h := strings.ToLower(t.InfoHash); h != "" {
+						present[h] = true
+					}
+				}
+				res.log.add(stepList, "读取下载器 %s（不在辅种范围里，只看里面已经有哪些种子）：%d 个种子", set.Name, len(torrents))
+				continue
+			}
+		}
+		res.log.add(stepList, "读不到下载器 %s 的种子（不在辅种范围里，只看里面已经有哪些种子），这一轮不知道它里面有什么: %v", d.Name, err)
+	}
 }
 
 // transferKey 是一台下载器里的一个种子（小写 info hash）。
