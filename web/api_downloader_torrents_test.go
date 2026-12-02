@@ -258,23 +258,57 @@ func withForgetReseeder(t *testing.T) *forgetPushReseeder {
 	return f
 }
 
+// 下载器页面加种子、开着磁盘保护：加入时预留着种子大小；加入报错或下载器回没加上时还回去，加上了就留着
+// （等种子出现在下载器里或过期再放）。
 func TestApiAddDownloaderTorrent_AddErrorReleasesBudget(t *testing.T) {
-	fake := &fakeDownloader{addErr: assertErr("addfail"), freSpace: 1 << 40}
-	server, _ := setupServerWithFakeDownloader(t, fake)
-	require.NoError(t, global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
-		Where("1 = 1").Update("cleanup_disk_protect", false).Error)
+	cases := []struct {
+		name   string
+		result downloader.AddTorrentResult
+		err    error
+		kept   bool
+		msg    string
+	}{
+		{name: "加入报错", err: assertErr("addfail"), msg: "addfail"},
+		{name: "下载器没加上", result: downloader.AddTorrentResult{Message: "已经有了"}, msg: "已经有了"},
+		{name: "加上了", result: downloader.AddTorrentResult{Success: true, Message: "ok", Hash: "h"}, kept: true, msg: "ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			internal.GetDiskBudget().Reset()
+			t.Cleanup(func() { internal.GetDiskBudget().Reset() })
+			during := int64(-1)
+			fake := &fakeDownloader{addResult: tc.result, addErr: tc.err, freSpace: 1 << 40}
+			fake.onAdd = func() { during = internal.GetDiskBudget().Reserved() }
+			server, _ := setupServerWithFakeDownloader(t, fake)
+			// 先写下全局设置这一行（测试库里本来没有，没有时按默认值），再打开磁盘保护
+			gs, err := server.store.GetGlobalSettings()
+			require.NoError(t, err)
+			require.NoError(t, server.store.SaveGlobalSettings(gs))
+			upd := global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
+				Where("1 = 1").Updates(map[string]any{"cleanup_disk_protect": true, "cleanup_min_disk_space_gb": 10})
+			require.NoError(t, upd.Error)
+			require.Equal(t, int64(1), upd.RowsAffected, "开着磁盘保护，保底 10 GB")
 
-	body, _ := json.Marshal(AddDownloaderTorrentRequest{
-		DownloaderIDs: []uint{1},
-		MagnetLink:    "magnet:?xt=urn:btih:abc",
-	})
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/add", bytes.NewReader(body))
-	server.apiAddDownloaderTorrent(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-	var resp AddDownloaderTorrentResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, 1, resp.FailedCount)
+			body, _ := json.Marshal(AddDownloaderTorrentRequest{
+				DownloaderIDs: []uint{1}, TorrentBase64: base64.StdEncoding.EncodeToString(minimalTorrentBytes(1024)),
+			})
+			w := httptest.NewRecorder()
+			server.apiAddDownloaderTorrent(w, httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/add", bytes.NewReader(body)))
+			require.Equal(t, http.StatusOK, w.Code)
+			var resp AddDownloaderTorrentResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			require.Len(t, resp.Results, 1)
+			assert.Equal(t, tc.msg, resp.Results[0].Message, "走到了加入这一步")
+			assert.Equal(t, int64(1024), during, "加入时预留着种子大小")
+			if tc.kept {
+				assert.Equal(t, 1, resp.SuccessCount)
+				assert.Equal(t, int64(1024), internal.GetDiskBudget().Reserved(), "加上了的预留留着")
+				return
+			}
+			assert.Equal(t, 1, resp.FailedCount)
+			assert.Zero(t, internal.GetDiskBudget().Reserved(), "没加上就还回去")
+		})
+	}
 }
 
 // 下载器页面加种子报错时也让推送前辅种丢掉这台下载器的种子列表缓存：响应超时但其实加进去了（#933 刷流评审）。

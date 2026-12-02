@@ -190,6 +190,9 @@ func TestRSSNotifier_QuietHoursDefersDelivery(t *testing.T) {
 	db := setupRSSNotifierDB(t)
 	push := &capturePushService{}
 	n := NewRSSNotifier(db, push).(*rssNotifier)
+	// 固定在中午：静默窗口 [00:00, 23:59) 不含 23:59 这一分钟，用真实时钟时在那一分钟跑会照常发出
+	noon := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
+	n.now = func() time.Time { return noon }
 	n.SetQuietFn(func(_ uint) (string, string, error) { return "00:00", "23:59", nil })
 
 	rss := &models.RSSConfig{ID: 1, NotifyMode: "all", NotifyConfIDs: "[7]", MaxNotificationsPerHour: 100}
@@ -202,6 +205,8 @@ func TestRSSNotifier_QuietHoursDefersDelivery(t *testing.T) {
 	require.NoError(t, db.Where("torrent_id = ?", "quiet-1").First(&row).Error)
 	assert.Equal(t, "pending", row.Result)
 	require.NotNil(t, row.NextRetryAt)
+	want := time.Date(2026, 12, 2, 23, 59, 0, 0, time.Local)
+	assert.True(t, want.Equal(*row.NextRetryAt), "静默结束时再发：%v", *row.NextRetryAt)
 	assert.Equal(t, 0, push.callCount())
 }
 
