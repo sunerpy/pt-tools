@@ -27,6 +27,14 @@ type fakeReseeder struct {
 	state PushReseedState
 }
 
+// forgetReseeder 记下推送以后让哪台下载器的列表缓存失效。
+type forgetReseeder struct {
+	fakeReseeder
+	forgot []uint
+}
+
+func (f *forgetReseeder) ForgetPushList(id uint) { f.forgot = append(f.forgot, id) }
+
 func (f *fakeReseeder) CheckPushReseed(_ context.Context, q PushReseedQuery) (PushReseedResult, error) {
 	f.calls = append(f.calls, q)
 	if f.onCall != nil {
@@ -237,6 +245,18 @@ func TestPushReseed_SameData(t *testing.T) {
 	var n int64
 	require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Count(&n).Error)
 	assert.Zero(t, n, "不新建记录")
+
+	// 同一个站内编号已经有别的入口（订阅）推过的记录：刷流不收时不把原因写进它（#933 刷流评审）
+	pushed := true
+	other := models.TorrentInfo{SiteName: "hdsky", TorrentID: "77", Title: "订阅推的", DownloadSource: SourceKindSubscribe, IsPushed: &pushed}
+	require.NoError(t, db.DB.Create(&other).Error)
+	f.res = PushReseedResult{Action: PushReseedElsewhere, DownloaderID: 9, Message: "同一个种子已经在下载器 保种 里，没有再推"}
+	res, err = PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusSkippedElsewhere, res.Status)
+	var got models.TorrentInfo
+	require.NoError(t, db.DB.First(&got, other.ID).Error)
+	assert.Empty(t, got.LastError, "别的入口的记录不写")
 }
 
 // 推送前辅种的任务正在把这个种子加进目标下载器（数据就在目标里，校验中）：目标里看到它不当成已经有了、不认领，回 reseed_queued；

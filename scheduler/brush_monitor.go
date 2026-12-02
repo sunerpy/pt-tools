@@ -900,7 +900,10 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 	picker := brushPicker{
 		task: task, def: def, siteHR: def != nil && def.HREnabled, byHash: byHash,
 		hrSettingH: ptinternal.SiteHRSeedTimeH(task.SiteName), hrRatio: ptinternal.SiteHRUploadRatio(task.SiteName),
-		skipSame: m.sameDataSkip(task.SiteName),
+	}
+	// 记下的「别处已有相同数据」只在推送前辅种现在还查刷流时用：关掉或者来源里去掉刷流以后，这些种子照常收（#933 刷流评审）
+	if ptinternal.PushReseedEnabledFor(ctx, ptinternal.SourceKindBrush) {
+		picker.skipSame = m.sameDataSkip(task.SiteName)
 	}
 	plan := brushListPlan(*task, site.Kind(), v2.BrushListOf(site))
 	var need *brushNeed

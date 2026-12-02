@@ -80,6 +80,8 @@ type Service struct {
 	// pushLists 是推送前辅种按下载器缓存的种子列表（#933，见 push.go）
 	pushMu    sync.Mutex
 	pushLists map[uint]pushList
+	// pushGen 是每台下载器的列表缓存被丢掉的次数：读以前记下，存的时候不一样了就不存（丢掉以前开始的读可能没有刚加的种子）
+	pushGen map[uint]uint64
 }
 
 // New 构造 Service。
