@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,9 @@ type pushDLFake struct {
 	kind     downloader.DownloaderType
 	lists    int
 	listErr  error
+	// checks 是问「有没有这个种子」的次数，existsErr 不为空时问不了
+	checks    int
+	existsErr error
 	// block 不为空时读全部种子要等它关上（测等下载器超时）；entered 不为空时开始读就报一声
 	block   chan struct{}
 	entered chan<- *pushDLFake
@@ -54,6 +58,16 @@ func (f *pushDLFake) GetAllTorrents() ([]downloader.Torrent, error) {
 		return nil, f.listErr
 	}
 	return append([]downloader.Torrent(nil), f.torrents...), nil
+}
+
+func (f *pushDLFake) CheckTorrentExists(hash string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checks++
+	if f.existsErr != nil {
+		return false, f.existsErr
+	}
+	return slices.ContainsFunc(f.torrents, func(t downloader.Torrent) bool { return strings.EqualFold(t.InfoHash, hash) }), nil
 }
 
 func (f *pushDLFake) GetType() downloader.DownloaderType {

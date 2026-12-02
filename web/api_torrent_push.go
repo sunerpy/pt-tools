@@ -384,8 +384,9 @@ func previewPushReseed(ctx context.Context, req TorrentPushRequest, siteID, torr
 }
 
 // pushAsReseed 是用户选了改为辅种：推一次（挑原种子按选的全部下载器，和先问时一样，弹窗里说的那台就是加进去的那台），
-// 辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。推送按选的顺序找一台：推不了（连不上、没启用）或者里面
-// 已经有这个种子时换下一台。改为辅种不往推送的那台加种子，它只用来过推送前的检查（#933 网页推送评审）。
+// 辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。推送按选的顺序找一台：这台推不了（读不到设置、没启用、
+// 连不上）或者里面已经有这个种子时换下一台；别的错误（推送前辅种本身出错等）换了也一样，直接报。改为辅种不往推送的那台
+// 加种子，它只用来过推送前的检查（#933 网页推送评审）。
 func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteID, torrentID string, data []byte) TorrentPushResponse {
 	pushReq := internal.PushTorrentRequest{
 		SiteID: siteID, TorrentID: torrentID, DetailID: torrentID, TorrentData: data, Title: req.TorrentTitle,
@@ -397,13 +398,19 @@ func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteI
 		pushReq.Media = &internal.PushMedia{Type: req.MediaType, TMDBID: req.TMDBID, Season: req.Season}
 	}
 	var (
-		res, dup *internal.PushTorrentResult
-		used     uint
-		notes    []string
+		res, dup      *internal.PushTorrentResult
+		used, dupID   uint
+		notes         []string
+		otherErr      error
+		otherErrTried uint
 	)
 	for _, id := range req.DownloaderIDs {
 		pushReq.DownloaderID = id
 		r, err := internal.PushTorrentToDownloader(ctx, pushReq)
+		if err != nil && !internal.IsPushTargetError(err) {
+			otherErr, otherErrTried = err, id
+			break
+		}
 		if err == nil && (r == nil || r.Status != internal.PushStatusDuplicate) {
 			res, used = r, id
 			break
@@ -412,15 +419,19 @@ func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteI
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("下载器 %s 推不了：%v", name, err))
 		} else {
-			dup = r
+			if dup == nil {
+				dup, dupID = r, id
+			}
 			notes = append(notes, fmt.Sprintf("下载器 %s 里已经有这个种子", name))
 		}
 	}
-	item := TorrentPushResultItem{DownloaderID: cmp.Or(used, req.DownloaderIDs[0])}
+	item := TorrentPushResultItem{DownloaderID: cmp.Or(used, otherErrTried, dupID, req.DownloaderIDs[0])}
 	item.DownloaderName = downloaderNameOf(item.DownloaderID)
 	switch {
+	case otherErr != nil:
+		item.Message = otherErr.Error()
 	case used == 0 && dup != nil:
-		// 选的下载器里都已经有了，或者有了的以外都推不了
+		// 选的下载器里都已经有了，或者有了的以外都推不了：结果写已经有的那台
 		item.Success, item.Skipped, item.TorrentHash = true, true, dup.TorrentHash
 	case used == 0:
 		// 选的都推不了：原因都在 notes 里

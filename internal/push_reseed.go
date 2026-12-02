@@ -34,7 +34,7 @@ const (
 	// 不报（照常推送会报已经有了）。现读种子列表。推送请求里设它等于不查
 	ReseedCheckAsk ReseedCheckMode = "ask"
 	// ReseedCheckForce 是用户选了改为辅种（网页手动推送）：文件完全相同、已经下完的种子还在就辅种，不等原种子；
-	// 都没有时这次不推（reseed_missed），不会照常下载。现读种子列表
+	// 都没有时这次不推（reseed_missed），不会照常下载。用先问时读的种子列表（缓存期里），挑到的和弹窗里说的是同一个
 	ReseedCheckForce ReseedCheckMode = "force"
 )
 

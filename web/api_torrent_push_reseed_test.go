@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,10 +17,11 @@ import (
 	"github.com/sunerpy/pt-tools/models"
 )
 
-// fakePushReseeder 是假的推送前辅种：按 res 回，记下每次查的。
+// fakePushReseeder 是假的推送前辅种：按 res、err 回，记下每次查的。
 type fakePushReseeder struct {
 	mu    sync.Mutex
 	res   internal.PushReseedResult
+	err   error
 	calls []internal.PushReseedQuery
 }
 
@@ -27,7 +29,7 @@ func (f *fakePushReseeder) CheckPushReseed(_ context.Context, q internal.PushRes
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, q)
-	return f.res, nil
+	return f.res, f.err
 }
 
 func (f *fakePushReseeder) PushReseedState(context.Context, internal.PushReseedKey) internal.PushReseedState {
@@ -226,7 +228,7 @@ func qbitHoldingServer(t *testing.T) *httptest.Server {
 }
 
 // 改为辅种按选的顺序找一台推：推不了（连不上）、里面已经有这个种子的换下一台，原因写进结果；选的都推不了时报出各台的原因，
-// 都已经有了时是跳过（#933 网页推送评审）。
+// 都已经有了时是跳过（结果写已经有的那台）；推送前辅种本身出错时不换（换了也一样，#933 网页推送评审）。
 func TestTorrentPushReseedChooseFallsBack(t *testing.T) {
 	e := newReseedPushEnv(t)
 	db := global.GlobalDB.DB
@@ -264,11 +266,13 @@ func TestTorrentPushReseedChooseFallsBack(t *testing.T) {
 	assert.Equal(t, "坏的", resp.Results[0].DownloaderName)
 	assert.True(t, strings.HasPrefix(resp.Results[0].Message, "下载器 坏的 推不了：创建下载器实例失败"), resp.Results[0].Message)
 
-	// 有了的以外都推不了：跳过
+	// 有了的以外都推不了：跳过，结果写已经有的那台
 	resp = push("3", down.ID, has.ID)
 	assert.True(t, resp.Success)
 	require.Len(t, resp.Results, 1)
 	assert.True(t, resp.Results[0].Skipped)
+	assert.Equal(t, has.ID, resp.Results[0].DownloaderID)
+	assert.Equal(t, "有了", resp.Results[0].DownloaderName)
 	assert.NotEmpty(t, resp.Results[0].TorrentHash)
 	assert.True(t, strings.HasSuffix(resp.Results[0].Message, "；下载器 有了 里已经有这个种子"), resp.Results[0].Message)
 	assert.Len(t, e.f.calls, 1, "没推到要查的那一步")
@@ -283,4 +287,16 @@ func TestTorrentPushReseedChooseFallsBack(t *testing.T) {
 	assert.Contains(t, resp.Results[0].Message, "没有找到文件完全相同、已经下完的种子")
 	assert.Contains(t, resp.Results[0].Message, "；下载器 坏的 推不了：")
 	assert.Nil(t, e.added)
+
+	// 推送前辅种本身出错：不换下一台，直接报
+	other := models.DownloaderSetting{Name: "另一台", Type: "qbittorrent", URL: qbitHoldingServer(t).URL, Enabled: true}
+	require.NoError(t, db.Create(&other).Error)
+	calls := len(e.f.calls)
+	e.f.err = errors.New("读不到设置")
+	resp = push("5", e.dlID, other.ID)
+	assert.False(t, resp.Success)
+	require.Len(t, resp.Results, 1)
+	assert.Equal(t, e.dlID, resp.Results[0].DownloaderID)
+	assert.Equal(t, "推送前辅种失败: 读不到设置", resp.Results[0].Message)
+	assert.Len(t, e.f.calls, calls+1, "只查了一次")
 }

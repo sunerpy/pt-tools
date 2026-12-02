@@ -3,6 +3,7 @@ package reseed
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -110,7 +111,8 @@ func TestPushReseedForceMode(t *testing.T) {
 }
 
 // 选的下载器里都已经有这个种子：只看时不问（照常推送每一台都会报已经有了，改为辅种也推不进去）；只有一部分有时照旧报，
-// 改为辅种推到没有的那台。不在查找范围里的目标单独现读，读不了的按不知道算、照旧问（#933 网页推送评审）。
+// 改为辅种推到没有的那台。不在查找范围里的目标只问这一个种子（不读全部种子），问不了的按不知道算、照旧问。辅种任务正往
+// 选的下载器里加时同样不问；没加进选的下载器时照旧报进行中（#933 网页推送评审）。
 func TestPushReseedAskTargetsHold(t *testing.T) {
 	p := manualEnv(t)
 	p.dls[1].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
@@ -118,6 +120,10 @@ func TestPushReseedAskTargetsHold(t *testing.T) {
 	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.modeQuery(ptinternal.ReseedCheckAsk)).Action, "目标里已有，文件相同的在别处")
 	p.dls[2].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
 	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.modeQuery(ptinternal.ReseedCheckAsk)).Action, "同一个种子也在别处")
+	h := manualEnv(t)
+	h.dls[1].add(h.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	h.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.4, downloader.TorrentDownloading)
+	assert.Equal(t, ptinternal.PushReseedNone, h.check(h.modeQuery(ptinternal.ReseedCheckAsk)).Action, "文件相同的还在下载")
 
 	// 选了 qb 和 tr，只有 qb 里有：照旧报找到的
 	m := manualEnv(t)
@@ -137,16 +143,27 @@ func TestPushReseedAskTargetsHold(t *testing.T) {
 	o.dls[1].add(o.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
 	o.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
 	assert.Equal(t, ptinternal.PushReseedNone, o.check(o.modeQuery(ptinternal.ReseedCheckAsk)).Action, "范围外的目标里已有")
-	assert.Equal(t, 1, o.dls[1].lists)
-	// 目标读不了：按不知道算，照旧问
+	assert.Zero(t, o.dls[1].lists, "范围外的目标不读全部种子")
+	assert.Equal(t, 1, o.dls[1].checks)
+	// 目标问不了：按不知道算，照旧问
 	o.dls[1].mu.Lock()
-	o.dls[1].listErr = errors.New("连不上")
+	o.dls[1].existsErr = errors.New("连不上")
 	o.dls[1].mu.Unlock()
-	assert.Equal(t, ptinternal.PushReseedFound, o.check(o.modeQuery(ptinternal.ReseedCheckAsk)).Action, "读不了的目标")
+	assert.Equal(t, ptinternal.PushReseedFound, o.check(o.modeQuery(ptinternal.ReseedCheckAsk)).Action, "问不了的目标")
+
+	// 辅种任务正把它加进选的 qb（已经在列表里、在校验）：不问；任务在保种、选的 qb 里没有时照旧报进行中
+	a := manualEnv(t)
+	a.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	require.Equal(t, ptinternal.PushReseedQueued, a.check(a.query()).Action)
+	a.dls[2].add(a.hash, "Movie", onDisk("Movie"), 0, downloader.TorrentChecking)
+	q = a.modeQuery(ptinternal.ReseedCheckAsk)
+	q.TargetDownloaderIDs = []uint{2}
+	assert.Equal(t, ptinternal.PushReseedNone, a.check(q).Action, "选的下载器里辅种任务已经加进去了")
+	assert.Equal(t, ptinternal.PushReseedQueued, a.check(a.modeQuery(ptinternal.ReseedCheckAsk)).Action, "选的 qb 里没有")
 }
 
-// 先问、改为辅种现读种子列表：原种子在缓存期里下完了，马上再推就看得到、点得了改为辅种；读失败的那台照旧缓存期里不再等。
-// 自动的入口照旧用缓存（#933 网页推送评审）。
+// 先问现读种子列表：原种子在缓存期里下完了，马上再推就看得到、点得了改为辅种；改为辅种用先问时刚读的这份（挑到的和弹窗里
+// 说的是同一个，选的下载器里那份这几秒里下完了也不换）；读失败的那台照旧缓存期里不再等。自动的入口照旧用缓存（#933 网页推送评审）。
 func TestPushReseedAskForceReadFresh(t *testing.T) {
 	finish := func(f *pushDLFake) {
 		f.set("aaaa", func(t *downloader.Torrent, files []downloader.TorrentFile) {
@@ -168,7 +185,27 @@ func TestPushReseedAskForceReadFresh(t *testing.T) {
 	assert.Equal(t, 2, p.dls[2].lists)
 	res = p.check(p.modeQuery(ptinternal.ReseedCheckForce))
 	assert.Equal(t, ptinternal.PushReseedQueued, res.Action)
-	assert.Equal(t, 3, p.dls[2].lists)
+	assert.Equal(t, 2, p.dls[2].lists, "改为辅种不再读一遍")
+
+	// 弹窗说的是保种；点改为辅种以前，选的 qb 里那份也下完了：照旧加进保种
+	c := manualEnv(t)
+	c.dls[1].add("cccc", "Movie", onDisk("Movie"), 0.5, downloader.TorrentDownloading)
+	c.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	res = c.check(c.modeQuery(ptinternal.ReseedCheckAsk))
+	require.Equal(t, ptinternal.PushReseedFound, res.Action)
+	require.Equal(t, uint(2), res.DownloaderID)
+	finishOn := func(f *pushDLFake, h string) {
+		f.set(h, func(t *downloader.Torrent, files []downloader.TorrentFile) {
+			t.Progress, t.IsCompleted, t.State = 1, true, downloader.TorrentSeeding
+			for i := range files {
+				files[i].Progress = 1
+			}
+		})
+	}
+	finishOn(c.dls[1], "cccc")
+	res = c.check(c.modeQuery(ptinternal.ReseedCheckForce))
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action)
+	assert.Equal(t, uint(2), res.DownloaderID, "和弹窗里说的是同一台")
 
 	// 读失败的那台：缓存期里不再读，过了缓存期再读
 	f := manualEnv(t)
@@ -188,4 +225,51 @@ func TestPushReseedAskForceReadFresh(t *testing.T) {
 	finish(a.dls[2])
 	assert.Equal(t, ptinternal.PushReseedWaiting, a.check(a.query()).Action)
 	assert.Equal(t, 1, a.dls[2].lists, "自动的入口不现读")
+}
+
+// 读得慢的下载器（列表超时以后才读完）：先问、改为辅种用晚到的那份，不再现读、不再等满时限；按时读完的列表在现读超时时照用，
+// 不被超时盖掉。刷流（只查不辅种）照旧用缓存（#933 网页推送评审）。
+func TestPushReseedFreshReadSlowDownloader(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+
+	p := manualEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	release := make(chan struct{})
+	p.dls[2].mu.Lock()
+	p.dls[2].block = release
+	p.dls[2].mu.Unlock()
+	require.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action, "这次没等到 2 号的列表")
+	close(release)
+	require.Eventually(t, func() bool {
+		l, ok := p.svc.cachedPushList(2)
+		return ok && l.err == nil && l.late
+	}, 5*time.Second, 5*time.Millisecond, "晚到的列表存进缓存")
+	start := time.Now()
+	res := p.check(p.modeQuery(ptinternal.ReseedCheckAsk))
+	assert.Equal(t, ptinternal.PushReseedFound, res.Action, "用晚到的那份")
+	assert.Less(t, time.Since(start), pushListTimeout, "不再等满时限")
+	assert.Equal(t, 1, p.dls[2].lists, "不再现读")
+
+	// 按时读完的列表：现读这次卡住了，用缓存里的，缓存不被超时盖掉
+	f := manualEnv(t)
+	f.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	require.Equal(t, ptinternal.PushReseedFound, f.check(f.modeQuery(ptinternal.ReseedCheckAsk)).Action)
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	f.dls[2].mu.Lock()
+	f.dls[2].block = hold
+	f.dls[2].mu.Unlock()
+	assert.Equal(t, ptinternal.PushReseedFound, f.check(f.modeQuery(ptinternal.ReseedCheckAsk)).Action, "现读超时用缓存里的")
+	l, ok := f.svc.cachedPushList(2)
+	require.True(t, ok)
+	assert.NoError(t, l.err, "缓存里还是那份列表")
+
+	// 刷流（只查不辅种）缓存期里用缓存
+	b := brushEnv(t)
+	b.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	require.Equal(t, ptinternal.PushReseedSameData, b.check(b.skipQuery()).Action)
+	require.Equal(t, ptinternal.PushReseedSameData, b.check(b.skipQuery()).Action)
+	assert.Equal(t, 1, b.dls[2].lists, "刷流不现读")
 }

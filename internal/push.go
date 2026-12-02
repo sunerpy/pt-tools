@@ -143,10 +143,10 @@ func PushTorrentToDownloader(ctx context.Context, req PushTorrentRequest) (*Push
 	// 获取下载器配置
 	var dlSetting models.DownloaderSetting
 	if err := global.GlobalDB.DB.First(&dlSetting, req.DownloaderID).Error; err != nil {
-		return nil, fmt.Errorf("获取下载器失败: %w", err)
+		return nil, pushTargetError{fmt.Errorf("获取下载器失败: %w", err)}
 	}
 	if !dlSetting.Enabled {
-		return nil, fmt.Errorf("下载器 %s 未启用", dlSetting.Name)
+		return nil, pushTargetError{fmt.Errorf("下载器 %s 未启用", dlSetting.Name)}
 	}
 
 	// 下载器实例在门禁放行后才建：每次推送单独建一个，用完关闭，批量推送时不再一路累积会话
@@ -159,12 +159,24 @@ func PushTorrentToDownloader(ctx context.Context, req PushTorrentRequest) (*Push
 	connect := func() (downloader.Downloader, error) {
 		d, err := newPushDownloader(dlSetting)
 		if err != nil {
-			return nil, fmt.Errorf("创建下载器实例失败: %w", err)
+			return nil, pushTargetError{fmt.Errorf("创建下载器实例失败: %w", err)}
 		}
 		dl = d
 		return d, nil
 	}
 	return pushTorrent(ctx, pushTarget{ID: dlSetting.ID, Name: dlSetting.Name, AutoStart: dlSetting.AutoStart}, connect, req)
+}
+
+// pushTargetError 是「这台下载器推不了」的错误：读不到它的设置、没启用、连不上。换一台推可能就成（网页改为辅种按顺序换下一台）。
+type pushTargetError struct{ err error }
+
+func (e pushTargetError) Error() string { return e.err.Error() }
+func (e pushTargetError) Unwrap() error { return e.err }
+
+// IsPushTargetError 报告推送的错误出在目标下载器本身（读不到设置、没启用、连不上），不是种子、门禁或推送前辅种的问题。
+func IsPushTargetError(err error) bool {
+	var t pushTargetError
+	return errors.As(err, &t)
 }
 
 // pushTorrent 是推送的唯一实现。connect 在门禁放行后才调用，返回要用的下载器。

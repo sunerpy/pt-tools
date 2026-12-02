@@ -94,6 +94,7 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 		return none, err
 	}
 	ended := false
+	var active *ptinternal.PushReseedResult // 只看时进行中的任务：先看选的下载器里是不是都已经有了
 	switch result {
 	case RecordActive:
 		name := s.downloaderName(ctx, rec.DownloaderID)
@@ -103,10 +104,14 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 				Message: fmt.Sprintf("已在下载器 %s 里辅种（任务 %d），不收", name, derefUint(rec.JobID)),
 			}, nil
 		}
-		return ptinternal.PushReseedResult{
+		res := ptinternal.PushReseedResult{
 			Action: ptinternal.PushReseedQueued, DownloaderID: rec.DownloaderID, DownloaderName: name, JobID: derefUint(rec.JobID),
 			Message: fmt.Sprintf("已在下载器 %s 里辅种（任务 %d），这次没有推送", name, derefUint(rec.JobID)),
-		}, nil
+		}
+		if q.Mode != ptinternal.ReseedCheckAsk {
+			return res, nil
+		}
+		active = &res
 	case RecordRolledBack, RecordCanceled:
 		ended = true
 	case RecordFailed:
@@ -119,13 +124,20 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	// 等原种子下完的时间用完了（还在等、或者后台已经按到期改成了失败）：不再新开一段等待；原种子这时下完了照样辅种
 	waitOver := rec.ID != 0 && rec.WaitUntil != nil && !now.Before(*rec.WaitUntil)
 
-	// 网页手动推送（先问、改为辅种）现读种子列表：用户在下载器里看到原种子刚下完就再推，缓存里还是旧进度
-	// （#933 网页推送评审）；读失败、超时的照旧 pushListTTL 内不再等
-	fresh := q.Mode == ptinternal.ReseedCheckAsk || q.Mode == ptinternal.ReseedCheckForce
-	dls, failed := s.pushDownloaders(ctx, r, fresh)
-	if q.Mode == ptinternal.ReseedCheckAsk && s.targetsHold(ctx, q.TargetDownloaderIDs, hash, dls, failed) {
-		// 选的下载器里都已经有这个种子：照常推送每一台都会报已经有了，改为辅种也推不进去，不用问（#933 网页推送评审）
-		return none, nil
+	// 网页手动推送先问时现读种子列表：用户在下载器里看到原种子刚下完就再推，缓存里还是旧进度（#933 网页推送评审）；
+	// 读失败、超时的照旧 pushListTTL 内不再等，读得慢的用晚到的那份（见 pushTorrents）。用户选了改为辅种（Force）时
+	// 用先问时刚读的这份，挑到的原种子和弹窗里说的是同一个，也不再读一遍
+	dls, failed := s.pushDownloaders(ctx, r, q.Mode == ptinternal.ReseedCheckAsk)
+	// ask 是只看时报出结果前的最后一步：选的下载器里都已经有这个种子（包括辅种任务正往里加的）时不报，照常推送每一台
+	// 都会报已经有了，改为辅种也推不进去（#933 网页推送评审）。要报的时候才查，不占找原种子的时间
+	ask := func(res ptinternal.PushReseedResult) ptinternal.PushReseedResult {
+		if s.targetsHold(ctx, q.TargetDownloaderIDs, hash, dls, failed) {
+			return none
+		}
+		return res
+	}
+	if active != nil {
+		return ask(*active), nil
 	}
 	targets := map[uint]bool{}
 	for _, id := range q.TargetDownloaderIDs {
@@ -139,10 +151,14 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 		}
 		for _, t := range d.torrents {
 			if strings.EqualFold(t.InfoHash, hash) && !s.brushHolds(ctx, d.id, hash) {
-				return ptinternal.PushReseedResult{
+				res := ptinternal.PushReseedResult{
 					Action: ptinternal.PushReseedElsewhere, DownloaderID: d.id, DownloaderName: d.name, SourceName: t.Name,
 					Message: fmt.Sprintf("同一个种子已经在下载器 %s 里，没有再推", d.name),
-				}, nil
+				}
+				if q.Mode == ptinternal.ReseedCheckAsk {
+					res = ask(res)
+				}
+				return res, nil
 			}
 		}
 	}
@@ -170,9 +186,9 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 		// 只看（网页手动推送先问用户）：报出找到的，不建任务、不等、不写记录
 		switch {
 		case full != nil:
-			return found(full, true), nil
+			return ask(found(full, true)), nil
 		case partial != nil:
-			return found(partial, false), nil
+			return ask(found(partial, false)), nil
 		}
 		return none, nil
 	}
@@ -231,8 +247,8 @@ func (s *Service) brushHolds(ctx context.Context, dlID uint, hash string) bool {
 	return held
 }
 
-// targetsHold 报告这次推送选的下载器里都已经有这个种子（只看时用）。不在查找范围里的那几台单独现读；有一台读不了、
-// 不可用时按不知道算（返回假，照旧问）。
+// targetsHold 报告这次推送选的下载器里都已经有这个种子（只看时用）。不在查找范围里的那几台只问这一个种子在不在
+// （不读全部种子，最多等 targetCheckTimeout）；有一台问不了时按不知道算（返回假，照旧问）。
 func (s *Service) targetsHold(ctx context.Context, ids []uint, hash string, dls []*pushDL, failed map[uint]bool) bool {
 	if len(ids) == 0 || failed[allDownloaders] {
 		return false
@@ -247,19 +263,31 @@ func (s *Service) targetsHold(ctx context.Context, ids []uint, hash string, dls 
 			if failed[id] {
 				return false
 			}
-			var row models.DownloaderSetting
-			if err := s.cfg.DB.WithContext(ctx).Where("id = ? AND enabled = ?", id, true).Limit(1).Find(&row).Error; err != nil || row.ID == 0 {
+			if !s.targetHas(ctx, id, hash) {
 				return false
 			}
-			if d = s.pushDownloader(ctx, row, true); d == nil {
-				return false
-			}
+			continue
 		}
 		if !slices.ContainsFunc(d.torrents, func(t downloader.Torrent) bool { return strings.EqualFold(t.InfoHash, hash) }) {
 			return false
 		}
 	}
 	return true
+}
+
+// targetCheckTimeout 是只看时问一台不在查找范围里的下载器有没有这个种子最多等多久（给比对文件列表留出时间）。测试里改小。
+var targetCheckTimeout = 5 * time.Second
+
+// targetHas 问这台下载器有没有这个种子；取不到下载器、问不了、超时时返回假。
+func (s *Service) targetHas(ctx context.Context, id uint, hash string) bool {
+	dctx, cancel := context.WithTimeout(ctx, targetCheckTimeout)
+	defer cancel()
+	dl, _, err := s.downloader(dctx, id)
+	if err != nil {
+		return false
+	}
+	has, err := withCtx(dctx, func() (bool, error) { return dl.CheckTorrentExists(hash) })
+	return err == nil && has
 }
 
 // allDownloaders 是 failed 里「哪台都没读到」（读不了下载器设置）的键；下载器的编号从 1 开始。
@@ -428,10 +456,12 @@ func (s *Service) storePushList(id uint, l pushList, gen uint64) {
 // pushTorrents 是一台下载器的全部种子（缓存 pushListTTL；读失败、读这一台超时也缓存这么久）。读下载器的方法不收 ctx，
 // 放在协程里等，等到 dctx（这一台的时限）到期为止。超时以后那次读照样读完：读完时把结果存进缓存（时间记读完的时候），
 // 种子多、要读十几秒以上的下载器下一次检查就用这份，不会每次都超时。这次检查本身到期了、调用方取消了时不缓存超时。
-// fresh 为真时不用缓存、现读一次（读的结果照样存进缓存）；读失败、超时还在缓存期里的那台，pushDownloader 已经跳过了。
+// fresh 为真时不用缓存、现读一次（读的结果照样存进缓存）：只有超时以后才读完的列表（读得慢的下载器，现读多半也读不完）
+// 照用；现读超时时用缓存里还没过期的列表，不拿超时盖掉它。读失败、超时还在缓存期里的那台，pushDownloader 已经跳过了。
 func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader.Downloader, fresh bool) ([]downloader.Torrent, error) {
-	if l, ok := s.cachedPushList(id); ok && !fresh {
-		return l.torrents, l.err
+	cached, hasCached := s.cachedPushList(id)
+	if hasCached && (!fresh || cached.late) {
+		return cached.torrents, cached.err
 	}
 	start, gen := s.cfg.Now(), s.pushListGen(id)
 	type result struct {
@@ -448,6 +478,9 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 	case r := <-ch:
 		return r.torrents, r.err
 	case <-dctx.Done():
+		if hasCached && cached.err == nil {
+			return cached.torrents, nil // 现读超时：用缓存里的
+		}
 		err := fmt.Errorf("等下载器超时: %w", dctx.Err())
 		if ctx.Err() == nil {
 			s.storePushList(id, pushList{at: start, err: err}, gen)
