@@ -12,6 +12,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/internal/events"
 	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // job 是排队等着整理的一个种子。done 不为空时整理完把结果送回去（手动整理在等）。
@@ -723,19 +724,50 @@ func (s *Service) scan(ctx context.Context, set Settings) {
 				done[h] = true
 			}
 		}
+		// 和整理过的种子共用同一份数据的（辅种，或者别的工具加的同一份数据）不排：整理记录按文件记、谁最后整理谁是主人，
+		// 它没有自己的记录，每一轮都会被排一次空跑，会写记录的那几种整理（识别失败、没有视频等）还会让两个种子轮流抢走同一批记录。
+		// 这一轮排上的种子，和它共用数据的也不再排
+		sharing := downloader.NewDataSharing(all, downloader.FilesOf(dl))
+		covered := map[string]bool{}
 		for _, t := range all {
 			h := strings.ToLower(t.InfoHash)
-			if t.Progress < 1 || done[h] || !sc.match(ds.ID, t) || s.backedOff(ds.ID, t.ID) {
+			key := scanKey(t)
+			if t.Progress < 1 || done[h] || covered[h] || !sc.match(ds.ID, t) || s.backedOff(ds.ID, key) {
+				continue
+			}
+			if sharesOrganized(sharing, t, done) {
 				continue
 			}
 			if queued >= maxPerRound {
 				return
 			}
-			if s.enqueue(job{req: Request{DownloaderID: ds.ID, Hash: t.ID}, trigger: models.MediaTriggerScan}) {
+			// 按 info hash 排：整理按 hash 找种子（Transmission 的任务编号是会话里的数字，按它找不到）
+			if s.enqueue(job{req: Request{DownloaderID: ds.ID, Hash: key}, trigger: models.MediaTriggerScan}) {
 				queued++
+				for _, o := range sharing.Sharers(t) {
+					covered[strings.ToLower(o.InfoHash)] = true
+				}
 			}
 		}
 	}
+}
+
+// scanKey 是定期扫描排队用的种子标识：小写 info hash，没有时用下载器里的任务编号。
+func scanKey(t downloader.Torrent) string {
+	if h := strings.ToLower(strings.TrimSpace(t.InfoHash)); h != "" {
+		return h
+	}
+	return t.ID
+}
+
+// sharesOrganized 报告 t 和下载器里一个已经有整理记录的种子（done 里的，小写 info hash）共用同一份数据。
+func sharesOrganized(sharing *downloader.DataSharing, t downloader.Torrent, done map[string]bool) bool {
+	for _, o := range sharing.Sharers(t) {
+		if done[strings.ToLower(o.InfoHash)] {
+			return true
+		}
+	}
+	return false
 }
 
 func containsID(ids []uint, id uint) bool {
