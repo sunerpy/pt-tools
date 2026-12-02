@@ -231,6 +231,13 @@ func (m *BrushMonitor) noteSameData(site, id string) {
 	m.sameData[strings.ToLower(site)+"|"+id] = now
 }
 
+// forgetSameData 清掉记下的全部「别处已有相同数据」（推送前辅种不再查刷流时）。
+func (m *BrushMonitor) forgetSameData() {
+	m.sameMu.Lock()
+	defer m.sameMu.Unlock()
+	clear(m.sameData)
+}
+
 // sameDataSkip 是挑候选时用的：这个站点的种子 sameDataTTL 以内查到过下载器里已有这份数据。
 func (m *BrushMonitor) sameDataSkip(site string) func(id string) bool {
 	site = strings.ToLower(site)
@@ -901,9 +908,12 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 		task: task, def: def, siteHR: def != nil && def.HREnabled, byHash: byHash,
 		hrSettingH: ptinternal.SiteHRSeedTimeH(task.SiteName), hrRatio: ptinternal.SiteHRUploadRatio(task.SiteName),
 	}
-	// 记下的「别处已有相同数据」只在推送前辅种现在还查刷流时用：关掉或者来源里去掉刷流以后，这些种子照常收（#933 刷流评审）
+	// 记下的「别处已有相同数据」只在推送前辅种现在还查刷流时用：关掉或者来源里去掉刷流以后，这些种子照常收，记下的清掉
+	// （再打开时从头记，#933 刷流评审）
 	if ptinternal.PushReseedEnabledFor(ctx, ptinternal.SourceKindBrush) {
 		picker.skipSame = m.sameDataSkip(task.SiteName)
+	} else {
+		m.forgetSameData()
 	}
 	plan := brushListPlan(*task, site.Kind(), v2.BrushListOf(site))
 	var need *brushNeed

@@ -85,11 +85,13 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	}
 
 	// 已有的记录：任务进行中就不重复建。辅种没成（撤回、取消、核对没过）以后不再自动找原种子，照常推送：
-	// 换一份相同的数据多半也对不上，两份轮流试会一直建任务；要再试在「记录」里手动重试
+	// 换一份相同的数据多半也对不上，两份轮流试会一直建任务；要再试在「记录」里手动重试。只查不辅种（刷流）不建任务，
+	// 照样往下查：同一个种子在别处、有文件相同的种子时照样不收（#933 刷流评审）
 	rec, result, err := s.pushRecord(ctx, hash, site)
 	if err != nil {
 		return none, err
 	}
+	ended := false
 	switch result {
 	case RecordActive:
 		name := s.downloaderName(ctx, rec.DownloaderID)
@@ -104,11 +106,12 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 			Message: fmt.Sprintf("已在下载器 %s 里辅种（任务 %d），这次没有推送", name, derefUint(rec.JobID)),
 		}, nil
 	case RecordRolledBack, RecordCanceled:
-		return none, nil
+		ended = true
 	case RecordFailed:
-		if !rec.Retryable {
-			return none, nil
-		}
+		ended = !rec.Retryable
+	}
+	if ended && q.Mode != ptinternal.ReseedCheckSkip {
+		return none, nil
 	}
 	now := s.cfg.Now()
 	// 等原种子下完的时间用完了（还在等、或者后台已经按到期改成了失败）：不再新开一段等待；原种子这时下完了照样辅种
@@ -468,8 +471,17 @@ func withCtx[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	}
 }
 
-// ForgetPushList 让这台下载器下一次重读种子列表（推送成功加进了一个种子以后，见 internal.forgetPushList）。
-func (s *Service) ForgetPushList(downloaderID uint) { s.dropPushList(downloaderID) }
+// ForgetPushList 让这台下载器下一次重读种子列表（推送往它里面加了种子以后，见 internal.ForgetPushList）；已经开始的读的结果
+// 也不再存。缓存的是读失败、超时的结果时不动：加得进种子说明连得上，是那台读得慢，丢掉的话下一次检查又要等满时限、还是读不到；
+// 晚到的列表照旧存（可能缺刚加的这一个，#933 刷流评审）。
+func (s *Service) ForgetPushList(downloaderID uint) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	if l, ok := s.pushLists[downloaderID]; ok && l.err != nil {
+		return
+	}
+	s.dropPushListLocked(downloaderID)
+}
 
 // PushReseedEnabled 报告这个入口现在查不查推送前辅种：设置开着、来源里选了它。读不到设置时按查（宁可不重下）。
 func (s *Service) PushReseedEnabled(ctx context.Context, source string) bool {
@@ -480,15 +492,20 @@ func (s *Service) PushReseedEnabled(ctx context.Context, source string) bool {
 	return r.PushEnabled && slices.Contains(pushSourcesOf(r), source)
 }
 
-// dropPushList 让这台下载器下一次重读种子列表（建了任务以后、推送加进了种子以后）；已经开始的读的结果也不再存。
+// dropPushList 让这台下载器下一次重读种子列表（建了辅种任务以后）；已经开始的读的结果也不再存。
 func (s *Service) dropPushList(id uint) {
 	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	s.dropPushListLocked(id)
+}
+
+// dropPushListLocked 是 dropPushList 的本体，调用方持有 pushMu。
+func (s *Service) dropPushListLocked(id uint) {
 	delete(s.pushLists, id)
 	if s.pushGen == nil {
 		s.pushGen = map[uint]uint64{}
 	}
 	s.pushGen[id]++
-	s.pushMu.Unlock()
 }
 
 // findSameFiles 在范围里找文件和新种子完全相同的种子：返回已经下完的（full，带内容布局），没有时返回第一个还在下的（partial）。

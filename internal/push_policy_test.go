@@ -70,19 +70,41 @@ func TestPush_RecheckAfterGatesRejectsAndReleases(t *testing.T) {
 }
 
 // 承诺到期暂停、结束时间可信：先暂停加入、登记监控，记账成功后才开始；记账失败时保持暂停并如实返回。
-// 推送成功加进一个种子以后，推送前辅种丢掉那台下载器的种子列表缓存，下一次检查（例如紧接着的另一个刷流任务）现读，
-// 看得到刚加的这份数据；没加进去（失败、已经有了）时不丢（#933 刷流评审）。
+// 推送往下载器里加了种子以后，推送前辅种丢掉那台下载器的种子列表缓存，下一次检查（例如紧接着的另一个刷流任务）现读，
+// 看得到刚加的这份数据；加入报错时也丢（响应超时但其实加进去了）。门禁拒绝、预检就发现已经有了时没有加入，不丢（#933 刷流评审）。
 func TestPush_ForgetsPushReseedListAfterAdd(t *testing.T) {
 	r := pushRig(t)
 	f := &forgetReseeder{}
 	withReseeder(t, f)
-	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
-		SiteID: "springsunday", TorrentID: "fl1", TorrentData: roundTorrentBytes("fl1"), DownloaderID: r.dlID("qb"),
-		Policy: AdmissionPolicy{SourceKind: SourceKindManual},
-	})
+	req := func(id string) PushTorrentRequest {
+		return PushTorrentRequest{
+			SiteID: "springsunday", TorrentID: id, TorrentData: roundTorrentBytes(id), DownloaderID: r.dlID("qb"),
+			Policy: AdmissionPolicy{SourceKind: SourceKindManual},
+		}
+	}
+	res, err := PushTorrentToDownloader(context.Background(), req("fl1"))
 	require.NoError(t, err)
 	require.Equal(t, PushStatusPushed, res.Status)
 	assert.Equal(t, []uint{r.dlID("qb")}, f.forgot)
+
+	res, err = PushTorrentToDownloader(context.Background(), req("fl1"))
+	require.NoError(t, err)
+	require.Equal(t, PushStatusDuplicate, res.Status)
+	assert.Len(t, f.forgot, 1, "预检就发现已经有了：没有加入")
+
+	t.Cleanup(SwapPushDownloaderFactory(func(s models.DownloaderSetting) (downloader.Downloader, error) {
+		return &addTimeoutDL{fakeDL: r.dls[s.Name]}, nil
+	}))
+	_, err = PushTorrentToDownloader(context.Background(), req("fl2"))
+	require.ErrorContains(t, err, "推送种子失败")
+	assert.Equal(t, []uint{r.dlID("qb"), r.dlID("qb")}, f.forgot, "加入报错也丢")
+}
+
+// addTimeoutDL 加入时报超时（下载器可能其实收下了）。
+type addTimeoutDL struct{ *fakeDL }
+
+func (d *addTimeoutDL) AddTorrentFileEx([]byte, downloader.AddTorrentOptions) (downloader.AddTorrentResult, error) {
+	return downloader.AddTorrentResult{}, context.DeadlineExceeded
 }
 
 func TestPush_PausePromisedBookkeeping(t *testing.T) {

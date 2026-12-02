@@ -645,6 +645,34 @@ func TestPushReseedSlowListCachedLate(t *testing.T) {
 	assert.Equal(t, 1, p.dls[2].lists, "用的是晚到的那次，不重读")
 }
 
+// 读得慢的下载器这次超时以后，推送往它里面加了种子：超时的结果不丢，下一次检查不再等它；那次读晚到的列表照旧存、照旧用
+// （以前推送一加种子就丢掉，每次检查都要等满时限、这台一直查不到，#933 刷流评审）。
+func TestPushReseedSlowListSurvivesForget(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	release := make(chan struct{})
+	p.dls[2].mu.Lock()
+	p.dls[2].block = release
+	p.dls[2].mu.Unlock()
+
+	require.Equal(t, ptinternal.PushReseedNone, p.check(p.query(1)).Action, "这次没等到 2 号的列表")
+	p.svc.ForgetPushList(2) // 推送往 2 号里加了别的种子
+	start := time.Now()
+	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.query(1)).Action)
+	assert.Less(t, time.Since(start), pushListTimeout, "缓存期里不再等它")
+	close(release)
+	require.Eventually(t, func() bool {
+		l, ok := p.svc.cachedPushList(2)
+		return ok && l.err == nil && len(l.torrents) == 1
+	}, 5*time.Second, 5*time.Millisecond, "晚到的列表存进缓存")
+	res := p.check(p.query(1))
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Equal(t, 1, p.dls[2].lists, "用的是晚到的那次")
+}
+
 // PushReseedEnabled：设置开着、来源里选了这个入口才算查（刷流用它决定记下的「别处已有相同数据」还用不用）。
 func TestPushReseedEnabled(t *testing.T) {
 	p := newPushEnv(t)
@@ -674,14 +702,30 @@ func TestStorePushListKeepsNewer(t *testing.T) {
 	assert.Error(t, got.err, "一样新的照常盖")
 
 	// 读开始以后缓存被丢掉过（推送刚加了种子）：这次读的结果不存，下一次现读
+	p.svc.dropPushList(2)
+	p.svc.storePushList(2, list, p.svc.pushListGen(2))
 	gen := p.svc.pushListGen(2)
 	p.svc.ForgetPushList(2)
+	_, ok = p.svc.cachedPushList(2)
+	assert.False(t, ok, "推送加了种子：丢掉缓存的列表")
 	p.svc.storePushList(2, list, gen)
 	_, ok = p.svc.cachedPushList(2)
 	assert.False(t, ok, "丢掉以前开始的读不存")
 	p.svc.storePushList(2, list, p.svc.pushListGen(2))
 	_, ok = p.svc.cachedPushList(2)
 	assert.True(t, ok)
+
+	// 缓存的是读失败、超时：推送加了种子也不动（那台读得慢，丢掉的话下一次又要等满时限），以前开始的读晚到的列表照旧存
+	p.svc.storePushList(2, pushList{at: p.now, err: errors.New("等下载器超时")}, p.svc.pushListGen(2))
+	gen = p.svc.pushListGen(2)
+	p.svc.ForgetPushList(2)
+	got, ok = p.svc.cachedPushList(2)
+	require.True(t, ok, "读失败的结果留着")
+	assert.Error(t, got.err)
+	p.svc.storePushList(2, list, gen)
+	got, ok = p.svc.cachedPushList(2)
+	require.True(t, ok)
+	assert.NoError(t, got.err, "晚到的列表照旧存")
 }
 
 // 各台下载器同时读：两台都卡住时同时在等，不是一台等完再读下一台（一台卡住会把整次检查的时限用完）。

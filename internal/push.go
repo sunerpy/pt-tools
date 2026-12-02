@@ -443,6 +443,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	} else {
 		result, err = dl.AddTorrentFileEx(req.TorrentData, opts)
 	}
+	// 推送前辅种缓存的这台下载器的种子列表里没有刚加的这个：下一次检查（例如紧接着的另一个刷流任务）现读。报错时也丢：
+	// 响应超时但其实加进去了（#933 刷流评审）
+	ForgetPushList(target.ID)
 	if err != nil {
 		// 推送失败：归还预留配额，避免 budget 永久占用。标记留着：响应超时但其实加进去了时，对账按哈希找回（任务是暂停加入的）
 		release()
@@ -498,8 +501,6 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			Status:      PushStatusDuplicate,
 		}, nil
 	}
-	// 推送前辅种缓存的这台下载器的种子列表里没有刚加的这个：下一次检查（例如紧接着的另一个刷流任务）现读（#933 刷流评审）
-	forgetPushList(target.ID)
 	// 推送成功的预留由 scheduler/cleanup_monitor 周期 Reset 归还，避免与
 	// downloader.GetIncompletePendingBytes 在 qBit 可见性窗口内双重计数
 	// （Issue #299 race，详见 disk_budget.go 顶部注释）。

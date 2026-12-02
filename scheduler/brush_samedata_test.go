@@ -48,7 +48,7 @@ func TestBrushSkipsSameData(t *testing.T) {
 		r.addItem(t, "2", func(i *v2.TorrentItem) { i.Leechers = 50 })
 		push := r.mon.cfg.Push
 		r.mon.cfg.Push = func(ctx context.Context, req ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
-			if req.TorrentID == "1" {
+			if req.TorrentID == "1" && sw.on {
 				r.pushes = append(r.pushes, req)
 				return &ptinternal.PushTorrentResult{Success: true, Skipped: true, Status: status, Message: "下载器 保种 里已有文件完全相同的种子「A」，不收"}, nil
 			}
@@ -76,12 +76,14 @@ func TestBrushSkipsSameData(t *testing.T) {
 		require.NotEmpty(t, rows)
 		assert.Contains(t, stepTexts(rows[0], brushStepInfo), "以前加过的 1 个、别处已有相同数据 1 个、符合条件 0 个")
 
-		// 推送前辅种不再查刷流：记下的不再跳过，又下 1 的种子文件、再推一次
+		// 推送前辅种不再查刷流：记下的不再跳过，又下 1 的种子文件、再推一次；记下的清掉，再打开时从头记
 		sw.on = false
 		r.clock.Advance(10 * time.Minute)
 		_, err = r.mon.RunTask(context.Background(), task.ID)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"1", "2", "1"}, r.site.downloads, "关掉以后照常挑")
+		sw.on = true
+		assert.False(t, r.mon.sameDataSkip(task.SiteName)("1"), "关着时跑过一轮：记下的清掉了")
 	}
 }
 

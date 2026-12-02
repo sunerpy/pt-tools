@@ -162,8 +162,9 @@ type pushListForgetter interface {
 	ForgetPushList(downloaderID uint)
 }
 
-// forgetPushList 让推送前辅种下一次现读这台下载器的种子列表；没接上或不支持时什么也不做。
-func forgetPushList(downloaderID uint) {
+// ForgetPushList 让推送前辅种下一次现读这台下载器的种子列表（往它里面加了种子以后调用，包括下载器页面直接加的）；
+// 没接上或不支持时什么也不做。
+func ForgetPushList(downloaderID uint) {
 	if f, ok := pushReseeder().(pushListForgetter); ok {
 		f.ForgetPushList(downloaderID)
 	}
