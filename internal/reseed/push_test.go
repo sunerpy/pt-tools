@@ -612,11 +612,41 @@ func TestPushReseedStuckDownloaderLookup(t *testing.T) {
 	q := p.query(2)
 	q.TorrentID, q.DetailID = "guid-2", "78"
 	q.TorrentData, q.InfoHash = torrentWith(t, "Other", map[string]int64{"z.mkv": 5}, "z")
+	p.svc.ForgetPushList(1) // 推送往卡住的那台加了种子：等它超时的结果照样留着
 	start = time.Now()
 	_, err = p.svc.CheckPushReseed(ctx, q)
 	require.NoError(t, err)
 	assert.Less(t, time.Since(start), pushListTimeout/2, "卡住的那台不再等")
 	assert.EqualValues(t, 1, lookups.Load(), "缓存期里不再取那台下载器")
+}
+
+// 读得慢的下载器缓存过期以后重读，读到一半推送往它里面加了种子（缓存失效、代数变了）：这次读超时的结果照样存，下一次检查
+// 不再等满时限（以前代数一变就不存，两个入口交替往它里面推时每次检查都等满，#933 刷流评审）。
+func TestPushReseedTimeoutStoredAcrossForget(t *testing.T) {
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	p := brushEnv(t)
+	entered := make(chan *pushDLFake, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	p.dls[2].mu.Lock()
+	p.dls[2].block, p.dls[2].entered = release, entered
+	p.dls[2].mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = p.svc.CheckPushReseed(p.ctx, p.skipQuery())
+	}()
+	<-entered
+	p.svc.ForgetPushList(2)
+	<-done
+	l, ok := p.svc.cachedPushList(2)
+	require.True(t, ok, "超时的结果存下了")
+	assert.True(t, l.timedOut)
+	start := time.Now()
+	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.skipQuery()).Action)
+	assert.Less(t, time.Since(start), pushListTimeout, "不再等满时限")
 }
 
 // 读种子列表比 pushListTimeout 慢、但读得完的下载器：这次超时，读完以后结果存进缓存，下一次检查用它找到数据

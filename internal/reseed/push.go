@@ -331,9 +331,9 @@ func (s *Service) pushDownloader(ctx context.Context, row models.DownloaderSetti
 
 // cachedPushList 是这台下载器还在缓存期里的种子列表（或读失败的结果）。
 func (s *Service) cachedPushList(id uint) (pushList, bool) {
-	now := s.cfg.Now()
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
+	now := s.cfg.Now()
 	l, ok := s.pushLists[id]
 	if !ok || !listFresh(l, now) {
 		return pushList{}, false
@@ -354,10 +354,12 @@ func (s *Service) pushListGen(id uint) uint64 {
 }
 
 // storePushList 缓存一次读的结果；已经有更新的结果（at 更晚）、或者这次读开始以后缓存被丢掉过（gen 变了）时不存。
+// 等这台超时的结果不看 gen：它不带列表，存下它不会把缺刚加种子的列表当新的用，不存的话读得慢的下载器每次都要重新等满时限
+// （#933 刷流评审）。
 func (s *Service) storePushList(id uint, l pushList, gen uint64) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
-	if s.pushGen[id] != gen {
+	if s.pushGen[id] != gen && !l.timedOut {
 		return
 	}
 	if s.pushLists == nil {
@@ -426,9 +428,9 @@ func withCtx[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 // 还是读不到；晚到的列表照旧存、照旧用（缺刚加的这几个，和以前一样）。很快就报错的失败（连不上等）、过了缓存期的照常丢
 // （#933 刷流评审）。
 func (s *Service) ForgetPushList(downloaderID uint) {
-	now := s.cfg.Now()
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
+	now := s.cfg.Now() // 拿到锁以后再读时钟：拿锁前刚存进来的条目不会被当成过期
 	if l, ok := s.pushLists[downloaderID]; ok && (l.timedOut || l.late) && listFresh(l, now) {
 		return
 	}
