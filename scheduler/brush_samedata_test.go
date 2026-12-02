@@ -107,8 +107,8 @@ func TestBrushSameDataTTL(t *testing.T) {
 	assert.False(t, kept, "过期的清掉")
 }
 
-// 同一个种子已在别的下载器里并受免费结束监控（放置闸门拒绝）：刷流跳过它、接着下一个，不再整轮停下；推送前辅种查刷流时
-// 和别处已有相同数据一样记下，之后 24 小时不再下它的种子文件（#933 刷流评审）。
+// 同一个种子已在别的下载器里并受免费结束监控（放置闸门拒绝）：刷流跳过它、接着下一个，不再整轮停下；不管推送前辅种开没开
+// 都记下，之后 24 小时不再下它的种子文件，运行记录里写有几个（#933 刷流评审）。
 func TestBrushSkipsPlacementRejection(t *testing.T) {
 	withBrushReseed(t, true)
 	r := newBrushRig(t)
@@ -133,8 +133,12 @@ func TestBrushSkipsPlacementRejection(t *testing.T) {
 	_, err = r.mon.RunTask(context.Background(), task.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"1", "2"}, r.site.downloads, "24 小时内不再下它的种子文件")
+	rows, _, err := models.NewBrushRepository(r.db.DB).ListRuns(task.ID, 10, 0)
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	assert.Contains(t, stepTexts(rows[0], brushStepInfo), "以前加过的 1 个、已在别的下载器里受免费结束监控 1 个、符合条件 0 个")
 
-	// 推送前辅种不查刷流时照样跳过、不停轮，但不记（记下的只在查刷流时用）
+	// 推送前辅种没开、来源里没选刷流时照样记下：放置闸门和推送前辅种无关
 	sw := withBrushReseed(t, false)
 	o := newBrushRig(t)
 	otask := o.task(t, func(bt *models.BrushTask) { bt.MaxDownloading = 5 })
@@ -145,6 +149,38 @@ func TestBrushSkipsPlacementRejection(t *testing.T) {
 	ores, err := o.mon.RunTask(context.Background(), otask.ID)
 	require.NoError(t, err)
 	assert.Len(t, ores.Skipped, 1)
+	assert.True(t, o.mon.placedSkip(otask.SiteName)("1"), "没查刷流时也记下")
+	o.clock.Advance(10 * time.Minute)
+	_, err = o.mon.RunTask(context.Background(), otask.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1"}, o.site.downloads, "24 小时内不再下它的种子文件")
+	// 推送前辅种开开关关（清掉记下的别处已有相同数据）不影响它
 	sw.on = true
-	assert.False(t, o.mon.sameDataSkip(otask.SiteName)("1"), "没查刷流时不记")
+	_, err = o.mon.RunTask(context.Background(), otask.ID)
+	require.NoError(t, err)
+	sw.on = false
+	_, err = o.mon.RunTask(context.Background(), otask.ID)
+	require.NoError(t, err)
+	assert.True(t, o.mon.placedSkip(otask.SiteName)("1"))
+	assert.False(t, o.mon.sameDataSkip(otask.SiteName)("1"), "两种分开记")
+}
+
+// 记下的「已在别的下载器里受免费结束监控」按站点与编号认，24 小时以后不再跳过，记新的时顺手清掉过期的。
+func TestBrushPlacedTTL(t *testing.T) {
+	r := newBrushRig(t)
+	m := r.mon
+	m.notePlaced("HDSky", "1")
+	skip := m.placedSkip("hdsky")
+	assert.True(t, skip("1"))
+	assert.False(t, skip("2"))
+	assert.False(t, m.placedSkip("mteam")("1"), "别的站点的同一个编号不算")
+	r.clock.Advance(placedTTL - time.Minute)
+	assert.True(t, skip("1"))
+	r.clock.Advance(time.Minute)
+	assert.False(t, skip("1"), "24 小时以后再试")
+	m.notePlaced("hdsky", "2")
+	m.sameMu.Lock()
+	_, kept := m.placed["hdsky|1"]
+	m.sameMu.Unlock()
+	assert.False(t, kept, "过期的清掉")
 }
