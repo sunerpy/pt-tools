@@ -109,13 +109,22 @@ type fakeDL struct {
 	files    map[string][]downloader.TorrentFile
 	// kind 是下载器类型，空着按 qBittorrent
 	kind downloader.DownloaderType
+	// listErr 不为空时读全部种子失败；lists 是读全部种子的次数
+	listErr error
+	lists   int
 	// checks、lockedChecks、checkErr、beforeCheck 见 CheckTorrentExists
 	checks, lockedChecks int
 	checkErr             error
 	beforeCheck          func(hash string)
 }
 
-func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) { return f.torrents, nil }
+func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
+	f.lists++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.torrents, nil
+}
 
 // CheckTorrentExists 按 info hash 找（不分大小写）；checkErr 不为空时问不了。lockedChecks 是问的时候删除锁拿着的次数
 // （建辅种任务要在删除锁里确认原种子还在），beforeCheck 不为空时问以前用问的 hash 调用一次（模拟核对完以后原种子被删）。
@@ -224,6 +233,8 @@ type env struct {
 	srcHash string
 	// siteIDs 是 pt-tools 里已配置的站点（默认只有 hdsky）
 	siteIDs []string
+	// others 是除了 1 号以外的下载器（编号 → 假下载器，名字是 dl<编号>），设置行由测试自己建
+	others map[uint]*fakeDL
 }
 
 func newEnv(t *testing.T) *env {
@@ -252,6 +263,9 @@ func newEnv(t *testing.T) *env {
 		files: map[string][]downloader.TorrentFile{src: {{Name: "Movie/a.mkv", Size: 100}, {Name: "Movie\\sub\\b.srt", Size: 1}}},
 	}
 	dls := transfer.DownloadersFunc(func(_ context.Context, id uint) (downloader.Downloader, models.DownloaderSetting, error) {
+		if d, ok := e.others[id]; ok {
+			return d, models.DownloaderSetting{ID: id, Name: fmt.Sprintf("dl%d", id)}, nil
+		}
 		if id != 1 {
 			return nil, models.DownloaderSetting{}, errors.New("下载器未启用")
 		}
