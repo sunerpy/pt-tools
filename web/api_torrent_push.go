@@ -4,11 +4,13 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sunerpy/pt-tools/global"
@@ -381,23 +383,47 @@ func previewPushReseed(ctx context.Context, req TorrentPushRequest, siteID, torr
 	return out
 }
 
-// pushAsReseed 是用户选了改为辅种：推一次（推送的是选的第一台下载器；挑原种子按选的全部下载器，和先问时一样，
-// 弹窗里说的那台就是加进去的那台），辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。
+// pushAsReseed 是用户选了改为辅种：推一次（挑原种子按选的全部下载器，和先问时一样，弹窗里说的那台就是加进去的那台），
+// 辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。推送按选的顺序找一台：推不了（连不上、没启用）或者里面
+// 已经有这个种子时换下一台。改为辅种不往推送的那台加种子，它只用来过推送前的检查（#933 网页推送评审）。
 func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteID, torrentID string, data []byte) TorrentPushResponse {
 	pushReq := internal.PushTorrentRequest{
 		SiteID: siteID, TorrentID: torrentID, DetailID: torrentID, TorrentData: data, Title: req.TorrentTitle,
-		Category: req.Category, Tags: req.Tags, SavePath: req.SavePath, DownloaderID: req.DownloaderIDs[0],
+		Category: req.Category, Tags: req.Tags, SavePath: req.SavePath,
 		Policy:      internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},
 		ReseedCheck: internal.ReseedCheckForce, ReseedTargets: req.DownloaderIDs,
 	}
 	if req.TMDBID > 0 {
 		pushReq.Media = &internal.PushMedia{Type: req.MediaType, TMDBID: req.TMDBID, Season: req.Season}
 	}
-	item := TorrentPushResultItem{DownloaderID: req.DownloaderIDs[0], DownloaderName: downloaderNameOf(req.DownloaderIDs[0])}
-	res, err := internal.PushTorrentToDownloader(ctx, pushReq)
+	var (
+		res, dup *internal.PushTorrentResult
+		used     uint
+		notes    []string
+	)
+	for _, id := range req.DownloaderIDs {
+		pushReq.DownloaderID = id
+		r, err := internal.PushTorrentToDownloader(ctx, pushReq)
+		if err == nil && (r == nil || r.Status != internal.PushStatusDuplicate) {
+			res, used = r, id
+			break
+		}
+		name := cmp.Or(downloaderNameOf(id), strconv.FormatUint(uint64(id), 10))
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("下载器 %s 推不了：%v", name, err))
+		} else {
+			dup = r
+			notes = append(notes, fmt.Sprintf("下载器 %s 里已经有这个种子", name))
+		}
+	}
+	item := TorrentPushResultItem{DownloaderID: cmp.Or(used, req.DownloaderIDs[0])}
+	item.DownloaderName = downloaderNameOf(item.DownloaderID)
 	switch {
-	case err != nil:
-		item.Message = err.Error()
+	case used == 0 && dup != nil:
+		// 选的下载器里都已经有了，或者有了的以外都推不了
+		item.Success, item.Skipped, item.TorrentHash = true, true, dup.TorrentHash
+	case used == 0:
+		// 选的都推不了：原因都在 notes 里
 	case res == nil:
 		item.Message = "推送没有结果"
 	case res.Status == internal.PushStatusReseedQueued && res.Reseed != nil:
@@ -411,6 +437,9 @@ func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteI
 		if res.Reseed != nil && res.Status == internal.PushStatusSkippedElsewhere {
 			item.DownloaderID, item.DownloaderName = res.Reseed.DownloaderID, res.Reseed.DownloaderName
 		}
+	}
+	if len(notes) > 0 {
+		item.Message = strings.TrimPrefix(item.Message+"；"+strings.Join(notes, "；"), "；")
 	}
 	out := TorrentPushResponse{Success: item.Success, Results: []TorrentPushResultItem{item}, Message: item.Message}
 	global.GetSlogger().Infof("[TorrentPush] 改为辅种: title=%s, site=%s, success=%v: %s", req.TorrentTitle, siteID, item.Success, item.Message)

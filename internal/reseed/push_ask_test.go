@@ -1,6 +1,7 @@
 package reseed
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -106,4 +107,85 @@ func TestPushReseedForceMode(t *testing.T) {
 	w.dls[2].set("aaaa", func(t *downloader.Torrent, _ []downloader.TorrentFile) { t.State = downloader.TorrentPaused })
 	assert.Equal(t, ptinternal.PushReseedNone, w.check(w.modeQuery(ptinternal.ReseedCheckForce)).Action)
 	assert.Equal(t, models.ReseedWaiting, w.record().State, "不动 RSS 在等的记录")
+}
+
+// 选的下载器里都已经有这个种子：只看时不问（照常推送每一台都会报已经有了，改为辅种也推不进去）；只有一部分有时照旧报，
+// 改为辅种推到没有的那台。不在查找范围里的目标单独现读，读不了的按不知道算、照旧问（#933 网页推送评审）。
+func TestPushReseedAskTargetsHold(t *testing.T) {
+	p := manualEnv(t)
+	p.dls[1].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.modeQuery(ptinternal.ReseedCheckAsk)).Action, "目标里已有，文件相同的在别处")
+	p.dls[2].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	assert.Equal(t, ptinternal.PushReseedNone, p.check(p.modeQuery(ptinternal.ReseedCheckAsk)).Action, "同一个种子也在别处")
+
+	// 选了 qb 和 tr，只有 qb 里有：照旧报找到的
+	m := manualEnv(t)
+	m.dls[1].add(m.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	m.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	q := m.modeQuery(ptinternal.ReseedCheckAsk)
+	q.TargetDownloaderIDs = []uint{1, 3}
+	res := m.check(q)
+	assert.Equal(t, ptinternal.PushReseedFound, res.Action)
+	assert.Equal(t, uint(2), res.DownloaderID)
+
+	// 查找范围只有保种：目标 qb 不在范围里，单独读
+	o := manualEnv(t)
+	scope := []uint{2}
+	_, err := o.svc.SaveSettings(o.ctx, SettingsUpdate{PushDownloaderIDs: &scope})
+	require.NoError(t, err)
+	o.dls[1].add(o.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	o.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	assert.Equal(t, ptinternal.PushReseedNone, o.check(o.modeQuery(ptinternal.ReseedCheckAsk)).Action, "范围外的目标里已有")
+	assert.Equal(t, 1, o.dls[1].lists)
+	// 目标读不了：按不知道算，照旧问
+	o.dls[1].mu.Lock()
+	o.dls[1].listErr = errors.New("连不上")
+	o.dls[1].mu.Unlock()
+	assert.Equal(t, ptinternal.PushReseedFound, o.check(o.modeQuery(ptinternal.ReseedCheckAsk)).Action, "读不了的目标")
+}
+
+// 先问、改为辅种现读种子列表：原种子在缓存期里下完了，马上再推就看得到、点得了改为辅种；读失败的那台照旧缓存期里不再等。
+// 自动的入口照旧用缓存（#933 网页推送评审）。
+func TestPushReseedAskForceReadFresh(t *testing.T) {
+	finish := func(f *pushDLFake) {
+		f.set("aaaa", func(t *downloader.Torrent, files []downloader.TorrentFile) {
+			t.Progress, t.IsCompleted, t.State = 1, true, downloader.TorrentSeeding
+			for i := range files {
+				files[i].Progress = 1
+			}
+		})
+	}
+	p := manualEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.95, downloader.TorrentDownloading)
+	res := p.check(p.modeQuery(ptinternal.ReseedCheckAsk))
+	require.Equal(t, ptinternal.PushReseedFound, res.Action)
+	require.False(t, res.SourceComplete)
+	finish(p.dls[2])
+	res = p.check(p.modeQuery(ptinternal.ReseedCheckAsk))
+	assert.True(t, res.SourceComplete, "缓存期里也现读")
+	assert.Equal(t, "下载器 保种 里已有文件完全相同的种子「Movie」", res.Message)
+	assert.Equal(t, 2, p.dls[2].lists)
+	res = p.check(p.modeQuery(ptinternal.ReseedCheckForce))
+	assert.Equal(t, ptinternal.PushReseedQueued, res.Action)
+	assert.Equal(t, 3, p.dls[2].lists)
+
+	// 读失败的那台：缓存期里不再读，过了缓存期再读
+	f := manualEnv(t)
+	f.dls[2].listErr = errors.New("连不上")
+	assert.Equal(t, ptinternal.PushReseedNone, f.check(f.modeQuery(ptinternal.ReseedCheckAsk)).Action)
+	f.dls[2].listErr = nil
+	f.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	assert.Equal(t, ptinternal.PushReseedNone, f.check(f.modeQuery(ptinternal.ReseedCheckAsk)).Action)
+	assert.Equal(t, 1, f.dls[2].lists, "读失败的照旧缓存")
+	f.expire()
+	assert.Equal(t, ptinternal.PushReseedFound, f.check(f.modeQuery(ptinternal.ReseedCheckAsk)).Action)
+
+	// 自动的入口（RSS）缓存期里用缓存：原种子下完了也还按在下、接着等
+	a := manualEnv(t)
+	a.dls[2].add("aaaa", "Movie", onDisk("Movie"), 0.95, downloader.TorrentDownloading)
+	require.Equal(t, ptinternal.PushReseedWaiting, a.check(a.query()).Action)
+	finish(a.dls[2])
+	assert.Equal(t, ptinternal.PushReseedWaiting, a.check(a.query()).Action)
+	assert.Equal(t, 1, a.dls[2].lists, "自动的入口不现读")
 }

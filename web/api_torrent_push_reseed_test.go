@@ -203,3 +203,84 @@ func TestApiTorrentPushReseedValidation(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "reseed must be ask, reseed or download")
 }
+
+// qbitHoldingServer 是一个已经有任何种子的假 qBittorrent：查种子属性都回 200。
+func qbitHoldingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v4.6.0"))
+		case "/api/v2/torrents/properties":
+			_, _ = w.Write([]byte(`{"save_path":"/downloads"}`))
+		case "/api/v2/torrents/add":
+			t.Errorf("不该往已经有的那台加种子")
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// 改为辅种按选的顺序找一台推：推不了（连不上）、里面已经有这个种子的换下一台，原因写进结果；选的都推不了时报出各台的原因，
+// 都已经有了时是跳过（#933 网页推送评审）。
+func TestTorrentPushReseedChooseFallsBack(t *testing.T) {
+	e := newReseedPushEnv(t)
+	db := global.GlobalDB.DB
+	down := models.DownloaderSetting{Name: "坏的", Type: "qbittorrent", URL: "http://127.0.0.1:9", Enabled: true}
+	require.NoError(t, db.Create(&down).Error)
+	has := models.DownloaderSetting{Name: "有了", Type: "qbittorrent", URL: qbitHoldingServer(t).URL, Enabled: true}
+	require.NoError(t, db.Create(&has).Error)
+	push := func(id string, ids ...uint) TorrentPushResponse {
+		req := httptest.NewRequest(http.MethodPost, "/api/v2/torrents/push", nil)
+		return e.server.processTorrentPush(req, TorrentPushRequest{
+			DownloadURL: "/api/site/hdsky/torrent/" + id + "/download", DownloaderIDs: ids, TorrentTitle: "Movie." + id, Reseed: pushReseedChoose,
+		})
+	}
+	e.f.res = internal.PushReseedResult{
+		Action: internal.PushReseedQueued, DownloaderID: 9, DownloaderName: "保种", JobID: 5, Created: true, Message: "已改为辅种（任务 5）",
+	}
+	resp := push("1", down.ID, has.ID, e.dlID)
+	require.True(t, resp.Success, resp.Message)
+	require.Len(t, resp.Results, 1)
+	r := resp.Results[0]
+	assert.Equal(t, uint(9), r.DownloaderID)
+	assert.Equal(t, "保种", r.DownloaderName)
+	assert.True(t, strings.HasPrefix(r.Message, "已改为辅种（任务 5）；没有加进你选的下载器；下载器 坏的 推不了："), r.Message)
+	assert.True(t, strings.HasSuffix(r.Message, "；下载器 有了 里已经有这个种子"), r.Message)
+	require.Len(t, e.f.calls, 1, "推到没有这个种子的那台时才查")
+	assert.Equal(t, internal.ReseedCheckForce, e.f.calls[0].Mode)
+	assert.Equal(t, []uint{down.ID, has.ID, e.dlID}, e.f.calls[0].TargetDownloaderIDs, "挑原种子照旧按选的全部")
+	assert.Nil(t, e.added, "不加进推送的那台")
+
+	// 选的都推不了：报错，原因是各台的
+	resp = push("2", down.ID)
+	assert.False(t, resp.Success)
+	require.Len(t, resp.Results, 1)
+	assert.Equal(t, down.ID, resp.Results[0].DownloaderID)
+	assert.Equal(t, "坏的", resp.Results[0].DownloaderName)
+	assert.True(t, strings.HasPrefix(resp.Results[0].Message, "下载器 坏的 推不了：创建下载器实例失败"), resp.Results[0].Message)
+
+	// 有了的以外都推不了：跳过
+	resp = push("3", down.ID, has.ID)
+	assert.True(t, resp.Success)
+	require.Len(t, resp.Results, 1)
+	assert.True(t, resp.Results[0].Skipped)
+	assert.NotEmpty(t, resp.Results[0].TorrentHash)
+	assert.True(t, strings.HasSuffix(resp.Results[0].Message, "；下载器 有了 里已经有这个种子"), resp.Results[0].Message)
+	assert.Len(t, e.f.calls, 1, "没推到要查的那一步")
+
+	// 换到第二台推、没找到能辅种的：结果写推到的那台
+	e.f.res = internal.PushReseedResult{}
+	resp = push("4", down.ID, e.dlID)
+	assert.False(t, resp.Success)
+	require.Len(t, resp.Results, 1)
+	assert.Equal(t, e.dlID, resp.Results[0].DownloaderID)
+	assert.Equal(t, "qbmock", resp.Results[0].DownloaderName)
+	assert.Contains(t, resp.Results[0].Message, "没有找到文件完全相同、已经下完的种子")
+	assert.Contains(t, resp.Results[0].Message, "；下载器 坏的 推不了：")
+	assert.Nil(t, e.added)
+}

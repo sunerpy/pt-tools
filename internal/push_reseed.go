@@ -26,14 +26,15 @@ const (
 	ReseedCheckOff ReseedCheckMode = ""
 	// ReseedCheckAuto 命中就辅种（RSS、等免费、订阅）
 	ReseedCheckAuto ReseedCheckMode = "auto"
-	// ReseedCheckSkip 只查不辅种：同一个种子在别处、有文件完全相同的种子（下完没下完都算）或者已有进行中的辅种任务时
-	// 不推（刷流：别处已有的数据不用再刷）
+	// ReseedCheckSkip 只查不辅种：同一个种子在别处、有文件完全相同的种子（已经下完的，或者还在下载、排队、校验中的；
+	// 暂停、停止的不算）或者已有进行中的辅种任务时不推（刷流：别处已有的数据不用再刷）
 	ReseedCheckSkip ReseedCheckMode = "skip"
 	// ReseedCheckAsk 只看不动（网页手动推送先问用户，见 PreviewPushReseed）：找到同一个种子、文件完全相同的种子
-	// （下完没下完都算）或者进行中的辅种任务时报出来，不建任务、不等、不写记录。推送请求里设它等于不查
+	// （同 ReseedCheckSkip）或者进行中的辅种任务时报出来，不建任务、不等、不写记录；选的下载器里都已经有这个种子时
+	// 不报（照常推送会报已经有了）。现读种子列表。推送请求里设它等于不查
 	ReseedCheckAsk ReseedCheckMode = "ask"
 	// ReseedCheckForce 是用户选了改为辅种（网页手动推送）：文件完全相同、已经下完的种子还在就辅种，不等原种子；
-	// 都没有时这次不推（reseed_missed），不会照常下载
+	// 都没有时这次不推（reseed_missed），不会照常下载。现读种子列表
 	ReseedCheckForce ReseedCheckMode = "force"
 )
 

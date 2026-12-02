@@ -755,7 +755,7 @@ func TestPushReseedScopeAndCache(t *testing.T) {
 	c.expire()
 	require.Equal(t, ptinternal.PushReseedQueued, c.check(c.query()).Action)
 	before := c.dls[2].lists
-	_, _ = c.svc.pushTorrents(c.ctx, c.ctx, 2, c.dls[2])
+	_, _ = c.svc.pushTorrents(c.ctx, c.ctx, 2, c.dls[2], false)
 	assert.Equal(t, before+1, c.dls[2].lists, "建了任务以后那台的缓存清掉")
 }
 

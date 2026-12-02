@@ -114,7 +114,14 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	// 等原种子下完的时间用完了（还在等、或者后台已经按到期改成了失败）：不再新开一段等待；原种子这时下完了照样辅种
 	waitOver := rec.ID != 0 && rec.WaitUntil != nil && !now.Before(*rec.WaitUntil)
 
-	dls, failed := s.pushDownloaders(ctx, r)
+	// 网页手动推送（先问、改为辅种）现读种子列表：用户在下载器里看到原种子刚下完就再推，缓存里还是旧进度
+	// （#933 网页推送评审）；读失败、超时的照旧 pushListTTL 内不再等
+	fresh := q.Mode == ptinternal.ReseedCheckAsk || q.Mode == ptinternal.ReseedCheckForce
+	dls, failed := s.pushDownloaders(ctx, r, fresh)
+	if q.Mode == ptinternal.ReseedCheckAsk && s.targetsHold(ctx, q.TargetDownloaderIDs, hash, dls, failed) {
+		// 选的下载器里都已经有这个种子：照常推送每一台都会报已经有了，改为辅种也推不进去，不用问（#933 网页推送评审）
+		return none, nil
+	}
 	targets := map[uint]bool{}
 	for _, id := range q.TargetDownloaderIDs {
 		targets[id] = true
@@ -216,6 +223,37 @@ func (s *Service) brushHolds(ctx context.Context, dlID uint, hash string) bool {
 	return held
 }
 
+// targetsHold 报告这次推送选的下载器里都已经有这个种子（只看时用）。不在查找范围里的那几台单独现读；有一台读不了、
+// 不可用时按不知道算（返回假，照旧问）。
+func (s *Service) targetsHold(ctx context.Context, ids []uint, hash string, dls []*pushDL, failed map[uint]bool) bool {
+	if len(ids) == 0 || failed[allDownloaders] {
+		return false
+	}
+	byID := make(map[uint]*pushDL, len(dls))
+	for _, d := range dls {
+		byID[d.id] = d
+	}
+	for _, id := range ids {
+		d := byID[id]
+		if d == nil {
+			if failed[id] {
+				return false
+			}
+			var row models.DownloaderSetting
+			if err := s.cfg.DB.WithContext(ctx).Where("id = ? AND enabled = ?", id, true).Limit(1).Find(&row).Error; err != nil || row.ID == 0 {
+				return false
+			}
+			if d = s.pushDownloader(ctx, row, true); d == nil {
+				return false
+			}
+		}
+		if !slices.ContainsFunc(d.torrents, func(t downloader.Torrent) bool { return strings.EqualFold(t.InfoHash, hash) }) {
+			return false
+		}
+	}
+	return true
+}
+
 // allDownloaders 是 failed 里「哪台都没读到」（读不了下载器设置）的键；下载器的编号从 1 开始。
 const allDownloaders uint = 0
 
@@ -283,7 +321,7 @@ func (s *Service) resultOf(ctx context.Context, rec models.ReseedRecord) (string
 
 // pushDownloaders 是查找范围里的下载器（设置里选的，空是全部启用的；按 id），带缓存的种子列表。读不到的跳过，
 // 记进 failed（这次没看清那台）。
-func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting) (out []*pushDL, failed map[uint]bool) {
+func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting, fresh bool) (out []*pushDL, failed map[uint]bool) {
 	db := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true)
 	if ids := decodeUints(r.PushDownloaderIDs); len(ids) > 0 {
 		db = db.Where("id IN ?", ids)
@@ -302,7 +340,7 @@ func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting) (
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			got[i] = s.pushDownloader(ctx, row)
+			got[i] = s.pushDownloader(ctx, row, fresh)
 		}()
 	}
 	wg.Wait()
@@ -318,8 +356,8 @@ func (s *Service) pushDownloaders(ctx context.Context, r models.ReseedSetting) (
 }
 
 // pushDownloader 读一台下载器：取下载器（可能在等重连）和读种子列表一共最多等 pushListTimeout，读不到时返回 nil。
-// 上一次读失败、超时还在缓存期里的不再等它。
-func (s *Service) pushDownloader(ctx context.Context, row models.DownloaderSetting) *pushDL {
+// 上一次读失败、超时还在缓存期里的不再等它；fresh 为真时不用缓存里读成功的列表（见 pushTorrents）。
+func (s *Service) pushDownloader(ctx context.Context, row models.DownloaderSetting, fresh bool) *pushDL {
 	if l, ok := s.cachedPushList(row.ID); ok && l.err != nil {
 		s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", row.Name, l.err)
 		return nil
@@ -336,7 +374,7 @@ func (s *Service) pushDownloader(ctx context.Context, row models.DownloaderSetti
 		s.cfg.Logger.Warnf("[推送前辅种] 下载器 %s 不可用，跳过: %v", row.Name, err)
 		return nil
 	}
-	torrents, err := s.pushTorrents(ctx, dctx, row.ID, dl)
+	torrents, err := s.pushTorrents(ctx, dctx, row.ID, dl, fresh)
 	if err != nil {
 		s.cfg.Logger.Warnf("[推送前辅种] 读取 %s 的种子失败，跳过: %v", set.Name, err)
 		return nil
@@ -382,8 +420,9 @@ func (s *Service) storePushList(id uint, l pushList, gen uint64) {
 // pushTorrents 是一台下载器的全部种子（缓存 pushListTTL；读失败、读这一台超时也缓存这么久）。读下载器的方法不收 ctx，
 // 放在协程里等，等到 dctx（这一台的时限）到期为止。超时以后那次读照样读完：读完时把结果存进缓存（时间记读完的时候），
 // 种子多、要读十几秒以上的下载器下一次检查就用这份，不会每次都超时。这次检查本身到期了、调用方取消了时不缓存超时。
-func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader.Downloader) ([]downloader.Torrent, error) {
-	if l, ok := s.cachedPushList(id); ok {
+// fresh 为真时不用缓存、现读一次（读的结果照样存进缓存）；读失败、超时还在缓存期里的那台，pushDownloader 已经跳过了。
+func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader.Downloader, fresh bool) ([]downloader.Torrent, error) {
+	if l, ok := s.cachedPushList(id); ok && !fresh {
 		return l.torrents, l.err
 	}
 	start, gen := s.cfg.Now(), s.pushListGen(id)
@@ -741,7 +780,7 @@ func (s *Service) waitReady(ctx context.Context, rec models.ReseedRecord) bool {
 		}
 		return false // 下载器暂时不可用：接着等
 	}
-	torrents, err := s.pushTorrents(ctx, dctx, rec.DownloaderID, dl)
+	torrents, err := s.pushTorrents(ctx, dctx, rec.DownloaderID, dl, false)
 	if err != nil {
 		return false
 	}
