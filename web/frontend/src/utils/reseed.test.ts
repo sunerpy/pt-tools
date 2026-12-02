@@ -213,7 +213,8 @@ describe("reseed utils", () => {
     expect(reseedRecordOrigin("rss")).toBe("推送前 · RSS 订阅");
     expect(reseedRecordOrigin("free_watch")).toBe("推送前 · 等免费");
     expect(reseedRecordOrigin("subscribe")).toBe("推送前 · 订阅");
-    expect(reseedRecordOrigin("manual")).toBe("推送前 · manual");
+    expect(reseedRecordOrigin("manual")).toBe("推送前 · 手动推送（先问）");
+    expect(reseedRecordOrigin("app")).toBe("推送前 · app");
     expect(PUSH_SOURCES.map((p) => p.value)).toContain("brush");
     expect(reseedRecordRetryable({ result: "waiting" })).toBe(false);
   });

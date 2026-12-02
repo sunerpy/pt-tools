@@ -98,6 +98,8 @@ const (
 	PushStatusReseedWaiting    PushStatus = "reseed_waiting"    // 文件完全相同的原种子还没下完，在等它
 	// PushStatusSkippedSameData 只在只查不辅种（刷流）时出现：下载器里已有这份数据（Success、Skipped 为真，同「已经有了」）
 	PushStatusSkippedSameData PushStatus = "skipped_same_data"
+	// PushStatusReseedMissed 只在用户选了改为辅种（网页手动推送）时出现：没找到能辅种的种子，这次没有推送（Success 为假）
+	PushStatusReseedMissed PushStatus = "reseed_missed"
 )
 
 // IsFreeRejection 报告状态是不是免费资格门禁的拒绝（不是磁盘、容量这类暂时问题）。

@@ -76,6 +76,11 @@ type PushTorrentRequest struct {
 	KeepRecord bool
 	// ReseedCheck 不为空时，推送前先查推送前辅种（#933，见 push_reseed.go）：设置里也开着、这个入口也选了才真的查。
 	ReseedCheck ReseedCheckMode
+	// ReseedTargets 是推送前辅种当作这次推送目标的下载器（挑原种子时优先这几台，同一个种子在这几台里不算「别处已有」）；
+	// 为空时只有 DownloaderID。网页推送选了几台下载器、用户选了改为辅种时是选的全部，和先问时挑的一样
+	ReseedTargets []uint
+	// ReseedSource 是改为辅种（ReseedCheckForce）时用户在弹窗里同意的原种子（网页先问时报出的）：只核对它，不重新挑
+	ReseedSource *PushReseedSource
 	// DetailID 是站内种子编号（RSS 的 TorrentID 是条目 GUID）；推送前辅种写进辅种记录，手动重试按它下种子。为空时用 TorrentID
 	DetailID string
 }
@@ -140,10 +145,10 @@ func PushTorrentToDownloader(ctx context.Context, req PushTorrentRequest) (*Push
 	// 获取下载器配置
 	var dlSetting models.DownloaderSetting
 	if err := global.GlobalDB.DB.First(&dlSetting, req.DownloaderID).Error; err != nil {
-		return nil, fmt.Errorf("获取下载器失败: %w", err)
+		return nil, pushTargetError{fmt.Errorf("获取下载器失败: %w", err)}
 	}
 	if !dlSetting.Enabled {
-		return nil, fmt.Errorf("下载器 %s 未启用", dlSetting.Name)
+		return nil, pushTargetError{fmt.Errorf("下载器 %s 未启用", dlSetting.Name)}
 	}
 
 	// 下载器实例在门禁放行后才建：每次推送单独建一个，用完关闭，批量推送时不再一路累积会话
@@ -156,12 +161,24 @@ func PushTorrentToDownloader(ctx context.Context, req PushTorrentRequest) (*Push
 	connect := func() (downloader.Downloader, error) {
 		d, err := newPushDownloader(dlSetting)
 		if err != nil {
-			return nil, fmt.Errorf("创建下载器实例失败: %w", err)
+			return nil, pushTargetError{fmt.Errorf("创建下载器实例失败: %w", err)}
 		}
 		dl = d
 		return d, nil
 	}
 	return pushTorrent(ctx, pushTarget{ID: dlSetting.ID, Name: dlSetting.Name, AutoStart: dlSetting.AutoStart}, connect, req)
+}
+
+// pushTargetError 是「这台下载器推不了」的错误：读不到它的设置、没启用、连不上。换一台推可能就成（网页改为辅种按顺序换下一台）。
+type pushTargetError struct{ err error }
+
+func (e pushTargetError) Error() string { return e.err.Error() }
+func (e pushTargetError) Unwrap() error { return e.err }
+
+// IsPushTargetError 报告推送的错误出在目标下载器本身（读不到设置、没启用、连不上），不是种子、门禁或推送前辅种的问题。
+func IsPushTargetError(err error) bool {
+	var t pushTargetError
+	return errors.As(err, &t)
 }
 
 // pushTorrent 是推送的唯一实现。connect 在门禁放行后才调用，返回要用的下载器。
@@ -210,10 +227,11 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Warnf("检查种子存在失败: %v", err)
 	}
-	if exists && req.ReseedCheck == ReseedCheckAuto {
+	if exists && (req.ReseedCheck == ReseedCheckAuto || req.ReseedCheck == ReseedCheckForce) {
 		// 推送前辅种（#933）的任务正在把这个种子加进这台下载器（暂停加入，校验到 100% 才开始做种）：不当成已经有了、
-		// 不认领（数据就在目标下载器里时会这样）；辅种撤回以后照常推送。只查不辅种（刷流）不看：它不改为辅种，
-		// 下载器里已有就照旧是已经有了（跳过这个种子；回 reseed_queued 刷流会当成推送被拒绝、停下这一轮）
+		// 不认领（数据就在目标下载器里时会这样）；辅种撤回以后照常推送。只查不辅种（刷流）、只看（推送请求里等于不查）
+		// 不看：它们不改为辅种，下载器里已有就照旧是已经有了（跳过这个种子；回 reseed_queued 刷流会当成推送被拒绝、
+		// 停下这一轮）
 		key := PushReseedKey{Site: req.SiteID, Hash: torrentHash, TorrentID: cmp.Or(req.DetailID, req.TorrentID)}
 		if st := PushReseedStateOf(ctx, key); st.Result == "active" && st.DownloaderID == target.ID {
 			msg := cmp.Or(st.Message, "已在下载器 "+target.Name+" 里辅种，这次没有推送")

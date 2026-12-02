@@ -73,6 +73,17 @@ The bottom right of each card has Wait for free (等免费) and Don't want (不�
 
 Merge same release (合并同一资源), at the right of the search bar, is on by default: the same release on different sites becomes one card. When sites give an InfoHash, torrents with the same InfoHash are merged; otherwise torrents with the same size (to the byte), resolution, release group and episode range are merged. A torrent without an InfoHash that looks like several releases with different InfoHashes gets a card of its own and is merged into none of them. With the switch off, each torrent on each site is its own card.
 
+## Reseed before push
+
+With [reseed before push](reseed.md#reseed-before-push) on and Manual push, asks first (手动推送（先问）) among its sources, pushing a torrent from keyword search or search by title first looks in the downloaders:
+
+- A finished torrent has exactly the same files: you are asked whether to cross-seed instead, download as usual or cancel. Cross-seeding adds the new torrent only to the downloader that holds the data (whether or not you chose it), uses that data, starts seeding only after the check reaches 100% and downloads nothing; none of the other downloaders you chose get it. Choosing Cross-seed checks the torrent from the dialog once more (still there, finished, exactly the same files); if it no longer matches, nothing is pushed, the reason is shown, and you can push again to look afresh. If none of the downloaders you chose can be reached, cross-seeding fails too (one of them runs the pre-push checks). A torrent cross-seeded instead is not organised into the library when it finishes (for the periodic scan exception see [reseed before push](reseed.md#reseed-before-push)); to organise it, select it in the downloader web UI and click 整理入库.
+- A torrent with exactly the same files is still downloading (downloading, queued or checking): Cross-seed (改为辅种) is disabled, and pushing again once that torrent has finished offers it (every push reads the downloaders again; a downloader whose torrent list is very slow to read, and whose read did not finish in time this time or last time, uses its latest read from the past 90 seconds, which may still show old progress, or is left out this time when there is none); you can download as usual. Paused or stopped copies do not count: the torrent is pushed as usual without asking.
+- The same torrent is already in another downloader, or is already being cross-seeded: you can push as usual or cancel.
+- None of these, or every downloader you chose already has the torrent: it pushes as usual without asking.
+
+After you choose, the torrent file is downloaded from the site again. Batch pushes, the App and the AI assistant do not check.
+
 ## Filters
 
 Filters (筛选) is in the toolbar for keyword search and in the side panel for search by title. Both filter on what was parsed from the torrent titles:

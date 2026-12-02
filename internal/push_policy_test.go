@@ -447,6 +447,35 @@ func TestPush_BrushRejectionKeepsOtherRecord(t *testing.T) {
 	assert.Equal(t, res.Message, r.record("88").LastError, "别的入口照旧写")
 }
 
+// 目标下载器本身推不了（没有这台、没启用、连不上）的错误认得出来（网页改为辅种据此换下一台）；推送前辅种出错不算。
+func TestIsPushTargetError(t *testing.T) {
+	r := pushRig(t, "qb", "off")
+	require.NoError(t, r.db.DB.Model(&models.DownloaderSetting{}).Where("id = ?", r.dlID("off")).Update("enabled", false).Error)
+	req := func(id uint) PushTorrentRequest {
+		return PushTorrentRequest{
+			SiteID: "springsunday", TorrentID: "te1", TorrentData: roundTorrentBytes("te1"), DownloaderID: id,
+			Policy: AdmissionPolicy{SourceKind: SourceKindManual}, ReseedCheck: ReseedCheckForce,
+		}
+	}
+	for name, id := range map[string]uint{"没有这台": 9999, "没启用": r.dlID("off")} {
+		_, err := PushTorrentToDownloader(context.Background(), req(id))
+		require.Error(t, err, name)
+		assert.True(t, IsPushTargetError(err), name)
+	}
+	t.Cleanup(SwapPushDownloaderFactory(func(models.DownloaderSetting) (downloader.Downloader, error) {
+		return nil, errors.New("login failed")
+	}))
+	_, err := PushTorrentToDownloader(context.Background(), req(r.dlID("qb")))
+	require.ErrorContains(t, err, "创建下载器实例失败: login failed")
+	assert.True(t, IsPushTargetError(err), "连不上")
+
+	t.Cleanup(SwapPushDownloaderFactory(func(s models.DownloaderSetting) (downloader.Downloader, error) { return r.dls[s.Name], nil }))
+	withReseeder(t, &fakeReseeder{err: errors.New("读不到设置")})
+	_, err = PushTorrentToDownloader(context.Background(), req(r.dlID("qb")))
+	require.ErrorContains(t, err, "推送前辅种失败")
+	assert.False(t, IsPushTargetError(err), "推送前辅种出错不算")
+}
+
 // 刷流推送写了自己的种子记录以后才被拒绝（加入前复查免费跨过了边界）：原因照常写进这条记录（是刷流自己的，#933 刷流评审）。
 func TestPush_BrushRecheckRejectWritesOwnRecord(t *testing.T) {
 	r := pushRig(t)

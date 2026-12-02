@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,10 @@ type pushDLFake struct {
 	kind     downloader.DownloaderType
 	lists    int
 	listErr  error
+	// checks 是问「有没有这个种子」的次数，existsErr 不为空时问不了，existsBlock 不为空时要等它关上
+	checks      int
+	existsErr   error
+	existsBlock chan struct{}
 	// block 不为空时读全部种子要等它关上（测等下载器超时）；entered 不为空时开始读就报一声
 	block   chan struct{}
 	entered chan<- *pushDLFake
@@ -54,6 +59,22 @@ func (f *pushDLFake) GetAllTorrents() ([]downloader.Torrent, error) {
 		return nil, f.listErr
 	}
 	return append([]downloader.Torrent(nil), f.torrents...), nil
+}
+
+func (f *pushDLFake) CheckTorrentExists(hash string) (bool, error) {
+	f.mu.Lock()
+	block := f.existsBlock
+	f.checks++
+	f.mu.Unlock()
+	if block != nil {
+		<-block
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.existsErr != nil {
+		return false, f.existsErr
+	}
+	return slices.ContainsFunc(f.torrents, func(t downloader.Torrent) bool { return strings.EqualFold(t.InfoHash, hash) }), nil
 }
 
 func (f *pushDLFake) GetType() downloader.DownloaderType {
@@ -894,7 +915,7 @@ func TestPushReseedScopeAndCache(t *testing.T) {
 	c.expire()
 	require.Equal(t, ptinternal.PushReseedQueued, c.check(c.query()).Action)
 	before := c.dls[2].lists
-	_, _ = c.svc.pushTorrents(c.ctx, c.ctx, 2, c.dls[2])
+	_, _ = c.svc.pushTorrents(c.ctx, c.ctx, 2, c.dls[2], false)
 	assert.Equal(t, before+1, c.dls[2].lists, "建了任务以后那台的缓存清掉")
 }
 
@@ -1065,6 +1086,34 @@ func TestPushReseedSkipsDownloaderHoldingTorrent(t *testing.T) {
 	res = p.check(p.query())
 	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
 	assert.Equal(t, uint(3), res.DownloaderID, "挑没有这个种子的下载器")
+}
+
+// 网页推送选了几台下载器（推送前辅种按选的全部挑），同一个种子已经在选的另一台里、那台里也有文件相同的种子：
+// 改为辅种不在那台里建任务（加不进去），也不改写那条已经成了的辅种记录（#933 手动推送第二轮复核）。
+func TestPushReseedForceSkipsSelectedDownloaderHoldingTorrent(t *testing.T) {
+	p := newPushEnv(t)
+	_, err := p.svc.SaveSettings(p.ctx, SettingsUpdate{PushSources: &[]string{ptinternal.SourceKindManual}})
+	require.NoError(t, err)
+	p.dls[2].add(p.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	done := models.ReseedRecord{InfoHash: p.hash, SiteName: "hdsky", TorrentID: "77", SourceHash: "aaaa", DownloaderID: 2, State: models.ReseedDone}
+	require.NoError(t, p.db.Create(&done).Error)
+	q := p.query(1, 2)
+	q.Source = ptinternal.SourceKindManual
+	for _, mode := range []ptinternal.ReseedCheckMode{ptinternal.ReseedCheckAsk, ptinternal.ReseedCheckForce} {
+		q.Mode = mode
+		res := p.check(q)
+		assert.NotEqual(t, ptinternal.PushReseedQueued, res.Action, "%s: %+v", mode, res)
+		assert.NotEqual(t, ptinternal.PushReseedFound, res.Action, "%s：先问也不报能改为辅种", mode)
+		p.expire()
+	}
+	var n int64
+	require.NoError(t, p.db.Model(&models.TorrentTransferJob{}).Count(&n).Error)
+	assert.Zero(t, n, "不建任务")
+	var got models.ReseedRecord
+	require.NoError(t, p.db.First(&got, done.ID).Error)
+	assert.Equal(t, models.ReseedDone, got.State, "已经成了的记录不改")
+	assert.Empty(t, got.Origin)
 }
 
 // 「没看清接着等」只看在等的那个原种子（#933 第二轮评审）：别的下载器读不了时，原种子暂停、停止、删掉照样结束等待、

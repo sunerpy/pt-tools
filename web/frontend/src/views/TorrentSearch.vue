@@ -20,6 +20,8 @@ import {
   torrentPushApi,
   type TMDBItem,
   type TorrentPushItem,
+  type TorrentPushReseed,
+  type TorrentPushReseedMode,
 } from "@/api";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
 import BatchWatchDialog from "@/components/search/BatchWatchDialog.vue";
@@ -30,6 +32,7 @@ import SubscribeDialog, {
   type SubscribeTarget,
 } from "@/components/media/SubscribeDialog.vue";
 import BlockDialog, { type BlockChoice } from "@/components/search/BlockDialog.vue";
+import PushReseedDialog, { type PushReseedChoice } from "@/components/search/PushReseedDialog.vue";
 import EntryCandidates from "@/components/search/EntryCandidates.vue";
 import EntryPoster from "@/components/search/EntryPoster.vue";
 import EntrySearch, { type EntryRef } from "@/components/search/EntrySearch.vue";
@@ -1382,8 +1385,20 @@ function openBatchPushDialog() {
   batchPushDialogVisible.value = true;
 }
 
-// 执行单个推送
-async function doPush() {
+/** 推送前辅种（#933）找到的：下载器里已有同一个种子、文件完全相同的种子，或者已在辅种，等用户选 */
+const reseedFound = ref<TorrentPushReseed | null>(null);
+const reseedOpen = ref(false);
+
+// 执行单个推送：先问推送前辅种（没开、没找到时服务端照常推送）
+function doPush() {
+  void pushWith("ask");
+}
+
+function onReseedChoice(choice: PushReseedChoice) {
+  void pushWith(choice);
+}
+
+async function pushWith(mode: TorrentPushReseedMode) {
   if (!currentPushTorrent.value) return;
   if (pushForm.value.downloaderIds.length === 0) {
     ElMessage.warning("请选择下载器");
@@ -1392,7 +1407,17 @@ async function doPush() {
 
   pushLoading.value = true;
   try {
+    // 改为辅种：带回弹窗里的原种子，服务端只核对它（加进的就是弹窗里说的那台）
+    const chosen =
+      mode === "reseed" && reseedFound.value?.sourceHash
+        ? {
+            reseedDownloaderId: reseedFound.value.downloaderId,
+            reseedSourceHash: reseedFound.value.sourceHash,
+          }
+        : {};
     const resp = await torrentPushApi.push({
+      reseed: mode,
+      ...chosen,
       downloadUrl: currentPushTorrent.value.downloadUrl,
       magnetLink: currentPushTorrent.value.magnetLink,
       downloaderIds: pushForm.value.downloaderIds,
@@ -1413,6 +1438,23 @@ async function doPush() {
           }
         : {}),
     });
+
+    if (resp.reseed) {
+      // 找到了：这次没有推送，让用户选改为辅种、照常下载或者取消
+      reseedFound.value = resp.reseed;
+      reseedOpen.value = true;
+      return;
+    }
+    reseedOpen.value = false;
+    if (mode === "reseed") {
+      const first = resp.results[0];
+      const msg = first?.message || resp.message || "";
+      if (!resp.success) ElMessage.error(msg || "没有改为辅种");
+      else if (first?.skipped) ElMessage.warning(msg);
+      else ElMessage.success(msg || "已改为辅种");
+      if (resp.success) pushDialogVisible.value = false;
+      return;
+    }
 
     if (resp.success) {
       // 检查是否所有结果都是跳过的
@@ -3000,6 +3042,14 @@ onUnmounted(() => {
     </el-dialog>
 
     <!-- 关键字搜索里的「不要」：对所有条目 -->
+    <PushReseedDialog
+      v-model="reseedOpen"
+      :found="reseedFound"
+      :torrent-title="currentPushTorrent?.title ?? ''"
+      :selected-ids="pushForm.downloaderIds"
+      :busy="pushLoading"
+      @choose="onReseedChoice" />
+
     <BlockDialog
       v-model="blockOpen"
       :torrent-title="blockRow?.title ?? ''"

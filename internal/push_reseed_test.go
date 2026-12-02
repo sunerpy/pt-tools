@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -73,6 +74,23 @@ func freeWatchReq(t *testing.T, dlID uint) PushTorrentRequest {
 		DownloaderID: dlID, Source: SourceKindFreeWatch, Meta: &PushTorrentMeta{SizeBytes: 4 * gb, HasHR: true, HRSeedTimeH: 72},
 		Policy: AdmissionPolicy{SourceKind: SourceKindFreeWatch}, ReseedCheck: ReseedCheckAuto,
 	}
+}
+
+// ReseedTargets：给了时推送前辅种按这几台下载器挑（网页推送选了几台时是选的全部）；没给时只有这次推送的下载器。
+func TestPushReseed_Targets(t *testing.T) {
+	_, dlID := pushReseedSetup(t, 48)
+	f := &fakeReseeder{res: PushReseedResult{Action: PushReseedQueued, DownloaderID: 9, DownloaderName: "保种", JobID: 3, Message: "已改为辅种"}}
+	withReseeder(t, f)
+	req := freeWatchReq(t, dlID)
+	req.ReseedTargets = []uint{dlID, 9}
+	_, err := PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	req = freeWatchReq(t, dlID)
+	_, err = PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, f.calls, 2)
+	assert.Equal(t, []uint{dlID, 9}, f.calls[0].TargetDownloaderIDs)
+	assert.Equal(t, []uint{dlID}, f.calls[1].TargetDownloaderIDs)
 }
 
 // 改为辅种：不加入、不过磁盘闸门（钩子在 PushMutex 外），结果是 reseed_queued（Success 为假）；
@@ -259,6 +277,80 @@ func TestPushReseed_SameData(t *testing.T) {
 	assert.Empty(t, got.LastError, "别的入口的记录不写")
 }
 
+// 用户选了改为辅种（Force）：改为辅种时 reseed_queued；没找到时 reseed_missed（不推、不过磁盘闸门）；没接上时也是 reseed_missed。
+func TestPushReseed_Force(t *testing.T) {
+	_, dlID := pushReseedSetup(t, 0)
+	f := &fakeReseeder{res: PushReseedResult{Action: PushReseedQueued, DownloaderID: 9, DownloaderName: "保种", Created: true, Message: "已改为辅种：……"}}
+	withReseeder(t, f)
+	req := freeWatchReq(t, dlID)
+	req.Policy.SourceKind, req.Source, req.ReseedCheck = SourceKindManual, "", ReseedCheckForce
+	res, err := PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusReseedQueued, res.Status)
+	require.Len(t, f.calls, 1)
+	assert.Equal(t, ReseedCheckForce, f.calls[0].Mode)
+
+	f.res = PushReseedResult{}
+	req.TorrentID = "78"
+	res, err = PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusReseedMissed, res.Status)
+	assert.False(t, res.Success)
+	assert.Nil(t, res.Reseed)
+	assert.Contains(t, res.Message, "没有找到文件完全相同、已经下完的种子")
+	assert.Zero(t, GetDiskBudget().Reserved(), "没过磁盘闸门")
+
+	SetPushReseeder(nil)
+	req.TorrentID = "79"
+	res, err = PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusReseedMissed, res.Status)
+	assert.Equal(t, "推送前辅种没有启动，这次没有推送", res.Message)
+}
+
+// 只看（Ask）：PreviewPushReseed 按种子文件算 info hash、模式是 Ask；种子文件坏了报错；没接上时是零值。
+// 推送请求里带 Ask 等于不查（推送照常走，不调钩子）。
+func TestPreviewPushReseed(t *testing.T) {
+	setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	res, err := PreviewPushReseed(context.Background(), PushReseedQuery{TorrentData: []byte("x")})
+	require.NoError(t, err)
+	assert.Equal(t, PushReseedNone, res.Action, "没接上")
+
+	f := &fakeReseeder{res: PushReseedResult{Action: PushReseedFound, SourceComplete: true}}
+	withReseeder(t, f)
+	data := makeSizedTorrentBytes(t, "Movie.C", gb)
+	res, err = PreviewPushReseed(context.Background(), PushReseedQuery{Source: SourceKindManual, SiteID: "hdsky", TorrentData: data})
+	require.NoError(t, err)
+	assert.Equal(t, PushReseedFound, res.Action)
+	require.Len(t, f.calls, 1)
+	assert.Equal(t, ReseedCheckAsk, f.calls[0].Mode)
+	assert.Len(t, f.calls[0].InfoHash, 40)
+	assert.Equal(t, strings.ToLower(f.calls[0].InfoHash), f.calls[0].InfoHash)
+	_, err = PreviewPushReseed(context.Background(), PushReseedQuery{TorrentData: []byte("not a torrent")})
+	assert.ErrorContains(t, err, "种子文件无法解析")
+}
+
+// 推送请求里带只看（Ask）等于不查：照常推送，不调钩子。
+func TestPushReseed_AskInPushIsOff(t *testing.T) {
+	setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	f := &fakeReseeder{res: PushReseedResult{Action: PushReseedFound}}
+	withReseeder(t, f)
+	dl := reuseTestDownloader(t)
+	dl.EXPECT().GetClientFreeSpace(gomock.Any()).Return(int64(1<<50), nil).AnyTimes()
+	dl.EXPECT().GetIncompletePendingBytes(gomock.Any()).Return(int64(0), nil).AnyTimes()
+	dl.EXPECT().GetAllTorrents().Return(nil, nil).AnyTimes()
+	dl.EXPECT().AddTorrentFileEx(gomock.Any(), gomock.Any()).Return(downloader.AddTorrentResult{Success: true, Hash: "h"}, nil).Times(1)
+	dlID := seedQbitDownloader(t, "http://127.0.0.1:9")
+	req := freeWatchReq(t, dlID)
+	req.ReseedCheck = ReseedCheckAsk
+	res, err := PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, res.Success, res.Message)
+	assert.Empty(t, f.calls)
+}
+
 // 推送前辅种的任务正在把这个种子加进目标下载器（数据就在目标里，校验中）：目标里看到它不当成已经有了、不认领，回 reseed_queued；
 // 任务在别的下载器、不在进行中，或者入口没要求查时照旧按已经有了处理（#933 第二轮评审）。
 func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
@@ -279,6 +371,13 @@ func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
 	assert.Equal(t, dlID, res.Reseed.DownloaderID)
 	assert.Empty(t, f.calls, "不用再查")
 
+	// 网页上选了改为辅种（Force）也一样
+	force := freeWatchReq(t, dlID)
+	force.Policy.SourceKind, force.Source, force.ReseedCheck = SourceKindManual, "", ReseedCheckForce
+	res, err = PushTorrentToDownloader(context.Background(), force)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusReseedQueued, res.Status)
+
 	for name, mod := range map[string]func(r *PushTorrentRequest){
 		"任务在别的下载器": func(*PushTorrentRequest) { f.state.DownloaderID = dlID + 100 },
 		"任务结束了":    func(*PushTorrentRequest) { f.state = PushReseedState{Result: "failed", DownloaderID: dlID} },
@@ -287,6 +386,7 @@ func TestPushReseed_TargetHasJobTorrent(t *testing.T) {
 		"刷流只查不辅种": func(r *PushTorrentRequest) {
 			r.Policy.SourceKind, r.Source, r.ReseedCheck = SourceKindBrush, SourceKindBrush, ReseedCheckSkip
 		},
+		"推送请求里只看等于不查": func(r *PushTorrentRequest) { r.ReseedCheck = ReseedCheckAsk },
 	} {
 		f.state = PushReseedState{Result: "active", DownloaderID: dlID}
 		req := freeWatchReq(t, dlID)
