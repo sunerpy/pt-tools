@@ -149,7 +149,7 @@ func TestBrushSkipsPlacementRejection(t *testing.T) {
 	ores, err := o.mon.RunTask(context.Background(), otask.ID)
 	require.NoError(t, err)
 	assert.Len(t, ores.Skipped, 1)
-	assert.True(t, o.mon.placedSkip(otask.SiteName)("1"), "没查刷流时也记下")
+	assert.True(t, o.mon.placedSkip(otask.SiteName, otask.DownloaderID)("1"), "没查刷流时也记下")
 	o.clock.Advance(10 * time.Minute)
 	_, err = o.mon.RunTask(context.Background(), otask.ID)
 	require.NoError(t, err)
@@ -161,26 +161,27 @@ func TestBrushSkipsPlacementRejection(t *testing.T) {
 	sw.on = false
 	_, err = o.mon.RunTask(context.Background(), otask.ID)
 	require.NoError(t, err)
-	assert.True(t, o.mon.placedSkip(otask.SiteName)("1"))
+	assert.True(t, o.mon.placedSkip(otask.SiteName, otask.DownloaderID)("1"))
 	assert.False(t, o.mon.sameDataSkip(otask.SiteName)("1"), "两种分开记")
 }
 
-// 记下的「已在别的下载器里受免费结束监控」按站点与编号认，24 小时以后不再跳过，记新的时顺手清掉过期的。
+// 记下的「已在别的下载器里受免费结束监控」按站点、推往的下载器与编号认，24 小时以后不再跳过，记新的时顺手清掉过期的。
 func TestBrushPlacedTTL(t *testing.T) {
 	r := newBrushRig(t)
 	m := r.mon
-	m.notePlaced("HDSky", "1")
-	skip := m.placedSkip("hdsky")
+	m.notePlaced("HDSky", 1, "1")
+	skip := m.placedSkip("hdsky", 1)
 	assert.True(t, skip("1"))
 	assert.False(t, skip("2"))
-	assert.False(t, m.placedSkip("mteam")("1"), "别的站点的同一个编号不算")
+	assert.False(t, m.placedSkip("mteam", 1)("1"), "别的站点的同一个编号不算")
+	assert.False(t, m.placedSkip("hdsky", 2)("1"), "推往别的下载器的不算：闸门只拦推往别处的")
 	r.clock.Advance(placedTTL - time.Minute)
 	assert.True(t, skip("1"))
 	r.clock.Advance(time.Minute)
 	assert.False(t, skip("1"), "24 小时以后再试")
-	m.notePlaced("hdsky", "2")
+	m.notePlaced("hdsky", 1, "2")
 	m.sameMu.Lock()
-	_, kept := m.placed["hdsky|1"]
+	_, kept := m.placed[placedKey("hdsky", 1, "1")]
 	m.sameMu.Unlock()
 	assert.False(t, kept, "过期的清掉")
 }

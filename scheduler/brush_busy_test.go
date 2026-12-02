@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
@@ -169,4 +170,17 @@ func TestBrushRemovesBothSharingTorrentsSameRound(t *testing.T) {
 	assert.Equal(t, 2, res.Removed)
 	assert.ElementsMatch(t, []string{"id-done", "id-done2"}, r.dl.removedSingle)
 	assert.Equal(t, []bool{false, true}, r.dl.removeDataFlags, "先删的只删种子，后删的连数据删")
+}
+
+// 同一个站点的两个刷流任务推往不同的下载器：一个被放置闸门拒绝，另一个照常挑这个种子（闸门只拦推往别处的）。
+func TestBrushPlacedPerDownloader(t *testing.T) {
+	r := newBrushRig(t)
+	r.mon.notePlaced(r.siteName, 9, "1")
+	task := r.task(t, func(bt *models.BrushTask) { bt.MaxDownloading = 5 })
+	r.addItem(t, "1", func(i *v2.TorrentItem) { i.Leechers = 90 })
+
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Added, "推往 1 号下载器的任务不看推往 9 号时记下的")
+	assert.Equal(t, []string{"1"}, r.site.downloads)
 }

@@ -210,8 +210,9 @@ type BrushMonitor struct {
 	// sameDataTTL 内挑候选时跳过，不再每轮重新下它的种子文件。只在内存里，重启后清空
 	sameMu   sync.Mutex
 	sameData map[string]time.Time
-	// placed 是推送时被放置闸门拒绝（同一个种子已在别的下载器里并受免费结束监控）的种子（键、值同 sameData，也由 sameMu 保护）：
-	// placedTTL 内挑候选时跳过，不再每轮重新下它的种子文件。不管推送前辅种开没开都记，只在内存里，重启后清空
+	// placed 是推送时被放置闸门拒绝（同一个种子已在别的下载器里并受免费结束监控）的种子（键是小写站点|推往的下载器编号|站内编号，
+	// 值是记下的时间，也由 sameMu 保护）：placedTTL 内这个站点推往同一台下载器的任务挑候选时跳过，不再每轮重新下它的种子文件。
+	// 闸门只拦推往别的下载器的，推往另一台下载器的任务不受影响。不管推送前辅种开没开都记，只在内存里，重启后清空
 	placed map[string]time.Time
 }
 
@@ -237,8 +238,13 @@ func (m *BrushMonitor) noteSameData(site, id string) {
 	m.sameData[strings.ToLower(site)+"|"+id] = now
 }
 
-// notePlaced 记下这个种子已在别的下载器里受免费结束监控（放置闸门拒绝，不收）。
-func (m *BrushMonitor) notePlaced(site, id string) {
+// placedKey 是 placed 的键。
+func placedKey(site string, dlID uint, id string) string {
+	return fmt.Sprintf("%s|%d|%s", strings.ToLower(site), dlID, id)
+}
+
+// notePlaced 记下这个种子推往 dlID 号下载器时被放置闸门拒绝（已在别的下载器里受免费结束监控，不收）。
+func (m *BrushMonitor) notePlaced(site string, dlID uint, id string) {
 	m.sameMu.Lock()
 	defer m.sameMu.Unlock()
 	if m.placed == nil {
@@ -250,16 +256,15 @@ func (m *BrushMonitor) notePlaced(site, id string) {
 			delete(m.placed, k)
 		}
 	}
-	m.placed[strings.ToLower(site)+"|"+id] = now
+	m.placed[placedKey(site, dlID, id)] = now
 }
 
-// placedSkip 是挑候选时用的：这个站点的种子 placedTTL 以内被放置闸门拒绝过。
-func (m *BrushMonitor) placedSkip(site string) func(id string) bool {
-	site = strings.ToLower(site)
+// placedSkip 是挑候选时用的：这个站点的种子推往 dlID 号下载器时 placedTTL 以内被放置闸门拒绝过。
+func (m *BrushMonitor) placedSkip(site string, dlID uint) func(id string) bool {
 	return func(id string) bool {
 		m.sameMu.Lock()
 		defer m.sameMu.Unlock()
-		at, ok := m.placed[site+"|"+id]
+		at, ok := m.placed[placedKey(site, dlID, id)]
 		return ok && m.cfg.Clock.Now().Sub(at) < placedTTL
 	}
 }
@@ -967,7 +972,7 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 	picker := brushPicker{
 		task: task, def: def, siteHR: def != nil && def.HREnabled, byHash: byHash,
 		hrSettingH: ptinternal.SiteHRSeedTimeH(task.SiteName), hrRatio: ptinternal.SiteHRUploadRatio(task.SiteName),
-		skipPlaced: m.placedSkip(task.SiteName),
+		skipPlaced: m.placedSkip(task.SiteName, task.DownloaderID),
 	}
 	// 记下的「别处已有相同数据」只在推送前辅种现在还查刷流时用：关掉或者来源里去掉刷流以后，这些种子照常收，记下的清掉
 	// （再打开时从头记，#933 刷流评审）
@@ -1150,7 +1155,7 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			case pushRes.Status == ptinternal.PushStatusRejectedPlacement:
 				// 同一个种子已在别的下载器里并受免费结束监控：跳过它，后面的种子不受影响（以前整轮停下，每一轮都停在它这里，
 				// 直到那边的监控结束，#933 刷流评审）；记下来，之后 24 小时不再下它的种子文件（不管推送前辅种开没开）
-				m.notePlaced(task.SiteName, it.ID)
+				m.notePlaced(task.SiteName, task.DownloaderID, it.ID)
 				res.addSkip(it.Title, pushRes.Message)
 				continue
 			case pushRes.Status == ptinternal.PushStatusRejectedTooLarge:
