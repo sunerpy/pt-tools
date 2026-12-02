@@ -46,6 +46,9 @@ type TorrentPushRequest struct {
 	// Reseed 是推送前辅种（#933）：空串不查（和以前一样）；ask 先看下载器里有没有同一个种子或文件完全相同的种子，
 	// 有的话不推，回 reseed 让用户选；reseed 是用户选了改为辅种；download 是用户选了照常下载（不查）
 	Reseed string `json:"reseed,omitempty"`
+	// ReseedDownloaderID、ReseedSourceHash 是 reseed=reseed 时带回的、先问时找到的原种子：只核对它，不重新挑
+	ReseedDownloaderID uint   `json:"reseedDownloaderId,omitempty"`
+	ReseedSourceHash   string `json:"reseedSourceHash,omitempty"`
 }
 
 // 推送前辅种的选择（TorrentPushRequest.Reseed）。
@@ -71,6 +74,7 @@ type TorrentPushReseed struct {
 	DownloaderID   uint    `json:"downloaderId"`
 	DownloaderName string  `json:"downloaderName"`
 	SourceName     string  `json:"sourceName,omitempty"`
+	SourceHash     string  `json:"sourceHash,omitempty"`
 	SourceComplete bool    `json:"sourceComplete"`
 	SourceProgress float64 `json:"sourceProgress"`
 	Message        string  `json:"message"`
@@ -367,7 +371,7 @@ func previewPushReseed(ctx context.Context, req TorrentPushRequest, siteID, torr
 		return nil
 	}
 	out := &TorrentPushReseed{
-		DownloaderID: res.DownloaderID, DownloaderName: res.DownloaderName, SourceName: res.SourceName,
+		DownloaderID: res.DownloaderID, DownloaderName: res.DownloaderName, SourceName: res.SourceName, SourceHash: res.SourceHash,
 		SourceComplete: res.SourceComplete, SourceProgress: res.SourceProgress, Message: res.Message,
 	}
 	switch res.Action {
@@ -393,6 +397,10 @@ func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteI
 		Category: req.Category, Tags: req.Tags, SavePath: req.SavePath,
 		Policy:      internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},
 		ReseedCheck: internal.ReseedCheckForce, ReseedTargets: req.DownloaderIDs,
+	}
+	if req.ReseedSourceHash != "" && req.ReseedDownloaderID != 0 {
+		// 用户在弹窗里同意的那个原种子：只核对它（加进的就是弹窗里说的那台）
+		pushReq.ReseedSource = &internal.PushReseedSource{DownloaderID: req.ReseedDownloaderID, Hash: req.ReseedSourceHash}
 	}
 	if req.TMDBID > 0 {
 		pushReq.Media = &internal.PushMedia{Type: req.MediaType, TMDBID: req.TMDBID, Season: req.Season}

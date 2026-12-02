@@ -31,10 +31,11 @@ const (
 	ReseedCheckSkip ReseedCheckMode = "skip"
 	// ReseedCheckAsk 只看不动（网页手动推送先问用户，见 PreviewPushReseed）：找到同一个种子、文件完全相同的种子
 	// （同 ReseedCheckSkip）或者进行中的辅种任务时报出来，不建任务、不等、不写记录；选的下载器里都已经有这个种子时
-	// 不报（照常推送会报已经有了）。现读种子列表。推送请求里设它等于不查
+	// 不报（照常推送会报已经有了）。现读种子列表（读不完的那台用缓存里最近一次读到的）。推送请求里设它等于不查
 	ReseedCheckAsk ReseedCheckMode = "ask"
-	// ReseedCheckForce 是用户选了改为辅种（网页手动推送）：文件完全相同、已经下完的种子还在就辅种，不等原种子；
-	// 都没有时这次不推（reseed_missed），不会照常下载。用先问时读的种子列表（缓存期里），挑到的和弹窗里说的是同一个
+	// ReseedCheckForce 是用户选了改为辅种（网页手动推送）：带了先问时报出的原种子（PushReseedQuery.Chosen）时只核对它
+	// （直接问那台下载器：还在、下完了、文件完全相同），不重新挑；没带时在文件完全相同、已经下完的种子里挑。不等原种子；
+	// 核对不上、都没有时这次不推（reseed_missed），不会照常下载
 	ReseedCheckForce ReseedCheckMode = "force"
 )
 
@@ -71,6 +72,14 @@ type PushReseedQuery struct {
 	TargetDownloaderIDs []uint
 	// WaitHours 是最多等原种子下完几个小时
 	WaitHours int
+	// Chosen 是改为辅种（ReseedCheckForce）时用户在弹窗里同意的那个原种子（先问时报出的）；为空时自己挑
+	Chosen *PushReseedSource
+}
+
+// PushReseedSource 认一个原种子：所在的下载器与它的 info hash（网页先问时报出，用户选了改为辅种时带回来）。
+type PushReseedSource struct {
+	DownloaderID uint
+	Hash         string
 }
 
 // PushReseedResult 是推送前辅种的结果。
@@ -79,8 +88,9 @@ type PushReseedResult struct {
 	// DownloaderID、DownloaderName 是命中的那台下载器（数据或同一个种子所在的）
 	DownloaderID   uint
 	DownloaderName string
-	// SourceName 是文件相同的原种子
+	// SourceName、SourceHash 是文件相同的原种子（SourceHash 只在只看找到了时有，改为辅种时带回来）
 	SourceName string
+	SourceHash string
 	JobID      uint
 	// Created 是这次新建了辅种任务（cmd 据此让转移后台马上跑一轮）
 	Created bool
@@ -233,7 +243,7 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	res, err := r.CheckPushReseed(ctx, PushReseedQuery{
 		Mode: req.ReseedCheck, Source: req.Policy.SourceKind, SiteID: req.SiteID, TorrentID: req.TorrentID, DetailID: req.DetailID,
 		Title: req.Title, Category: req.Category, Tags: req.Tags, InfoHash: hash, TorrentData: req.TorrentData,
-		TargetDownloaderIDs: targets, WaitHours: PushReseedWaitHours(),
+		TargetDownloaderIDs: targets, WaitHours: PushReseedWaitHours(), Chosen: req.ReseedSource,
 	})
 	if err != nil {
 		return nil, true, fmt.Errorf("推送前辅种失败: %w", err)

@@ -1407,8 +1407,17 @@ async function pushWith(mode: TorrentPushReseedMode) {
 
   pushLoading.value = true;
   try {
+    // 改为辅种：带回弹窗里的原种子，服务端只核对它（加进的就是弹窗里说的那台）
+    const chosen =
+      mode === "reseed" && reseedFound.value?.sourceHash
+        ? {
+            reseedDownloaderId: reseedFound.value.downloaderId,
+            reseedSourceHash: reseedFound.value.sourceHash,
+          }
+        : {};
     const resp = await torrentPushApi.push({
       reseed: mode,
+      ...chosen,
       downloadUrl: currentPushTorrent.value.downloadUrl,
       magnetLink: currentPushTorrent.value.magnetLink,
       downloaderIds: pushForm.value.downloaderIds,

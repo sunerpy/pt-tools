@@ -300,3 +300,31 @@ func TestTorrentPushReseedChooseFallsBack(t *testing.T) {
 	assert.Equal(t, "推送前辅种失败: 读不到设置", resp.Results[0].Message)
 	assert.Len(t, e.f.calls, calls+1, "只查了一次")
 }
+
+// 先问回原种子的 info hash；改为辅种时页面带回下载器与它，推送前辅种只核对这一个（#933 网页推送评审）。
+func TestTorrentPushReseedChooseCarriesSource(t *testing.T) {
+	e := newReseedPushEnv(t)
+	e.f.res = internal.PushReseedResult{
+		Action: internal.PushReseedFound, DownloaderID: 2, DownloaderName: "保种", SourceName: "Movie.A", SourceHash: "aaaa",
+		SourceComplete: true, SourceProgress: 1, Message: "找到了",
+	}
+	resp := e.push("1", pushReseedAsk)
+	require.NotNil(t, resp.Reseed)
+	assert.Equal(t, "aaaa", resp.Reseed.SourceHash)
+
+	e.f.res = internal.PushReseedResult{Action: internal.PushReseedQueued, DownloaderID: 2, DownloaderName: "保种", JobID: 5, Message: "已改为辅种"}
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/torrents/push", nil)
+	resp = e.server.processTorrentPush(req, TorrentPushRequest{
+		DownloadURL: "/api/site/hdsky/torrent/1/download", DownloaderIDs: []uint{e.dlID}, TorrentTitle: "Movie.1",
+		Reseed: pushReseedChoose, ReseedDownloaderID: 2, ReseedSourceHash: "aaaa",
+	})
+	require.True(t, resp.Success, resp.Message)
+	require.Len(t, e.f.calls, 2)
+	assert.Equal(t, &internal.PushReseedSource{DownloaderID: 2, Hash: "aaaa"}, e.f.calls[1].Chosen)
+
+	// 没带（旧页面）：不核对某一个
+	resp = e.push("2", pushReseedChoose)
+	require.True(t, resp.Success, resp.Message)
+	require.Len(t, e.f.calls, 3)
+	assert.Nil(t, e.f.calls[2].Chosen)
+}

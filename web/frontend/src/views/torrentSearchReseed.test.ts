@@ -73,6 +73,7 @@ function found(over: Partial<TorrentPushReseed>): TorrentPushReseed {
     downloaderId: 2,
     downloaderName: "保种",
     sourceName: "Weathering.With.You.2019.2160p.Other",
+    sourceHash: "aaaa",
     sourceComplete: true,
     sourceProgress: 1,
     message: "下载器 保种 里已有文件完全相同的种子「Weathering.With.You.2019.2160p.Other」",
@@ -123,6 +124,9 @@ describe("种子搜索：推送前辅种", () => {
     expect(second.reseed).toBe("reseed");
     expect(second.downloaderIds).toEqual([1]);
     expect(second.downloadUrl).toBe("/api/site/xingyunge/torrent/98525/download");
+    // 带回弹窗里的原种子：服务端只核对它
+    expect(second.reseedDownloaderId).toBe(2);
+    expect(second.reseedSourceHash).toBe("aaaa");
   });
 
   it("那个种子还没下完：改为辅种点不了，照常下载带 download 再推一次", async () => {
@@ -142,6 +146,7 @@ describe("种子搜索：推送前辅种", () => {
     q("push-reseed-download")!.click();
     await vi.waitFor(() => expect(api.push).toHaveBeenCalledTimes(2));
     expect(api.push.mock.calls[1]![0].reseed).toBe("download");
+    expect(api.push.mock.calls[1]![0].reseedSourceHash).toBeUndefined();
   });
 
   it("同一个种子在别的下载器里：只有照常推送与取消", async () => {

@@ -79,6 +79,8 @@ type PushTorrentRequest struct {
 	// ReseedTargets 是推送前辅种当作这次推送目标的下载器（挑原种子时优先这几台，同一个种子在这几台里不算「别处已有」）；
 	// 为空时只有 DownloaderID。网页推送选了几台下载器、用户选了改为辅种时是选的全部，和先问时挑的一样
 	ReseedTargets []uint
+	// ReseedSource 是改为辅种（ReseedCheckForce）时用户在弹窗里同意的原种子（网页先问时报出的）：只核对它，不重新挑
+	ReseedSource *PushReseedSource
 	// DetailID 是站内种子编号（RSS 的 TorrentID 是条目 GUID）；推送前辅种写进辅种记录，手动重试按它下种子。为空时用 TorrentID
 	DetailID string
 }

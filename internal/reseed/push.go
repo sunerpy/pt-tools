@@ -126,6 +126,10 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	// 等原种子下完的时间用完了（还在等、或者后台已经按到期改成了失败）：不再新开一段等待；原种子这时下完了照样辅种
 	waitOver := rec.ID != 0 && rec.WaitUntil != nil && !now.Before(*rec.WaitUntil)
 
+	if q.Mode == ptinternal.ReseedCheckForce && q.Chosen != nil && q.Chosen.Hash != "" {
+		return s.forceChosen(ctx, q, r, hash, site, now)
+	}
+
 	// 网页手动推送先问时现读种子列表：用户在下载器里看到原种子刚下完就再推，缓存里还是旧进度（#933 网页推送评审）；
 	// 读失败、超时的照旧 pushListTTL 内不再等，读得慢的用晚到的那份（见 pushTorrents）。用户选了改为辅种（Force）时
 	// 用先问时刚读的这份，挑到的原种子和弹窗里说的是同一个，也不再读一遍
@@ -215,6 +219,78 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	return none, nil
 }
 
+// forceChosen 是用户在弹窗里同意了改为辅种：只核对弹窗里的那个原种子，直接问它所在的下载器（还在、下完了、不在校验、
+// 文件和新种子完全相同、没有进行中的任务，那台里也还没有新种子），对得上就建辅种任务，对不上就这次不推。不从缓存的
+// 种子列表里重新挑：缓存在先问以后会变（读得慢的那台晚到的列表、别的推送让缓存失效），重挑可能加进弹窗没说的那台；
+// 也不用再读整台下载器的列表（#933 网页推送评审）。
+func (s *Service) forceChosen(ctx context.Context, q ptinternal.PushReseedQuery, r models.ReseedSetting, hash, site string,
+	now time.Time,
+) (ptinternal.PushReseedResult, error) {
+	missed := func(format string, args ...any) (ptinternal.PushReseedResult, error) {
+		return ptinternal.PushReseedResult{Message: fmt.Sprintf(format, args...) + "，这次没有推送；可以再推一次重新找"}, nil
+	}
+	id, src := q.Chosen.DownloaderID, strings.ToLower(strings.TrimSpace(q.Chosen.Hash))
+	name := s.downloaderName(ctx, id)
+	var row models.DownloaderSetting
+	if err := s.cfg.DB.WithContext(ctx).Where("id = ? AND enabled = ?", id, true).Limit(1).Find(&row).Error; err != nil {
+		return ptinternal.PushReseedResult{}, fmt.Errorf("读取下载器失败: %w", err)
+	}
+	if ids := decodeUints(r.PushDownloaderIDs); row.ID == 0 || (len(ids) > 0 && !slices.Contains(ids, id)) {
+		return missed("下载器 %s 已经停用，或者不在推送前辅种的查找范围里了", name)
+	}
+	dctx, cancel := context.WithTimeout(ctx, pushListTimeout)
+	defer cancel()
+	dl, set, err := s.downloader(dctx, id)
+	if err != nil {
+		return missed("下载器 %s 现在用不了（%v）", name, err)
+	}
+	if has, hErr := withCtx(dctx, func() (bool, error) { return dl.CheckTorrentExists(hash) }); hErr == nil && has {
+		return ptinternal.PushReseedResult{
+			Action: ptinternal.PushReseedElsewhere, DownloaderID: id, DownloaderName: set.Name,
+			Message: fmt.Sprintf("同一个种子已经在下载器 %s 里，没有再推", set.Name),
+		}, nil
+	}
+	t, err := withCtx(dctx, func() (downloader.Torrent, error) { return dl.GetTorrent(src) })
+	if errors.Is(err, downloader.ErrTorrentNotFound) {
+		return missed("下载器 %s 里已经没有弹窗里的那个种子", set.Name)
+	}
+	if err != nil {
+		return missed("读不到下载器 %s 里的那个种子（%v）", set.Name, err)
+	}
+	files, err := TorrentFiles(q.TorrentData)
+	if err != nil || len(files) == 0 {
+		return missed("新种子的文件列表读不出来")
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	if !(t.IsCompleted || t.Progress >= 1) || t.State == downloader.TorrentChecking || t.State == downloader.TorrentError {
+		return missed("下载器 %s 里的「%s」现在不是下完的状态", set.Name, t.Name)
+	}
+	var active int64
+	if jErr := s.cfg.DB.WithContext(ctx).Model(&models.TorrentTransferJob{}).
+		Where("info_hash = ? AND state IN ?", src, models.TransferActiveStates).Count(&active).Error; jErr != nil {
+		return ptinternal.PushReseedResult{}, fmt.Errorf("读取进行中的任务失败: %w", jErr)
+	}
+	if active > 0 {
+		return missed("下载器 %s 里的「%s」正在转移或辅种", set.Name, t.Name)
+	}
+	got, err := withCtx(dctx, func() ([]downloader.TorrentFile, error) { return dl.GetTorrentFiles(t.ID) })
+	if err != nil {
+		return missed("读不到下载器 %s 里「%s」的文件列表（%v）", set.Name, t.Name, err)
+	}
+	lay, ok, _ := MatchLayout(files, DownloaderFiles(got))
+	ok = ok && t.TotalSize == total && (lay == downloader.ContentLayoutOriginal || dl.GetType() == downloader.DownloaderQBittorrent)
+	for _, f := range got {
+		ok = ok && f.Priority > 0 && f.Progress >= 1
+	}
+	if !ok {
+		return missed("下载器 %s 里的「%s」和新种子的文件对不上，或者没有下全", set.Name, t.Name)
+	}
+	return s.enqueuePushReseed(ctx, q, hash, site, &pushCand{d: &pushDL{id: id, name: set.Name, dl: dl}, t: t}, lay, now)
+}
+
 // found 是只看时「找到了文件完全相同的种子」的结果。
 func found(a *pushCand, complete bool) ptinternal.PushReseedResult {
 	what := "已有文件完全相同的种子"
@@ -223,7 +299,7 @@ func found(a *pushCand, complete bool) ptinternal.PushReseedResult {
 	}
 	return ptinternal.PushReseedResult{
 		Action: ptinternal.PushReseedFound, DownloaderID: a.d.id, DownloaderName: a.d.name, SourceName: a.t.Name,
-		SourceComplete: complete, SourceProgress: a.t.Progress,
+		SourceHash: strings.ToLower(a.t.InfoHash), SourceComplete: complete, SourceProgress: a.t.Progress,
 		Message: fmt.Sprintf("下载器 %s 里%s「%s」", a.d.name, what, a.t.Name),
 	}
 }

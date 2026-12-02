@@ -1384,6 +1384,9 @@ export interface TorrentPushRequest {
    * reseed 是用户选了改为辅种；download 是用户选了照常下载
    */
   reseed?: TorrentPushReseedMode;
+  /** reseed=reseed 时带回先问时找到的原种子（downloaderId 与 sourceHash）：服务端只核对它，不重新挑 */
+  reseedDownloaderId?: number;
+  reseedSourceHash?: string;
 }
 
 export type TorrentPushReseedMode = "ask" | "reseed" | "download";
@@ -1397,6 +1400,8 @@ export interface TorrentPushReseed {
   downloaderId: number;
   downloaderName: string;
   sourceName?: string;
+  /** 文件相同的原种子的 info hash（same_files 时有），改为辅种时带回去 */
+  sourceHash?: string;
   sourceComplete: boolean;
   /** 0–1 */
   sourceProgress: number;
