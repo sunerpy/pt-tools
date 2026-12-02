@@ -77,17 +77,6 @@ func (f *pushDLFake) CheckTorrentExists(hash string) (bool, error) {
 	return slices.ContainsFunc(f.torrents, func(t downloader.Torrent) bool { return strings.EqualFold(t.InfoHash, hash) }), nil
 }
 
-func (f *pushDLFake) GetTorrent(id string) (downloader.Torrent, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, t := range f.torrents {
-		if strings.EqualFold(t.InfoHash, id) {
-			return t, nil
-		}
-	}
-	return downloader.Torrent{}, downloader.ErrTorrentNotFound
-}
-
 func (f *pushDLFake) GetType() downloader.DownloaderType {
 	if f.kind == "" {
 		return downloader.DownloaderQBittorrent

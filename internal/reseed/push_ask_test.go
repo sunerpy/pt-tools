@@ -2,6 +2,7 @@ package reseed
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -287,23 +288,22 @@ func TestPushReseedForceChosen(t *testing.T) {
 		q.Chosen = &ptinternal.PushReseedSource{DownloaderID: dl, Hash: h}
 		return q
 	}
-	// 弹窗说保种；qb 里也有一份下完的（先问时没看到），照样加进保种
+	// 弹窗说保种；之后选的 qb 里也有了一份下完的（qb 的缓存失效、重读看得到），照样加进保种，保种用先问时读的那份
 	p := manualEnv(t)
-	p.dls[1].add("cccc", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
 	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	found := p.check(p.modeQuery(ptinternal.ReseedCheckAsk))
+	require.Equal(t, ptinternal.PushReseedFound, found.Action)
+	require.Equal(t, uint(2), found.DownloaderID)
+	p.dls[1].add("cccc", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	p.svc.ForgetPushList(1)
 	lists := p.dls[2].lists
-	res := p.check(chosen(p, 2, "AAAA"))
+	res := p.check(chosen(p, 2, strings.ToUpper(found.SourceHash)))
 	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
 	assert.Equal(t, uint(2), res.DownloaderID, "和弹窗里说的是同一台")
 	assert.Equal(t, "aaaa", p.record().SourceHash)
-	assert.Equal(t, lists, p.dls[2].lists, "不读整台下载器的列表")
+	assert.Equal(t, lists, p.dls[2].lists, "用先问时读的那份，不再读一遍")
 
-	// 先问报出的原种子：带着它的 info hash
-	a := manualEnv(t)
-	a.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
-	found := a.check(a.modeQuery(ptinternal.ReseedCheckAsk))
-	require.Equal(t, ptinternal.PushReseedFound, found.Action)
-	assert.Equal(t, "aaaa", found.SourceHash)
+	assert.Equal(t, "aaaa", found.SourceHash, "先问报出的原种子带着它的 info hash")
 
 	for name, tc := range map[string]struct {
 		mod  func(p *pushEnv)
@@ -393,4 +393,98 @@ func TestPushReseedAskTargetsHoldEdges(t *testing.T) {
 	require.Equal(t, ptinternal.PushReseedQueued, a.check(a.query(3)).Action)
 	a.dls[1].add(a.hash, "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
 	assert.Equal(t, ptinternal.PushReseedNone, a.check(a.modeQuery(ptinternal.ReseedCheckAsk)).Action, "任务在没选的那台")
+}
+
+// 改为辅种只核对弹窗里的原种子时的其余情况：读得慢的那台用先问时晚到的那份、不再等；点之前同一个种子进了别的下载器时不推；
+// 问不清那台里有没有新种子时不推；原种子出错、有进行中的任务、有文件没选下载、Transmission 里布局改过时不推（#933 网页推送评审）。
+func TestPushReseedForceChosenMore(t *testing.T) {
+	chosen := func(p *pushEnv, dl uint, h string) ptinternal.PushReseedQuery {
+		q := p.modeQuery(ptinternal.ReseedCheckForce)
+		q.Chosen = &ptinternal.PushReseedSource{DownloaderID: dl, Hash: h}
+		return q
+	}
+
+	// 读得慢的保种：先问用晚到的那份报出原种子，改为辅种也用它，不再读、不等
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	s := manualEnv(t)
+	s.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	release := make(chan struct{})
+	s.dls[2].mu.Lock()
+	s.dls[2].block = release
+	s.dls[2].mu.Unlock()
+	require.Equal(t, ptinternal.PushReseedNone, s.check(s.query()).Action, "这次没等到 2 号的列表")
+	close(release)
+	require.Eventually(t, func() bool {
+		l, ok := s.svc.cachedPushList(2)
+		return ok && l.late
+	}, 5*time.Second, 5*time.Millisecond)
+	stuck := make(chan struct{}) // 之后再读就卡住
+	t.Cleanup(func() { close(stuck) })
+	s.dls[2].mu.Lock()
+	s.dls[2].block = stuck
+	s.dls[2].mu.Unlock()
+	found := s.check(s.modeQuery(ptinternal.ReseedCheckAsk))
+	require.Equal(t, ptinternal.PushReseedFound, found.Action)
+	start := time.Now()
+	res := s.check(chosen(s, 2, found.SourceHash))
+	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
+	assert.Less(t, time.Since(start), pushListTimeout, "不再等那台的列表")
+	pushListTimeout = old
+
+	// 点之前同一个种子进了 tr：不推
+	e := manualEnv(t)
+	e.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	require.Equal(t, ptinternal.PushReseedFound, e.check(e.modeQuery(ptinternal.ReseedCheckAsk)).Action)
+	e.dls[3].add(e.hash, "Movie", onDisk("Movie"), 0.2, downloader.TorrentDownloading)
+	e.svc.ForgetPushList(3)
+	res = e.check(chosen(e, 2, "aaaa"))
+	assert.Equal(t, ptinternal.PushReseedElsewhere, res.Action)
+	assert.Equal(t, uint(3), res.DownloaderID)
+	assert.Zero(t, e.jobs())
+
+	// 问不清保种里有没有新种子：不推
+	x := manualEnv(t)
+	x.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	x.dls[2].existsErr = errors.New("503")
+	res = x.check(chosen(x, 2, "aaaa"))
+	assert.Equal(t, ptinternal.PushReseedNone, res.Action)
+	assert.Contains(t, res.Message, "问不了下载器 保种 里有没有这个种子")
+	assert.Zero(t, x.jobs())
+
+	for name, tc := range map[string]struct {
+		dl   uint
+		mod  func(p *pushEnv)
+		want string
+	}{
+		"出错": {2, func(p *pushEnv) { p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentError) }, "现在不是下完的状态"},
+		"有进行中的任务": {2, func(p *pushEnv) {
+			p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+			require.NoError(t, p.db.Create(&models.TorrentTransferJob{InfoHash: "aaaa", State: models.TransferActiveStates[0], TargetDownloaderID: 2}).Error)
+		}, "正在转移或辅种"},
+		"有文件没选下载": {2, func(p *pushEnv) {
+			p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+			p.dls[2].files["aaaa"][0].Priority = 0
+		}, "没有下全"},
+		"Transmission 里布局改过": {3, func(p *pushEnv) { p.dls[3].add("aaaa", "Movie", onDisk(""), 1, downloader.TorrentSeeding) }, "文件对不上"},
+	} {
+		c := manualEnv(t)
+		tc.mod(c)
+		res := c.check(chosen(c, tc.dl, "aaaa"))
+		assert.Equal(t, ptinternal.PushReseedNone, res.Action, name)
+		assert.Contains(t, res.Message, tc.want, name)
+		assert.Zero(t, c.jobs()-boolCount(name == "有进行中的任务"), name)
+	}
+	// qBittorrent 里布局改过（没有根目录）照样辅种
+	l := manualEnv(t)
+	l.dls[2].add("aaaa", "Movie", onDisk(""), 1, downloader.TorrentSeeding)
+	assert.Equal(t, ptinternal.PushReseedQueued, l.check(chosen(l, 2, "aaaa")).Action)
+}
+
+func boolCount(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }
