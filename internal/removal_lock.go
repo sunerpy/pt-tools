@@ -1,6 +1,9 @@
 package internal
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // globalRemovalMutex 串行化「自动删除或暂停种子」与「网页给种子加、去保留标签」。
 var globalRemovalMutex sync.Mutex
@@ -11,3 +14,32 @@ var globalRemovalMutex sync.Mutex
 // 自动删种先删时不会再给它建任务。
 // 与 PushMutex 不嵌套持有（持着一把时不去拿另一把），锁里只做「重新读 → 复查 → 执行」这一段。
 func RemovalMutex() *sync.Mutex { return &globalRemovalMutex }
+
+// LockRemoval 拿删除锁，等的时候看 ctx：ctx 先结束时不拿锁，返回它的错误（等着的那一下之后拿到锁会马上放掉）。
+// 拿到时返回放锁的函数。给有时限的调用方用（推送前辅种的检查有总时限，等不到就照常推送）。
+func LockRemoval(ctx context.Context) (func(), error) {
+	if globalRemovalMutex.TryLock() {
+		return globalRemovalMutex.Unlock, nil
+	}
+	got := make(chan struct{})
+	go func() {
+		globalRemovalMutex.Lock()
+		close(got)
+	}()
+	select {
+	case <-got:
+		return globalRemovalMutex.Unlock, nil
+	case <-ctx.Done():
+		go func() {
+			<-got
+			globalRemovalMutex.Unlock()
+			if hook := afterAbandonedLock; hook != nil {
+				hook()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+}
+
+// afterAbandonedLock 是测试钩子：LockRemoval 放弃以后，等着的那一下拿到锁、马上放掉之后调用。
+var afterAbandonedLock func()

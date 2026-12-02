@@ -31,10 +31,12 @@ type pushDLFake struct {
 	kind     downloader.DownloaderType
 	lists    int
 	listErr  error
-	// checks 是问「有没有这个种子」的次数，existsErr 不为空时问不了，existsBlock 不为空时要等它关上
-	checks      int
-	existsErr   error
-	existsBlock chan struct{}
+	// checks 是问「有没有这个种子」的次数，existsErr 不为空时问不了，existsBlock 不为空时要等它关上；
+	// beforeExists 不为空时每次问以前用问的 hash 调用（不拿 mu）
+	checks       int
+	existsErr    error
+	existsBlock  chan struct{}
+	beforeExists func(hash string)
 	// block 不为空时读全部种子要等它关上（测等下载器超时）；entered 不为空时开始读就报一声
 	block   chan struct{}
 	entered chan<- *pushDLFake
@@ -63,9 +65,12 @@ func (f *pushDLFake) GetAllTorrents() ([]downloader.Torrent, error) {
 
 func (f *pushDLFake) CheckTorrentExists(hash string) (bool, error) {
 	f.mu.Lock()
-	block := f.existsBlock
+	block, hook := f.existsBlock, f.beforeExists
 	f.checks++
 	f.mu.Unlock()
+	if hook != nil {
+		hook(hash)
+	}
 	if block != nil {
 		<-block
 	}

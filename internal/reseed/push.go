@@ -199,7 +199,24 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	}
 	switch {
 	case full != nil:
-		return s.enqueuePushReseed(ctx, q, hash, site, full, layout, now)
+		res, err := s.enqueuePushReseed(ctx, q, hash, site, full, layout, now)
+		if errors.Is(err, errSourceGone) {
+			// 查完候选以后原种子被删了：去掉它再找一次（同一份数据可能还有别的种子留着）
+			if again, _, lay, _ := s.findSameFiles(ctx, q, hash, withoutTorrent(dls, full), targets, prefer); again != nil {
+				full = again
+				res, err = s.enqueuePushReseed(ctx, q, hash, site, again, lay, now)
+			}
+		}
+		if errors.Is(err, errSourceGone) || errors.Is(err, errSourceUnknown) {
+			// 照常推送（用户选了改为辅种时不推，写明原因）
+			msg := fmt.Sprintf("下载器 %s 里的「%s」刚删掉了", full.d.name, full.t.Name)
+			if errors.Is(err, errSourceUnknown) {
+				msg = fmt.Sprintf("确认不了下载器 %s 里还有「%s」（%v）", full.d.name, full.t.Name, err)
+			}
+			s.cfg.Logger.Infof("[推送前辅种] %s %s：%s，这次没有改为辅种", site, q.TorrentID, msg)
+			return ptinternal.PushReseedResult{Message: msg + "，这次没有改为辅种"}, nil
+		}
+		return res, err
 	case partial != nil && q.Mode == ptinternal.ReseedCheckAuto && pushIncompleteOf(r) == models.ReseedPushWait && !waitOver:
 		return s.waitForSource(ctx, q, hash, site, rec, partial, now)
 	case q.Mode == ptinternal.ReseedCheckForce:
@@ -297,7 +314,31 @@ func (s *Service) forceChosen(ctx context.Context, q ptinternal.PushReseedQuery,
 	if !ok {
 		return missed("下载器 %s 里的「%s」和新种子的文件对不上，或者没有下全", d.name, t.Name)
 	}
-	return s.enqueuePushReseed(ctx, q, hash, site, &pushCand{d: d, t: *t}, lay, now)
+	res, err := s.enqueuePushReseed(ctx, q, hash, site, &pushCand{d: d, t: *t}, lay, now)
+	switch {
+	case errors.Is(err, errSourceGone):
+		return missed("下载器 %s 里已经没有弹窗里的那个种子", d.name)
+	case errors.Is(err, errSourceUnknown):
+		return missed("确认不了下载器 %s 里还有「%s」（%v）", d.name, t.Name, err)
+	}
+	return res, err
+}
+
+// withoutTorrent 是去掉了候选 a 那个种子的 dls：复制一份，不改缓存里的种子列表。
+func withoutTorrent(dls []*pushDL, a *pushCand) []*pushDL {
+	out := make([]*pushDL, len(dls))
+	for i, d := range dls {
+		if d != a.d {
+			out[i] = d
+			continue
+		}
+		cp := *d
+		cp.torrents = slices.DeleteFunc(slices.Clone(d.torrents), func(t downloader.Torrent) bool {
+			return strings.EqualFold(t.InfoHash, a.t.InfoHash)
+		})
+		out[i] = &cp
+	}
+	return out
 }
 
 // elsewhereIn 是「同一个种子已经在这台下载器里」的结果。
@@ -816,10 +857,9 @@ func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseed
 		// 原种子正在转移：拿它辅种，新种子会和转走或撤回的那份跨下载器共用数据。照常推送
 		s.cfg.Logger.Infof("[推送前辅种] %s %s：原种子「%s」正在转移，照常推送", site, q.TorrentID, src.Name)
 		return ptinternal.PushReseedResult{}, nil
-	case errors.Is(err, errSourceGone):
-		// 查完候选以后原种子被删了（自动删种、手动），数据也可能没了：照常推送
-		s.cfg.Logger.Infof("[推送前辅种] %s %s：原种子「%s」已经不在下载器 %s 里了，照常推送", site, q.TorrentID, src.Name, a.d.name)
-		return ptinternal.PushReseedResult{}, nil
+	case errors.Is(err, errSourceGone), errors.Is(err, errSourceUnknown):
+		// 原种子这时用不了（查完候选以后被删了、问不了下载器）：调用方决定换一个原种子、照常推送还是不推
+		return ptinternal.PushReseedResult{}, err
 	case err != nil:
 		return ptinternal.PushReseedResult{}, err
 	}
