@@ -279,9 +279,9 @@ func TestPushReseedFreshReadSlowDownloader(t *testing.T) {
 	assert.Equal(t, 1, b.dls[2].lists, "刷流不现读")
 }
 
-// 改为辅种带回了弹窗里的原种子：只核对它，直接问它所在的下载器，不从缓存重新挑。缓存在先问以后变了（选的 qb 里那份读得慢、
-// 晚到的列表进了缓存）也加进弹窗里那台；它不在了、没下完、文件对不上、那台里已经有新种子、下载器停用了时不推，写明原因；
-// 读得慢的那台缓存过期了也照样核对得上（#933 网页推送评审）。
+// 改为辅种带回了弹窗里的原种子：只核对它，不重新挑。缓存在先问以后变了（选的 qb 里也有了一份、qb 的缓存失效重读）也加进
+// 弹窗里那台；它不在了、没下完、文件对不上、那台里已经有新种子、下载器停用了、不在查找范围里时不推，写明原因
+// （#933 网页推送评审）。
 func TestPushReseedForceChosen(t *testing.T) {
 	chosen := func(p *pushEnv, dl uint, h string) ptinternal.PushReseedQuery {
 		q := p.modeQuery(ptinternal.ReseedCheckForce)
@@ -487,4 +487,82 @@ func boolCount(b bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+// 改为辅种只核对弹窗里的原种子时：读得慢的那台列表过期以后重读读不到，这次不推、写明读不了；列表因为在那台建了别的辅种任务而
+// 失效时，读得慢的那台照样留着晚到的那份。先问以后新种子进了弹窗那台（列表里还没有，现问才知道），或者那台本来就是选的下载器、
+// 列表里已经有新种子时，不推（#933 网页推送评审）。
+func TestPushReseedForceChosenEdges(t *testing.T) {
+	chosen := func(p *pushEnv, dl uint, h string, targets ...uint) ptinternal.PushReseedQuery {
+		q := p.modeQuery(ptinternal.ReseedCheckForce)
+		if len(targets) > 0 {
+			q.TargetDownloaderIDs = targets
+		}
+		q.Chosen = &ptinternal.PushReseedSource{DownloaderID: dl, Hash: h}
+		return q
+	}
+	old := pushListTimeout
+	pushListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { pushListTimeout = old })
+	slow := func(t *testing.T) *pushEnv {
+		p := manualEnv(t)
+		p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+		release := make(chan struct{})
+		p.dls[2].mu.Lock()
+		p.dls[2].block = release
+		p.dls[2].mu.Unlock()
+		require.Equal(t, ptinternal.PushReseedNone, p.check(p.query()).Action)
+		close(release)
+		require.Eventually(t, func() bool {
+			l, ok := p.svc.cachedPushList(2)
+			return ok && l.late
+		}, 5*time.Second, 5*time.Millisecond)
+		stuck := make(chan struct{})
+		t.Cleanup(func() { close(stuck) })
+		p.dls[2].mu.Lock()
+		p.dls[2].block = stuck
+		p.dls[2].mu.Unlock()
+		require.Equal(t, ptinternal.PushReseedFound, p.check(p.modeQuery(ptinternal.ReseedCheckAsk)).Action)
+		return p
+	}
+
+	// 读得慢的那台列表过期：重读读不到，不推
+	x := slow(t)
+	x.expire()
+	res := x.check(chosen(x, 2, "aaaa"))
+	assert.Equal(t, ptinternal.PushReseedNone, res.Action)
+	assert.Contains(t, res.Message, "读不了下载器 保种 的种子列表")
+	assert.Zero(t, x.jobs())
+
+	// 别的入口在读得慢的那台建了辅种任务：晚到的那份留着，改为辅种照样核对得上
+	d := slow(t)
+	yData, yHash := torrentWith(t, "Movie", pushFiles, "y")
+	qy := d.query()
+	qy.TorrentID, qy.DetailID, qy.TorrentData, qy.InfoHash = "guid-y", "88", yData, yHash
+	require.Equal(t, ptinternal.PushReseedQueued, d.check(qy).Action, "RSS 的另一个种子在保种建了辅种任务")
+	l, ok := d.svc.cachedPushList(2)
+	require.True(t, ok)
+	assert.True(t, l.late, "晚到的那份留着")
+	assert.Equal(t, ptinternal.PushReseedQueued, d.check(chosen(d, 2, "aaaa")).Action)
+	pushListTimeout = old
+
+	// 先问以后新种子进了保种（列表里还没有）：现问知道了，不推
+	h := manualEnv(t)
+	h.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	require.Equal(t, ptinternal.PushReseedFound, h.check(h.modeQuery(ptinternal.ReseedCheckAsk)).Action)
+	h.dls[2].add(h.hash, "Movie", onDisk("Movie"), 0.1, downloader.TorrentDownloading)
+	res = h.check(chosen(h, 2, "aaaa"))
+	assert.Equal(t, ptinternal.PushReseedElsewhere, res.Action)
+	assert.Equal(t, uint(2), res.DownloaderID)
+	assert.Zero(t, h.jobs())
+
+	// 保种也是选的下载器，列表里已经有新种子（问不了也不要紧）：不推
+	g := manualEnv(t)
+	g.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	g.dls[2].add(g.hash, "Movie", onDisk("Movie"), 0.1, downloader.TorrentDownloading)
+	g.dls[2].existsErr = errors.New("503")
+	res = g.check(chosen(g, 2, "aaaa", 1, 2))
+	assert.Equal(t, ptinternal.PushReseedElsewhere, res.Action)
+	assert.Equal(t, uint(2), res.DownloaderID)
+	assert.Zero(t, g.jobs())
 }

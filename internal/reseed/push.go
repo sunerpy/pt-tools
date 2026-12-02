@@ -219,9 +219,10 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 }
 
 // forceChosen 是用户在弹窗里同意了改为辅种：只核对弹窗里的那个原种子，不重新挑（缓存在先问以后会变：读得慢的那台晚到的列表、
-// 别的推送让缓存失效，重挑可能加进弹窗没说的那台）。原种子按查找范围里那台下载器的种子列表认（缓存期里就是先问时读到的那份，
-// 读得慢的那台也不用再等）：还在、下完了、不在校验、没有进行中的任务、文件和新种子完全相同、那台里还没有新种子，对得上就建
-// 辅种任务，对不上就这次不推、写明原因（#933 网页推送评审）。同一个种子在别的下载器里的情况调用方已经查过。
+// 别的推送让缓存失效，重挑可能加进弹窗没说的那台）。原种子按查找范围里那台下载器的种子列表认：那台的列表还在缓存期里时就是
+// 先问时读到的那份（读得慢的那台也不用再等）；过期了或者被丢掉了就重读，读得慢的那台这时会读不到、这次不推。还在、下完了、
+// 不在校验、没有进行中的任务、文件和新种子完全相同、那台里还没有新种子，对得上就建辅种任务，对不上就这次不推、写明原因
+// （#933 网页推送评审）。同一个种子在别的下载器里的情况调用方已经查过。
 func (s *Service) forceChosen(ctx context.Context, q ptinternal.PushReseedQuery, dls []*pushDL, failed map[uint]bool,
 	hash, site string, now time.Time,
 ) (ptinternal.PushReseedResult, error) {
@@ -637,7 +638,7 @@ func (s *Service) PushReseedEnabled(ctx context.Context, source string) bool {
 	return r.PushEnabled && slices.Contains(pushSourcesOf(r), source)
 }
 
-// dropPushList 让这台下载器下一次重读种子列表（建了辅种任务以后）；已经开始的读的结果也不再存。
+// dropPushList 让这台下载器下一次重读种子列表，总是丢（不管是不是读得慢的那台）；已经开始的读的结果也不再存。
 func (s *Service) dropPushList(id uint) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
@@ -818,7 +819,8 @@ func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseed
 	case err != nil:
 		return ptinternal.PushReseedResult{}, err
 	}
-	s.dropPushList(a.d.id)
+	// 辅种任务会往这台加种子：下一次检查重读（读得慢的那台照 ForgetPushList 的规则留着缓存期里的超时、晚到列表）
+	s.ForgetPushList(a.d.id)
 	res.JobID, res.Created, res.Message = job.ID, true, fmt.Sprintf("%s（任务 %d）", msg, job.ID)
 	s.cfg.Logger.Infof("[推送前辅种] %s %s：%s", site, q.TorrentID, res.Message)
 	return res, nil
