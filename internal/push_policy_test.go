@@ -414,3 +414,35 @@ func TestStagedPolicy_FreeEndDelete(t *testing.T) {
 		assert.Equal(t, c.want, p.FreeEndDelete, "pause=%v del=%v", c.pause, c.del)
 	}
 }
+
+// 刷流推送被门禁拒绝（这里是同一个种子在另一个下载器里受到期监控）：原因不写进同一个站内编号的记录（那是别的入口的），
+// 别的入口照旧写（#933 刷流评审）。
+func TestPush_BrushRejectionKeepsOtherRecord(t *testing.T) {
+	r := pushRig(t, "qb-a", "qb-b")
+	idA, idB := r.dlID("qb-a"), r.dlID("qb-b")
+	data := roundTorrentBytes("bp1")
+	now := time.Now()
+	_, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idA,
+		Policy:   AdmissionPolicy{PauseOnFreeEnd: true, SourceKind: SourceKindFreeWatch, AttemptStart: now},
+		Snapshot: untilSnap(now, now.Add(3*time.Hour)),
+	})
+	require.NoError(t, err)
+	require.Len(t, r.dls["qb-a"].addCalls(), 1)
+
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idB,
+		Policy: AdmissionPolicy{SourceKind: SourceKindBrush}, ReseedCheck: ReseedCheckSkip,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedPlacement, res.Status)
+	assert.Empty(t, r.record("88").LastError, "刷流不写别的入口的记录")
+
+	res, err = PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idB,
+		Policy: AdmissionPolicy{SourceKind: SourceKindManual},
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedPlacement, res.Status)
+	assert.Equal(t, res.Message, r.record("88").LastError, "别的入口照旧写")
+}

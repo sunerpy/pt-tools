@@ -668,6 +668,7 @@ func TestPushReseedSlowListSurvivesForget(t *testing.T) {
 		l, ok := p.svc.cachedPushList(2)
 		return ok && l.err == nil && len(l.torrents) == 1
 	}, 5*time.Second, 5*time.Millisecond, "晚到的列表存进缓存")
+	p.svc.ForgetPushList(2) // 又往 2 号里加了一个：晚到的列表留着
 	res := p.check(p.query(1))
 	require.Equal(t, ptinternal.PushReseedQueued, res.Action, res.Message)
 	assert.Equal(t, 1, p.dls[2].lists, "用的是晚到的那次")
@@ -722,10 +723,13 @@ func TestStorePushListKeepsNewer(t *testing.T) {
 	got, ok = p.svc.cachedPushList(2)
 	require.True(t, ok, "读失败的结果留着")
 	assert.Error(t, got.err)
-	p.svc.storePushList(2, list, gen)
+	p.svc.storePushList(2, pushList{at: p.now, torrents: list.torrents, late: true}, gen)
 	got, ok = p.svc.cachedPushList(2)
 	require.True(t, ok)
 	assert.NoError(t, got.err, "晚到的列表照旧存")
+	p.svc.ForgetPushList(2)
+	_, ok = p.svc.cachedPushList(2)
+	assert.True(t, ok, "晚到的列表也不丢")
 }
 
 // 各台下载器同时读：两台都卡住时同时在等，不是一台等完再读下一台（一台卡住会把整次检查的时限用完）。

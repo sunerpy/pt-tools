@@ -39,11 +39,13 @@ const (
 // 读这一台超时按读失败缓存（pushListTTL），下一次检查不再等它（刷流、订阅每推一个种子都要查，#933 评审）。测试里改小。
 var pushListTimeout = 15 * time.Second
 
-// pushList 是一台下载器缓存的种子列表；读失败也缓存（err 不为空），这段时间里不再等它。
+// pushList 是一台下载器缓存的种子列表；读失败也缓存（err 不为空），这段时间里不再等它。late 是那次检查超时以后才读完的列表
+// （读得慢的下载器）。
 type pushList struct {
 	at       time.Time
 	torrents []downloader.Torrent
 	err      error
+	late     bool
 }
 
 // pushDL 是查找范围里的一台下载器。
@@ -85,8 +87,8 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 	}
 
 	// 已有的记录：任务进行中就不重复建。辅种没成（撤回、取消、核对没过）以后不再自动找原种子，照常推送：
-	// 换一份相同的数据多半也对不上，两份轮流试会一直建任务；要再试在「记录」里手动重试。只查不辅种（刷流）不建任务，
-	// 照样往下查：同一个种子在别处、有文件相同的种子时照样不收（#933 刷流评审）
+	// 换一份相同的数据多半也对不上，两份轮流试会一直建任务；要再试在「记录」里手动重试。只查不辅种（刷流）照样看同一个种子
+	// 在不在别处（在就不收），不再找文件相同的种子（#933 刷流评审）
 	rec, result, err := s.pushRecord(ctx, hash, site)
 	if err != nil {
 		return none, err
@@ -138,6 +140,9 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 		}
 	}
 
+	if ended {
+		return none, nil // 只查不辅种：辅种没成过的不再找文件相同的种子
+	}
 	waiting := rec.ID != 0 && rec.State == models.ReseedWaiting
 	var prefer candKey
 	if waiting {
@@ -372,7 +377,7 @@ func (s *Service) pushTorrents(ctx, dctx context.Context, id uint, dl downloader
 	ch := make(chan result, 1)
 	go func() {
 		torrents, err := dl.GetAllTorrents()
-		s.storePushList(id, pushList{at: s.cfg.Now(), torrents: torrents, err: err}, gen)
+		s.storePushList(id, pushList{at: s.cfg.Now(), torrents: torrents, err: err, late: dctx.Err() != nil}, gen)
 		ch <- result{torrents, err}
 	}()
 	select {
@@ -408,12 +413,12 @@ func withCtx[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 }
 
 // ForgetPushList 让这台下载器下一次重读种子列表（推送往它里面加了种子以后，见 internal.ForgetPushList）；已经开始的读的结果
-// 也不再存。缓存的是读失败、超时的结果时不动：加得进种子说明连得上，是那台读得慢，丢掉的话下一次检查又要等满时限、还是读不到；
-// 晚到的列表照旧存（可能缺刚加的这一个，#933 刷流评审）。
+// 也不再存。缓存的是读失败、超时的结果，或者超时以后才读完的列表时不动：加得进种子说明连得上，是那台读得慢，丢掉的话下一次
+// 检查又要等满时限、还是读不到；晚到的列表照旧存、照旧用（缺刚加的这几个，和以前一样，#933 刷流评审）。
 func (s *Service) ForgetPushList(downloaderID uint) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
-	if l, ok := s.pushLists[downloaderID]; ok && l.err != nil {
+	if l, ok := s.pushLists[downloaderID]; ok && (l.err != nil || l.late) {
 		return
 	}
 	s.dropPushListLocked(downloaderID)

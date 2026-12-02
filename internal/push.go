@@ -655,7 +655,9 @@ func bestEffortHash(data []byte) string {
 
 // rejectPush 记下拒绝原因（不累加推送重试次数，拒绝不是种子本身的问题）并返回结果。
 func rejectPush(req PushTorrentRequest, record bool, hash string, status PushStatus, reason string) *PushTorrentResult {
-	if record {
+	// 刷流不写：推过的已经挡在前面，同一个站内编号的记录是别的入口（等免费、订阅等）的，原因写进刷流自己的运行记录
+	// （#933 刷流评审）
+	if record && req.Policy.SourceKind != SourceKindBrush {
 		recordPushDiskProtectError(req.SiteID, req.TorrentID, reason)
 	}
 	rssID := "-"
