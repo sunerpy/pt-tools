@@ -536,7 +536,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	cols := pushedColumns(target, taskID, req.Policy, snap, decision)
 	maps.Copy(cols, FreshAddColumns())
 	if snap == nil {
-		cols["free_end_time"] = clearPastFreeEnd(req.Policy.Now())
+		maps.Copy(cols, staleFreeColumns(req.Policy.Now()))
 	}
 	err = global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
@@ -748,11 +748,27 @@ func FreshAddColumns() map[string]any {
 	}
 }
 
-// clearPastFreeEnd 是这次推送没有资格快照时写的 free_end_time：记录上已经过去的免费结束时间属于以前那一份，不再用它
-// （不然新加进来的种子马上按「免费到期」暂停或删掉）；还没到的照旧。
-func clearPastFreeEnd(now time.Time) clause.Expr {
-	return gorm.Expr("CASE WHEN free_end_time IS NOT NULL AND julianday(free_end_time) <= julianday(?) THEN NULL ELSE free_end_time END",
-		DBTime(now))
+// staleFreeColumns 是确认新加进下载器、这次推送又没有资格快照时写的资格列：记录上的免费结束时间在 now 以前就过了，
+// 说的是以前那一份的免费期，按已经不免费记（结束时间清掉）。不然新加进来的种子马上按「免费到期」暂停或删掉，RSS 刷新读到
+// 不免费时也会按「原来免费」记下免费结束、被「免费到期没下完就删」删掉。还没到的照旧。只在确认是新加的以后用：
+// 加入以前就改的话，下载器里本来就有、靠这个时间受监控的那一份会没人管。
+func staleFreeColumns(now time.Time) map[string]any {
+	const stale = "free_end_time IS NOT NULL AND julianday(free_end_time) <= julianday(?)"
+	at := DBTime(now)
+	return map[string]any{
+		"free_end_time": gorm.Expr("CASE WHEN "+stale+" THEN NULL ELSE free_end_time END", at),
+		"is_free":       gorm.Expr("CASE WHEN "+stale+" THEN ? ELSE is_free END", at, false),
+		"free_validity": gorm.Expr("CASE WHEN "+stale+" THEN ? ELSE free_validity END", at, string(v2.FreeNotFree)),
+	}
+}
+
+// StaleFreeColumns 是对账补上记账（确认是这一次推送加进去的）时写的资格列：记录上的免费结束时间不晚于推送标记，
+// 是以前那一份的（推送标记只在承诺到期暂停时写，那时读到的免费期都还没结束），按已经不免费记；不是时为 nil。
+func StaleFreeColumns(rec models.TorrentInfo) map[string]any {
+	if rec.FreeEndTime == nil || rec.PushPendingAt == nil || rec.FreeEndTime.After(*rec.PushPendingAt) {
+		return nil
+	}
+	return map[string]any{"free_end_time": nil, "is_free": false, "free_validity": string(v2.FreeNotFree)}
 }
 
 // pushedColumns 是加入成功后写进种子记录的列：下载器与任务编号、策略、资格快照与暂停计划。
@@ -931,8 +947,6 @@ func markPushPending(req PushTorrentRequest, target pushTarget, hash string, sna
 	}
 	if snap != nil {
 		maps.Copy(cols, SnapshotColumns(*snap))
-	} else {
-		cols["free_end_time"] = clearPastFreeEnd(req.Policy.Now())
 	}
 	return global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).Updates(cols).Error

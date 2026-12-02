@@ -510,9 +510,9 @@ func TestPush_BrushRecheckRejectWritesOwnRecord(t *testing.T) {
 	assert.Equal(t, res.Message, r.record("rc2").LastError)
 }
 
-// 承诺到期暂停、这次没有资格快照的推送先写推送标记：记录上已经过去的免费结束时间是以前那一份的，一起清掉，
-// 对账补上记账以后不会按它马上暂停或删掉。
-func TestPush_PendingWithoutSnapshotDropsPastFreeEnd(t *testing.T) {
+// 承诺到期暂停、这次没有资格快照的推送先写推送标记：加入以前不动资格列（加入时下载器可能说本来就有，那一份还要靠它受监控），
+// 已经过去的免费结束时间等对账确认是这一次加的以后再丢掉（见 StaleFreeColumns）。
+func TestPush_PendingMarkerKeepsFreeColumns(t *testing.T) {
 	r := pushRig(t)
 	ended := time.Now().Add(-48 * time.Hour)
 	require.NoError(t, r.db.DB.Create(&models.TorrentInfo{SiteName: "springsunday", TorrentID: "pfe", IsFree: true, FreeEndTime: &ended}).Error)
@@ -525,5 +525,7 @@ func TestPush_PendingWithoutSnapshotDropsPastFreeEnd(t *testing.T) {
 	require.True(t, res.Success, res.Message)
 	ti := r.record("pfe")
 	assert.NotNil(t, ti.PushPendingAt, "记账没写成，标记留给对账")
-	assert.Nil(t, ti.FreeEndTime)
+	require.NotNil(t, ti.FreeEndTime, "加入以前不动")
+	assert.True(t, ended.Equal(*ti.FreeEndTime))
+	assert.True(t, ti.IsFree)
 }

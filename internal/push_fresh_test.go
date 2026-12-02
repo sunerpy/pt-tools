@@ -10,6 +10,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
 // seedCompleted 记一条以前下完过的种子记录。
@@ -101,6 +102,15 @@ func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
 	assert.Nil(t, ti.FreeEndAlertedAt, "上一次到期处理的告警不带到这一次")
 	assert.Nil(t, ti.FreeEndTime, "这次没有资格快照：以前那一份已经过去的免费结束时间不再用")
 	assert.Nil(t, ti.FreeEndedAt, "「免费期过了」也是以前那一份的")
+	assert.False(t, ti.IsFree, "以前那一份的免费期过了：按已经不免费记")
+	assert.Equal(t, string(v2.FreeNotFree), ti.FreeValidity)
+
+	// RSS 下一轮读到不免费：不再当成「原来免费、刚结束」记下免费结束（不然「免费到期没下完就删」会删掉它）
+	_, err = refreshPushedRecord(ti, v2.PromotionSnapshot{Level: v2.DiscountNone, Validity: v2.FreeNotFree, VerifiedAt: time.Now()}, time.Now())
+	require.NoError(t, err)
+	ti, err = db.GetTorrentBySiteAndID("springsunday", "again-2")
+	require.NoError(t, err)
+	assert.Nil(t, ti.FreeEndedAt)
 }
 
 // 下载器里本来就有的（补记账）：暂停标记不动，它在下载器里还是暂停着的。
@@ -148,4 +158,5 @@ func TestPushTorrent_FreshAddKeepsFutureFreeEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, ti.FreeEndTime)
 	assert.True(t, end.Equal(*ti.FreeEndTime))
+	assert.True(t, ti.IsFree, "还在免费期里")
 }
