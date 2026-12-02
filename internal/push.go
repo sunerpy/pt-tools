@@ -535,6 +535,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	}
 	cols := pushedColumns(target, taskID, req.Policy, snap, decision)
 	maps.Copy(cols, FreshAddColumns())
+	if snap == nil {
+		cols["free_end_time"] = clearPastFreeEnd(req.Policy.Now())
+	}
 	err = global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
 		Updates(cols).Error
@@ -737,11 +740,19 @@ func adoptExistingTorrent(dl downloader.Downloader, target pushTarget, req PushT
 // 不清掉的话进度监控不再看它，完成事件不发，整理入库不整理这一次下的文件。免费结束时被系统删掉（或者暂停以后被删掉）、
 // 再推进来的同理：暂停标记不清的话免费结束的监控不看它，过了免费期接着下，暂停任务页还把它当暂停的列出。
 // 上一次自己暂停加入、记账没写成的（补记账、对账补上）也算新加的；下载器里本来就有的不清。
+// 「免费期过了」的时间（free_ended_at）也是以前那一份的：不清的话「免费到期没下完就删」会删掉刚推进来的种子。
 func FreshAddColumns() map[string]any {
 	return map[string]any{
 		"is_completed": false, "completed_at": nil, "progress": 0,
-		"is_paused_by_system": false, "paused_at": nil, "pause_reason": "",
+		"is_paused_by_system": false, "paused_at": nil, "pause_reason": "", "free_ended_at": nil,
 	}
+}
+
+// clearPastFreeEnd 是这次推送没有资格快照时写的 free_end_time：记录上已经过去的免费结束时间属于以前那一份，不再用它
+// （不然新加进来的种子马上按「免费到期」暂停或删掉）；还没到的照旧。
+func clearPastFreeEnd(now time.Time) clause.Expr {
+	return gorm.Expr("CASE WHEN free_end_time IS NOT NULL AND julianday(free_end_time) <= julianday(?) THEN NULL ELSE free_end_time END",
+		DBTime(now))
 }
 
 // pushedColumns 是加入成功后写进种子记录的列：下载器与任务编号、策略、资格快照与暂停计划。
@@ -920,6 +931,8 @@ func markPushPending(req PushTorrentRequest, target pushTarget, hash string, sna
 	}
 	if snap != nil {
 		maps.Copy(cols, SnapshotColumns(*snap))
+	} else {
+		cols["free_end_time"] = clearPastFreeEnd(req.Policy.Now())
 	}
 	return global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).Updates(cols).Error

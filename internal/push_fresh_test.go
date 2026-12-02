@@ -76,8 +76,10 @@ func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
 	GetDiskBudget().Reset()
 	t.Cleanup(func() { GetDiskBudget().Reset() })
 	paused := time.Now().Add(-time.Hour)
+	ended := time.Now().Add(-48 * time.Hour)
 	require.NoError(t, db.DB.Create(&models.TorrentInfo{
 		SiteName: "springsunday", TorrentID: "again-2", IsPausedBySystem: true, PausedAt: &paused, PauseReason: "免费期结束，自动删除（未完成）",
+		IsFree: true, FreeEndTime: &ended, FreeEndedAt: &ended,
 	}).Error)
 
 	require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Where("torrent_id = ?", "again-2").Update("free_end_alerted_at", paused).Error)
@@ -97,6 +99,8 @@ func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
 	assert.Nil(t, ti.PausedAt)
 	assert.Empty(t, ti.PauseReason)
 	assert.Nil(t, ti.FreeEndAlertedAt, "上一次到期处理的告警不带到这一次")
+	assert.Nil(t, ti.FreeEndTime, "这次没有资格快照：以前那一份已经过去的免费结束时间不再用")
+	assert.Nil(t, ti.FreeEndedAt, "「免费期过了」也是以前那一份的")
 }
 
 // 下载器里本来就有的（补记账）：暂停标记不动，它在下载器里还是暂停着的。
@@ -122,4 +126,26 @@ func TestPushTorrent_AdoptExistingKeepsSystemPause(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ti.IsPausedBySystem)
 	assert.Equal(t, "免费期结束", ti.PauseReason)
+}
+
+// 这次推送没有资格快照、记录上的免费结束时间还没到：照旧留着（还在免费期里，到期照常处理）。
+func TestPushTorrent_FreshAddKeepsFutureFreeEnd(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	GetDiskBudget().Reset()
+	t.Cleanup(func() { GetDiskBudget().Reset() })
+	end := time.Now().Add(5 * time.Hour).Truncate(time.Second)
+	require.NoError(t, db.DB.Create(&models.TorrentInfo{SiteName: "springsunday", TorrentID: "again-3", IsFree: true, FreeEndTime: &end}).Error)
+
+	srv := fakeQbitServer(t, false, 500*gb)
+	dlID := seedQbitDownloader(t, srv.URL)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "again-3", TorrentData: makeSizedTorrentBytes(t, "again3", gb), DownloaderID: dlID,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	ti, err := db.GetTorrentBySiteAndID("springsunday", "again-3")
+	require.NoError(t, err)
+	require.NotNil(t, ti.FreeEndTime)
+	assert.True(t, end.Equal(*ti.FreeEndTime))
 }

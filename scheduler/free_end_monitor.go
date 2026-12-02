@@ -1037,7 +1037,8 @@ func (m *FreeEndMonitor) reconcilePendingPushes() {
 }
 
 func (m *FreeEndMonitor) finishPendingPush(row models.TorrentInfo, info downloader.Torrent) {
-	taskID := info.ID
+	// 任务编号记 info hash（同推送记账）：Transmission 的任务编号是会话里的数字，按它查不到种子，进度巡检会当成已删除
+	taskID := strings.ToLower(info.InfoHash)
 	if taskID == "" {
 		taskID = *row.TorrentHash
 	}
@@ -1048,10 +1049,15 @@ func (m *FreeEndMonitor) finishPendingPush(row models.TorrentInfo, info download
 		"downloader_task_id": taskID,
 		"push_pending_at":    nil,
 		"last_error":         "加入下载器以后的记账由对账补上：任务保持暂停，需要时请手动开始",
+		// 到期处理的计划与告警按这一次推送重新算（同推送记账）：以前那一份留下的计划暂停时刻可能早已过去
+		"pause_planned_at":    nil,
+		"free_end_failures":   0,
+		"free_end_alerted_at": nil,
 	}
-	// 任务的加入时间晚于推送标记所在的那一秒：是这一次推送加进去的，还没下完、不算系统暂停（见 internal.FreshAddColumns），
-	// 用户手动开始以后免费结束的监控照常看它。分不清先后（同一秒、下载器没给加入时间）时按下载器里本来就有的算，不清
-	if row.PushPendingAt != nil && info.DateAdded > row.PushPendingAt.Unix() {
+	// 任务的加入时间不早于推送标记所在的那一秒：是这一次推送加进去的（标记在确认下载器里没有以后才写），还没下完、
+	// 不算系统暂停（见 internal.FreshAddColumns），用户手动开始以后免费结束的监控照常看它。
+	// 更早加入的、下载器没给加入时间的按下载器里本来就有的算，不清
+	if row.PushPendingAt != nil && info.DateAdded > 0 && info.DateAdded >= row.PushPendingAt.Unix() {
 		maps.Copy(cols, ptinternal.FreshAddColumns())
 	}
 	if row.PauseOnFreeEnd && row.IsFree && row.FreeEndTime != nil {
