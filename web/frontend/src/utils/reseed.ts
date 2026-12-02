@@ -204,7 +204,8 @@ export function reseedAttemptResult(
     case "gone":
       return { label: "站点已删除", tone: "neutral" };
     case "active":
-      return { label: "已有任务", tone: "neutral" };
+      // 下载、核对过以后跳过：已有进行中的任务，或者原种子正在转移、刚删掉、确认不了还在（原因见这一行的说明）
+      return { label: "核对后跳过", tone: "neutral" };
     case "interrupted":
       return { label: "被打断", tone: "neutral" };
   }
@@ -259,7 +260,7 @@ export function reseedStatsFailed(c: ReseedStatsCounts): number {
   return c.failed + c.rolled_back + c.job_failed;
 }
 
-/** 跳过的总数：下载以前就跳过的，加上「已有进行中的任务」 */
+/** 跳过的总数：下载以前就跳过的，加上「核对以后跳过」 */
 export function reseedStatsSkipped(c: ReseedStatsCounts): number {
   return c.skip_present + c.skip_tried + c.skip_daily_limit + c.skip_not_selected + c.active;
 }

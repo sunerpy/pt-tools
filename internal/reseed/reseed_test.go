@@ -111,6 +111,10 @@ type fakeDL struct {
 	kind downloader.DownloaderType
 	// listErr 不为空时读全部种子失败
 	listErr error
+	// checks、lockedChecks、checkErr、beforeCheck 见 CheckTorrentExists
+	checks, lockedChecks int
+	checkErr             error
+	beforeCheck          func(hash string)
 }
 
 func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
@@ -118,6 +122,30 @@ func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
 		return nil, f.listErr
 	}
 	return f.torrents, nil
+}
+
+// CheckTorrentExists 按 info hash 找（不分大小写）；checkErr 不为空时问不了。lockedChecks 是问的时候删除锁拿着的次数
+// （建辅种任务要在删除锁里确认原种子还在），beforeCheck 不为空时问以前用问的 hash 调用一次（模拟核对完以后原种子被删）。
+func (f *fakeDL) CheckTorrentExists(hash string) (bool, error) {
+	f.checks++
+	if mu := ptinternal.RemovalMutex(); mu.TryLock() {
+		mu.Unlock()
+	} else {
+		f.lockedChecks++
+	}
+	if hook := f.beforeCheck; hook != nil {
+		f.beforeCheck = nil
+		hook(hash)
+	}
+	if f.checkErr != nil {
+		return false, f.checkErr
+	}
+	for _, t := range f.torrents {
+		if strings.EqualFold(t.InfoHash, hash) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (f *fakeDL) GetType() downloader.DownloaderType {

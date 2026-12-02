@@ -74,6 +74,10 @@ const (
 	SkipActive      = "已有进行中的任务"
 	// SkipNoSource 是重试时原种子已经不在下载器里了（或者还没下完）
 	SkipNoSource = "原种子不在下载器里"
+	// SkipSourceGone 是核对完、建任务以前原种子被删了（以后的轮次照常再试）
+	SkipSourceGone = "原种子刚从下载器里删掉了"
+	// SkipSourceUnknown 是建任务以前确认不了原种子还在（问不了下载器、等删除锁超时）：以后的轮次照常再试
+	SkipSourceUnknown = "确认不了原种子还在下载器里"
 )
 
 func (r *RunResult) skip(why string) {
@@ -726,7 +730,7 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 	}
 	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」。
 	// 这一轮读完下载器以后原种子才开始转移的，在这里再挡一次（建转移任务时也在事务里查排队的辅种任务）
-	err = s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {
+	err = s.enqueueHeld(ctx, src.dl, src.torrent.InfoHash, &job, func(tx *gorm.DB) error {
 		if terr := transfer.CheckSourceNotTransferring(tx, src.dlID, src.torrent.InfoHash); terr != nil {
 			return terr
 		}
@@ -752,6 +756,17 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 			res.log.add(stepSkip, "%s：%s", label, SkipTransferring)
 		case errors.Is(err, transfer.ErrInvalid):
 			fail(err.Error())
+		case errors.Is(err, errSourceGone), errors.Is(err, errSourceUnknown):
+			// 原种子这时用不了（核对完以后被删了、问不了下载器）：同转移中，不写记录，名额照占，以后的轮次照常再试
+			// （那时还有文件相同的种子就拿它辅种）。记成失败的话 7 天里拿别的原种子也不试了；这一轮不换别的原种子再试，
+			// 免得同一个种子文件一轮里下好几次
+			why := SkipSourceGone
+			if errors.Is(err, errSourceUnknown) {
+				why = SkipSourceUnknown
+			}
+			res.skip(why)
+			finish(models.ReseedAttemptActive, err.Error())
+			res.log.add(stepSkip, "%s：%v", label, err)
 		default:
 			retryLater("建辅种任务失败: " + err.Error()) // 写库失败等暂时的问题
 		}
