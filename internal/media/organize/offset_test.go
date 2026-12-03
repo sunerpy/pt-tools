@@ -354,7 +354,19 @@ func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
 			name: "标题只写了接着编的集号、文件名写了这一季", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
 			files: map[string]int{"[GRP] The Last of Us S2 - 12 [1080p].mkv": 5}, rec: [2]int{3, 3},
 			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E03.mkv"},
-			note: "S02E12 照追剧记下的集（跨季接着编号，推送时按标题算的）是 S02E03",
+			note: "S02E12 按追剧推送时对的标题（跨季接着编号）算是 S02E03",
+		},
+		{
+			// 推送时偏移是 -9（记的第 3 集），整理以前改成了 -10：按现在的规则对标题重算，是第 2 集
+			name: "推送以后改了规则：按现在的规则", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
+			files: map[string]int{"[GRP] The Last of Us S2 - 12 [1080p].mkv": 5}, rec: [2]int{3, 3}, rules: epoffset.Rules{"grp": {Offset: -10, Cross: true}},
+			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E02.mkv"},
+		},
+		{
+			name: "推送以后改了规则、文件名也只写了集号", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us - 12 [1080p].mkv",
+			files: map[string]int{"[GRP] The Last of Us - 12 [1080p].mkv": 5}, rec: [2]int{3, 3}, rules: epoffset.Rules{"grp": {Offset: -10, Cross: true}},
+			want: map[string]string{"[GRP] The Last of Us - 12 [1080p].mkv": "最后生还者 - S02E02.mkv"},
+			note: "S01E12 按集号偏移 -10（跨季接着编号）是 S02E02",
 		},
 		{
 			name: "标题写这一季、文件名接着编号", title: "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv",
@@ -413,6 +425,17 @@ func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
 			name: "按文件认的（认领）照文件名", title: "[GRP] The Last of Us S2 - 12 [1080p].mkv", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
 			files: map[string]int{"[GRP] The Last of Us S2 - 12 [1080p].mkv": 5}, rec: [2]int{12, 12}, planned: true,
 			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E12.mkv"},
+		},
+		{
+			// 认领时按文件认的是第 5 集（记录有 covered_episodes）：照文件名，不按种子名「- 12」重算
+			name: "按文件认的、种子名和文件名不一样", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us - 12 [1080p]",
+			files: map[string]int{"[GRP] The Last of Us - 12 [1080p]/The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{5, 5}, planned: true,
+			want: map[string]string{"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E05.mkv"},
+		},
+		{
+			name: "没有跨季的规则、标题写这一季：照文件名", title: "The.Last.of.Us.S02E03.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv",
+			files: map[string]int{"The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{3, 3}, rules: epoffset.Rules{"grp": {Offset: -9}},
+			want: map[string]string{"The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E12.mkv"},
 		},
 		{
 			name: "没有跨季的规则照文件名", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
