@@ -92,6 +92,9 @@ type BrushRunResult struct {
 	Listed   int  `json:"listed"`
 	Eligible int  `json:"eligible"`
 	Added    int  `json:"added"`
+	// ListRead 是这一轮读没读站点列表；为假时 Listed、Eligible、Added 没有意义（任务关闭、不在运行时段、开始时就到了
+	// 限额，或者读完列表以前出错，这一轮都在读列表以前结束）
+	ListRead bool `json:"list_read"`
 	// Paused、Resumed 是这一轮在不加种的时段里暂停、可以加种以后恢复的种子数（#932 P3）
 	Paused  int      `json:"paused,omitempty"`
 	Resumed int      `json:"resumed,omitempty"`
@@ -153,8 +156,17 @@ func (r BrushRunResult) rejectSummary() string {
 	return s
 }
 
-// Summary 是写进任务 last_result 的一句话。
+// Summary 是写进任务 last_result 的一句话。没读列表的一轮（关闭的任务手动运行、不在运行时段、开始时就到了限额）
+// 不写「列表 0 个」，停止原因在前、写明这一轮没读列表：不然看起来像站点返回了空列表。
 func (r BrushRunResult) Summary() string {
+	if !r.ListRead {
+		var parts []string
+		if r.Stopped != "" {
+			parts = append(parts, r.Stopped)
+		}
+		parts = append(parts, "这一轮没读列表")
+		return strings.Join(append(parts, r.handledParts()...), "，")
+	}
 	parts := []string{fmt.Sprintf("列表 %d 个、符合条件 %d 个、加入 %d 个", r.Listed, r.Eligible, r.Added)}
 	if r.Scope != "" {
 		parts[0] = r.Scope + "：" + parts[0]
@@ -162,6 +174,16 @@ func (r BrushRunResult) Summary() string {
 	if s := r.rejectSummary(); s != "" {
 		parts = append(parts, s)
 	}
+	parts = append(parts, r.handledParts()...)
+	if r.Stopped != "" {
+		parts = append(parts, r.Stopped)
+	}
+	return strings.Join(parts, "，")
+}
+
+// handledParts 是这一轮处理已加入的种子的计数（删除、已不在下载器里、暂停、恢复），有才写。
+func (r BrushRunResult) handledParts() []string {
+	var parts []string
 	if r.Removed > 0 {
 		parts = append(parts, fmt.Sprintf("删除 %d 个", r.Removed))
 	}
@@ -174,10 +196,7 @@ func (r BrushRunResult) Summary() string {
 	if r.Resumed > 0 {
 		parts = append(parts, fmt.Sprintf("恢复 %d 个", r.Resumed))
 	}
-	if r.Stopped != "" {
-		parts = append(parts, r.Stopped)
-	}
-	return strings.Join(parts, "，")
+	return parts
 }
 
 // BrushMonitor 按任务的间隔运行刷流：每一轮先给任务名下的种子采样、按删种规则删除，再从站点的免费列表里
@@ -1006,7 +1025,7 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 	if err != nil {
 		return err
 	}
-	res.Listed = len(items)
+	res.Listed, res.ListRead = len(items), true
 
 	// 同一站点的加种串行：「读已加过的种子 → 推送 → 记录」之间不能插进另一个任务的同一段，
 	// 否则两个任务会同时把同一个种子各加一份（库里另有 site_name+torrent_id 唯一约束兜底）

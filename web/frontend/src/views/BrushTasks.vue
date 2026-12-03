@@ -376,7 +376,8 @@ async function runNow(task: BrushTask) {
   try {
     // 跑完了回 200（个别种子的错误在 result.errors 里）；这一轮没跑完时接口回 502，走下面的 catch
     const res = await brushApi.run(task.id);
-    const msg = runMessage(res.result);
+    // 关闭的任务只处理已加入的种子、不读列表：runMessage 按开关给黄色提示
+    const msg = runMessage(res.result, undefined, task.enabled);
     if (msg.tone === "error") ElMessage.error(`${task.name}：${msg.text}`);
     else if (msg.tone === "warn") ElMessage.warning(`${task.name}：${msg.text}`);
     else ElMessage.success(`${task.name}：${msg.text}`);
