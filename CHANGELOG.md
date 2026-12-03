@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1](https://github.com/sunerpy/pt-tools/compare/v1.3.0...v1.3.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **subscribe:** 集号偏移加「跨季接着编号」，跨季编号的种子能收到并整理进追的那一季 ([#996](https://github.com/sunerpy/pt-tools/issues/996)) ([551a37b](https://github.com/sunerpy/pt-tools/commit/551a37b2b944f1c0300640f615600d87c61b0071))
+
 ## [1.3.0](https://github.com/sunerpy/pt-tools/compare/v1.2.0...v1.3.0) (2026-12-03)
 
 
