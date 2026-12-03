@@ -552,6 +552,8 @@ func TestQbitAddTorrentFileEx_V520FailsBody(t *testing.T) {
 	res, err := coverageTestClient(srv.URL, true).AddTorrentFileEx(fixtureTorrentBytes(), downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.ErrorIs(t, err, downloader.ErrAddRejected, "Fails. 是一个都没加")
+	assert.Equal(t, "add failed", err.Error())
 }
 
 // TestQbitAddTorrentFileEx_V520DefaultStatus covers the default-status error.
@@ -560,6 +562,7 @@ func TestQbitAddTorrentFileEx_V520DefaultStatus(t *testing.T) {
 	res, err := coverageTestClient(srv.URL, true).AddTorrentFileEx(fixtureTorrentBytes(), downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.NotErrorIs(t, err, downloader.ErrAddRejected, "分不清加没加的不算")
 }
 
 // TestQbitGetAllTorrents_MapsRichFields feeds a fully-populated torrent so
@@ -1454,9 +1457,11 @@ func TestQbitAdd_LegacyFails(t *testing.T) {
 	res, err := coverageTestClient(srv.URL, false).AddTorrentFileEx(fixtureTorrentBytes(), downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.ErrorIs(t, err, downloader.ErrAddRejected, "调用方据此知道这次加入没有发生")
 	res, err = coverageTestClient(srv.URL, false).AddTorrentEx("magnet:?x", downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.ErrorIs(t, err, downloader.ErrAddRejected)
 }
 
 // 5.2 以前回 Ok. 是加进去了

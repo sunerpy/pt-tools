@@ -567,6 +567,10 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	// 记录还是「在等」，下一轮的本地判断会把它记成从别处下载，也不发「已推送」的通知
 	ctx = context.WithoutCancel(ctx)
 	switch {
+	case err != nil && ptinternal.IsPushNotAdded(err):
+		// 这次确定没有加进下载器（预检查报错、下载器不可用，或者下载器明确说一个都没加）：照常记失败，但不按「自己推送报错、
+		// 种子其实可能加进去了」处理，不然选的下载器里本来就有的那一份会被记成自己推的、发「已推送」通知（#986 第 6 轮评审）
+		s.failed(ctx, w, pushNotAddedText+err.Error(), r)
 	case err != nil:
 		s.failed(ctx, w, pushFailedText+err.Error(), r)
 	case res == nil:

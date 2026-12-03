@@ -181,6 +181,20 @@ func IsPushTargetError(err error) bool {
 	return errors.As(err, &t)
 }
 
+// notAddedError 是这次推送确定没有把种子加进下载器的错误：预检查报错时没有加入，或者下载器明确说一个都没加。
+type notAddedError struct{ err error }
+
+func (e notAddedError) Error() string { return e.err.Error() }
+func (e notAddedError) Unwrap() error { return e.err }
+
+// IsPushNotAdded 报告推送的错误说明这次确定没有把种子加进下载器（预检查报错没有加入、下载器明确说一个都没加，或者目标
+// 下载器本身不可用）：调用方不用当成「推送报错、种子其实可能加进去了」。等免费据此不把下载器里本来就有的那一份记成自己推的。
+// 为假时不说明加进去了（分不清的都算假）。
+func IsPushNotAdded(err error) bool {
+	var n notAddedError
+	return errors.As(err, &n) || errors.Is(err, downloader.ErrAddRejected) || IsPushTargetError(err)
+}
+
 // pushTorrent 是推送的唯一实现。connect 在门禁放行后才调用，返回要用的下载器。
 func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloader.Downloader, error), req PushTorrentRequest) (*PushTorrentResult, error) {
 	record := !req.ReuseExistingData
@@ -227,7 +241,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			// 查不清下载器里有没有就不加。RSS 暂存推送：可能已经加过、只差记账，文件留到下一轮。承诺到期暂停的推送：种子其实已经在
 			// 下载器里、加入又按报错返回时（qBittorrent 5.2 以前重复加入回 Fails.），推送标记写下的这一次的到期策略留在那一份的
 			// 记录上，对账把它当受监控的管：原来不受到期监控、免费期已过的会被马上暂停或删掉（#986 第 5 轮评审）
-			return nil, fmt.Errorf("检查种子存在失败: %w", err)
+			return nil, notAddedError{fmt.Errorf("检查种子存在失败: %w", err)}
 		}
 		sLogger().Warnf("检查种子存在失败: %v", err)
 	}
@@ -470,16 +484,23 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	// 响应超时但其实加进去了（#933 刷流评审）
 	ForgetPushList(target.ID)
 	if err != nil {
-		// 推送失败：归还预留配额，避免 budget 永久占用。标记留着：响应超时但其实加进去了时，对账按哈希找回（任务是暂停加入的）
+		// 推送失败：归还预留配额，避免 budget 永久占用。标记留着：响应超时但其实加进去了时，对账按哈希找回（任务是暂停加入的）。
+		// 下载器明确说一个都没加的（qBittorrent 的 Fails.：种子无效或已经在下载器里；Transmission 回失败结果）同 !Success：
+		// 标记改过的列写回去，不留给对账（不然对账把下载器里本来就有的那一份按这一次的策略管，#986 第 6 轮评审）
 		release()
+		rejected := errors.Is(err, downloader.ErrAddRejected)
 		// 更新推送失败状态
 		if record {
+			cols := map[string]any{
+				"last_error":  err.Error(),
+				"retry_count": gorm.Expr("retry_count + 1"),
+			}
+			if rejected {
+				maps.Copy(cols, undo)
+			}
 			_ = global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 				Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
-				Updates(map[string]any{
-					"last_error":  err.Error(),
-					"retry_count": gorm.Expr("retry_count + 1"),
-				})
+				Updates(cols)
 		}
 		return nil, fmt.Errorf("推送种子失败: %w", err)
 	}
@@ -1010,6 +1031,9 @@ func markerUndoColumns(siteID, torrentID string, snap bool) map[string]any {
 			"free_verified_at":   dbTimePtr(cur.FreeVerifiedAt),
 			"free_status_source": cur.FreeStatusSource,
 			"free_status_error":  cur.FreeStatusError,
+			// 加入期间 RSS 刷新读到不免费时，按标记写下的资格（原来免费）记下了免费结束：资格写回以前的，它也要写回，
+			// 不然原来那一份被「免费到期没下完就删」删掉（#986 第 6 轮评审）
+			"free_ended_at": dbTimePtr(cur.FreeEndedAt),
 		})
 	}
 	return undo

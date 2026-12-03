@@ -11,17 +11,20 @@ import (
 
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // seedLiveUnmonitored 记一条下载器 qb 里已有、不受到期监控、免费期已经过了的种子记录（例如 App 按缓存里免费的搜索结果推的）。
+// 要求免费与推进下载器的规则和下面的推送不同：写回时能看出来。
 func seedLiveUnmonitored(t *testing.T, r *rssRig, id, hash string) models.TorrentInfo {
 	t.Helper()
 	pushed := true
 	dlID := r.dlID("qb")
+	rule := uint(5)
 	ended := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
 	rec := models.TorrentInfo{
 		SiteName: "springsunday", TorrentID: id, TorrentHash: &hash, IsPushed: &pushed,
-		DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: hash,
+		DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: hash, RequireFree: true, PushedFilterRuleID: &rule,
 		IsFree: true, FreeLevel: "free", FreeValidity: string(v2.FreeUntil), FreeEndTime: &ended,
 	}
 	require.NoError(t, r.db.DB.Create(&rec).Error)
@@ -35,6 +38,31 @@ func keepPausedNotify(r *rssRig, id string, data []byte, target string) PushTorr
 		SiteID: "springsunday", TorrentID: id, TorrentData: data, DownloaderID: r.dlID(target),
 		Policy: AdmissionPolicy{PauseOnFreeEnd: true, FreeEndDelete: true, SourceKind: SourceKindRSSNotify, SourceRSSID: &rssID, AttemptStart: time.Now()},
 	}
+}
+
+// assertMarkerUndone 断言记录照旧是 seedLiveUnmonitored 写下的样子：推送标记改过的列都写回去了。
+func assertMarkerUndone(t *testing.T, r *rssRig, id string, before models.TorrentInfo) models.TorrentInfo {
+	t.Helper()
+	ti := r.record(id)
+	assert.Nil(t, ti.PushPendingAt)
+	assert.False(t, ti.PauseOnFreeEnd, "原来不受到期监控：照旧")
+	assert.False(t, ti.FreeEndDelete)
+	assert.True(t, ti.RequireFree, "要求免费照旧")
+	require.NotNil(t, ti.PushedFilterRuleID, "推进下载器的规则照旧")
+	assert.Equal(t, *before.PushedFilterRuleID, *ti.PushedFilterRuleID)
+	assert.Nil(t, ti.SourceRSSID, "所有者 RSS 照旧（没有）")
+	require.NotNil(t, ti.DownloaderID)
+	assert.Equal(t, *before.DownloaderID, *ti.DownloaderID, "记录照旧指着原来那一台")
+	assert.Equal(t, "qb", ti.DownloaderName)
+	assert.Equal(t, before.FreeValidity, ti.FreeValidity, "资格照旧")
+	assert.True(t, ti.IsFree)
+	require.NotNil(t, ti.FreeEndTime)
+	assert.True(t, before.FreeEndTime.Equal(*ti.FreeEndTime))
+	assert.Empty(t, ti.FreeStatusSource)
+	var monitored int64
+	require.NoError(t, r.db.DB.Model(&models.TorrentInfo{}).Where("id = ? AND pause_on_free_end = ?", ti.ID, true).Count(&monitored).Error)
+	assert.Zero(t, monitored, "免费结束的监控不看它")
+	return ti
 }
 
 // 预检查没查到、加入时下载器才说原来就有（Transmission 的 torrent-duplicate），或者加入失败（qBittorrent 5.2 起重复加入回 409）：
@@ -77,25 +105,86 @@ func TestPush_NotAddedRestoresMarkerColumns(t *testing.T) {
 			}
 			require.Len(t, r.dls[tc.target].addCalls(), 1, "预检查没查到，照常加入")
 
-			ti := r.record("live")
-			assert.Nil(t, ti.PushPendingAt)
-			assert.False(t, ti.PauseOnFreeEnd, "原来不受到期监控：照旧")
-			assert.False(t, ti.FreeEndDelete)
-			assert.Nil(t, ti.SourceRSSID, "所有者 RSS 照旧（没有）")
-			require.NotNil(t, ti.DownloaderID)
-			assert.Equal(t, *before.DownloaderID, *ti.DownloaderID, "记录照旧指着原来那一台")
-			assert.Equal(t, "qb", ti.DownloaderName)
-			assert.Equal(t, before.FreeValidity, ti.FreeValidity, "资格照旧")
-			assert.True(t, ti.IsFree)
-			require.NotNil(t, ti.FreeEndTime)
-			assert.True(t, before.FreeEndTime.Equal(*ti.FreeEndTime))
-			assert.Empty(t, ti.FreeStatusSource)
+			ti := assertMarkerUndone(t, r, "live", before)
 			if tc.reject {
 				assert.Contains(t, ti.LastError, "409", "加入失败的原因照常记下")
 			}
-			var monitored int64
-			require.NoError(t, r.db.DB.Model(&models.TorrentInfo{}).Where("id = ? AND pause_on_free_end = ?", ti.ID, true).Count(&monitored).Error)
-			assert.Zero(t, monitored, "免费结束的监控不看它")
+		})
+	}
+}
+
+// 加入报错时：下载器明确说一个都没加（qBittorrent 5.2 以前重复加入回 Fails.，按报错返回）同加入失败，标记改过的列写回去，
+// 不留给对账（不然对账把下载器里本来就有的那一份按这一次的策略管，免费期已过的马上被删掉）；错误说明这次确定没有加进去。
+// 分不清加没加的（响应超时）标记照旧留着，对账按哈希找回（#986 第 6 轮评审）。
+func TestPush_AddErrorRestoresMarkerOnlyWhenRejected(t *testing.T) {
+	for _, target := range []string{"qb", "qb2"} {
+		t.Run("下载器说一个都没加/"+target, func(t *testing.T) {
+			r := pushRig(t, "qb", "qb2")
+			data := roundTorrentBytes("add-rejected")
+			h := hashOfBytes(t, data)
+			before := seedLiveUnmonitored(t, r, "rj", h)
+			r.dls[target].errOnAdd = map[string]error{h: downloader.AddRejected("add failed")}
+
+			_, err := PushTorrentToDownloader(context.Background(), keepPausedNotify(r, "rj", data, target))
+			require.Error(t, err)
+			assert.True(t, IsPushNotAdded(err), "确定没有加进去")
+			ti := assertMarkerUndone(t, r, "rj", before)
+			assert.Contains(t, ti.LastError, "add failed")
+		})
+	}
+
+	t.Run("分不清加没加", func(t *testing.T) {
+		r := pushRig(t)
+		data := roundTorrentBytes("add-timeout")
+		h := hashOfBytes(t, data)
+		seedLiveUnmonitored(t, r, "to", h)
+		r.dls["qb"].errOnAdd = map[string]error{h: errors.New("context deadline exceeded")}
+
+		_, err := PushTorrentToDownloader(context.Background(), keepPausedNotify(r, "to", data, "qb"))
+		require.Error(t, err)
+		assert.False(t, IsPushNotAdded(err), "可能其实加进去了")
+		ti := r.record("to")
+		assert.NotNil(t, ti.PushPendingAt, "标记留给对账")
+		assert.True(t, ti.PauseOnFreeEnd, "对账按这一次的策略补记账")
+	})
+}
+
+// 加入请求进行时 RSS 刷新读到不免费：按标记写下的资格（原来免费）记下了免费结束。加入时下载器说原来就有、或者加入失败，资格
+// 写回以前的，「免费期过了」也写回去：不然原来那一份（推的时候就不免费）被「免费到期没下完就删」删掉（#986 第 6 轮评审）。
+func TestPush_NotAddedUndoesFreeEndedDuringAdd(t *testing.T) {
+	for name, reject := range map[string]bool{"加入时说原来就有": false, "加入失败": true} {
+		t.Run(name, func(t *testing.T) {
+			r := pushRig(t)
+			data := roundTorrentBytes("refresh-during-add")
+			h := hashOfBytes(t, data)
+			pushed := true
+			dlID := r.dlID("qb")
+			require.NoError(t, r.db.DB.Create(&models.TorrentInfo{
+				SiteName: "springsunday", TorrentID: "rd", TorrentHash: &h, IsPushed: &pushed,
+				DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: h,
+			}).Error)
+			stale := r.record("rd")
+			if reject {
+				r.dls["qb"].rejectOnAdd = map[string]bool{h: true}
+			} else {
+				r.dls["qb"].dupOnAdd = map[string]bool{h: true}
+			}
+			r.dls["qb"].onAdd = func(string) {
+				notFree := v2.PromotionSnapshot{Level: v2.DiscountNone, Validity: v2.FreeNotFree, VerifiedAt: time.Now()}
+				_, err := refreshPushedRecord(&stale, notFree, time.Now())
+				require.NoError(t, err)
+				require.NotNil(t, r.record("rd").FreeEndedAt, "加入期间按标记写下的资格记下了免费结束")
+			}
+			req := keepPausedNotify(r, "rd", data, "qb")
+			now := time.Now()
+			req.Snapshot = untilSnap(now.Add(-time.Second), now.Add(6*time.Hour))
+
+			_, err := PushTorrentToDownloader(context.Background(), req)
+			require.NoError(t, err)
+			ti := r.record("rd")
+			assert.False(t, ti.IsFree, "资格照旧（推的时候就不免费）")
+			assert.Nil(t, ti.FreeEndedAt, "不记免费结束：原来那一份不会被「免费到期没下完就删」删掉")
+			assert.False(t, ti.PauseOnFreeEnd)
 		})
 	}
 }
@@ -124,8 +213,9 @@ func TestPush_NotAddedKeepsEarlierMarker(t *testing.T) {
 	assert.False(t, ti.FreeEndDelete, "上一次的策略照旧")
 }
 
-// 预检查报错（下载器接口出错）：承诺到期暂停的推送不加、不写标记。种子其实已经在下载器里、加入又按报错返回时
-// （qBittorrent 5.2 以前重复加入回 Fails.），标记写下的策略留在那一份上还原不了。不承诺到期暂停的照旧接着加（#986 第 5 轮评审）。
+// 预检查报错（下载器接口出错）：承诺到期暂停的推送不加、不写标记，错误说明这次确定没有加进去。种子其实已经在下载器里、加入又
+// 按报错返回时（qBittorrent 5.2 以前重复加入回 Fails.），标记写下的策略留在那一份上还原不了。不承诺到期暂停的照旧接着加
+// （#986 第 5 轮评审）。
 func TestPush_PrecheckErrorStopsPausePromisedPush(t *testing.T) {
 	r := pushRig(t)
 	data := roundTorrentBytes("precheck-err")
@@ -136,6 +226,7 @@ func TestPush_PrecheckErrorStopsPausePromisedPush(t *testing.T) {
 	_, err := PushTorrentToDownloader(context.Background(), keepPausedNotify(r, "pe", data, "qb"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "检查种子存在失败")
+	assert.True(t, IsPushNotAdded(err), "确定没有加进去（等免费不当成自己推送报错）")
 	assert.Empty(t, r.dls["qb"].addCalls(), "查不清下载器里有没有就不加")
 	ti := r.record("pe")
 	assert.Nil(t, ti.PushPendingAt, "没写标记")

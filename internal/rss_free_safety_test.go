@@ -166,6 +166,10 @@ type fakeDL struct {
 	rejectOnAdd map[string]bool
 	// existsErr：预检查报错（下载器接口出错）
 	existsErr error
+	// onAdd：加入请求进行时调用（模拟这期间别处改了记录）；推送以前设好
+	onAdd func(hash string)
+	// errOnAdd：加入时回这个错误（不加）
+	errOnAdd map[string]error
 }
 
 func newFakeDL(t *testing.T, name string) *fakeDL {
@@ -196,6 +200,9 @@ func newFakeDL(t *testing.T, name string) *fakeDL {
 		if err != nil {
 			return downloader.AddTorrentResult{}, err
 		}
+		if d.onAdd != nil {
+			d.onAdd(h)
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.adds = append(d.adds, opt)
@@ -204,6 +211,9 @@ func newFakeDL(t *testing.T, name string) *fakeDL {
 		}
 		if d.rejectOnAdd[h] {
 			return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
+		}
+		if e := d.errOnAdd[h]; e != nil {
+			return downloader.AddTorrentResult{Success: false, Message: e.Error()}, e
 		}
 		d.added[h] = true
 		d.addedAt[h] = time.Now()

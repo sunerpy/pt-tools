@@ -14,6 +14,7 @@ import (
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 func intp(v int) *int { return &v }
@@ -881,16 +882,48 @@ func TestPrecheckOwnPushAfterError(t *testing.T) {
 	assert.Equal(t, false, ev.Fields["push_error"])
 }
 
+// 推送报错、但确定没有加进下载器（预检查报错、下载器不可用、下载器明确说一个都没加）：照常记失败，不算自己推送报错。下一轮在
+// 选的下载器里看到这个种子时是别处加的（用户自己加的那一份），记成下载器里已经有、不发「已推送」的通知（#986 第 6 轮评审）。
+func TestNotAddedPushErrorIsNotOwnPush(t *testing.T) {
+	file := []byte("d4:infod6:lengthi1048576e4:name14:Fake.Movie.mkv12:piece lengthi16384eee")
+	parsed, err := v2.ParseTorrent(file)
+	require.NoError(t, err)
+	hash := strings.ToLower(parsed.InfoHash)
+	e := newEnv(t)
+	e.sites["hdtime"].file = file
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+	e.pushErr = fmt.Errorf("推送种子失败: %w", downloader.AddRejected("add failed"))
+	e.svc.RunOnce(e.ctx)
+	got := e.row(w.ID)
+	require.Equal(t, models.FreeWatchWatching, got.Status)
+	assert.True(t, strings.HasPrefix(got.Message, pushNotAddedText), got.Message)
+	assert.False(t, ownPushPending(got), "不算自己推送报错")
+	assert.Equal(t, 1, got.Failures, "照常记失败")
+	assert.Equal(t, hash, got.KnownHash)
+	e.pushErr = nil
+
+	e.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
+		return map[string]bool{hash: id == e.dlID}, nil
+	}
+	e.advance(time.Hour + time.Minute)
+	e.svc.RunOnce(e.ctx)
+	got = e.row(w.ID)
+	assert.Equal(t, models.FreeWatchEndElsewhere, got.EndReason, got.Message)
+	assert.Empty(t, e.kinds(), "不发「已推送」的通知")
+}
+
 // 只有上一次就是自己推送报错、被打断的才可能是自己推的（说明还是那一次写的）。
 func TestOwnPushPending(t *testing.T) {
 	for msg, want := range map[string]bool{
 		interruptedText: true,
-		pushFailedText + "context deadline exceeded，1 小时后再试": true,
-		pushNoResultText + "，1 小时后再试":                        true,
-		pushTwiceText + "：context canceled，2 小时后再试":          true,
-		"免费了，但" + brushHeldText:                              false,
-		"免费了，但这次没推送：磁盘空间不够":                                  false,
-		"免费了，但下载种子文件失败：timeout，1 小时后再试":                      false,
+		pushFailedText + "context deadline exceeded，1 小时后再试":    true,
+		pushNoResultText + "，1 小时后再试":                           true,
+		pushTwiceText + "：context canceled，2 小时后再试":             true,
+		"免费了，但" + brushHeldText:                                 false,
+		"免费了，但这次没推送：磁盘空间不够":                                     false,
+		pushNotAddedText + "检查种子存在失败: connection reset，1 小时后再试": false,
+		"免费了，但下载种子文件失败：timeout，1 小时后再试":                         false,
 		"": false,
 	} {
 		assert.Equal(t, want, ownPushPending(models.FreeWatch{Message: msg}), msg)

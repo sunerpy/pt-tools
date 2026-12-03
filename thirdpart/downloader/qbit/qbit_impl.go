@@ -1342,7 +1342,7 @@ func (q *QbitClient) AddTorrentEx(torrentURL string, opt downloader.AddTorrentOp
 				return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
 			}
 			if string(bodyBytes) == "Fails." {
-				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, fmt.Errorf("add failed")
+				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, downloader.AddRejected("add failed")
 			}
 			return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully"}, nil
 		case http.StatusConflict:
@@ -1360,7 +1360,7 @@ func (q *QbitClient) AddTorrentEx(torrentURL string, opt downloader.AddTorrentOp
 	}
 	// 5.2 以前 torrents/add 一律回 200：Ok. 是加进去了，Fails. 是一个都没加（种子无效或已经在下载器里）
 	if strings.TrimSpace(string(bodyBytes)) == "Fails." {
-		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, fmt.Errorf("add failed")
+		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, downloader.AddRejected("add failed")
 	}
 
 	return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully"}, nil
@@ -1443,7 +1443,7 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 				return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
 			}
 			if string(bodyBytes) == "Fails." {
-				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, fmt.Errorf("add failed")
+				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, downloader.AddRejected("add failed")
 			}
 			return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully", Hash: torrentHash}, nil
 		case http.StatusConflict:
@@ -1461,7 +1461,7 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 	}
 	// 5.2 以前 torrents/add 一律回 200：Ok. 是加进去了，Fails. 是一个都没加（种子无效或已经在下载器里）
 	if strings.TrimSpace(string(bodyBytes)) == "Fails." {
-		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, fmt.Errorf("add failed")
+		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, downloader.AddRejected("add failed")
 	}
 
 	return downloader.AddTorrentResult{
