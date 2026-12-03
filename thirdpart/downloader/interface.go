@@ -38,7 +38,18 @@ var (
 	// 与 ErrInsufficientSpace 区分：前者"盘还够，只是这个太大"，后者"盘本身不够了"。
 	ErrTorrentTooLarge = errors.New("torrent size exceeds available space")
 	ErrInvalidConfig   = errors.New("invalid configuration")
+	// ErrAddRejected 是加入种子时下载器明确回了一个都没加（qBittorrent 的 Fails.：种子无效或已经在下载器里；Transmission
+	// 的 torrent-add 回了失败结果）：调用方可以当成这次加入没有发生。响应超时、连不上等分不清加没加的不算。
+	ErrAddRejected = errors.New("add rejected by downloader")
 )
+
+// AddRejected 是下载器明确拒绝加入时返回的错误：文字是 msg，errors.Is(err, ErrAddRejected) 为真。
+func AddRejected(msg string) error { return addRejectedError{msg: msg} }
+
+type addRejectedError struct{ msg string }
+
+func (e addRejectedError) Error() string        { return e.msg }
+func (e addRejectedError) Is(target error) bool { return target == ErrAddRejected }
 
 type ClientStatus struct {
 	UpSpeed       int64 // 上传速度 (bytes/s)

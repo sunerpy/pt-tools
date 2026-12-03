@@ -14,6 +14,7 @@ import (
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 func intp(v int) *int { return &v }
@@ -881,16 +882,138 @@ func TestPrecheckOwnPushAfterError(t *testing.T) {
 	assert.Equal(t, false, ev.Fields["push_error"])
 }
 
+// 推送报错、但确定没有加进下载器（预检查报错、下载器不可用、下载器明确说一个都没加）：照常记失败，不算自己推送报错。下一轮在
+// 选的下载器里看到这个种子时是别处加的（用户自己加的那一份），记成下载器里已经有、不发「已推送」的通知（#986 第 6 轮评审）。
+func TestNotAddedPushErrorIsNotOwnPush(t *testing.T) {
+	file := []byte("d4:infod6:lengthi1048576e4:name14:Fake.Movie.mkv12:piece lengthi16384eee")
+	parsed, err := v2.ParseTorrent(file)
+	require.NoError(t, err)
+	hash := strings.ToLower(parsed.InfoHash)
+	e := newEnv(t)
+	e.sites["hdtime"].file = file
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+	e.pushErr = fmt.Errorf("推送种子失败: %w", downloader.AddRejected("add failed"))
+	e.svc.RunOnce(e.ctx)
+	got := e.row(w.ID)
+	require.Equal(t, models.FreeWatchWatching, got.Status)
+	assert.True(t, strings.HasPrefix(got.Message, pushNotAddedText), got.Message)
+	assert.False(t, ownPushPending(got), "不算自己推送报错")
+	assert.Equal(t, 1, got.Failures, "照常记失败")
+	assert.Equal(t, hash, got.KnownHash)
+	e.pushErr = nil
+
+	e.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
+		return map[string]bool{hash: id == e.dlID}, nil
+	}
+	e.advance(time.Hour + time.Minute)
+	e.svc.RunOnce(e.ctx)
+	got = e.row(w.ID)
+	assert.Equal(t, models.FreeWatchEndElsewhere, got.EndReason, got.Message)
+	assert.Empty(t, e.kinds(), "不发「已推送」的通知")
+}
+
+// 上一次自己推送报错（种子其实可能加进去了），这一次下载器不可用、推送报「确定没加进去」：照旧按推送报错记，这一次没加进去
+// 说明不了上一次。下载器恢复以后在里面看到上一次加进去的那一份，按自己推的结束、发「已推送」的通知（#986 第 7 轮评审）。
+func TestNotAddedAfterOwnPushErrorKeepsOwnState(t *testing.T) {
+	file := []byte("d4:infod6:lengthi1048576e4:name14:Fake.Movie.mkv12:piece lengthi16384eee")
+	parsed, err := v2.ParseTorrent(file)
+	require.NoError(t, err)
+	hash := strings.ToLower(parsed.InfoHash)
+	e := newEnv(t)
+	e.sites["hdtime"].file = file
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+	e.pushErr = errors.New("context deadline exceeded")
+	e.svc.RunOnce(e.ctx)
+	require.True(t, ownPushPending(e.row(w.ID)))
+
+	e.svc.cfg.Present = func(context.Context, uint, []string) (map[string]bool, error) {
+		return nil, errors.New("下载器连不上")
+	}
+	e.pushErr = fmt.Errorf("推送种子失败: %w", downloader.AddRejected("add failed"))
+	e.advance(time.Hour + time.Minute)
+	e.svc.RunOnce(e.ctx)
+	got := e.row(w.ID)
+	require.Equal(t, models.FreeWatchWatching, got.Status)
+	assert.True(t, ownPushPending(got), "照旧按推送报错记：%s", got.Message)
+	e.pushErr = nil
+
+	e.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
+		return map[string]bool{hash: id == e.dlID}, nil
+	}
+	e.advance(2*time.Hour + time.Minute)
+	e.svc.RunOnce(e.ctx)
+	got = e.row(w.ID)
+	assert.Equal(t, models.FreeWatchEndPushed, got.EndReason, got.Message)
+	assert.Equal(t, []string{KindPushed + ":1"}, e.kinds())
+}
+
+// 推送报「确定没加进去」时这一轮恰好到时限或停机：照常记失败，不当成被打断（被打断算自己推送报错，下一轮会把下载器里
+// 本来就有的那一份当成自己推的，#986 第 7 轮评审）。
+func TestNotAddedPushErrorWhenRoundEnds(t *testing.T) {
+	e := newEnv(t)
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	e.svc.cfg.Push = func(context.Context, ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+		cancel()
+		return nil, fmt.Errorf("推送种子失败: %w", downloader.AddRejected("add failed"))
+	}
+	e.svc.RunOnce(ctx)
+	got := e.row(w.ID)
+	assert.True(t, strings.HasPrefix(got.Message, pushNotAddedText), got.Message)
+	assert.False(t, ownPushPending(got))
+	assert.Equal(t, 1, got.Failures)
+}
+
+// qBittorrent 5.2 起下载器回一个都没加是推送结果（PushStatusFailed）不是报错：这一轮恰好到时限时不当成被打断；上一次是自己
+// 推送报错的照旧按推送报错记（#986 第 8 轮评审）。
+func TestAddRejectedResultKeepsOwnState(t *testing.T) {
+	rejected := &ptinternal.PushTorrentResult{Status: ptinternal.PushStatusFailed, Message: "种子已存在或添加失败 (409 Conflict)"}
+	t.Run("这一轮恰好到时限", func(t *testing.T) {
+		e := newEnv(t)
+		w := e.create("1", nil)
+		e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+		ctx, cancel := context.WithCancel(e.ctx)
+		defer cancel()
+		e.svc.cfg.Push = func(context.Context, ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+			cancel()
+			return rejected, nil
+		}
+		e.svc.RunOnce(ctx)
+		got := e.row(w.ID)
+		assert.False(t, ownPushPending(got), "不当成被打断：%s", got.Message)
+		assert.Contains(t, got.Message, "409")
+	})
+	t.Run("上一次是自己推送报错", func(t *testing.T) {
+		e := newEnv(t)
+		w := e.create("1", nil)
+		e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+		e.pushErr = errors.New("context deadline exceeded")
+		e.svc.RunOnce(e.ctx)
+		require.True(t, ownPushPending(e.row(w.ID)))
+		e.pushErr, e.pushRes = nil, rejected
+		e.advance(time.Hour + time.Minute)
+		e.svc.RunOnce(e.ctx)
+		got := e.row(w.ID)
+		assert.True(t, ownPushPending(got), "照旧按推送报错记：%s", got.Message)
+		assert.Equal(t, 2, got.Failures)
+	})
+}
+
 // 只有上一次就是自己推送报错、被打断的才可能是自己推的（说明还是那一次写的）。
 func TestOwnPushPending(t *testing.T) {
 	for msg, want := range map[string]bool{
 		interruptedText: true,
-		pushFailedText + "context deadline exceeded，1 小时后再试": true,
-		pushNoResultText + "，1 小时后再试":                        true,
-		pushTwiceText + "：context canceled，2 小时后再试":          true,
-		"免费了，但" + brushHeldText:                              false,
-		"免费了，但这次没推送：磁盘空间不够":                                  false,
-		"免费了，但下载种子文件失败：timeout，1 小时后再试":                      false,
+		pushFailedText + "context deadline exceeded，1 小时后再试":    true,
+		pushNoResultText + "，1 小时后再试":                           true,
+		pushTwiceText + "：context canceled，2 小时后再试":             true,
+		"免费了，但" + brushHeldText:                                 false,
+		"免费了，但这次没推送：磁盘空间不够":                                     false,
+		pushNotAddedText + "检查种子存在失败: connection reset，1 小时后再试": false,
+		"免费了，但下载种子文件失败：timeout，1 小时后再试":                         false,
 		"": false,
 	} {
 		assert.Equal(t, want, ownPushPending(models.FreeWatch{Message: msg}), msg)

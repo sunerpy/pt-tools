@@ -203,13 +203,15 @@ func TestPush_AdoptExisting(t *testing.T) {
 		markAfterAdd time.Duration
 		resumes      int
 		untilEnd     time.Duration // 免费还剩多久；为零时 3 小时
+		// ours 是这个任务是上一次自己加的：记账按新加的写（不算系统暂停、还没下完）
+		ours bool
 	}{
-		{"上次加入、记账没写成", true, -time.Second, 1, 0},
-		{"下载器里原本就有", false, 0, 0, 0},
-		{"旧标记、任务早就在了", true, 10 * time.Minute, 0, 0},
-		{"旧标记、任务在标记前半分钟加入", true, 30 * time.Second, 0, 0},
-		{"任务与标记在同一秒、分不清先后", true, sameSecondLater, 0, 0},
-		{"上次加入、记账没写成，计划暂停时刻马上就到", true, -time.Second, 0, 30 * time.Second},
+		{"上次加入、记账没写成", true, -time.Second, 1, 0, true},
+		{"下载器里原本就有", false, 0, 0, 0, false},
+		{"旧标记、任务早就在了", true, 10 * time.Minute, 0, 0, false},
+		{"旧标记、任务在标记前半分钟加入", true, 30 * time.Second, 0, 0, false},
+		{"任务与标记在同一秒、分不清先后", true, sameSecondLater, 0, 0, false},
+		{"上次加入、记账没写成，计划暂停时刻马上就到", true, -time.Second, 0, 30 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := pushRig(t)
@@ -220,7 +222,11 @@ func TestPush_AdoptExisting(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.True(t, res.Success)
-			cols := map[string]any{"is_pushed": false, "downloader_task_id": ""}
+			// 上一份在免费结束时被系统暂停过、告警过：标记都还在
+			cols := map[string]any{
+				"is_pushed": false, "downloader_task_id": "", "is_paused_by_system": true, "pause_reason": "免费期结束",
+				"is_completed": true, "free_end_alerted_at": time.Now().Add(-time.Hour),
+			}
 			if tc.pending {
 				h := hashOfBytes(t, data)
 				at := r.dls["qb"].addedAt[h]
@@ -251,6 +257,14 @@ func TestPush_AdoptExisting(t *testing.T) {
 			assert.True(t, pushedOf(ti))
 			assert.Nil(t, ti.PushPendingAt)
 			assert.True(t, ti.PauseOnFreeEnd)
+			assert.Nil(t, ti.FreeEndAlertedAt, "重新登记到期处理：告警重新算")
+			if tc.ours {
+				assert.False(t, ti.IsPausedBySystem, "上一次自己加的：和新加的一样，免费结束的监控看它")
+				assert.False(t, ti.IsCompleted)
+				return
+			}
+			assert.True(t, ti.IsPausedBySystem, "下载器里原本就有的：暂停标记不动")
+			assert.True(t, ti.IsCompleted)
 		})
 	}
 }
@@ -494,4 +508,24 @@ func TestPush_BrushRecheckRejectWritesOwnRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, PushStatusRejectedExpired, res.Status)
 	assert.Equal(t, res.Message, r.record("rc2").LastError)
+}
+
+// 承诺到期暂停、这次没有资格快照的推送先写推送标记：加入以前不动资格列（加入时下载器可能说本来就有，那一份还要靠它受监控），
+// 已经过去的免费结束时间等对账确认是这一次加的以后再丢掉（见 StaleFreeColumns）。
+func TestPush_PendingMarkerKeepsFreeColumns(t *testing.T) {
+	r := pushRig(t)
+	ended := time.Now().Add(-48 * time.Hour)
+	require.NoError(t, r.db.DB.Create(&models.TorrentInfo{SiteName: "springsunday", TorrentID: "pfe", IsFree: true, FreeEndTime: &ended}).Error)
+	failBookkeeping(t, r.db.DB)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "pfe", TorrentData: roundTorrentBytes("pfe"), DownloaderID: r.dlID("qb"),
+		Policy: AdmissionPolicy{PauseOnFreeEnd: true, SourceKind: SourceKindManual},
+	})
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Message)
+	ti := r.record("pfe")
+	assert.NotNil(t, ti.PushPendingAt, "记账没写成，标记留给对账")
+	require.NotNil(t, ti.FreeEndTime, "加入以前不动")
+	assert.True(t, ended.Equal(*ti.FreeEndTime))
+	assert.True(t, ti.IsFree)
 }

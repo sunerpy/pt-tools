@@ -181,6 +181,20 @@ func IsPushTargetError(err error) bool {
 	return errors.As(err, &t)
 }
 
+// notAddedError 是这次推送确定没有把种子加进下载器的错误：预检查报错时没有加入，或者下载器明确说一个都没加。
+type notAddedError struct{ err error }
+
+func (e notAddedError) Error() string { return e.err.Error() }
+func (e notAddedError) Unwrap() error { return e.err }
+
+// IsPushNotAdded 报告推送的错误说明这次确定没有把种子加进下载器（预检查报错没有加入、下载器明确说一个都没加，或者目标
+// 下载器本身不可用）：调用方不用当成「推送报错、种子其实可能加进去了」。等免费据此不把下载器里本来就有的那一份记成自己推的。
+// 为假时不说明加进去了（分不清的都算假）。
+func IsPushNotAdded(err error) bool {
+	var n notAddedError
+	return errors.As(err, &n) || errors.Is(err, downloader.ErrAddRejected) || IsPushTargetError(err)
+}
+
 // pushTorrent 是推送的唯一实现。connect 在门禁放行后才调用，返回要用的下载器。
 func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloader.Downloader, error), req PushTorrentRequest) (*PushTorrentResult, error) {
 	record := !req.ReuseExistingData
@@ -197,6 +211,8 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	if !decision.Allow {
 		return rejectPush(req, recordReject, bestEffortHash(req.TorrentData), decision.Status, decision.Reason), nil
 	}
+	// 承诺到期暂停的推送（到期受监控，或者结束时间不可信、保持暂停）：暂停加入，加入前写推送标记（见 markPushPending）
+	pausePromised := decision.Monitor || decision.KeepPaused
 	if record {
 		hash := bestEffortHash(req.TorrentData)
 		// 同一个种子的推送串行：「看别处有没有受监控的加入 → 加入 → 记账」整段不和另一次推送交错，
@@ -221,9 +237,11 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	// 检查种子是否已存在于下载器中
 	exists, err := dl.CheckTorrentExists(torrentHash)
 	if err != nil {
-		if req.AdoptExisting {
-			// RSS 暂存推送：查不清下载器里有没有就不加，文件留到下一轮（可能已经加过、只差记账）
-			return nil, fmt.Errorf("检查种子存在失败: %w", err)
+		if req.AdoptExisting || (record && pausePromised) {
+			// 查不清下载器里有没有就不加。RSS 暂存推送：可能已经加过、只差记账，文件留到下一轮。承诺到期暂停的推送：种子其实已经在
+			// 下载器里、加入又按报错返回时（qBittorrent 5.2 以前重复加入回 Fails.），推送标记写下的这一次的到期策略留在那一份的
+			// 记录上，对账把它当受监控的管：原来不受到期监控、免费期已过的会被马上暂停或删掉（#986 第 5 轮评审）
+			return nil, notAddedError{fmt.Errorf("检查种子存在失败: %w", err)}
 		}
 		sLogger().Warnf("检查种子存在失败: %v", err)
 	}
@@ -275,7 +293,6 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	mergeTorrentExternalIDs(req.SiteID, req.TorrentID, req.IMDbID, req.DoubanID, req.Media)
 
 	// 构建添加选项。承诺到期暂停的一律先暂停加入：监控记账成功以后才开始，结束时间不可信的就不自动开始
-	pausePromised := decision.Monitor || decision.KeepPaused
 	opts := downloader.AddTorrentOptions{
 		AddAtPaused:   !target.AutoStart || req.ReuseExistingData || req.AddPaused || pausePromised,
 		SavePath:      req.SavePath,
@@ -444,8 +461,11 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 	}
 
-	// 承诺到期暂停的推送：加入前写下标记（下载器、策略与快照），加入后记账失败时对账能找回任务
+	// 承诺到期暂停的推送：加入前写下标记（下载器、策略与快照），加入后记账失败时对账能找回任务。
+	// 加入失败、或者下载器说原来就有时，标记改过的列按 undo 写回去（见 markerUndoColumns）
+	var undo map[string]any
 	if record && pausePromised {
+		undo = markerUndoColumns(req.SiteID, req.TorrentID, snap)
 		if markErr := markPushPending(req, target, torrentHash, snap); markErr != nil {
 			release()
 			return nil, fmt.Errorf("写入推送标记失败: %w", markErr)
@@ -464,16 +484,23 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	// 响应超时但其实加进去了（#933 刷流评审）
 	ForgetPushList(target.ID)
 	if err != nil {
-		// 推送失败：归还预留配额，避免 budget 永久占用。标记留着：响应超时但其实加进去了时，对账按哈希找回（任务是暂停加入的）
+		// 推送失败：归还预留配额，避免 budget 永久占用。标记留着：响应超时但其实加进去了时，对账按哈希找回（任务是暂停加入的）。
+		// 下载器明确说一个都没加的（qBittorrent 的 Fails.：种子无效或已经在下载器里；Transmission 回失败结果）同 !Success：
+		// 标记改过的列写回去，不留给对账（不然对账把下载器里本来就有的那一份按这一次的策略管，#986 第 6 轮评审）
 		release()
+		rejected := errors.Is(err, downloader.ErrAddRejected)
 		// 更新推送失败状态
 		if record {
+			cols := map[string]any{
+				"last_error":  err.Error(),
+				"retry_count": gorm.Expr("retry_count + 1"),
+			}
+			if rejected {
+				maps.Copy(cols, undo)
+			}
 			_ = global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 				Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
-				Updates(map[string]any{
-					"last_error":  err.Error(),
-					"retry_count": gorm.Expr("retry_count + 1"),
-				})
+				Updates(cols)
 		}
 		return nil, fmt.Errorf("推送种子失败: %w", err)
 	}
@@ -483,13 +510,16 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		release()
 		errMsg := fmt.Sprintf("%v", result.Message)
 		if record {
+			cols := map[string]any{
+				"last_error":      errMsg,
+				"retry_count":     gorm.Expr("retry_count + 1"),
+				"push_pending_at": nil,
+			}
+			// 没有加进去：推送标记改过的列写回去
+			maps.Copy(cols, undo)
 			_ = global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 				Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
-				Updates(map[string]any{
-					"last_error":      errMsg,
-					"retry_count":     gorm.Expr("retry_count + 1"),
-					"push_pending_at": nil,
-				})
+				Updates(cols)
 		}
 		return &PushTorrentResult{
 			Success:     false,
@@ -501,8 +531,12 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	if result.Duplicate {
 		// 下载器说原来就有它（预检没查到：查询失败，或者刚好被别处加进去）：没有新加，归还预留
 		release()
-		if record && pausePromised {
+		switch {
+		case record && pausePromised && req.AdoptExisting:
 			clearPushPending(req.SiteID, req.TorrentID)
+		case record && pausePromised:
+			// 不是这次加的：推送标记改过的列写回去，和预检查到时一样不改那一份的记录
+			restorePushMarker(req.SiteID, req.TorrentID, undo)
 		}
 		if req.AdoptExisting && record {
 			// RSS 暂存推送：和预检查到时一样记账、按策略登记监控；不是这次加入的，不改它的运行状态
@@ -534,7 +568,10 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		taskID = torrentHash
 	}
 	cols := pushedColumns(target, taskID, req.Policy, snap, decision)
-	maps.Copy(cols, freshAddColumns())
+	maps.Copy(cols, FreshAddColumns())
+	if snap == nil {
+		maps.Copy(cols, staleFreeColumns(req.Policy.Now()))
+	}
 	err = global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
 		Updates(cols).Error
@@ -710,9 +747,14 @@ func addedByEarlierAttempt(dl downloader.Downloader, req PushTorrentRequest, tar
 // adoptExistingTorrent 处理下载器里已经有这个种子的 RSS 推送：记账、按策略登记监控。
 // ours 为真（上次暂停加入后记账失败）时补上记账并按设置开始；否则是下载器里原本就有的，不改它的运行状态。
 func adoptExistingTorrent(dl downloader.Downloader, target pushTarget, req PushTorrentRequest, hash string, snap *v2.PromotionSnapshot, decision AdmissionDecision, ours bool) (*PushTorrentResult, error) {
+	cols := pushedColumns(target, hash, req.Policy, snap, decision)
+	if ours {
+		// 是上一次自己加进去的：和新加进下载器的一样（见 FreshAddColumns），不然下面开始下载以后免费结束的监控不看它
+		maps.Copy(cols, FreshAddColumns())
+	}
 	if err := global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).
-		Updates(pushedColumns(target, hash, req.Policy, snap, decision)).Error; err != nil {
+		Updates(cols).Error; err != nil {
 		return nil, fmt.Errorf("更新数据库状态失败: %w", err)
 	}
 	res := &PushTorrentResult{Success: true, Skipped: true, TorrentHash: hash, Message: "种子已存在于下载器中，已记账", Status: PushStatusDuplicate}
@@ -728,10 +770,40 @@ func adoptExistingTorrent(dl downloader.Downloader, target pushTarget, req PushT
 	return res, nil
 }
 
-// freshAddColumns 是新加进下载器的种子另外要写的列：还没下完。以前下完过、删掉以后再推的也要等这一次下完——
-// 不清掉的话进度监控不再看它，完成事件不发，整理入库不整理这一次下的文件。下载器里本来就有的（补记账）不清。
-func freshAddColumns() map[string]any {
-	return map[string]any{"is_completed": false, "completed_at": nil, "progress": 0}
+// FreshAddColumns 是新加进下载器的种子另外要写的列：还没下完，也不算系统暂停。以前下完过、删掉以后再推的也要等这一次下完——
+// 不清掉的话进度监控不再看它，完成事件不发，整理入库不整理这一次下的文件。免费结束时被系统删掉（或者暂停以后被删掉）、
+// 再推进来的同理：暂停标记不清的话免费结束的监控不看它，过了免费期接着下，暂停任务页还把它当暂停的列出。
+// 上一次自己暂停加入、记账没写成的（补记账、对账补上）也算新加的；下载器里本来就有的不清。
+// 「免费期过了」的时间（free_ended_at）也是以前那一份的：不清的话「免费到期没下完就删」会删掉刚推进来的种子。
+func FreshAddColumns() map[string]any {
+	return map[string]any{
+		"is_completed": false, "completed_at": nil, "progress": 0,
+		"is_paused_by_system": false, "paused_at": nil, "pause_reason": "", "free_ended_at": nil,
+	}
+}
+
+// staleFreeColumns 是确认新加进下载器、这次推送又没有资格快照时写的资格列：记录上的免费结束时间在 now 以前就过了，
+// 说的是以前那一份的免费期，按已经不免费记（结束时间清掉）。不然新加进来的种子马上按「免费到期」暂停或删掉，RSS 刷新读到
+// 不免费时也会按「原来免费」记下免费结束、被「免费到期没下完就删」删掉。还没到的照旧。只在确认是新加的以后用：
+// 加入以前就改的话，下载器里本来就有、靠这个时间受监控的那一份会没人管。
+func staleFreeColumns(now time.Time) map[string]any {
+	const stale = "free_end_time IS NOT NULL AND julianday(free_end_time) <= julianday(?)"
+	at := DBTime(now)
+	return map[string]any{
+		"free_end_time": gorm.Expr("CASE WHEN "+stale+" THEN NULL ELSE free_end_time END", at),
+		"is_free":       gorm.Expr("CASE WHEN "+stale+" THEN ? ELSE is_free END", at, false),
+		"free_validity": gorm.Expr("CASE WHEN "+stale+" THEN ? ELSE free_validity END", at, string(v2.FreeNotFree)),
+	}
+}
+
+// StaleFreeColumns 是对账补上记账（确认是这一次推送加进去的）时写的资格列：记录上的免费结束时间不晚于推送标记的，按已经
+// 不免费记；不是时为 nil。这个时间多半是以前那一份的，也可能是这一次读到、门禁放行以后写标记以前刚结束的免费期（门禁只保证
+// 放行那一刻还没结束），同样已经不免费。对账不开始任务，它一直暂停着；正常记账时监控器会按这个时间马上暂停或删掉它。
+func StaleFreeColumns(rec models.TorrentInfo) map[string]any {
+	if rec.FreeEndTime == nil || rec.PushPendingAt == nil || rec.FreeEndTime.After(*rec.PushPendingAt) {
+		return nil
+	}
+	return map[string]any{"free_end_time": nil, "is_free": false, "free_validity": string(v2.FreeNotFree)}
 }
 
 // pushedColumns 是加入成功后写进种子记录的列：下载器与任务编号、策略、资格快照与暂停计划。
@@ -739,18 +811,19 @@ func pushedColumns(target pushTarget, taskID string, policy AdmissionPolicy, sna
 	pushed := true
 	dlID := target.ID
 	cols := map[string]any{
-		"is_pushed":          &pushed,
-		"push_time":          time.Now(),
-		"last_error":         nil,
-		"downloader_id":      &dlID,
-		"downloader_name":    target.Name,
-		"downloader_task_id": taskID,
-		"push_pending_at":    nil,
-		"pause_on_free_end":  policy.PauseOnFreeEnd,
-		"free_end_delete":    policy.freeEndDelete(),
-		"require_free":       policy.RequireFree,
-		"pause_planned_at":   nil,
-		"free_end_failures":  0,
+		"is_pushed":           &pushed,
+		"push_time":           time.Now(),
+		"last_error":          nil,
+		"downloader_id":       &dlID,
+		"downloader_name":     target.Name,
+		"downloader_task_id":  taskID,
+		"push_pending_at":     nil,
+		"pause_on_free_end":   policy.PauseOnFreeEnd,
+		"free_end_delete":     policy.freeEndDelete(),
+		"require_free":        policy.RequireFree,
+		"pause_planned_at":    nil,
+		"free_end_failures":   0,
+		"free_end_alerted_at": nil,
 	}
 	if policy.SourceRSSID != nil {
 		// 已经有所有者 RSS 的不改（通知按钮推的是另一条 RSS 暂存过的种子时，暂存文件仍由所有者清理）
@@ -908,10 +981,27 @@ func markPushPending(req PushTorrentRequest, target pushTarget, hash string, sna
 		cols["source_rss_id"] = gorm.Expr("COALESCE(source_rss_id, ?)", *req.Policy.SourceRSSID)
 	}
 	if snap != nil {
-		maps.Copy(cols, SnapshotColumns(*snap))
+		maps.Copy(cols, markerSnapshotColumns(*snap))
 	}
 	return global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).Updates(cols).Error
+}
+
+// markerSnapshotColumns 是推送标记写下的资格快照：只在不比库里的读取旧时写（同 RSS 刷新的 notOlderSnapshot），没有读取时间的
+// 不盖掉有读取时间的。不管新旧都写的话会把 free_verified_at 改早，加入期间比库里旧的读取（另一条 RSS 的刷新）就写得进来，
+// 连同它给受监控的那一份排下的计划暂停，没加进去时写回也去不掉（#986 第 9 轮评审）。对账照旧用库里的资格：两份里读取时间较新的，
+// 这次的读取更新时就是它。
+// UPDATE 里各列的 CASE 读到的都是改以前的 free_verified_at，要么全写要么全不写。
+func markerSnapshotColumns(snap v2.PromotionSnapshot) map[string]any {
+	cond, args := "free_verified_at IS NULL", []any{}
+	if v := snapshotFieldsOf(snap).verified; v != nil {
+		cond, args = "(free_verified_at IS NULL OR julianday(free_verified_at) <= julianday(?))", []any{*v}
+	}
+	cols := SnapshotColumns(snap)
+	for col, val := range cols {
+		cols[col] = gorm.Expr("CASE WHEN "+cond+" THEN ? ELSE "+col+" END", append(append([]any{}, args...), val)...)
+	}
+	return cols
 }
 
 // pushedRule 是写进 pushed_filter_rule_id 的值：RSS 暂存推送时就是记录上这一轮命中的规则（之后 filter_rule_id 每轮刷新，
@@ -928,6 +1018,90 @@ func clearPushPending(siteID, torrentID string) {
 		Where("site_name = ? AND torrent_id = ?", siteID, torrentID).Update("push_pending_at", nil).Error; err != nil {
 		sLogger().Warnf("[PushTorrent] 清除推送标记失败: site=%s, id=%s: %v", siteID, torrentID, err)
 	}
+}
+
+// markerUndoColumns 是 markPushPending 要改的列在写标记以前的值（snap 是标记要写的资格快照，为 nil 时不写资格）。推送没有
+// 新加进下载器时（加入失败，或者预检查没查到、加入时下载器才说原来就有）按它写回去，和预检查到时一样不改那一份的记录：不然
+// 下载器里已有的那一份带着这一次的到期策略，原来不受到期监控的会被按免费到期暂停或删掉（#986 第 5 轮评审）。读不到记录时只清标记。
+func markerUndoColumns(siteID, torrentID string, snap *v2.PromotionSnapshot) map[string]any {
+	var cur models.TorrentInfo
+	if err := global.GlobalDB.DB.Where("site_name = ? AND torrent_id = ?", siteID, torrentID).First(&cur).Error; err != nil {
+		return map[string]any{"push_pending_at": nil}
+	}
+	undo := map[string]any{
+		"push_pending_at":       dbTimePtr(cur.PushPendingAt),
+		"torrent_hash":          cur.TorrentHash,
+		"downloader_id":         cur.DownloaderID,
+		"downloader_name":       cur.DownloaderName,
+		"pause_on_free_end":     cur.PauseOnFreeEnd,
+		"free_end_delete":       cur.FreeEndDelete,
+		"require_free":          cur.RequireFree,
+		"pushed_filter_rule_id": cur.PushedFilterRuleID,
+		"source_rss_id":         cur.SourceRSSID,
+	}
+	if snap != nil {
+		maps.Copy(undo, snapshotUndoColumns(cur, *snap))
+	}
+	return undo
+}
+
+// snapshotUndoColumns 是写回标记写下的资格快照的列。资格还是标记写下的那份时写回以前的；加入期间 RSS 刷新写下了更新的
+// 读取（free_verified_at 比标记的晚，刷新只写不比库里旧的读取）时留着它：写回旧的会盖掉站点刚给的免费或刚取消的免费，
+// 例如又给了免费、写回以后又变成「免费期已过」，原来那一份被「免费到期没下完就删」删掉（#986 第 7 轮评审）。
+// 「免费期过了」（free_ended_at）跟着写回：刷新按标记写下的临时资格（免费）记下的免费结束，在以前不免费时也要去掉，
+// 不然原来那一份同样被删掉（#986 第 6 轮评审）。UPDATE 里 CASE 读到的都是改以前的值。
+func snapshotUndoColumns(cur models.TorrentInfo, snap v2.PromotionSnapshot) map[string]any {
+	// 「更新的读取」按标记写下的读取与写标记以前库里的读取里较晚的那个比。标记只写不比库里旧的读取（见 markerSnapshotColumns），
+	// 加入期间库里的 free_verified_at 本来就不早于这两个；别处写进来的更早或没有读取时间的资格不当成更新的留着（#986 第 8、9 轮评审）
+	ref := snapshotFieldsOf(snap).verified
+	if before := dbTimePtr(cur.FreeVerifiedAt); before != nil && (ref == nil || before.After(*ref)) {
+		ref = before
+	}
+	newer, args := "free_verified_at IS NOT NULL", []any{}
+	if ref != nil {
+		newer, args = "(free_verified_at IS NOT NULL AND julianday(free_verified_at) > julianday(?))", []any{*ref}
+	}
+	with := func(extra ...any) []any { return append(append([]any{}, args...), extra...) }
+	keepNewer := func(col string, before any) clause.Expr {
+		return gorm.Expr("CASE WHEN "+newer+" THEN "+col+" ELSE ? END", with(before)...)
+	}
+	ended := dbTimePtr(cur.FreeEndedAt)
+	return map[string]any{
+		"is_free":            keepNewer("is_free", cur.IsFree),
+		"free_level":         keepNewer("free_level", cur.FreeLevel),
+		"free_end_time":      keepNewer("free_end_time", dbTimePtr(cur.FreeEndTime)),
+		"free_validity":      keepNewer("free_validity", cur.FreeValidity),
+		"free_verified_at":   keepNewer("free_verified_at", dbTimePtr(cur.FreeVerifiedAt)),
+		"free_status_source": keepNewer("free_status_source", cur.FreeStatusSource),
+		"free_status_error":  keepNewer("free_status_error", cur.FreeStatusError),
+		"free_ended_at": gorm.Expr("CASE WHEN NOT "+newer+" THEN ? WHEN free_validity = ? AND ? = 0 THEN ? ELSE free_ended_at END",
+			with(ended, string(v2.FreeNotFree), boolInt(cur.IsFree), ended)...),
+	}
+}
+
+// boolInt 是 SQL 里和整数比较用的布尔值（SQLite 按 0/1 存布尔）。
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// restorePushMarker 写回推送标记改过的列（undo 见 markerUndoColumns）。
+func restorePushMarker(siteID, torrentID string, undo map[string]any) {
+	if err := global.GlobalDB.DB.Model(&models.TorrentInfo{}).
+		Where("site_name = ? AND torrent_id = ?", siteID, torrentID).Updates(undo).Error; err != nil {
+		sLogger().Warnf("[PushTorrent] 写回推送标记改过的列失败: site=%s, id=%s: %v", siteID, torrentID, err)
+	}
+}
+
+// dbTimePtr 是写回库里的可空时间（换成进程本地时区，见 DBTime）。
+func dbTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	v := DBTime(*t)
+	return &v
 }
 
 // scheduleFromDB 按库里的记录登记免费结束监控（内存定时器只是加速，周期对账同样从库里重建）。

@@ -54,6 +54,9 @@ const (
 	pushFailedText   = "免费了，但推送失败："
 	pushNoResultText = "免费了，但推送没有结果"
 	pushTwiceText    = "免费了，但推送连着两次被这一轮打断"
+	// pushNotAddedText 是推送报错、但确定没有加进下载器时的开头（见 ptinternal.IsPushNotAdded）：不算自己推送报错，
+	// 之后在选的下载器里看到这个种子时是别处加的
+	pushNotAddedText = "免费了，但这次没加进下载器："
 )
 
 // ownPushPending 报告这一条上一次是自己推送时出错或被打断（说明还是那一次写的）：报错时种子也可能其实加进了选的下载器
