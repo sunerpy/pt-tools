@@ -3256,13 +3256,16 @@ components:
         page_size: { type: integer }
     AppEpisodeRule:
       type: object
-      required: [group, mode, offset, source, updated_at]
+      required: [group, mode, offset, cross_season, source, updated_at]
       properties:
         group: { type: string, description: "制作组；空的对所有组" }
         mode:
           type: string
           description: "tmdb（按 TMDB 的集号）、period_part（按第几期与上下）、date（按播出日期）或 offset（TMDB 的集号 = 标题里的集号 + offset）"
         offset: { type: integer }
+        cross_season:
+          type: boolean
+          description: "这个组跨季接着编号：标题写的是前面的季的种子按 offset 算作这一季的集，写成这一季的按正常编号（只和小于 0 的 offset 一起用；追第 1 季、选了剧集组的追剧不能用）"
         source: { type: string, description: "manual、ai 或 auto" }
         note: { type: string }
         updated_at: { type: integer, format: int64 }
@@ -3280,6 +3283,9 @@ components:
             maximum: 2000,
             description: "mode 是 offset 时用，不能是 0",
           }
+        cross_season:
+          type: boolean
+          description: "mode 是 offset 时用：这个组跨季接着编号（例如第 2 季第 1 集写成 S01E171），offset 要小于 0，追第 1 季、选了剧集组的追剧不能用；不给是否"
         note: { type: string, maxLength: 255 }
     AppSubscriptionStatus:
       type: object

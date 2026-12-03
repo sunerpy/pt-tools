@@ -69,14 +69,14 @@ func (mp *episodeMapper) grouped() bool {
 	return mp != nil && (mp.group != nil || mp.groupErr != "")
 }
 
-// forTorrent 是给这个种子里的文件用的映射：文件名里只写了集、没写季时按种子标题写的组（见 epgroup.CoordOf）。
-// 没选剧集组时就是 mp。
+// forTorrent 是给这个种子 m（标题解析出的）里的文件用的映射：文件名里只写了集、没写季时按种子标题写的季（剧集组里是组，
+// 见 epgroup.CoordOf），集号规则先按种子标题的制作组选（见 fileSpan）。mp 为空时是空的。
 func (mp *episodeMapper) forTorrent(m meta.Meta) *episodeMapper {
-	if !mp.grouped() {
-		return mp
+	if mp == nil {
+		return nil
 	}
 	cp := *mp
-	cp.packSeason = epgroup.TitleSeason(m)
+	cp.packSeason, cp.packGroup, cp.packTitleSeason = epgroup.TitleSeason(m), strings.TrimSpace(m.Group), m.Season
 	return &cp
 }
 

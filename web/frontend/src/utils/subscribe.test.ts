@@ -155,3 +155,15 @@ describe("剧集组的说法", () => {
     ).toBe("（没有名字） · 类型 9 · 2 组 26 集 · Netflix");
   });
 });
+
+describe("集号规则的说法", () => {
+  it("集号偏移带正负号，跨季接着编号写明；别的方式写名字", async () => {
+    const { ruleText } = await import("./subscribe");
+    expect(ruleText({ mode: "offset", offset: 1 })).toBe("集号偏移 +1");
+    expect(ruleText({ mode: "offset", offset: -170, cross_season: false })).toBe("集号偏移 -170");
+    expect(ruleText({ mode: "offset", offset: -170, cross_season: true })).toBe(
+      "集号偏移 -170（跨季接着编号）",
+    );
+    expect(ruleText({ mode: "tmdb", offset: 0, cross_season: true })).toBe("按 TMDB 的集号");
+  });
+});

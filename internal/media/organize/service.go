@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/sunerpy/pt-tools/internal/media/douban"
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/fanart"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/metadata"
@@ -117,6 +118,25 @@ type MediaHint struct {
 	TMDBID    int
 	// EpisodeGroup 是追剧选的 TMDB 剧集组（空串是没选）：文件名里的季集按它换成 TMDB 默认的季集再命名
 	EpisodeGroup string
+	// Follows 是推送或认领了这个种子的这部剧的追剧，季从后往前（接着编号的合集可能跨了两季、两季都在追）：跨季接着编号的组
+	// 写的是前面的季的文件按它们的规则换成那一季的集再命名（见 offset.go）。电影的为空。
+	Follows []FollowSeason
+}
+
+// FollowSeason 是一个追剧的季与集号偏移（见 MediaHint.Follows）。
+type FollowSeason struct {
+	// Season 是追的季，Total 是这一季的总集数（0 是不知道）
+	Season, Total int
+	// Offsets 是这个追剧设的集号偏移（没有时为空；选了剧集组的追剧不跨季，也为空）
+	Offsets epoffset.Rules
+	// Title 是这个追剧推送或认领这个种子时对的标题（站点上的标题；认领的是下载器里的种子名）：规则按它的制作组选，文件名里没写季时
+	// 按它自己写的季（不看副标题），和追剧对种子时一样。为空时按下载器里的种子名。Subtitle 是那时的副标题（只有一个视频的种子
+	// 按标题重算集时一起看，见 titleShift）
+	Title, Subtitle string
+	// Episode、EpisodeEnd 是这个追剧记下的这个种子里的集（这一季的，0 是没记）；Planned 为真时是按种子里的文件认的（整季包、
+	// 只下缺的集、认领），为假时是推送时按标题算的。只有一个视频、按标题算的种子整理时也按标题算（见 titleShift）
+	Episode, EpisodeEnd int
+	Planned             bool
 }
 
 // MediaFor 按下载器里种子的编号找订阅推送或认领的种子，回那个订阅的条目与媒体库。不是订阅的种子 found 为假；

@@ -488,8 +488,8 @@ Scrapes the movie or show this torrent was organised into again. Responds like `
 
 The episode-number rules of a followed show: how the episode number in a torrent title maps to the TMDB episode. There is one rule per release group; an empty `group` applies to every group. `mode` is `tmdb` (the TMDB episode number), `period_part` (by issue and part; for example "issue 1, part 2" of a variety show is TMDB episode 2), `date` (by air date) or `offset` (TMDB episode = the number in the title + `offset`).
 
-- GET: every rule, each with `group`, `mode`, `offset`, `source` (`manual`, `ai` or `auto`), `note` and `updated_at`;
-- PUT: `{"group": "XX", "mode": "offset", "offset": 1, "note": "why"}` replaces the group's rule if it has one;
+- GET: every rule, each with `group`, `mode`, `offset`, `cross_season`, `source` (`manual`, `ai` or `auto`), `note` and `updated_at`;
+- PUT: `{"group": "XX", "mode": "offset", "offset": 1, "note": "why"}` replaces the group's rule if it has one. With `cross_season` set to `true` the group keeps counting across seasons (for example episode 1 of season 2 released as S01E171): torrents labeled with an earlier season are counted as this season's episodes using `offset`, and those labeled with this season keep their normal numbering. It needs a negative `offset` and responds with 400 when the follow is for season 1 or uses an episode group; it defaults to `false`, and other modes ignore it;
 - DELETE: the parameter `group` (leave it out to delete the rule for every group); responds with 404 when there is no such rule.
 
 All three respond with every rule after the change. After a rule changes, a search under the new rule runs soon.

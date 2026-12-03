@@ -135,13 +135,20 @@ func TestSubscriptionCRUD(t *testing.T) {
 
 func TestKeywords(t *testing.T) {
 	movie := &models.MediaSubscription{MediaType: models.MediaKindMovie, Title: "沙丘2", OriginalTitle: "Dune: Part Two", Year: 2024}
-	assert.Equal(t, []string{"Dune  Part Two 2024", "沙丘2"}, keywords(movie))
+	assert.Equal(t, []string{"Dune  Part Two 2024", "沙丘2"}, keywords(movie, false))
+	assert.Equal(t, []string{"Dune  Part Two 2024", "沙丘2"}, keywords(movie, true), "电影不看跨季")
 	tv := &models.MediaSubscription{MediaType: models.MediaKindTV, Title: "葬送的芙莉莲", OriginalTitle: "葬送のフリーレン", Season: 1, Aliases: encodeList([]string{"Sousou no Frieren"})}
-	assert.Equal(t, []string{"Sousou no Frieren S01", "葬送的芙莉莲"}, keywords(tv), "原名不是拉丁字母时用英文别名；中文名不加季")
+	assert.Equal(t, []string{"Sousou no Frieren S01", "葬送的芙莉莲"}, keywords(tv, false), "原名不是拉丁字母时用英文别名；中文名不加季")
 	same := &models.MediaSubscription{MediaType: models.MediaKindMovie, Title: "Heat", OriginalTitle: "Heat", Year: 1995}
-	assert.Equal(t, []string{"Heat 1995"}, keywords(same))
-	tv.Season, tv.EpisodeGroupID = 2, "5b11ba820e0a265a53000ce9"
-	assert.Equal(t, []string{"Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv), "选了剧集组时不加季：种子按剧集组写季集")
+	assert.Equal(t, []string{"Heat 1995"}, keywords(same, false))
+	tv.Season = 2
+	assert.Equal(t, []string{"Sousou no Frieren S02", "Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv, true),
+		"跨季接着编号：种子写的是前面的季，英文名再搜一次不加季的")
+	latin := &models.MediaSubscription{MediaType: models.MediaKindTV, Title: "The Last of Us", OriginalTitle: "The Last of Us", Season: 2}
+	assert.Equal(t, []string{"The Last of Us S02", "The Last of Us"}, keywords(latin, true))
+	tv.EpisodeGroupID = "5b11ba820e0a265a53000ce9"
+	assert.Equal(t, []string{"Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv, false), "选了剧集组时不加季：种子按剧集组写季集")
+	assert.Equal(t, []string{"Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv, true))
 }
 
 // 电影：搜到的种子里挑档案里分最高的推送，记下；下载过以后不再推（没开洗版）

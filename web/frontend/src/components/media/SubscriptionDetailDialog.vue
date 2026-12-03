@@ -33,6 +33,7 @@ import {
   seasonEpisode,
 } from "@/utils/media";
 import {
+  CROSS_SEASON_TIP,
   EPISODE_STATES,
   RULE_MODES,
   episodeState,
@@ -159,9 +160,23 @@ function unlock(e: SubscriptionEpisode, on: boolean) {
 
 // ---- 集号规则 ----
 const rules = ref<EpisodeRule[]>([]);
-const ruleForm = ref<EpisodeRuleInput>({ group: "", mode: "period_part", offset: 1, note: "" });
+const emptyRule = (): EpisodeRuleInput => ({
+  group: "",
+  mode: "period_part",
+  offset: 1,
+  cross_season: false,
+  note: "",
+});
+const ruleForm = ref<EpisodeRuleInput>(emptyRule());
 const savingRule = ref(false);
 const ruleTip = computed(() => RULE_MODES.find((m) => m.value === ruleForm.value.mode)?.tip ?? "");
+// 跨季接着编号：集号偏移、追第 2 季以后、没选剧集组（剧集组自己换算季集）才能勾
+const canCross = computed(
+  () =>
+    ruleForm.value.mode === "offset" &&
+    (detail.value?.season ?? 0) > 1 &&
+    !detail.value?.episode_group_id,
+);
 
 async function loadRules() {
   if (!props.id) return;
@@ -182,10 +197,11 @@ async function saveRule() {
         group: f.group.trim(),
         mode: f.mode,
         offset: f.mode === "offset" ? f.offset : 0,
+        cross_season: canCross.value && f.cross_season,
         note: f.note.trim(),
       })) ?? [];
     ElMessage.success("已保存集号规则，会尽快按它搜一次");
-    ruleForm.value = { group: "", mode: "period_part", offset: 1, note: "" };
+    ruleForm.value = emptyRule();
     await load();
     emit("changed");
   } catch (e) {
@@ -579,14 +595,23 @@ watch(
           <el-select v-model="ruleForm.mode" size="small" data-testid="sub-rule-mode">
             <el-option v-for="m in RULE_MODES" :key="m.value" :value="m.value" :label="m.label" />
           </el-select>
-          <el-input-number
-            v-if="ruleForm.mode === 'offset'"
-            v-model="ruleForm.offset"
-            size="small"
-            :min="-2000"
-            :max="2000"
-            controls-position="right"
-            data-testid="sub-rule-offset" />
+          <!-- 偏移与跨季的勾选项在同一格里：表单的列数不变 -->
+          <div v-if="ruleForm.mode === 'offset'" class="sdd__rule-offset">
+            <el-input-number
+              v-model="ruleForm.offset"
+              size="small"
+              :min="-2000"
+              :max="2000"
+              controls-position="right"
+              data-testid="sub-rule-offset" />
+            <el-checkbox
+              v-if="canCross"
+              v-model="ruleForm.cross_season"
+              size="small"
+              data-testid="sub-rule-cross"
+              >跨季接着编号</el-checkbox
+            >
+          </div>
           <el-input
             v-model="ruleForm.note"
             size="small"
@@ -602,6 +627,7 @@ watch(
           >
         </div>
         <div class="field-tip">{{ ruleTip }}</div>
+        <div v-if="canCross" class="field-tip">{{ CROSS_SEASON_TIP }}</div>
       </div>
 
       <div class="sdd__section">
@@ -944,6 +970,12 @@ watch(
 .sdd__rule-form {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.sdd__rule-offset {
+  display: flex;
   align-items: center;
   gap: 8px;
 }

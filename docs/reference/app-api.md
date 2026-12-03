@@ -488,8 +488,8 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 
 追剧的集号规则：种子标题里的集号怎么对到 TMDB 的集。每个制作组一条，`group` 为空的对所有组。`mode` 是 `tmdb`（按 TMDB 的集号）、`period_part`（按第几期与上下，例如综艺的「第 1 期下」是 TMDB 的第 2 集）、`date`（按播出日期）或 `offset`（TMDB 的集号 = 标题里的集号 + `offset`）。
 
-- GET：全部规则，每条有 `group`、`mode`、`offset`、`source`（`manual`、`ai` 或 `auto`）、`note`、`updated_at`；
-- PUT：`{"group": "XX", "mode": "offset", "offset": 1, "note": "说明"}`，这个组已有规则时替换；
+- GET：全部规则，每条有 `group`、`mode`、`offset`、`cross_season`、`source`（`manual`、`ai` 或 `auto`）、`note`、`updated_at`；
+- PUT：`{"group": "XX", "mode": "offset", "offset": 1, "note": "说明"}`，这个组已有规则时替换。`cross_season` 为 `true` 时这个组跨季接着编号（例如第 2 季第 1 集写成 S01E171）：标题写的是前面的季的种子按 `offset` 算作这一季的集，写成这一季的按正常编号。只和小于 0 的 `offset` 一起用，追第 1 季、选了剧集组的追剧回 400；不给是 `false`，别的 `mode` 不看它；
 - DELETE：参数 `group`（不给是删对所有组的那条），没有这条时回 404。
 
 三个都回应改了以后的全部规则。改了规则以后会尽快按新的规则搜索一次。

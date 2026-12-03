@@ -821,6 +821,16 @@ func (s *Service) UpdateSubscription(ctx context.Context, id uint, in Subscripti
 	if err = s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", id).Updates(upd).Error; err != nil {
 		return nil, fmt.Errorf("保存订阅失败: %w", err)
 	}
+	// 选了剧集组：不再跨季接着编号（剧集组自己换算季集），集号规则上的勾去掉，照普通的集号偏移算（没去掉时也一样算，见 mapEpisodes）
+	crossCleared := false
+	if g, _ := upd["episode_group_id"].(string); g != "" {
+		res := s.cfg.DB.WithContext(ctx).Model(&models.MediaEpisodeRule{}).Where("subscription_id = ? AND cross_season = ?", id, true).
+			Update("cross_season", false)
+		if res.Error != nil {
+			s.cfg.Logger.Warnf("[订阅] 「%s」选了剧集组，去掉集号规则的跨季接着编号失败: %v", row.Title, res.Error)
+		}
+		crossCleared = res.Error == nil && res.RowsAffected > 0
+	}
 	if row, err = s.subRow(ctx, id); err != nil || !followChanged {
 		return &row, err
 	}
@@ -839,7 +849,11 @@ func (s *Service) UpdateSubscription(ctx context.Context, id uint, in Subscripti
 		return &row, err
 	}
 	// 运行记录里看得到什么时候改了怎么搜
-	s.manualRun(ctx, &row, "改了设置："+describe(&row))
+	msg := "改了设置：" + describe(&row)
+	if crossCleared {
+		msg += "；选了剧集组，集号规则不再跨季接着编号（照普通的集号偏移算）"
+	}
+	s.manualRun(ctx, &row, msg)
 	row, err = s.subRow(ctx, id)
 	return &row, err
 }

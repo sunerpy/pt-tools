@@ -105,8 +105,9 @@ func (s *Service) planItems(ctx context.Context, p *Plan, subs []transfer.File) 
 				it.fail(models.MediaFailRecognize, "文件名里没认出集数：可以加识别词，或改文件名后重试")
 				continue
 			}
-			if p.group != nil {
-				p.regroup(it)
+			// 剧集组换算了的不再按集号偏移跨季；没换算的（剧集组里没有）看别的追剧的跨季规则
+			if p.group == nil || !p.regroup(it) {
+				s.shiftEpisodes(ctx, p, it, fm)
 			}
 			if sd := season(it.Season); sd != nil {
 				it.stillFor = sd
@@ -186,10 +187,26 @@ func (s *Service) itemState(ctx context.Context, p *Plan, it *PlanItem) string {
 				return s.changeState(ctx, p, it)
 			}
 			it.Target = it.row.TargetPath
+			keepRowEpisodes(p, it)
 			return ItemDone
 		}
 	}
 	return s.targetState(ctx, p, it)
+}
+
+// keepRowEpisodes：已整理的文件照旧在记录的位置上，季集也照记录里的。这次按剧集组、集号规则算的不一样时（规则后来改过）不用它，
+// 换算的说明也不写：记录要和库里的文件名对得上。记录就是跨季换算以前的季集时，那时的剧集组说明（剧集组里没有这一集）照旧写。
+func keepRowEpisodes(p *Plan, it *PlanItem) {
+	r := it.row
+	if r.Season == it.Season && r.Episode == it.Episode && r.EpisodeEnd == it.EpisodeEnd {
+		return
+	}
+	it.Season, it.Episode, it.EpisodeEnd = r.Season, r.Episode, r.EpisodeEnd
+	p.dropNote(it)
+	it.offsetNote = ""
+	if it.groupMiss != "" && it.unshifted == [3]int{r.Season, r.Episode, r.EpisodeEnd} {
+		p.noteItem(it, it.groupMiss, path.Base(it.Rel))
+	}
 }
 
 // entryChanged 报告已整理的这条记录的条目和这次的不同。只看条目（类型与 TMDB 编号），不看媒体库：请求里不带媒体库时

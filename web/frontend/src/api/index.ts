@@ -4837,6 +4837,8 @@ export interface EpisodeRule {
   group: string;
   mode: EpisodeRuleMode;
   offset: number;
+  /** 跨季接着编号：标题写的是前面的季的种子也按偏移算作这一季的集（只和小于 0 的偏移一起用） */
+  cross_season: boolean;
   source: "manual" | "ai" | "auto";
   note: string;
   created_at: string;
@@ -4847,6 +4849,7 @@ export interface EpisodeRuleInput {
   group: string;
   mode: EpisodeRuleMode;
   offset: number;
+  cross_season: boolean;
   note: string;
 }
 

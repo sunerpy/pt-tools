@@ -42,23 +42,28 @@ func (p *filePlan) none() bool {
 	return len(p.all) > 0 && len(p.wanted) == 0 && p.unmapped == 0
 }
 
-// fileMapper 是按订阅的集号规则把种子 m 里文件名的集号对到 TMDB 的集（选了剧集组时先换算，文件名里只写了集的按种子标题写的组）；
+// fileMapper 是按订阅的集号规则把种子 m（标题 title 加副标题解析出的）里文件名的集号对到 TMDB 的集（选了剧集组时先换算，
+// 文件名里只写了集的按种子标题写的组；跨季接着编号时文件名里没写季的按 title 自己写的季，不看副标题，见 fileSpan）；
 // 读不到这一季时只有剧集组的换算，没选剧集组时为 nil（按文件名里的集号）。
-func (s *Service) fileMapper(ctx context.Context, sub *models.MediaSubscription, m meta.Meta) *episodeMapper {
+func (s *Service) fileMapper(ctx context.Context, sub *models.MediaSubscription, m meta.Meta, title string) *episodeMapper {
 	season, err := s.seasonFor(ctx, sub, false)
 	if err != nil {
 		season = nil
 	}
-	return s.mapperFor(ctx, sub, season).forTorrent(m)
+	mp := s.mapperFor(ctx, sub, season).forTorrent(m)
+	if mp != nil && strings.TrimSpace(title) != "" {
+		mp.packTitleSeason = s.parse(ctx, title, "").Season
+	}
+	return mp
 }
 
-// planFiles 按种子文件算这次要下的集（m 是种子标题解析出的）；单文件的种子没得选，返回 nil。
-func (s *Service) planFiles(ctx context.Context, sub *models.MediaSubscription, m meta.Meta, data []byte, want map[int]bool) *filePlan {
+// planFiles 按种子文件算这次要下的集（m 是种子标题 title 解析出的）；单文件的种子没得选，返回 nil。
+func (s *Service) planFiles(ctx context.Context, sub *models.MediaSubscription, m meta.Meta, title string, data []byte, want map[int]bool) *filePlan {
 	files, err := reseed.TorrentFiles(data)
 	if err != nil || len(files) < 2 {
 		return nil
 	}
-	p := &filePlan{mp: s.fileMapper(ctx, sub, m)}
+	p := &filePlan{mp: s.fileMapper(ctx, sub, m, title)}
 	all, wanted, unwanted := map[int]bool{}, map[int]bool{}, map[int]bool{}
 	for _, f := range files {
 		eps, video := s.videoEpisodes(ctx, p.mp, f.Path)
@@ -86,8 +91,8 @@ func (s *Service) planFiles(ctx context.Context, sub *models.MediaSubscription, 
 	return p
 }
 
-// videoEpisodes 是一个视频文件对应的集（按文件名解析，含剧集组的换算与集号映射）。video 为假是不是视频；是视频而对不出集时
-// eps 为空（选了剧集组时换算出的集不在这一季的也是）。
+// videoEpisodes 是一个视频文件对应的集（按文件名解析，含剧集组的换算与集号映射，见 fileSpan；mp 要是 forTorrent 给的）。
+// video 为假是不是视频；是视频而对不出这一季的集时 eps 为空（选了剧集组时换算出的集不在这一季的、跨季接着编号时前面的季自己的集也是）。
 func (s *Service) videoEpisodes(ctx context.Context, mp *episodeMapper, p string) (eps []int, video bool) {
 	if !transfer.IsVideo(p) {
 		return nil, false
@@ -103,7 +108,7 @@ func (s *Service) videoEpisodes(ctx context.Context, mp *episodeMapper, p string
 	}
 	sp := span{Start: m.Episode, End: max(m.EpisodeEnd, m.Episode), Whole: m.Episode == 0}
 	if mp != nil {
-		mapped, ok, _ := mp.mapEpisodes(m, name, "", sp)
+		mapped, ok := mp.fileSpan(m, name, sp)
 		if !ok {
 			return nil, true
 		}

@@ -361,7 +361,7 @@ func (s *Service) writeRecord(ctx context.Context, p *Plan, it *PlanItem, trigge
 // writeRecordIn 同 writeRecord，写进 db（替换旧版本时是事务）。
 func (s *Service) writeRecordIn(ctx context.Context, db *gorm.DB, p *Plan, it *PlanItem, trigger, status, msg string, retry bool, fileID string, extras []extra) error {
 	now := s.cfg.Now()
-	for _, note := range []string{it.groupNote, p.matchNote} {
+	for _, note := range []string{it.groupNote, it.offsetNote, p.matchNote} {
 		if note != "" {
 			msg = strings.TrimSuffix(note+"；"+msg, "；")
 		}
