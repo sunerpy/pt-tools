@@ -483,7 +483,7 @@ func TestBrushMonitor_ListErrorKeepsOtherLists(t *testing.T) {
 	assert.Equal(t, "读取 hdsky 的种子列表失败（免费列表第 1 页: HTTP 502），这一轮只用读到的列表", res.Errors[0])
 }
 
-// 每张列表都读不到：这一轮失败，错误里写明每张列表第几页。
+// 每张列表都读不到：这一轮失败，错误里写明每张列表第几页；运行结果写「这一轮没读列表」，不写「列表 0 个」。
 func TestBrushMonitor_AllListReadsFail(t *testing.T) {
 	r, ls, _ := listRig(t, hdskyLists)
 	task := r.task(t, nil)
@@ -494,7 +494,12 @@ func TestBrushMonitor_AllListReadsFail(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "读取 hdsky 的种子列表失败: 免费列表第 1 页: HTTP 502；2x 免费列表第 1 页: HTTP 500", err.Error())
 	assert.Empty(t, r.pushes)
-	assert.Equal(t, models.BrushRunFailed, onlyRun(t, r, task.ID).Status)
+	run := onlyRun(t, r, task.ID)
+	assert.Equal(t, models.BrushRunFailed, run.Status)
+	assert.Equal(t, "这一轮没读列表", run.Summary, "一张列表都没读到：不写「列表 0 个」")
+	got, err := models.NewBrushRepository(r.db.DB).GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "这一轮没读列表", got.LastResult)
 }
 
 // 两次读列表之间按站点的间隔等：从上一次读完算起，等待经注入的 Sleep（测试里只推进假时钟）。

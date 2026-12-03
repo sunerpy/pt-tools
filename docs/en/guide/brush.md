@@ -21,7 +21,7 @@ Open **Download → Brush tasks** in the navigation and click **New task**. One 
 
 Each round of an enabled task does three things in order: samples the task's torrents (records upload and download), removes torrents by the removal rules, and adds new torrents within the limits.
 
-A task that is off can still be started with **Run now** (立即运行): that round only samples and removes torrents by the removal rules. It does not read the site's list or add torrents, the run result says 任务已关闭，不加种，这一轮没读列表 (task is off, not adding; the list was not read this round), and the message is yellow. The task adds torrents only after you turn it on. A round outside the run windows, or one that starts with a limit already reached, does not read the list either: the run result gives the reason first, then 这一轮没读列表, instead of 列表 0 个 (0 listed).
+A task that is off can still be started with **Run now** (立即运行). That round only handles the torrents it has already added: it samples them, removes them by the removal rules and resumes the ones brushing paused. It does not read the site's list or add torrents. The run result says 任务已关闭，不加种，这一轮没读列表 (task is off, not adding; the list was not read this round), and the message is yellow. The task adds torrents only after you turn it on. A round outside the run windows, or one that starts with a limit already reached, does not read the list either: the run result gives the reason first, then 这一轮没读列表, instead of 列表 0 个 (0 listed).
 
 ## Entry conditions
 

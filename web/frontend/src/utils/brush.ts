@@ -462,18 +462,21 @@ export const HR_UNKNOWN_REASON = "H&R 要求的做种时长未知";
 /** 普通种不在允许范围时的拒收原因（与后端 brushRejectDiscount(NONE) 一致） */
 export const NONE_REJECT_REASON = "优惠类型 无优惠 不在允许范围";
 
+/** 任务关闭时这一轮的停止原因（与后端 brushStopDisabled 一致） */
+export const DISABLED_STOP_REASON = "任务已关闭，不加种";
+
 /**
  * 「立即运行」之后弹的提示：结论在前，原因在后。没读列表的一轮（任务关闭、不在运行时段、开始时就到了限额）不写
- * 「列表 0 个」：停止原因在前，写明这一轮没读列表（不然看起来像站点返回了空列表）。enabled 是任务开没开：关闭的任务
- * 「立即运行」只处理已加入的种子，用黄色提示告诉用户打开开关才会加种。
+ * 「列表 0 个」：停止原因在前，写明这一轮没读列表（不然看起来像站点返回了空列表）。因为任务关闭停下的一轮只处理了
+ * 已加入的种子，用黄色提示告诉用户打开开关才会加种；按这一轮的停止原因判断，不看页面上的开关（别的页面或 App
+ * 可能刚改过它，页面还没刷新）。
  */
 export function runMessage(
   r: BrushRunResult,
   error?: string,
-  enabled = true,
 ): { tone: "ok" | "warn" | "error"; text: string } {
   if (error) return { tone: "error", text: `运行失败：${error}` };
-  const off = !enabled && !r.list_read;
+  const off = !r.list_read && r.stopped === DISABLED_STOP_REASON;
   const parts: string[] = [];
   if (off) {
     parts.push("任务没有开启：这一轮只处理了已加入的种子，没读列表、不加种");

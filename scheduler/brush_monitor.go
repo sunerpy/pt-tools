@@ -124,6 +124,10 @@ const brushRejectHRUnknown = "H&R 要求的做种时长未知"
 // brushRejectHRNoSize 是有 H&R、做种要求未知、站点设置里填了上传量要求（#542），但看不出体积时的拒收原因。
 const brushRejectHRNoSize = "H&R 做种时长未知，体积也未知，没法按上传量判断"
 
+// brushStopDisabled 是任务关闭时的停止原因：关闭的任务「立即运行」只采样、删种，不读列表、不加种。网页按它给黄色
+// 提示（与前端 DISABLED_STOP_REASON 一致）。
+const brushStopDisabled = "任务已关闭，不加种"
+
 // brushRejectDiscount 是优惠类型不在任务允许范围时的拒收原因，优惠类型写中文名（与前端 BRUSH_DISCOUNTS 一致）。
 func brushRejectDiscount(d v2.DiscountLevel) string {
 	return fmt.Sprintf("优惠类型 %s 不在允许范围", brushDiscountLabel(d))
@@ -637,7 +641,7 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 		active = append(active, m.sampleAndRemove(ctx, task, l.dl, groups[id], l.byHash, protectTags, tagErr == nil, off, res)...)
 	}
 	if !task.Enabled {
-		res.stop("任务已关闭，不加种")
+		res.stop(brushStopDisabled)
 		return nil
 	}
 	// 运行时段与停刷日期（#932）：采样与删种照常做完，不加种的时段里不读列表、不推送
