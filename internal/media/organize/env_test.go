@@ -114,7 +114,8 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				ext = fmt.Sprintf(`{"imdb_id":"tt3581920","tvdb_id":%d}`, tvdbID)
 			}
 			_, _ = w.Write([]byte(`{"id":100088,"name":"最后生还者","original_name":"The Last of Us","first_air_date":"2023-01-15","overview":"末日之后。",
-				"poster_path":"/tlou.jpg","backdrop_path":"/tlou-bd.jpg","number_of_seasons":2,"genres":[{"id":18,"name":"剧情"}],"origin_country":["US"],"external_ids":` + ext + `}`))
+				"poster_path":"/tlou.jpg","backdrop_path":"/tlou-bd.jpg","number_of_seasons":2,"genres":[{"id":18,"name":"剧情"}],"origin_country":["US"],
+				"seasons":[{"season_number":0,"episode_count":2},{"season_number":1,"episode_count":9},{"season_number":2,"episode_count":3}],"external_ids":` + ext + `}`))
 		case r.URL.Path == "/3/tv/100088/season/1" && bare:
 			_, _ = w.Write([]byte(`{"season_number":1,"name":"第 1 季","poster_path":"/tlou-s1.jpg","air_date":"2023-01-15",
 				"episodes":[{"id":11,"episode_number":1,"name":"","air_date":"2023-01-15"},{"id":12,"episode_number":2,"name":"","air_date":"2023-01-22"}]}`))

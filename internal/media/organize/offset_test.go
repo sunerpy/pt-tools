@@ -2,6 +2,7 @@ package organize
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,14 +16,16 @@ import (
 
 const crossHash = "dddddddddddddddddddddddddddddddddddddddd"
 
-// crossTorrent 是一个组接着第 1 季往下编的种子（TMDB 上第 1 季 9 集）：第 9 集是第 1 季的最后一集，第 10–12 集是第 2 季的第 1–3 集
-// （第 10–11 集在一个文件里，第 12 集的文件名只写了集号、没写组）；另有一个写明 S00 的特别篇与一个按 TMDB 编号写成第 2 季的文件。
+// crossTorrent 是一个组接着第 1 季往下编的种子（TMDB 上第 1 季 9 集、第 2 季 3 集）：第 9 集是第 1 季的最后一集，第 10–12 集是第 2 季的
+// 第 1–3 集（第 10–11 集在一个文件里，第 12 集的文件名只写了集号、没写组），第 13 集在第 2 季的总集数以后；另有一个写明 S00 的
+// 特别篇与一个写成第 2 季的（这个组正常编号的）文件。
 func (e *env) crossTorrent() {
-	name := "The.Last.of.Us.S01E09-E12.1080p.WEB-DL-GRP"
+	name := "The.Last.of.Us.S01E09-E13.1080p.WEB-DL-GRP"
 	e.addTorrent(crossHash, name, map[string]int{
 		name + "/The.Last.of.Us.S01E09.1080p.WEB-DL-GRP.mkv":     5,
 		name + "/The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": 5,
 		name + "/The.Last.of.Us.E12.1080p.mkv":                   5,
+		name + "/The.Last.of.Us.S01E13.1080p.WEB-DL-GRP.mkv":     5,
 		name + "/The.Last.of.Us.S00E12.1080p.WEB-DL-GRP.mkv":     5,
 		name + "/The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv":     5,
 	}, func(t *downloader.Torrent) { t.Category = "tv" })
@@ -44,94 +47,110 @@ func previewTargets(t *testing.T, e *env, req Request) (*Plan, map[string]string
 	return p, targets
 }
 
+func crossHint() MediaHint {
+	return MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Total: 3, Offsets: epoffset.Rules{"grp": {Offset: -9, Cross: true}}}
+}
+
 // 追剧给这个组设了跨季接着编号的集号偏移 -9：写的是第 1 季、按偏移算得出第 2 季的集的，整理成第 2 季的集（追剧推送时就是按这个
-// 算的，台账才认得出）；算出来不到第 1 集的是第 1 季自己的集，照文件名；写明 S00 的特别篇不跨季；写的就是第 2 季的按同一季的
-// 偏移算，不到第 1 集时照文件名、写明原因。
+// 算的，台账才认得出），文件名没写组时按种子标题的组；第 1 季自己的集、在第 2 季总集数以后的、写明 S00 的特别篇照文件名；写成第 2 季的
+// 是这个组正常编号的集，照文件名。
 func TestOrganizeCrossSeasonOffset(t *testing.T) {
 	e := newEnv(t)
 	e.defaultLibraries()
 	e.settings(SettingsInput{MinVideoMB: 1})
 	e.crossTorrent()
-	e.followHint(MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Offsets: epoffset.Rules{"grp": {Offset: -9, Cross: true}}})
+	e.followHint(crossHint())
 
 	p, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: crossHash})
 	assert.Equal(t, map[string]string{
 		"The.Last.of.Us.S01E09.1080p.WEB-DL-GRP.mkv":     "最后生还者 - S01E09.mkv",
 		"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E01-E02.mkv",
 		"The.Last.of.Us.E12.1080p.mkv":                   "最后生还者 - S02E03.mkv",
+		"The.Last.of.Us.S01E13.1080p.WEB-DL-GRP.mkv":     "最后生还者 - S01E13.mkv",
 		"The.Last.of.Us.S00E12.1080p.WEB-DL-GRP.mkv":     "最后生还者 - S01E12.mkv",
 		"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv":     "最后生还者 - S02E05.mkv",
 	}, targets)
-	assert.Equal(t, []string{"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv：S02E05 按集号偏移 -9 不到第 1 集，按文件名里的集号整理"}, p.Notes)
+	assert.Empty(t, p.Notes)
 
 	res, err := e.svc.Organize(e.ctx, Request{DownloaderID: 1, Hash: crossHash})
 	require.NoError(t, err)
-	assert.Equal(t, 5, res.Created)
+	assert.Equal(t, 6, res.Created)
 	byEp := map[int]models.MediaTransferHistory{}
 	for _, r := range e.history() {
 		byEp[r.Season*100+r.Episode] = r
 	}
-	require.Len(t, byEp, 5)
-	assert.Equal(t, "S01E10-E11 按集号偏移 -9 是 S02E01-E02", byEp[201].Message)
+	require.Len(t, byEp, 6)
+	assert.Equal(t, "S01E10-E11 按集号偏移 -9（跨季接着编号）是 S02E01-E02", byEp[201].Message)
 	assert.Equal(t, 2, byEp[201].EpisodeEnd)
-	assert.Equal(t, "S01E12 按集号偏移 -9 是 S02E03", byEp[203].Message, "文件名只写了集号、没写组：按种子标题写的第 1 季与组")
-	assert.Equal(t, "S02E05 按集号偏移 -9 不到第 1 集，按文件名里的集号整理", byEp[205].Message)
-	assert.Empty(t, byEp[109].Message, "第 1 季自己的集不写说明")
-	assert.Empty(t, byEp[112].Message, "特别篇不跨季")
+	assert.Zero(t, byEp[203].EpisodeEnd, "一集的不写结束的集（和照文件名整理的一样）")
+	assert.Equal(t, "S01E12 按集号偏移 -9（跨季接着编号）是 S02E03", byEp[203].Message, "文件名只写了集号、没写组：按种子标题写的第 1 季与组")
+	for _, k := range []int{109, 113, 112, 205} {
+		assert.Empty(t, byEp[k].Message, "照文件名的不写说明（%d）", k)
+	}
 	assert.True(t, exists(filepath.Join(e.tv, "最后生还者 (2023)", "Season 2", "最后生还者 - S02E01-E02.mkv")))
 }
 
-// 偏移规则只在整理追剧那部剧的种子时用：同一季的偏移（正的、负的）也换算，去掉不到第 1 集的部分；没勾跨季的、别的组的、这个组
-// 自己的规则不是偏移的、手动指定了别的条目的，都照文件名。
+// 只在整理追剧那部剧的种子、规则勾了跨季接着编号时换算：没勾跨季的集号偏移照文件名（和以前一样）；别的组、这个组自己的规则不是偏移、
+// 追剧选了剧集组、追第 1 季、手动指定了别的条目的都照文件名；不知道这一季有几集时不按总集数挡。
 func TestOrganizeEpisodeOffsetScope(t *testing.T) {
+	hint := func(mod func(*MediaHint)) MediaHint {
+		h := crossHint()
+		mod(&h)
+		return h
+	}
 	cases := []struct {
-		name  string
-		hint  MediaHint
-		req   Request
-		want  map[string]string
-		notes int
+		name string
+		hint MediaHint
+		req  Request
+		want map[string]string
 	}{
 		{
-			"同一季的偏移",
-			MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Offsets: epoffset.Rules{"": {Offset: -2}}},
+			"没勾跨季的集号偏移照文件名",
+			hint(func(h *MediaHint) { h.Offsets = epoffset.Rules{"": {Offset: -2}} }),
 			Request{},
-			map[string]string{"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E03.mkv"},
-			0,
+			map[string]string{"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E05.mkv", "The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E10-E11.mkv"},
 		},
 		{
 			"没勾跨季：写的是第 1 季的照文件名",
-			MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Offsets: epoffset.Rules{"grp": {Offset: -9}}},
+			hint(func(h *MediaHint) { h.Offsets = epoffset.Rules{"grp": {Offset: -9}} }),
 			Request{},
 			map[string]string{"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E10-E11.mkv"},
-			1,
 		},
 		{
 			"这个组自己的规则不是偏移",
-			MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Offsets: epoffset.Rules{"": {Offset: -9, Cross: true}, "grp": {}}},
+			hint(func(h *MediaHint) { h.Offsets = epoffset.Rules{"": {Offset: -9, Cross: true}, "grp": {}} }),
 			Request{},
-			map[string]string{"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E10-E11.mkv", "The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E05.mkv"},
-			0,
+			map[string]string{"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E10-E11.mkv"},
 		},
 		{
 			"别的组的规则",
-			MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Offsets: epoffset.Rules{"other": {Offset: -9, Cross: true}}},
+			hint(func(h *MediaHint) { h.Offsets = epoffset.Rules{"other": {Offset: -9, Cross: true}} }),
 			Request{},
 			map[string]string{"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E10-E11.mkv"},
-			0,
 		},
 		{
 			"选了剧集组的追剧不跨季",
-			MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, EpisodeGroup: tlouDVD, Offsets: epoffset.Rules{"grp": {Offset: -9, Cross: true}}},
+			hint(func(h *MediaHint) { h.EpisodeGroup = tlouDVD }),
 			Request{},
 			map[string]string{"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E10-E11.mkv"},
-			-1,
+		},
+		{
+			"追第 1 季",
+			hint(func(h *MediaHint) { h.Season = 1 }),
+			Request{},
+			map[string]string{"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E10-E11.mkv"},
 		},
 		{
 			"手动指定了别的条目",
-			MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Offsets: epoffset.Rules{"grp": {Offset: -9, Cross: true}}},
+			crossHint(),
 			Request{MediaType: models.MediaKindTV, TMDBID: 1396},
 			map[string]string{"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": "绝命毒师 - S01E10-E11.mkv"},
-			0,
+		},
+		{
+			"不知道这一季有几集时不按总集数挡",
+			hint(func(h *MediaHint) { h.Total = 0 }),
+			Request{},
+			map[string]string{"The.Last.of.Us.S01E13.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E04.mkv"},
 		},
 	}
 	for _, c := range cases {
@@ -147,14 +166,92 @@ func TestOrganizeEpisodeOffsetScope(t *testing.T) {
 			for name, want := range c.want {
 				assert.Equal(t, want, targets[name], name)
 			}
-			if c.notes >= 0 {
-				assert.Len(t, p.Notes, c.notes, "%v", p.Notes)
-			}
-			if c.notes == 0 && c.name != "同一季的偏移" {
+			if c.hint.Total != 0 && c.hint.EpisodeGroup == "" {
 				for _, it := range p.Items {
 					assert.Empty(t, it.offsetNote, "没换算的文件不写说明：%s", it.Rel)
 				}
 			}
 		})
 	}
+}
+
+// 规则按种子标题的制作组选（推送时按它选的），文件名里写了别的组时也是：OTHER 的规则没勾跨季，照样按 GRP 的换算。
+func TestOrganizeCrossSeasonTorrentGroup(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	e.settings(SettingsInput{MinVideoMB: 1})
+	const h = "abababababababababababababababababababab"
+	name := "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP"
+	e.addTorrent(h, name, map[string]int{name + "/The.Last.of.Us.S01E10.1080p.WEB-DL-OTHER.mkv": 5}, func(t *downloader.Torrent) { t.Category = "tv" })
+	hint := crossHint()
+	hint.Offsets = epoffset.Rules{"grp": {Offset: -9, Cross: true}, "other": {Offset: -9}}
+	e.followHint(hint)
+	_, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
+	assert.Equal(t, map[string]string{"The.Last.of.Us.S01E10.1080p.WEB-DL-OTHER.mkv": "最后生还者 - S02E01.mkv"}, targets)
+}
+
+// 追第 3 季、这个组从第 2 季才接着编（第 3 季第 1 集写成 S02E13，偏移 -3 是第 2 季的 3 集）：写的是第 1 季、集号在 TMDB 上第 1 季的集数
+// （9）以内的是第 1 季自己的集，照文件名；比它大的照偏移算。
+func TestOrganizeCrossSeasonEarlierSeasons(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	e.settings(SettingsInput{MinVideoMB: 1})
+	const h = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	name := "The.Last.of.Us.S01E05-E13.1080p.WEB-DL-GRP"
+	e.addTorrent(h, name, map[string]int{
+		name + "/The.Last.of.Us.S01E05.1080p.WEB-DL-GRP.mkv": 5,
+		name + "/The.Last.of.Us.S01E13.1080p.WEB-DL-GRP.mkv": 5,
+		name + "/The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv": 5,
+	}, func(t *downloader.Torrent) { t.Category = "tv" })
+	e.followHint(MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 3, Total: 12, Offsets: epoffset.Rules{"": {Offset: -3, Cross: true}}})
+	_, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
+	assert.Equal(t, map[string]string{
+		"The.Last.of.Us.S01E05.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E05.mkv",
+		"The.Last.of.Us.S01E13.1080p.WEB-DL-GRP.mkv": "最后生还者 - S03E10.mkv",
+		"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv": "最后生还者 - S03E02.mkv",
+	}, targets)
+}
+
+// 追剧自己的「重新整理」、补整理带着订阅的条目与媒体库，也按追剧跨季接着编号的规则换算（和自动整理一样）；指定的库照用。
+func TestOrganizeCrossSeasonExplicitRequest(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	e.settings(SettingsInput{MinVideoMB: 1})
+	e.crossTorrent()
+	variety := filepath.Join(e.root, "media", "variety")
+	require.NoError(t, os.MkdirAll(variety, 0o755))
+	lib := e.library(LibraryInput{Name: "综艺", Kind: models.MediaKindTV, Path: variety})
+	e.followHint(crossHint())
+	p, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: crossHash, MediaType: models.MediaKindTV, TMDBID: 100088, LibraryID: lib.ID, Auto: true})
+	assert.Equal(t, lib.ID, p.Library.ID)
+	assert.Equal(t, "最后生还者 - S02E01-E02.mkv", targets["The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv"])
+}
+
+// 已经整理好的文件照旧在记录的位置上：后来设了跨季接着编号的规则，再整理（补放字幕）时记录的季集也照旧，不写成换算以后的集，
+// 免得记录和库里的文件名对不上。
+func TestOrganizeKeepsRecordEpisodes(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	e.settings(SettingsInput{MinVideoMB: 1})
+	const h = "ffffffffffffffffffffffffffffffffffffffff"
+	name := "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP"
+	e.addTorrent(h, name, map[string]int{name + "/" + name + ".mkv": 5, name + "/" + name + ".chs.srt": 0}, func(t *downloader.Torrent) { t.Category = "tv" })
+	e.followHint(MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2})
+	_, err := e.svc.Organize(e.ctx, Request{DownloaderID: 1, Hash: h})
+	require.NoError(t, err)
+	row := e.history()[0]
+	require.Equal(t, []int{1, 10}, []int{row.Season, row.Episode})
+	// 库里的字幕没了：再整理时补上，记录重写
+	for _, ex := range rowExtras(&row) {
+		if ex.Kind == "" {
+			require.NoError(t, os.Remove(ex.Target))
+		}
+	}
+	e.followHint(crossHint())
+	_, err = e.svc.Organize(e.ctx, Request{DownloaderID: 1, Hash: h})
+	require.NoError(t, err)
+	after := e.history()[0]
+	assert.Equal(t, row.TargetPath, after.TargetPath)
+	assert.Equal(t, []int{1, 10}, []int{after.Season, after.Episode}, "库里的文件还是 S01E10")
+	assert.NotContains(t, after.Message, "跨季")
 }

@@ -1066,7 +1066,7 @@ func TestMediaFor(t *testing.T) {
 	assert.Equal(t, ptinternal.PushMedia{Type: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season}, *pushes[0].Media)
 
 	hash := e.hashOf("971")
-	want := organize.MediaHint{LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season}
+	want := organize.MediaHint{LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season, Total: e.subRow(sub.ID).TotalEpisodes}
 	hint, found, err := e.svc.MediaFor(e.ctx, 1, strings.ToUpper(hash))
 	require.NoError(t, err)
 	assert.True(t, found)
@@ -1092,7 +1092,7 @@ func TestMediaFor(t *testing.T) {
 	hint, found, err = e.svc.MediaFor(e.ctx, 1, e.hashOf("972"))
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.Equal(t, organize.MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2}, hint)
+	assert.Equal(t, organize.MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Total: 3}, hint)
 
 	// 追剧的集号规则一起回（整理入库按偏移换算文件名里的集号）：别的方式的规则偏移是 0，这个组就不用所有组的偏移
 	for _, in := range []EpisodeRuleInput{

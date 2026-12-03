@@ -59,70 +59,103 @@ func (mt matcher) withMapper(mp *episodeMapper) matcher {
 	return mt
 }
 
+// offer 是 matchOffer 对一个种子的结果。
+type offer struct {
+	sp span
+	ok bool
+	// why：对不上时是原因（名字、季对不上的为空，不是这个订阅的种子）；对上了时是要写进运行记录的说明（剧集组里没有写的集、
+	// 按默认的季集算的），没有时为空
+	why string
+	// note：跨季接着编号的种子是怎么算的（见 crossSeason）。只在用上这个种子（推送、或者推送没成）时写进运行记录：RSS 送来的
+	// 这样的种子多是已经有了、还没播的集，每个都留一条记录会把有用的挤掉
+	note string
+	// n：按每集算体积时的集数，种子里写的几集（集号偏移去掉不到第 1 集的部分以前）；0 时按 sp 算（见 span.count）
+	n int
+}
+
+// count 是按每集算体积时的集数（total 是这一季的集数）。
+func (o offer) count(total int) int {
+	if o.n > 0 {
+		return o.n
+	}
+	return o.sp.count(total)
+}
+
 // matchMapped 和 match 一样对种子，剧集先按追剧选的剧集组换成 TMDB 默认的季集（见 regroup），再按集号映射对到 TMDB 的集：
 // 对不上时第二个返回值为假、第三个写明原因（名字、季对不上的不写原因，不是这个订阅的种子）；对上了时第三个是要写进运行记录的
-// 说明（剧集组里没有写的集、按默认的季集算的），没有时为空。剧集的年份不参与（综艺常写播出的年份）。
+// 说明（剧集组里没有写的集、按默认的季集算的，跨季接着编号是怎么算的），没有时为空。剧集的年份不参与（综艺常写播出的年份）。
 func (mt matcher) matchMapped(m meta.Meta, it v2.TorrentItem) (span, bool, string) {
+	o := mt.matchOffer(m, it)
+	if o.ok && o.why == "" {
+		o.why = o.note
+	}
+	return o.sp, o.ok, o.why
+}
+
+// matchOffer 同 matchMapped，跨季接着编号的说明与按每集算体积的集数另外给（见 offer）。
+func (mt matcher) matchOffer(m meta.Meta, it v2.TorrentItem) offer {
 	if why := mt.otherShow(m, it); why != "" {
-		return span{}, false, why
+		return offer{why: why}
 	}
 	note := ""
 	if mt.grouped() {
 		if !mt.sameTitle(m, it) {
-			return span{}, false, ""
+			return offer{}
 		}
 		if mt.mapper == nil {
-			return span{}, false, "读不到剧集组"
+			return offer{why: "读不到剧集组"}
 		}
 		out, r := mt.mapper.regroup(m)
 		switch {
 		case r.reject != "":
-			return span{}, false, r.reject
+			return offer{why: r.reject}
 		case r.other:
-			return span{}, false, ""
+			return offer{}
 		}
 		m, note = out, r.note
 	}
 	sp, ok := mt.match(m, it)
 	if !ok {
 		if cs, why, yes := mt.crossSeason(m, it); yes {
-			return cs, true, why
+			return offer{sp: cs, ok: true, note: why, n: max(m.EpisodeEnd, m.Episode) - m.Episode + 1}
 		}
 		if note != "" {
 			// 剧集组里没有、按默认的季集算又不是这一季的（多半是剧集组还没加上的新的集）：写明，看得出为什么没要
-			return sp, false, fmt.Sprintf("%s，不是第 %d 季的", note, mt.sub.Season)
+			return offer{sp: sp, why: fmt.Sprintf("%s，不是第 %d 季的", note, mt.sub.Season)}
 		}
-		return sp, false, ""
+		return offer{sp: sp}
 	}
 	if mt.sub.MediaType != models.MediaKindTV || mt.mapper == nil {
-		return sp, true, note
+		return offer{sp: sp, ok: true, why: note}
 	}
+	raw := sp
 	sp, ok, why := mt.mapper.mapEpisodes(m, it.Title, it.Subtitle, sp)
 	if ok && why == "" {
 		why = note
 	}
-	return sp, ok, why
+	o := offer{sp: sp, ok: ok, why: why}
+	// 集号偏移只挪集号、去掉不到第 1 集的部分：种子里还是写的那几集
+	if r, has := mt.mapper.rule(m.Group); ok && has && r.Mode == models.MediaEpisodeRuleOffset && !r.CrossSeason && !raw.Whole && raw.Start > 0 {
+		o.n = raw.End - raw.Start + 1
+	}
+	return o
 }
 
 // crossSeason 认跨季接着编号的种子：有的组把后面的季接着前面的季往下编（第 2 季第 1 集写成 S01E171），追剧给这个组（或者
-// 所有组，这个组没有自己的规则时）设了勾着「跨季接着编号」的集号偏移，种子写的是前面的季（只写了集号的当作第 1 季，写明 S00
-// 的特别篇不算）、写了集号（不是整季包、多季合集），名字对得上，追剧没选剧集组：按偏移算作这一季的集（见 epoffset），第三个
-// 返回值为真，第二个是写进运行记录的说明。偏移以后整段都不到第 1 集的是前面那一季的集，整段都在这一季的总集数以后的是后面的季的
-// 集，都不是这个追剧的，不写原因（追后面的季时，前面每一季的种子都会这样）。
+// 所有组，这个组没有自己的规则时）设了勾着「跨季接着编号」的集号偏移，种子写的是前面的季（只写了集号的当作第 1 季，标题写明
+// S00 的特别篇不算）、写了集号（不是整季包、多季合集），名字对得上，追剧没选剧集组：按偏移算作这一季的集（见 epoffset.Cross），
+// 第三个返回值为真，第二个是怎么算的说明。前面那一季自己的集、后面的季的集都不是这个追剧的，不写原因（追后面的季时，前面每一季的
+// 种子都会这样）。RSS 的快速筛也用它（那时的映射只有规则，不知道总集数，不按它挡）。
 func (mt matcher) crossSeason(m meta.Meta, it v2.TorrentItem) (span, string, bool) {
-	if mt.sub.MediaType != models.MediaKindTV || mt.grouped() || mt.mapper == nil || m.Episode <= 0 {
+	if mt.sub.MediaType != models.MediaKindTV || mt.grouped() || m.Episode <= 0 || m.SeasonEnd > max(m.Season, 1) || epoffset.Special(it.Title) {
 		return span{}, "", false
 	}
-	r, ok := mt.mapper.rule(m.Group)
-	if !ok || r.Mode != models.MediaEpisodeRuleOffset {
+	rule, ok := mt.mapper.crossRuleFor(m.Group)
+	if !ok {
 		return span{}, "", false
 	}
-	rule := epoffset.Rule{Offset: r.Offset, Cross: r.CrossSeason}
-	if !rule.Crosses(m.Season, mt.sub.Season) || m.SeasonEnd > max(m.Season, 1) || (m.Season == 0 && epoffset.Special(it.Title)) {
-		return span{}, "", false
-	}
-	from, to, ok := epoffset.Shift(r.Offset, m.Episode, m.EpisodeEnd)
-	if total := mt.total(); !ok || (total > 0 && from > total) || !mt.sameTitle(m, it) {
+	from, to, ok := epoffset.Cross(rule, m.Season, mt.sub.Season, m.Episode, m.EpisodeEnd, mt.mapper.total, mt.mapper.countOf)
+	if !ok || !mt.sameTitle(m, it) {
 		return span{}, "", false
 	}
 	raw, sp := span{Start: m.Episode, End: max(m.EpisodeEnd, m.Episode)}, span{Start: from, End: to}
@@ -130,22 +163,7 @@ func (mt matcher) crossSeason(m meta.Meta, it v2.TorrentItem) (span, string, boo
 	if m.Season == 0 {
 		written = fmt.Sprintf("标题只写了%s（当作第 1 季）", raw.text())
 	}
-	return sp, fmt.Sprintf("%s，按集号偏移 %+d 算作第 %d 季%s", written, r.Offset, mt.sub.Season, sp.text()), true
-}
-
-// total 是这一季的总集数：订阅记的（台账按 TMDB 更新），没有时是 TMDB 列出的最后一集；都不知道时为 0。
-func (mt matcher) total() int {
-	if mt.sub.TotalEpisodes > 0 {
-		return mt.sub.TotalEpisodes
-	}
-	if mt.mapper == nil || mt.mapper.index == nil {
-		return 0
-	}
-	last := 0
-	for n := range mt.mapper.index.numbers {
-		last = max(last, n)
-	}
-	return last
+	return sp, fmt.Sprintf("%s，按集号偏移 %+d 算作第 %d 季%s", written, rule.Offset, mt.sub.Season, sp.text()), true
 }
 
 // grouped 报告这个追剧选了剧集组（种子里的季集要先换算）。

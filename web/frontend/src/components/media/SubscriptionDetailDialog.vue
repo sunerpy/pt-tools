@@ -592,21 +592,23 @@ watch(
           <el-select v-model="ruleForm.mode" size="small" data-testid="sub-rule-mode">
             <el-option v-for="m in RULE_MODES" :key="m.value" :value="m.value" :label="m.label" />
           </el-select>
-          <el-input-number
-            v-if="ruleForm.mode === 'offset'"
-            v-model="ruleForm.offset"
-            size="small"
-            :min="-2000"
-            :max="2000"
-            controls-position="right"
-            data-testid="sub-rule-offset" />
-          <el-checkbox
-            v-if="canCross"
-            v-model="ruleForm.cross_season"
-            size="small"
-            data-testid="sub-rule-cross"
-            >跨季接着编号</el-checkbox
-          >
+          <!-- 偏移与跨季的勾选项在同一格里：表单的列数不变 -->
+          <div v-if="ruleForm.mode === 'offset'" class="sdd__rule-offset">
+            <el-input-number
+              v-model="ruleForm.offset"
+              size="small"
+              :min="-2000"
+              :max="2000"
+              controls-position="right"
+              data-testid="sub-rule-offset" />
+            <el-checkbox
+              v-if="canCross"
+              v-model="ruleForm.cross_season"
+              size="small"
+              data-testid="sub-rule-cross"
+              >跨季接着编号</el-checkbox
+            >
+          </div>
           <el-input
             v-model="ruleForm.note"
             size="small"
@@ -965,6 +967,12 @@ watch(
 .sdd__rule-form {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.sdd__rule-offset {
+  display: flex;
   align-items: center;
   gap: 8px;
 }

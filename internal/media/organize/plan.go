@@ -240,6 +240,8 @@ type Plan struct {
 	chosenMode string
 	// follow 是订阅推送或认领的种子的订阅的条目与媒体库（不是订阅的种子、没有查时为空）
 	follow *MediaHint
+	// seasonCounts 是 TMDB 上这部剧各季的集数（跨季接着编号时用，见 seasonCount；没读时为空）
+	seasonCounts map[int]int
 	// group 是追剧选的剧集组（条目是追剧的那部剧、选了剧集组时才有）：文件名里的季集按它换算
 	group *epgroup.Map
 	// matchNote 是条目来源上要写进整理记录的说明（订阅或推送时说明的条目在 TMDB 上找不到了、改成自动识别）
@@ -715,16 +717,16 @@ func (s *Service) recognize(ctx context.Context, p *Plan, req Request, t downloa
 	if p.WatchDirID == 0 && p.SourcePath == "" {
 		// 目录监控的一项与指定的路径不是种子：没有站点给的标题、编号与推送时说明的条目
 		info = s.torrentRecord(ctx, p.Hash)
-		// 条目或媒体库没有指定时问订阅：查不到时不自动识别、不自动选库，识别成别的条目或放错了库，订阅那边就缺了这几集
-		if req.TMDBID == 0 || req.LibraryID == 0 {
-			hint, ferr := s.followHint(ctx, p)
-			if ferr != nil {
-				p.FailKind = models.MediaFailRecognize
-				p.Problem, p.retryable = "查不到追剧的条目与媒体库，稍后重试："+ferr.Error(), true
-				return false
-			}
-			p.follow = hint
+		// 问订阅：条目或媒体库没有指定时用它的（查不到时不自动识别、不自动选库，识别成别的条目或放错了库，订阅那边就缺了这几集）；
+		// 都指定了（追剧自己的「重新整理」、补整理、按记录重试）也问，整理的是追剧那部剧时照样按追剧的剧集组与集号规则换算季集，
+		// 和自动整理的一样
+		hint, ferr := s.followHint(ctx, p)
+		if ferr != nil {
+			p.FailKind = models.MediaFailRecognize
+			p.Problem, p.retryable = "查不到追剧的条目与媒体库，稍后重试："+ferr.Error(), true
+			return false
 		}
+		p.follow = hint
 	}
 	p.siteName, p.doubanID, p.siteTitle = info.SiteName, info.DoubanID, info.Title
 	p.siteTorrentID = firstNonEmpty(info.DetailID, info.TorrentID)

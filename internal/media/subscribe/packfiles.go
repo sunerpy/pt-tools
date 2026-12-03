@@ -86,8 +86,8 @@ func (s *Service) planFiles(ctx context.Context, sub *models.MediaSubscription, 
 	return p
 }
 
-// videoEpisodes 是一个视频文件对应的集（按文件名解析，含剧集组的换算与集号映射）。video 为假是不是视频；是视频而对不出集时
-// eps 为空（选了剧集组时换算出的集不在这一季的也是）。
+// videoEpisodes 是一个视频文件对应的集（按文件名解析，含剧集组的换算与集号映射，见 fileSpan；mp 要是 forTorrent 给的）。
+// video 为假是不是视频；是视频而对不出这一季的集时 eps 为空（选了剧集组时换算出的集不在这一季的、跨季接着编号时前面的季自己的集也是）。
 func (s *Service) videoEpisodes(ctx context.Context, mp *episodeMapper, p string) (eps []int, video bool) {
 	if !transfer.IsVideo(p) {
 		return nil, false
@@ -103,7 +103,7 @@ func (s *Service) videoEpisodes(ctx context.Context, mp *episodeMapper, p string
 	}
 	sp := span{Start: m.Episode, End: max(m.EpisodeEnd, m.Episode), Whole: m.Episode == 0}
 	if mp != nil {
-		mapped, ok, _ := mp.mapEpisodes(m, name, "", sp)
+		mapped, ok := mp.fileSpan(m, name, sp)
 		if !ok {
 			return nil, true
 		}

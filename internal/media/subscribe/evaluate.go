@@ -366,6 +366,8 @@ type scored struct {
 	c  Candidate
 	v  Verdict
 	sp span
+	// note 是跨季接着编号的种子是怎么算的（见 offer.note）：推送它的时候写进运行记录
+	note string
 	// titleOverSubtitle：副标题写错了期号，按标题的集号收下的（推送成功以后给这个组记集号规则）
 	titleOverSubtitle bool
 	// repush 不为空时这是订阅已经下载过的种子，再推一次补上推送时设成不下载、现在又缺了的集（见 repush.go）
@@ -411,8 +413,9 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 			}
 			repush = &linked[i]
 		}
-		sp, match, why := mt.matchMapped(c.Meta, c.Item)
-		if !match {
+		mo := mt.matchOffer(c.Meta, c.Item)
+		sp, why := mo.sp, mo.why
+		if !mo.ok {
 			if why != "" {
 				rejects = append(rejects, c.Item.Title+"："+why)
 				step(ctx, stepReject, "%s：%s", c.Item.Title, why)
@@ -434,13 +437,13 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 			step(ctx, stepReject, "%s：%s", c.Item.Title, why)
 			continue
 		}
-		v := profile.Score(c, sp.count(sub.TotalEpisodes))
+		v := profile.Score(c, mo.count(sub.TotalEpisodes))
 		if v.Reject != "" {
 			rejects = append(rejects, c.Item.Title+"："+v.Reject)
 			step(ctx, stepReject, "%s：%s", c.Item.Title, v.Reject)
 			continue
 		}
-		ok = append(ok, scored{c: c, v: v, sp: sp, titleOverSubtitle: mt.mapper.titleOverSubtitle(c.Meta, c.Item.Title, c.Item.Subtitle, sp), repush: repush})
+		ok = append(ok, scored{c: c, v: v, sp: sp, note: mo.note, titleOverSubtitle: mt.mapper.titleOverSubtitle(c.Meta, c.Item.Title, c.Item.Subtitle, sp), repush: repush})
 	}
 	if len(ok) == 0 {
 		switch {
@@ -779,6 +782,9 @@ func (s *Service) downloaderFor(ctx context.Context, sub *models.MediaSubscripti
 // pushOne 下载种子文件并推送到下载器，记下种子并发通知。返回结果说明（以「下载了」开头表示成功）；结果写进这次运行的步骤。
 // pushOne 推送一个候选。want 是这一轮要的集（补缺的集时）：种子里有几集时只下这些集；为 nil 时整个种子都下（电影、洗版）。
 func (s *Service) pushOne(ctx context.Context, sub *models.MediaSubscription, o scored, set Settings, want map[int]bool) string {
+	if o.note != "" {
+		step(ctx, stepInfo, "%s：%s", o.c.Item.Title, o.note)
+	}
 	msg := s.pushTorrent(ctx, sub, o, set, want)
 	switch {
 	case strings.HasPrefix(msg, "下载了"), strings.HasPrefix(msg, reseedQueuedPrefix):

@@ -437,8 +437,8 @@ func ruleText(r models.MediaEpisodeRule) string {
 }
 
 // MediaFor 是订阅的条目与媒体库（给整理入库用，见 organize.MediaFor）：按种子的编号找订阅推送或认领的种子（任何状态，
-// 同一个编号在几个下载器里时先看这个下载器的，再取最新的），回那个订阅的条目与媒体库（库为 0 是没指定）；追剧还回追的季与
-// 集号偏移，文件名里的集号按它换成 TMDB 的集号再整理（和对种子时一样，见 epoffset）。
+// 同一个编号在几个下载器里时先看这个下载器的，再取最新的），回那个订阅的条目与媒体库（库为 0 是没指定）；追剧还回追的季、
+// 总集数与集号偏移，跨季接着编号的文件按它换成这一季的集再整理（和对种子时一样，见 epoffset）。
 func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) (organize.MediaHint, bool, error) {
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if hash == "" {
@@ -459,7 +459,7 @@ func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) 
 		}
 	}
 	var sub models.MediaSubscription
-	if err := s.cfg.DB.WithContext(ctx).Select("id", "library_id", "media_type", "tmdb_id", "season", "episode_group_id").Where("id = ?", pick.SubscriptionID).
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "library_id", "media_type", "tmdb_id", "season", "total_episodes", "episode_group_id").Where("id = ?", pick.SubscriptionID).
 		Limit(1).Find(&sub).Error; err != nil {
 		return organize.MediaHint{}, false, fmt.Errorf("读取订阅失败: %w", err)
 	}
@@ -472,7 +472,7 @@ func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) 
 		if err := s.cfg.DB.WithContext(ctx).Where("subscription_id = ?", sub.ID).Find(&rules).Error; err != nil {
 			return organize.MediaHint{}, false, fmt.Errorf("读取集号规则失败: %w", err)
 		}
-		hint.Season, hint.Offsets = sub.Season, offsetRules(rules)
+		hint.Season, hint.Total, hint.Offsets = sub.Season, sub.TotalEpisodes, offsetRules(rules)
 	}
 	return hint, true, nil
 }

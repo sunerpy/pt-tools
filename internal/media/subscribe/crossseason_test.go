@@ -2,15 +2,18 @@ package subscribe
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // tlouS2Sub 是最后生还者第 2 季的追剧（第 1 季 9 集，第 2 季 3 集）。
@@ -21,14 +24,20 @@ func tlouS2Sub() models.MediaSubscription {
 	}
 }
 
-// crossMapper 是第 2 季的集号映射：TMDB 上第 2 季 3 集，加上给的规则。
+// crossMapper 是第 2 季的集号映射：TMDB 上第 2 季 3 集，加上给的规则（追的季与总集数同 mapperFor 给的）。
 func crossMapper(rules ...models.MediaEpisodeRule) *episodeMapper {
 	se := &tmdb.Season{Number: 2, Episodes: []tmdb.Episode{{Number: 1}, {Number: 2}, {Number: 3}}}
-	return newEpisodeMapper(newEpisodeIndex(se, nil), rules)
+	mp := newEpisodeMapper(newEpisodeIndex(se, nil), rules)
+	mp.season, mp.total = 2, 3
+	return mp
 }
 
 func crossTitle(sub models.MediaSubscription, mp *episodeMapper, title string) (span, bool, string) {
 	return newMatcher(sub).withMapper(mp).matchMapped(meta.Parse(title, ""), v2.TorrentItem{Title: title})
+}
+
+func crossTitleSub(sub models.MediaSubscription, mp *episodeMapper, title, subtitle string) (span, bool, string) {
+	return newMatcher(sub).withMapper(mp).matchMapped(meta.Parse(title, subtitle), v2.TorrentItem{Title: title, Subtitle: subtitle})
 }
 
 // searchedKeywords 是主动搜索搜过的关键字（按顺序）。
@@ -106,6 +115,10 @@ func TestCrossSeasonOffset(t *testing.T) {
 		{"第 1 季的最后一集", []models.MediaEpisodeRule{grp}, "The.Last.of.Us.S01E09.1080p.WEB-DL-GRP", false, span{}, ""},
 		{"整段都在这一季的总集数以后（后面的季）", []models.MediaEpisodeRule{grp}, "The.Last.of.Us.S01E13.1080p.WEB-DL-GRP", false, span{}, ""},
 		{"写明 S00 的特别篇", []models.MediaEpisodeRule{offsetRule("", -9, true)}, "The.Last.of.Us.S00E10.Making.Of.1080p.WEB-DL-OTHER", false, span{}, ""},
+		{"动画只写集号", []models.MediaEpisodeRule{grp}, "[GRP] The Last of Us - 10 [1080p]", true, span{Start: 1, End: 1}, "标题只写了第 10 集（当作第 1 季），按集号偏移 -9 算作第 2 季第 1 集"},
+		{"动画只写集号（第 1 季的）", []models.MediaEpisodeRule{grp}, "[GRP] The Last of Us - 09 [1080p]", false, span{}, ""},
+		{"规则的组名带空格、大小写不同", []models.MediaEpisodeRule{offsetRule(" grp ", -9, true)}, "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP", true, span{Start: 1, End: 1}, "标题写的是第 1 季第 10 集，按集号偏移 -9 算作第 2 季第 1 集"},
+		{"中文写的季集", []models.MediaEpisodeRule{offsetRule("", -9, true)}, "最后生还者 第1季 第10集 1080p", true, span{Start: 1, End: 1}, "标题写的是第 1 季第 10 集，按集号偏移 -9 算作第 2 季第 1 集"},
 		{"没勾跨季", []models.MediaEpisodeRule{offsetRule("GRP", -9, false)}, "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP", false, span{}, ""},
 		{"正的偏移不跨季", []models.MediaEpisodeRule{offsetRule("GRP", 1, true)}, "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP", false, span{}, ""},
 		{"别的组不受这条规则影响", []models.MediaEpisodeRule{grp}, "The.Last.of.Us.S01E10.1080p.WEB-DL-OTHER", false, span{}, ""},
@@ -139,36 +152,84 @@ func TestCrossSeasonOffset(t *testing.T) {
 		})
 	}
 
-	// 这一季的总集数：订阅没记时看 TMDB 列出的最后一集（第 3 集），都不知道时不限
-	sub := tlouS2Sub()
-	sub.TotalEpisodes = 0
-	_, ok, _ := crossTitle(sub, crossMapper(grp), "The.Last.of.Us.S01E13.1080p.WEB-DL-GRP")
-	assert.False(t, ok, "TMDB 上第 2 季只列到第 3 集")
-	sp, ok, _ := crossTitle(sub, newEpisodeMapper(nil, []models.MediaEpisodeRule{grp}), "The.Last.of.Us.S01E13.1080p.WEB-DL-GRP")
-	assert.True(t, ok, "不知道这一季有几集")
+	// 不知道这一季有几集时不按总集数挡
+	mp := crossMapper(grp)
+	mp.total = 0
+	sp, ok, _ := crossTitle(tlouS2Sub(), mp, "The.Last.of.Us.S01E13.1080p.WEB-DL-GRP")
+	assert.True(t, ok)
 	assert.Equal(t, span{Start: 4, End: 4}, sp)
+
+	// 标题写明 S00、副标题写了「第一季」（季按副标题解析成第 1 季）：特别篇照样不跨季
+	_, ok, why := crossTitleSub(tlouS2Sub(), crossMapper(offsetRule("", -9, true)), "The.Last.of.Us.S00E10.Making.Of.1080p.WEB-DL-GRP", "最后生还者 第一季 幕后特辑")
+	assert.False(t, ok)
+	assert.Empty(t, why)
+
+	// 按每集算体积的集数是种子里写的几集（跨季时去掉不到第 1 集的部分以前）
+	o := newMatcher(tlouS2Sub()).withMapper(crossMapper(grp)).matchOffer(meta.Parse("The.Last.of.Us.S01E08-E11.1080p.WEB-DL-GRP", ""), v2.TorrentItem{Title: "The.Last.of.Us.S01E08-E11.1080p.WEB-DL-GRP"})
+	require.True(t, o.ok)
+	assert.Equal(t, span{Start: 1, End: 2}, o.sp)
+	assert.Equal(t, 4, o.count(3))
+	assert.Empty(t, o.why, "跨季的说明另外给，推送时才写进运行记录")
+	assert.Equal(t, "标题写的是第 1 季第 8–11 集，按集号偏移 -9 算作第 2 季第 1–2 集", o.note)
+}
+
+// 追第 3 季、这个组从第 2 季才接着编（第 3 季第 1 集写成 S02E13，偏移是第 2 季的 12 集）：写的是第 1 季的集号在 TMDB 上第 1 季的
+// 集数以内的，是第 1 季自己的集，不按偏移算；写的是第 2 季（早一季）的照偏移算。TMDB 的季列表没取到时照偏移算。
+func TestCrossSeasonEarlierSeasons(t *testing.T) {
+	sub := tlouS2Sub()
+	sub.Season, sub.TotalEpisodes = 3, 12
+	var eps []tmdb.Episode
+	for n := 1; n <= 12; n++ {
+		eps = append(eps, tmdb.Episode{Number: n})
+	}
+	mapper := func(counts map[int]int) *episodeMapper {
+		mp := newEpisodeMapper(newEpisodeIndex(&tmdb.Season{Number: 3, Episodes: eps}, nil), []models.MediaEpisodeRule{offsetRule("", -12, true)})
+		mp.season, mp.total, mp.counts = 3, 12, counts
+		return mp
+	}
+	counts := map[int]int{1: 24, 2: 12}
+	sp, ok, why := crossTitle(sub, mapper(counts), "The.Last.of.Us.S02E13.1080p.WEB-DL-GRP")
+	require.True(t, ok, why)
+	assert.Equal(t, span{Start: 1, End: 1}, sp)
+	_, ok, why = crossTitle(sub, mapper(counts), "The.Last.of.Us.S01E13.1080p.WEB-DL-OTHER")
+	assert.False(t, ok, "第 1 季有 24 集，S01E13 是第 1 季自己的集")
+	assert.Empty(t, why)
+	sp, ok, _ = crossTitle(sub, mapper(nil), "The.Last.of.Us.S01E13.1080p.WEB-DL-OTHER")
+	assert.True(t, ok, "不知道第 1 季有几集")
+	assert.Equal(t, span{Start: 1, End: 1}, sp)
 }
 
 // 写的就是这一季的种子照常按偏移算：不到第 1 集的部分去掉（几集一起的种子照收，1.3.0 会算成第 0 集），整段都不到第 1 集时不要、
-// 写明原因（以前会算成第 -8 集、什么集都对不上）。
+// 写明原因（以前会算成第 -8 集、什么集都对不上）。规则勾了跨季接着编号时，写成这一季的是正常编号的集，按 TMDB 的集号。
 func TestSameSeasonOffset(t *testing.T) {
 	sp, ok, why := crossTitle(tlouS2Sub(), crossMapper(offsetRule("GRP", 1, false)), "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP")
 	require.True(t, ok, why)
 	assert.Equal(t, span{Start: 2, End: 2}, sp)
 
-	sp, ok, why = crossTitle(tlouS2Sub(), crossMapper(offsetRule("GRP", -1, false)), "The.Last.of.Us.S02E01-E04.1080p.WEB-DL-GRP")
-	require.True(t, ok, why)
-	assert.Equal(t, span{Start: 1, End: 3}, sp, "第 1 集是先导片（TMDB 上没有），其余的照收")
+	title := "The.Last.of.Us.S02E01-E04.1080p.WEB-DL-GRP"
+	o := newMatcher(tlouS2Sub()).withMapper(crossMapper(offsetRule("GRP", -1, false))).matchOffer(meta.Parse(title, ""), v2.TorrentItem{Title: title})
+	require.True(t, o.ok, o.why)
+	assert.Equal(t, span{Start: 1, End: 3}, o.sp, "第 1 集是先导片（TMDB 上没有），其余的照收")
+	assert.Equal(t, 4, o.count(3), "按每集算体积时还是种子里的 4 集")
 
-	_, ok, why = crossTitle(tlouS2Sub(), crossMapper(offsetRule("GRP", -9, true)), "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP")
+	_, ok, why = crossTitle(tlouS2Sub(), crossMapper(offsetRule("GRP", -9, false)), "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP")
 	assert.False(t, ok)
 	assert.Equal(t, "集号对不上：标题写的是第 1 集，加上集号偏移 -9 以后不到第 1 集", why)
 	_, ok, why = crossTitle(tlouS2Sub(), crossMapper(offsetRule("GRP", -9, false)), "The.Last.of.Us.S02E01-E02.1080p.WEB-DL-GRP")
 	assert.False(t, ok)
 	assert.Equal(t, "集号对不上：标题写的是第 1–2 集，加上集号偏移 -9 以后不到第 1 集", why)
+
+	// 跨季接着编号的组写成这一季的：正常编号，不按偏移算
+	sp, ok, why = crossTitle(tlouS2Sub(), crossMapper(offsetRule("GRP", -9, true)), "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP")
+	require.True(t, ok, why)
+	assert.Equal(t, span{Start: 1, End: 1}, sp)
+	assert.Empty(t, why)
+	sp, ok, _ = crossTitle(tlouS2Sub(), crossMapper(offsetRule("GRP", -9, true)), "The.Last.of.Us.S02.1080p.WEB-DL-GRP")
+	require.True(t, ok)
+	assert.Equal(t, span{Whole: true}, sp)
 }
 
-// RSS 的快速筛：季对不上的种子，这个组有勾着跨季的偏移、按偏移算得出这一季的集时才放过（不用读 TMDB）。
+// RSS 的快速筛：季对不上的种子，这个组有勾着跨季的偏移、按偏移算得出这一季的集时才放过（不用读 TMDB，不看总集数）。
 func TestCrossSeasonMayMatch(t *testing.T) {
 	grp := offsetRule("GRP", -9, true)
 	may := func(rules []models.MediaEpisodeRule, title string) bool {
@@ -182,7 +243,8 @@ func TestCrossSeasonMayMatch(t *testing.T) {
 	assert.True(t, may([]models.MediaEpisodeRule{grp}, "The.Last.of.Us.E11.1080p.WEB-DL-GRP"))
 	assert.True(t, may(nil, "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP"), "这一季的照常放过")
 	assert.False(t, may([]models.MediaEpisodeRule{grp}, "The.Last.of.Us.S01E05.1080p.WEB-DL-GRP"), "第 1 季自己的集")
-	assert.False(t, may([]models.MediaEpisodeRule{grp}, "The.Last.of.Us.S01E13.1080p.WEB-DL-GRP"), "后面的季的集")
+	assert.True(t, may([]models.MediaEpisodeRule{grp}, "The.Last.of.Us.S01E13.1080p.WEB-DL-GRP"),
+		"快速筛不按总集数挡（库里记的可能还是 TMDB 加上新的一集以前的），评估时再挡")
 	assert.False(t, may(nil, "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP"), "没有规则时季对不上就不要")
 	assert.False(t, may([]models.MediaEpisodeRule{offsetRule("GRP", -9, false)}, "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP"), "没勾跨季")
 	assert.False(t, may([]models.MediaEpisodeRule{grp}, "The.Last.of.Us.S01E10.1080p.WEB-DL-OTHER"), "别的组")
@@ -235,7 +297,7 @@ func TestCrossSeasonRule(t *testing.T) {
 	assert.False(t, rules[0].CrossSeason, "不是集号偏移的规则不记跨季")
 	assert.Zero(t, rules[0].Offset)
 
-	_, err = e.svc.SaveEpisodeRule(e.ctx, sub.ID, EpisodeRuleInput{Group: "GRP", Mode: models.MediaEpisodeRuleOffset, Offset: 9, CrossSeason: true})
+	_, err = e.svc.SaveEpisodeRule(e.ctx, sub.ID, EpisodeRuleInput{Group: "GRP", Mode: models.MediaEpisodeRuleOffset, Offset: 1, CrossSeason: true})
 	require.ErrorIs(t, err, ErrInvalid)
 	assert.Contains(t, err.Error(), "跨季接着编号的偏移要小于 0")
 
@@ -299,17 +361,23 @@ func TestCrossSeasonFollow(t *testing.T) {
 	assert.Equal(t, []string{"301", "303"}, pushedIDs(e), "第 1 集已经入库：不再推别的版本")
 }
 
-// 条目搜索里每集的情况：带这个条目的推送记录按追剧现在的集号规则对集，跨季接着编号的（S01E11）标成第 2 季的集；对不出集的
-// 不标（以前退回标题里的集号：S02E01 按偏移 -9 不到第 1 集，却把第 1 集标成在下载）。
+// 条目搜索里每集的情况：带这个条目的推送记录按追剧现在的集号规则对集，和对种子一样——跨季接着编号的 S01E11 标成第 2 集，这个组
+// 写成这一季的 S02E01 按正常编号是第 1 集；按规则对不出集的不标（YY 没勾跨季，S02E03 按偏移 -9 不到第 1 集：以前退回标题里的
+// 集号，把第 3 集标成在下载）。
 func TestSearchMediaEpisodesOffset(t *testing.T) {
 	e := newEnv(t)
 	in := SubscriptionInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2}
 	FollowDefaults(&in)
 	sub := e.sub(in)
-	_, err := e.svc.SaveEpisodeRule(e.ctx, sub.ID, EpisodeRuleInput{Group: "XX", Mode: models.MediaEpisodeRuleOffset, Offset: -9, CrossSeason: true})
-	require.NoError(t, err)
+	for _, r := range []EpisodeRuleInput{
+		{Group: "XX", Mode: models.MediaEpisodeRuleOffset, Offset: -9, CrossSeason: true},
+		{Group: "YY", Mode: models.MediaEpisodeRuleOffset, Offset: -9},
+	} {
+		_, err := e.svc.SaveEpisodeRule(e.ctx, sub.ID, r)
+		require.NoError(t, err)
+	}
 	pushed := true
-	for i, title := range []string{"The.Last.of.Us.S02E01.1080p.WEB-DL-XX", "The.Last.of.Us.S01E11.1080p.WEB-DL-XX"} {
+	for i, title := range []string{"The.Last.of.Us.S02E01.1080p.WEB-DL-XX", "The.Last.of.Us.S01E11.1080p.WEB-DL-XX", "The.Last.of.Us.S02E03.1080p.WEB-DL-YY"} {
 		h := fmt.Sprintf("pushed%d", i)
 		require.NoError(t, e.db.Create(&models.TorrentInfo{
 			SiteName: "ourbits", TorrentID: fmt.Sprint(90 + i), TorrentHash: &h, Title: title, IsPushed: &pushed,
@@ -318,7 +386,224 @@ func TestSearchMediaEpisodesOffset(t *testing.T) {
 	}
 	res := e.searchMedia(MediaSearchInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2})
 	require.Len(t, res.Episodes, 3)
-	assert.NotEqual(t, models.MediaEpisodeDownloading, res.Episodes[0].State, "S02E01 按偏移对不出集")
-	assert.Equal(t, models.MediaEpisodeDownloading, res.Episodes[1].State, "S01E11 跨季接着编号，是第 2 集")
+	assert.Equal(t, models.MediaEpisodeDownloading, res.Episodes[0].State, "S02E01-XX：正常编号的第 1 集")
+	assert.Equal(t, models.MediaEpisodeDownloading, res.Episodes[1].State, "S01E11-XX：跨季接着编号，是第 2 集")
+	assert.NotEqual(t, models.MediaEpisodeDownloading, res.Episodes[2].State, "S02E03-YY 按偏移对不出集")
 	assert.Equal(t, []string{"The Last of Us S02", "The Last of Us", "最后生还者"}, res.Keywords, "跨季接着编号：英文名再搜一次不带季的")
+}
+
+// crossFollow 建最后生还者第 2 季的追剧（第 2 季 3 集都已播出），给 GRP 设勾着跨季的偏移 -9。
+func crossFollow(t *testing.T) (*env, *models.MediaSubscription) {
+	t.Helper()
+	e := newEnv(t)
+	e.tmdb.set("/3/tv/100088", tlouFull())
+	e.tmdb.set("/3/tv/100088/season/2", `{"season_number":2,"air_date":"2025-04-13","episodes":[
+		{"episode_number":1,"name":"未来","air_date":"2025-04-13"},{"episode_number":2,"name":"穿越","air_date":"2025-04-20"},
+		{"episode_number":3,"name":"路","air_date":"2025-04-27"}]}`)
+	e.enable(nil)
+	in := SubscriptionInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2}
+	FollowDefaults(&in)
+	sub := e.sub(in)
+	_, err := e.svc.SaveEpisodeRule(e.ctx, sub.ID, EpisodeRuleInput{Group: "GRP", Mode: models.MediaEpisodeRuleOffset, Offset: -9, CrossSeason: true})
+	require.NoError(t, err)
+	return e, sub
+}
+
+// crossPack 把一个多文件种子放上站点与下载器，搜索结果只有它；返回 info hash。
+func crossPack(e *env, id, name string, files ...string) string {
+	it := e.item("hdsky", id, name, "", 8, 10)
+	e.site.files[id] = packBytes(name, files...)
+	h := e.hashOf(id)
+	var list []downloader.TorrentFile
+	for i, f := range files {
+		list = append(list, downloader.TorrentFile{Index: i, Name: name + "/" + f, Priority: 1})
+	}
+	e.dl.setFiles(h, list...)
+	e.search.set(it)
+	return h
+}
+
+// 按文件认集（推送时只下缺的集、认领、再推）和对种子、整理入库用同一套：规则先按种子标题的组（文件名里没写组时也是 GRP 的规则），
+// 写的是第 1 季的按偏移换成第 2 季的集，第 1 季自己的集、写明 S00 的特别篇不是这一季的，写成第 2 季的是正常编号的集。
+func TestCrossSeasonPackFiles(t *testing.T) {
+	e, sub := crossFollow(t)
+	name := "The.Last.of.Us.S01E09-E12.1080p.WEB-DL-GRP"
+	files := []string{
+		"The.Last.of.Us.S01E09.1080p.WEB-DL-GRP.mkv", "The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv", "The.Last.of.Us.E12.1080p.mkv",
+		"The.Last.of.Us.S00E12.1080p.WEB-DL-GRP.mkv", "The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv",
+	}
+	mp := e.svc.fileMapper(e.ctx, sub, meta.Parse(name, ""))
+	got := map[string][]int{}
+	for _, f := range files {
+		eps, video := e.svc.videoEpisodes(e.ctx, mp, name+"/"+f)
+		require.True(t, video)
+		got[f] = eps
+	}
+	assert.Equal(t, map[string][]int{
+		"The.Last.of.Us.S01E09.1080p.WEB-DL-GRP.mkv":     nil,
+		"The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv": {1, 2},
+		"The.Last.of.Us.E12.1080p.mkv":                   {3},
+		"The.Last.of.Us.S00E12.1080p.WEB-DL-GRP.mkv":     nil,
+		"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP.mkv":     {5},
+	}, got)
+
+	// 种子标题写的是第 2 季、文件名只写了集号：是这个组正常编号的第 2 季的集，按 TMDB 的集号
+	name3 := "The.Last.of.Us.S02E02-E03.1080p.WEB-DL-GRP"
+	eps, video := e.svc.videoEpisodes(e.ctx, e.svc.fileMapper(e.ctx, sub, meta.Parse(name3, "")), name3+"/The.Last.of.Us.E02.1080p.mkv")
+	require.True(t, video)
+	assert.Equal(t, []int{2}, eps)
+
+	// 文件名都没写组的跨季种子：照样按 GRP 的规则，推送并下第 1、2 集
+	e2, sub2 := crossFollow(t)
+	name2 := "The.Last.of.Us.S01E10-E11.1080p.WEB-DL.H264-GRP"
+	crossPack(e2, "401", name2, "The.Last.of.Us.S01E10.1080p.WEB-DL.H264.mkv", "The.Last.of.Us.S01E11.1080p.WEB-DL.H264.mkv")
+	msg, err := e2.svc.SearchNow(e2.ctx, sub2.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"401"}, pushedIDs(e2), msg)
+	links := e2.linked(sub2.ID)
+	require.Len(t, links, 1)
+	assert.Equal(t, []int{1, 2}, []int{links[0].Episode, links[0].EpisodeEnd})
+	assert.Empty(t, e2.dl.prioCalls(), "两个文件都要，不设不下载")
+}
+
+// RSS 送来跨季的组的另一个版本（第 1、2 集已经入库，用不上）：不留运行记录，跨季的说明只在推送时写（和同一季的种子一样）。
+func TestCrossSeasonRSSQuiet(t *testing.T) {
+	e, sub := crossFollow(t)
+	e.organized("lib1", models.MediaKindTV, 100088, 2, 1, "/lib/tlou/Season 2/S02E01.mkv")
+	e.organized("lib2", models.MediaKindTV, 100088, 2, 2, "/lib/tlou/Season 2/S02E02.mkv")
+	e.ledger(sub)
+	before := len(e.runs(sub.ID))
+	e.svc.considerOffer(e.ctx, Candidate{Site: "mteam", Item: e.item("mteam", "601", "The.Last.of.Us.S01E10.2160p.WEB-DL.H265-GRP", "", 4, 10), From: fromRSS, SeenAt: e.Now()})
+	assert.Empty(t, pushedIDs(e))
+	assert.Len(t, e.runs(sub.ID), before)
+}
+
+// 认领：下载器里已有跨季的单集种子 S01E10-GRP，种子里的文件名没写组：按种子标题的组认成第 2 季第 1 集。
+func TestCrossSeasonAdoptFile(t *testing.T) {
+	e, sub := crossFollow(t)
+	name := "The.Last.of.Us.S01E10.1080p.WEB-DL.H264-GRP"
+	e.dl.setTorrents(downloader.Torrent{ID: "adopt1", InfoHash: "adopt1", Name: name, TotalSize: 2 << 30, Progress: 0.5})
+	e.dl.setFiles("adopt1", downloader.TorrentFile{Index: 0, Name: name + "/The.Last.of.Us.S01E10.1080p.mkv", Priority: 1})
+	lg := e.ledger(sub)
+	links := e.linked(sub.ID)
+	require.Len(t, links, 1)
+	assert.Equal(t, "[1]", links[0].CoveredEpisodes)
+	assert.NotContains(t, lg.missing, 1)
+}
+
+// 评估在重建台账以后才按新的总集数算：TMDB 刚列出第 3 集时，第一次搜索就推跨季的 S01E12（第 3 集）。
+func TestCrossSeasonFreshTotal(t *testing.T) {
+	e := newEnv(t)
+	e.tmdb.set("/3/tv/100088", tlouFull())
+	e.tmdb.set("/3/tv/100088/season/2", `{"season_number":2,"air_date":"2025-04-13","episodes":[
+		{"episode_number":1,"name":"未来","air_date":"2025-04-13"},{"episode_number":2,"name":"穿越","air_date":"2025-04-20"}]}`)
+	e.enable(nil)
+	in := SubscriptionInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2}
+	FollowDefaults(&in)
+	sub := e.sub(in)
+	_, err := e.svc.SaveEpisodeRule(e.ctx, sub.ID, EpisodeRuleInput{Group: "GRP", Mode: models.MediaEpisodeRuleOffset, Offset: -9, CrossSeason: true})
+	require.NoError(t, err)
+	e.organized("lib1", models.MediaKindTV, 100088, 2, 1, "/lib/tlou/Season 2/S02E01.mkv")
+	e.organized("lib2", models.MediaKindTV, 100088, 2, 2, "/lib/tlou/Season 2/S02E02.mkv")
+	e.ledger(sub)
+	require.Equal(t, 2, e.subRow(sub.ID).TotalEpisodes)
+	e.tmdb.set("/3/tv/100088/season/2", `{"season_number":2,"air_date":"2025-04-13","episodes":[
+		{"episode_number":1,"name":"未来","air_date":"2025-04-13"},{"episode_number":2,"name":"穿越","air_date":"2025-04-20"},
+		{"episode_number":3,"name":"路","air_date":"2025-04-27"}]}`)
+	require.NoError(t, e.db.Where("1 = 1").Delete(&models.MediaCache{}).Error)
+	e.search.set(e.item("hdsky", "501", "The.Last.of.Us.S01E12.1080p.WEB-DL.H264-GRP", "", 2, 10))
+	msg, err := e.svc.SearchNow(e.ctx, sub.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"501"}, pushedIDs(e), msg)
+}
+
+// 洗版：跨季的包里有第 1 季自己的第 9 集（整理进的是第 1 季），换旧版本时只算整理进这一季的集，第 2 季第 9 集的旧版本不动。
+func TestCrossSeasonUpgradeThisSeasonOnly(t *testing.T) {
+	e := newEnv(t)
+	e.tmdb.set("/3/tv/100088", tlouFull())
+	var eps []string
+	for n := 1; n <= 12; n++ {
+		eps = append(eps, fmt.Sprintf(`{"episode_number":%d,"air_date":"2025-04-%02d"}`, n, 10+n))
+	}
+	e.tmdb.set("/3/tv/100088/season/2", `{"season_number":2,"air_date":"2025-04-11","episodes":[`+strings.Join(eps, ",")+`]}`)
+	e.enable(nil)
+	p := e.profile4K()
+	tv := e.sub(SubscriptionInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, ProfileID: p.ID, Upgrade: true})
+	_, err := e.svc.SaveEpisodeRule(e.ctx, tv.ID, EpisodeRuleInput{Group: "GRP", Mode: models.MediaEpisodeRuleOffset, Offset: -9, CrossSeason: true})
+	require.NoError(t, err)
+	old := map[int]models.MediaTransferHistory{}
+	for n := 4; n <= 12; n++ {
+		old[n] = e.libraryFile(fmt.Sprintf("old%d", n), fmt.Sprintf("The.Last.of.Us.S02E%02d.720p.WEB-DL.H264-OLD", n), models.MediaKindTV, 100088, 2, n, 0,
+			fmt.Sprintf("/lib/tlou/Season 2/S02E%02d.mkv", n))
+	}
+	e.search.set(e.item("hdsky", "q1", "The.Last.of.Us.S01E09-E12.2160p.WEB-DL.H265-GRP", "", 8, 10))
+	msg, err := e.svc.SearchNow(e.ctx, tv.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"q1"}, pushedIDs(e), msg)
+	h := e.hashOf("q1")
+	// 整理入库按跨季的规则写下的记录：第 1 季第 9 集，第 2 季第 1–3 集
+	for _, r := range []struct{ season, ep int }{{1, 9}, {2, 1}, {2, 2}, {2, 3}} {
+		require.NoError(t, e.db.Create(&models.MediaTransferHistory{
+			InfoHash: h, SourcePath: fmt.Sprintf("/dl/q1/%d-%d", r.season, r.ep), TargetPath: fmt.Sprintf("/lib/x%d%d", r.season, r.ep), MediaType: models.MediaKindTV,
+			TMDBID: 100088, Season: r.season, Episode: r.ep, Status: models.MediaTransferDone, Mode: models.MediaModeHardlink,
+		}).Error)
+	}
+	e.svc.refresh(e.ctx)
+	assert.NotContains(t, e.org.retired, old[9].ID, "新种子里没有第 2 季第 9 集")
+}
+
+// mapperFor 给跨季接着编号带上追的季与这一季的总集数（订阅记的，没有时 TMDB 列出的最后一集）；TMDB 各季的集数只在追第 3 季以后、
+// 有跨季的规则时才读。
+func TestMapperForCross(t *testing.T) {
+	e, sub := crossFollow(t)
+	season, err := e.svc.seasonFor(e.ctx, sub, false)
+	require.NoError(t, err)
+	mp := e.svc.mapperFor(e.ctx, sub, season)
+	assert.Equal(t, 2, mp.season)
+	assert.Equal(t, 3, mp.total)
+	assert.Nil(t, mp.counts, "追第 2 季不读各季的集数")
+	cp := *sub
+	cp.TotalEpisodes = 0
+	assert.Equal(t, 3, e.svc.mapperFor(e.ctx, &cp, season).total, "订阅没记时取 TMDB 列出的最后一集")
+	cp.TotalEpisodes = 5
+	assert.Equal(t, 5, e.svc.mapperFor(e.ctx, &cp, season).total, "订阅记的优先（例如手填的集数）")
+	cp.Season = 3
+	assert.Equal(t, map[int]int{0: 2, 1: 9, 2: 3}, e.svc.mapperFor(e.ctx, &cp, season).counts, "追第 3 季、有跨季的规则时读各季的集数")
+}
+
+// 跨季的规则只认勾着跨季的集号偏移；选了剧集组的追剧不跨季（剧集组自己换算季集）。
+func TestCrossRuleFor(t *testing.T) {
+	mp := crossMapper(offsetRule("GRP", -9, true), offsetRule("YY", -9, false))
+	r, ok := mp.crossRuleFor("grp")
+	require.True(t, ok)
+	assert.Equal(t, epoffset.Rule{Offset: -9, Cross: true}, r)
+	_, ok = mp.crossRuleFor("YY")
+	assert.False(t, ok, "没勾跨季")
+	_, ok = mp.crossRuleFor("ZZ")
+	assert.False(t, ok, "没有规则")
+	mp.groupErr = "读不到剧集组"
+	_, ok = mp.crossRuleFor("GRP")
+	assert.False(t, ok, "选了剧集组的追剧不跨季")
+	_, ok = (*episodeMapper)(nil).crossRuleFor("GRP")
+	assert.False(t, ok)
+}
+
+// 按每集算体积：跨季的种子按标题写的几集算（第 8–11 集共 4 集 8 GB，每集 2 GB），不按算作这一季的 2 集算；
+// 推送与按条目搜索一样。
+func TestCrossSeasonSizePerEpisode(t *testing.T) {
+	e, sub := crossFollow(t)
+	p, err := e.svc.SaveProfile(e.ctx, 0, ProfileInput{Name: "每集不超过 2.5 GB", MaxSizeGB: 2.5})
+	require.NoError(t, err)
+	require.NoError(t, e.db.Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).Update("profile_id", p.ID).Error)
+	e.search.set(e.item("hdsky", "701", "The.Last.of.Us.S01E08-E11.1080p.WEB-DL.H264-GRP", "", 8, 10))
+
+	res := e.searchMedia(MediaSearchInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2})
+	require.Len(t, res.Groups, 1)
+	require.Len(t, res.Groups[0].Members, 1)
+	require.NotNil(t, res.Groups[0].Members[0].Verdict)
+	assert.Empty(t, res.Groups[0].Members[0].Verdict.Reject)
+
+	msg, err := e.svc.SearchNow(e.ctx, sub.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"701"}, pushedIDs(e), msg)
 }

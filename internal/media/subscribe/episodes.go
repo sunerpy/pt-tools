@@ -223,8 +223,14 @@ type episodeMapper struct {
 	group    *epgroup.Map
 	groupErr string
 	season   int
-	// packSeason 是种子标题写的组：文件名里只写了集时按它（见 forTorrent）
+	// packSeason 是种子标题写的季（剧集组里是组）：文件名里只写了集时按它；packGroup 是种子标题的制作组：按文件认集时
+	// 先按它选规则（都见 forTorrent）
 	packSeason int
+	packGroup  string
+	// total 是这一季的总集数（订阅记的，没有时 TMDB 列出的最后一集；0 是不知道）：跨季接着编号的集在它以后的是后面的季的
+	total int
+	// counts 是 TMDB 上各季的集数（季号 → 集数），追第 3 季以后、有跨季接着编号的规则时才取（见 epoffset.Cross）；取不到时为空
+	counts map[int]int
 }
 
 func newEpisodeMapper(ix *episodeIndex, rules []models.MediaEpisodeRule) *episodeMapper {
@@ -248,6 +254,54 @@ func (mp *episodeMapper) crossRule() bool {
 	return false
 }
 
+// countOf 是 TMDB 上第 n 季的集数，不知道时为 0。
+func (mp *episodeMapper) countOf(n int) int {
+	return mp.counts[n]
+}
+
+// crossRuleFor 是 group 的规则能不能跨季接着编号（见 epoffset；选了剧集组的追剧不跨季），能时返回它。
+func (mp *episodeMapper) crossRuleFor(group string) (epoffset.Rule, bool) {
+	if mp == nil || mp.grouped() {
+		return epoffset.Rule{}, false
+	}
+	r, ok := mp.rule(group)
+	if !ok || r.Mode != models.MediaEpisodeRuleOffset || !r.CrossSeason {
+		return epoffset.Rule{}, false
+	}
+	return epoffset.Rule{Offset: r.Offset, Cross: true}, true
+}
+
+// fileSpan 是种子里一个视频文件对应的这一季的集（m 是文件名解析出的，name 是文件名，sp 是文件名里的集）。规则先按种子标题的组，
+// 认不出时按文件名的组（和整理入库一样）。规则勾了跨季接着编号时：写的是前面的季（文件名里没写季时按种子标题写的）的按偏移换成
+// 这一季的集（见 epoffset.Cross，写明 S00 的不算），写的是别的季、换不出这一季的集的不是这一季的；写的就是这一季的按 TMDB 的集号。
+// 其余同 mapEpisodes。第二个返回值为假时对不出这一季的集。
+func (mp *episodeMapper) fileSpan(m meta.Meta, name string, sp span) (span, bool) {
+	if mp == nil {
+		return sp, true
+	}
+	if mp.packGroup != "" {
+		m.Group = mp.packGroup
+	}
+	if r, ok := mp.crossRuleFor(m.Group); ok && !sp.Whole && sp.Start > 0 {
+		if epoffset.Special(name) {
+			return span{}, false
+		}
+		season := m.Season
+		if season == 0 {
+			season = mp.packSeason
+		}
+		if max(season, 1) != mp.season {
+			from, to, ok := epoffset.Cross(r, season, mp.season, sp.Start, sp.End, mp.total, mp.countOf)
+			if !ok {
+				return span{}, false
+			}
+			return span{Start: from, End: to}, true
+		}
+	}
+	mapped, ok, _ := mp.mapEpisodes(m, name, "", sp)
+	return mapped, ok
+}
+
 func (mp *episodeMapper) rule(group string) (models.MediaEpisodeRule, bool) {
 	if r, ok := mp.rules[strings.ToLower(group)]; ok && group != "" {
 		return r, true
@@ -267,6 +321,10 @@ func (mp *episodeMapper) mapEpisodes(m meta.Meta, title, subtitle string, sp spa
 	if r, ok := mp.rule(m.Group); ok {
 		switch r.Mode {
 		case models.MediaEpisodeRuleOffset:
+			if r.CrossSeason {
+				// 跨季接着编号的组接着编的集写的是前面的季（见 matcher.crossSeason）；写成这一季的是正常编号的，按 TMDB 的集号
+				return sp, true, ""
+			}
 			switch {
 			case sp.Whole && h.empty():
 				return sp, true, ""

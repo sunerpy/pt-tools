@@ -356,8 +356,9 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 		hr, def := siteHR(it.SourceSite)
 		cand := Candidate{Site: it.SourceSite, Item: it, Meta: s.parse(ctx, it.Title, it.Subtitle), From: fromSearch, SiteHR: hr, SeenAt: now}
 		m := memberOf(cand, def, now)
-		sp, ok, why := mt.matchMapped(cand.Meta, it)
-		if !ok {
+		mo := mt.matchOffer(cand.Meta, it)
+		sp, why := mo.sp, mo.why
+		if !mo.ok {
 			if why == "" {
 				why = "名字或季对不上这个条目"
 			}
@@ -368,7 +369,7 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 		m.ByIMDb = mt.byIMDb(it)
 		h := searchHit{c: cand, sp: sp, scored: scored}
 		if scored {
-			h.reasons = profile.rejects(cand, sp.count(total), false)
+			h.reasons = profile.rejects(cand, mo.count(total), false)
 			h.v = Verdict{Score: profile.points(cand.Meta)}
 		}
 		if why := keywordReject(judge, it); why != "" {
@@ -612,8 +613,9 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		if m.Episode > 0 {
 			sp = span{Start: m.Episode, End: max(m.EpisodeEnd, m.Episode)}
 		}
-		// 按现在的集号规则对不出集的不算（标题里的集号不是 TMDB 的集号，照它标会标错集）
-		mapped, ok, _ := mp.mapEpisodes(m, t.Title, "", sp)
+		// 按现在的集号规则对集（跨季接着编号的也算，同对种子、按文件认集）；对不出这一季的集的不算：标题里的集号不是 TMDB 的
+		// 集号，照它标会标错集
+		mapped, ok := mp.fileSpan(m, t.Title, sp)
 		if !ok {
 			continue
 		}

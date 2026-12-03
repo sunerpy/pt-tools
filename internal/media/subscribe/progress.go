@@ -488,7 +488,8 @@ func (s *Service) replaceOlder(ctx context.Context, sub *models.MediaSubscriptio
 	score := s.versionPoints(ctx, prof, t.Title, t.Subtitle)
 	got := map[int]bool{}
 	for _, h := range hist {
-		if h.Status == models.MediaTransferDone {
+		// 只算这一季的：跨季接着编号的种子里可能有前面那一季自己的集，整理进的是那一季
+		if h.Status == models.MediaTransferDone && (sub.MediaType != models.MediaKindTV || h.Season == sub.Season) {
 			for n := h.Episode; n > 0 && n <= max(h.EpisodeEnd, h.Episode); n++ {
 				got[n] = true
 			}

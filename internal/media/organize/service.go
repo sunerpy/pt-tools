@@ -118,8 +118,10 @@ type MediaHint struct {
 	TMDBID    int
 	// EpisodeGroup 是追剧选的 TMDB 剧集组（空串是没选）：文件名里的季集按它换成 TMDB 默认的季集再命名
 	EpisodeGroup string
-	// Season 是追剧的季，Offsets 是追剧设的集号偏移（没有时为空）：文件名里的集号按它换成 TMDB 的集号再命名（见 offset.go）
+	// Season 是追剧的季，Total 是这一季的总集数（0 是不知道），Offsets 是追剧设的集号偏移（没有时为空）：跨季接着编号的组写的是
+	// 前面的季的文件按它换成这一季的集再命名（见 offset.go）
 	Season  int
+	Total   int
 	Offsets epoffset.Rules
 }
 
