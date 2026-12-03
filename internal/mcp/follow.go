@@ -971,7 +971,8 @@ start_episode、follow_next_season、library_id、total_episodes（TMDB 的集�
 
 1. list_subscription_runs 看每次搜索的经过：在哪些站点搜到几个、哪些种子为什么没要（不合质量档案、不是锁住的版本、集号对不上……）、推送了哪个、哪个失败了。
 2. 写着「集号对不上」的多是综艺：get_episode_rules 看现有的规则，save_episode_rule 给那个制作组设一条：
-   mode=period_part（按第几期与上下，比如「第 1 期下」是 TMDB 的第 2 集）、date（按播出日期）、offset（TMDB 的集号 = 标题里的集号 + offset）或 tmdb。
+   mode=period_part（按第几期与上下，比如「第 1 期下」是 TMDB 的第 2 集）、date（按播出日期）、offset（TMDB 的集号 = 标题里的集号 + offset；
+   跨季接着编号的组，比如第 2 季第 1 集写成 S01E171，offset=-170）或 tmdb。
    group 不填的对所有组；设了以后尽快按它搜一次。delete_episode_rule 删掉一条。
 3. 推送失败（站点超时、种子文件下载失败）的种子没有记下：search_subscription 立即重新搜一次就会再推。暂停的订阅先 set_subscription_status 恢复。
 4. 下载了但没入库：get_subscription 的 torrents 里每个文件写明整理得怎样；改好原因（路径映射、媒体库）以后用 reorganize_subscription_torrent

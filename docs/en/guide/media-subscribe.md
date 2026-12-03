@@ -124,6 +124,8 @@ Many variety shows split one issue into two TMDB episodes, while torrents on the
 
 When a release group's numbering is converted wrongly, give it a rule under Episode-number rules (集号规则) in the follow details: by the TMDB episode number, by issue and part, by air date, or an offset (TMDB episode = the number in the title + offset). A rule without a group applies to every group. A search under the new rule runs within a minute.
 
+Some groups keep counting into later seasons: with 170 episodes in season 1, episode 1 of season 2 is released as S01E171. When following season 2, give that group an offset of -170. A torrent labeled with an earlier season whose episode number is larger than that season's episode count on TMDB (so it cannot be an episode of that season) is then counted as an episode of season 2, and the run history says how it was counted. If TMDB's episode count for that season cannot be read, such torrents are still skipped. A torrent whose episode would fall below 1 after the offset is skipped, and the run history gives the episode it would become.
+
 ### Episode groups
 
 Besides the default seasons, a series on TMDB can have other orderings, called episode groups: absolute numbering, common for anime (episode 25), or seasons as split on DVD or at broadcast. When the torrents on the sites number episodes in another ordering, choose that episode group of the series under Edit (修改) of the followed series; the option only shows when the series has episode groups on TMDB.

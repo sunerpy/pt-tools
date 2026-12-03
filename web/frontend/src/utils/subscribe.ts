@@ -364,7 +364,11 @@ export const RULE_MODES: readonly { value: EpisodeRule["mode"]; label: string; t
     label: "按播出日期",
     tip: "标题里写的是播出日期（20261002），按 TMDB 的播出日期对",
   },
-  { value: "offset", label: "集号偏移", tip: "TMDB 的集号 = 标题里的集号 + 偏移" },
+  {
+    value: "offset",
+    label: "集号偏移",
+    tip: "TMDB 的集号 = 标题里的集号 + 偏移；跨季接着编号的组（第 2 季第 1 集写成 S01E171）也用它，偏移填 -170",
+  },
 ];
 
 /** 一条集号规则写成一句话。 */

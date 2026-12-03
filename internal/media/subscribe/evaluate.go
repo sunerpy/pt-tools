@@ -79,12 +79,18 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 	}
 	c.Meta = s.parse(ctx, c.Item.Title, c.Item.Subtitle)
 	c.SiteHR, _ = siteHR(c.Site)
+	rules := s.rulesOf(ctx, subs)
 	for i := range subs {
 		sub := &subs[i]
 		if !siteAllowed(sub, c.Site) {
 			continue
 		}
-		if !newMatcher(*sub).mayMatch(c.Meta, c.Item) {
+		mt := newMatcher(*sub)
+		if rs := rules[sub.ID]; len(rs) > 0 {
+			// 只带规则（快速筛看跨季连续编号用），TMDB 的集列表评估时才读
+			mt = mt.withMapper(newEpisodeMapper(nil, rs))
+		}
+		if !mt.mayMatch(c.Meta, c.Item) {
 			continue
 		}
 		rctx, run := s.startRun(ctx, sub, models.MediaRunRSS)
@@ -99,6 +105,29 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 		s.finishRun(rctx, sub, run, "RSS 里的 "+c.Item.Title+"："+msg, true)
 		s.cfg.Logger.Infof("[订阅] RSS 里的 %s 对上了订阅「%s」：%s", c.Item.Title, sub.Title, msg)
 	}
+}
+
+// rulesOf 是这几个追剧设的集号规则（按订阅分开），RSS 的快速筛用；读不到时为空（快速筛照旧只认季对得上的）。
+func (s *Service) rulesOf(ctx context.Context, subs []models.MediaSubscription) map[uint][]models.MediaEpisodeRule {
+	var ids []uint
+	for _, sub := range subs {
+		if sub.MediaType == models.MediaKindTV {
+			ids = append(ids, sub.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []models.MediaEpisodeRule
+	if err := s.cfg.DB.WithContext(ctx).Where("subscription_id IN ?", ids).Find(&rows).Error; err != nil {
+		s.cfg.Logger.Warnf("[订阅] 读取集号规则失败: %v", err)
+		return nil
+	}
+	out := map[uint][]models.MediaEpisodeRule{}
+	for _, r := range rows {
+		out[r.SubscriptionID] = append(out[r.SubscriptionID], r)
+	}
+	return out
 }
 
 // searchDue 主动搜索到期的订阅（每一拍最多几个，按到期时间先后）。

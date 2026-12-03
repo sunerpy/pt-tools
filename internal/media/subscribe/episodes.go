@@ -224,6 +224,8 @@ type episodeMapper struct {
 	season   int
 	// packSeason 是种子标题写的组：文件名里只写了集时按它（见 forTorrent）
 	packSeason int
+	// counts 是 TMDB 上各季的集数（季号 → 集数），有集号偏移的规则时才取：认跨季连续编号的种子用（见 crossSeason）
+	counts map[int]int
 }
 
 func newEpisodeMapper(ix *episodeIndex, rules []models.MediaEpisodeRule) *episodeMapper {
@@ -258,6 +260,8 @@ func (mp *episodeMapper) mapEpisodes(m meta.Meta, title, subtitle string, sp spa
 				return sp, true, ""
 			case sp.Whole || sp.Start == 0:
 				return sp, false, "集号对不上：规则是按偏移算，标题里没有 E 集号"
+			case sp.Start+r.Offset < 1:
+				return sp, false, fmt.Sprintf("集号对不上：标题写的是%s，按集号偏移 %+d 算是第 %d 集", sp.text(), r.Offset, sp.Start+r.Offset)
 			}
 			return span{Start: sp.Start + r.Offset, End: sp.End + r.Offset}, true, ""
 		case models.MediaEpisodeRuleTMDB:

@@ -33,6 +33,17 @@ func (s span) covers(n int) bool {
 	return s.Whole || (n >= s.Start && n <= s.End)
 }
 
+// text 是写进说明的集：第 3 集、第 3–4 集（整季写整季）。
+func (s span) text() string {
+	switch {
+	case s.Whole:
+		return "整季"
+	case s.End > s.Start:
+		return fmt.Sprintf("第 %d–%d 集", s.Start, s.End)
+	}
+	return fmt.Sprintf("第 %d 集", s.Start)
+}
+
 // matcher 是一个订阅用来对种子的信息。
 type matcher struct {
 	sub   models.MediaSubscription
@@ -72,6 +83,12 @@ func (mt matcher) matchMapped(m meta.Meta, it v2.TorrentItem) (span, bool, strin
 		m, note = out, r.note
 	}
 	sp, ok := mt.match(m, it)
+	labeled := 0 // 跨季连续编号的种子标题写的季（见 crossSeason）
+	if !ok {
+		if raw, season, yes := mt.crossSeason(m, it); yes {
+			sp, ok, labeled = raw, true, season
+		}
+	}
 	if !ok {
 		if note != "" {
 			// 剧集组里没有、按默认的季集算又不是这一季的（多半是剧集组还没加上的新的集）：写明，看得出为什么没要
@@ -82,11 +99,46 @@ func (mt matcher) matchMapped(m meta.Meta, it v2.TorrentItem) (span, bool, strin
 	if mt.sub.MediaType != models.MediaKindTV || mt.mapper == nil {
 		return sp, true, note
 	}
+	raw := sp
 	sp, ok, why := mt.mapper.mapEpisodes(m, it.Title, it.Subtitle, sp)
+	if ok && labeled > 0 {
+		r, _ := mt.mapper.rule(m.Group)
+		why = fmt.Sprintf("标题写的是第 %d 季%s，按集号偏移 %+d 算作第 %d 季%s", labeled, raw.text(), r.Offset, mt.sub.Season, sp.text())
+	}
 	if ok && why == "" {
 		why = note
 	}
 	return sp, ok, why
+}
+
+// crossCandidate 报告种子可能是跨季连续编号的：有的组把后面的季接着前面的季往下编（第 2 季第 1 集写成 S01E171），追剧给这个组
+// （或者所有组）设了集号偏移，种子写的是前面的一季、写了集号（不是整季包、多季合集）。返回标题写的季（只写了集号的当作第 1 季）。
+func (mt matcher) crossCandidate(m meta.Meta, it v2.TorrentItem) (int, bool) {
+	if mt.sub.MediaType != models.MediaKindTV || mt.grouped() || mt.mapper == nil {
+		return 0, false
+	}
+	if r, ok := mt.mapper.rule(m.Group); !ok || r.Mode != models.MediaEpisodeRuleOffset {
+		return 0, false
+	}
+	season := max(m.Season, 1)
+	if m.Episode <= 0 || m.SeasonEnd > season || season >= mt.sub.Season || !mt.sameTitle(m, it) {
+		return 0, false
+	}
+	return season, true
+}
+
+// crossSeason 认跨季连续编号的种子（见 crossCandidate）：标题写的集号比它写的那一季在 TMDB 上的集数还大、不可能是那一季的集时，
+// 当作这一季的种子，返回标题里的集（偏移在 mapEpisodes 里算，偏移以后不到第 1 集的也在那里不要）。TMDB 的季列表没取到时
+// 分不清，照旧不要。
+func (mt matcher) crossSeason(m meta.Meta, it v2.TorrentItem) (span, int, bool) {
+	season, ok := mt.crossCandidate(m, it)
+	if !ok {
+		return span{}, 0, false
+	}
+	if n := mt.mapper.counts[season]; n <= 0 || m.Episode <= n {
+		return span{}, 0, false
+	}
+	return span{Start: m.Episode, End: max(m.EpisodeEnd, m.Episode)}, season, true
 }
 
 // grouped 报告这个追剧选了剧集组（种子里的季集要先换算）。
@@ -94,12 +146,16 @@ func (mt matcher) grouped() bool {
 	return mt.sub.MediaType == models.MediaKindTV && mt.sub.EpisodeGroupID != ""
 }
 
-// mayMatch 是 RSS 交来的种子的快速筛：选了剧集组的追剧只看是不是这部剧（季集要按剧集组换算，评估时再对），其余同 match。
+// mayMatch 是 RSS 交来的种子的快速筛：选了剧集组的追剧只看是不是这部剧（季集要按剧集组换算，评估时再对），其余同 match；
+// 季对不上、可能是跨季连续编号的（见 crossCandidate，要带上这个追剧的集号规则）也放过，评估时按 TMDB 各季的集数再对。
 func (mt matcher) mayMatch(m meta.Meta, it v2.TorrentItem) bool {
 	if mt.grouped() {
 		return mt.sameTitle(m, it)
 	}
-	_, ok := mt.match(m, it)
+	if _, ok := mt.match(m, it); ok {
+		return true
+	}
+	_, ok := mt.crossCandidate(m, it)
 	return ok
 }
 
