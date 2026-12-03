@@ -23,7 +23,7 @@
 
 ---
 
-pt-tools 是自托管的 PT 站点管理工具：刷流任务直接读站点的种子列表、挑新的免费种做种，不用配置 RSS；还能按 RSS 自动下载、IYUU 辅种，订阅电影、追剧并整理进媒体库，每天签到、在封号前提醒，汇总各站点的数据，统一管理 qBittorrent 和 Transmission；手机 App、QQ、Telegram、飞书与内置的 AI 助手都能查看和操作。内置 76 个站点，支持 Docker、Linux 和 Windows。完整文档在 **[firlab.app/pt-tools](https://firlab.app/pt-tools/)**。
+pt-tools（也写作 PTTools）是自托管的 PT 站点管理工具：刷流任务直接读站点的种子列表、挑新的免费种做种，不用配置 RSS；还能按 RSS 自动下载、IYUU 辅种，订阅电影、追剧并整理进媒体库，每天签到、在封号前提醒，汇总各站点的数据，统一管理 qBittorrent 和 Transmission；手机 App、QQ、Telegram、飞书与内置的 AI 助手都能查看和操作。内置 76 个站点，支持 Docker、Linux 和 Windows。完整文档在 **[firlab.app/pt-tools](https://firlab.app/pt-tools/)**。
 
 > [!TIP]
 > **不会配置，或者懒得一项项填？交给 AI。** 在「AI 助手」里填一个大模型的 API Key，直接告诉它要加哪个下载器、站点、刷流任务、RSS 订阅或通知通道，它列出改以前、改以后，你点确认才保存。也可以打开 [MCP](https://firlab.app/pt-tools/guide/mcp)，给令牌勾上「配置」，让你自己的 Agent（WorkBuddy、Qwen Code、Codex、Claude Code、Cursor 等）帮你读改 pt-tools 的配置。见[让助手改配置](https://firlab.app/pt-tools/guide/assistant#改配置)。

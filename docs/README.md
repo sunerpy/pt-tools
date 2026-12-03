@@ -131,6 +131,7 @@ cd ../firlab/pt-tools && pnpm install --frozen-lockfile && pnpm dev    # http://
 - **链接用相对路径**：页面之间写 `../faq.md` 这样的 `.md` 相对链接，GitHub 和文档站都能打开；英文页链接只有中文的页面时，要跳出 `en/`（如 `../../development.md`）。
 - **界面文字以 Web UI 为准**：写之前对照 `web/frontend/src/config/navigation.ts`、路由和页面里的实际文字，不凭记忆写。Web UI 只有中文，英文页写成「English name (中文)」，如 `Downloader settings (下载器设置)`。
 - **行为以代码为准**：默认值、选项和限制要能在代码里找到出处；与代码不符时改文档，不要沿用旧说法。
+- **开头一段要能单独读懂**：文档站用标题和第一个小节标题之间的正文生成页面描述，也就是搜索结果和分享卡片里的摘要，中文取约 120 字、英文约 160 个字符的整句。开头只写「有两种做法：」这类引出列表的话，摘要就只剩这一句。
 - **规范书面语**：中文页不用口语（还没、没能、免得、搭的、咋、啥、搞定、折腾），英文页不用 just、gonna、stuff。中文与英文、数字之间留空格。
 - **用户页不写内部实现**：不出现 `UnifiedPTSite`、`ConfigStore`、`DiskBudget`、`MessageChain` 之类的代码名和 `§` 符号；`reference/developers.md` 例外。同步脚本会拒绝这些词。
 - **未发布的能力单独说明**：实验性、开发中和计划中的功能用 `<StatusTag>` 标出，不能写成已经可用。
