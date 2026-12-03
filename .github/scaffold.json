@@ -13,7 +13,7 @@
     "PACKAGE_NAME": "pt-tools",
     "OWNER": "sunerpy",
     "REPO": "pt-tools",
-    "CURRENT_VERSION": "1.2.0"
+    "CURRENT_VERSION": "1.3.0"
   },
   "drift_allow": [
     ".github/workflows/ci.yml",
