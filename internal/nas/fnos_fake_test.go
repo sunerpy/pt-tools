@@ -57,6 +57,9 @@ const (
 		{"name":"dm-1","uuid":"trim_3c4d-0","frsize":380107374182,"fssize":480107374182,"level":"basic","storId":2,
 		 "md":[{"name":"md1","uuid":"md-uuid-1","raidDisks":1,"level":"raid1","arrayState":"clean","syncAction":"idle",
 		 "disk":[{"name":"nvme0n1p1","arrState":"in_sync"}]}]}]}`
+	// fnosZFSGeneralBody 是一个 4 块盘的 ZFS raidz1 存储空间（#992）的 stor.general：md 不带成员、没有 fstype
+	fnosZFSGeneralBody = `{"array":[{"name":"trim_zfs-2","uuid":"trim_zfs-2","mountpoint":"/vol2","level":"raidz1",
+		"fssize":46356564934656,"frsize":27995850670080,"md":[{"vdName":"raidz1-0","level":"raidz1","raidDisks":4}]}]}`
 	fnosDisksBody = `{"disk":[
 		{"name":"sda","size":4000787030016,"modelName":"WDC WD40EFRX-68N32N0","serialNumber":"FAKESERIAL-A","type":"HDD",
 		 "protocol":"SATA","firmwareVersion":"82.00A82","logicalBlockSize":512,"diskGroup":"data","diskGroupEx":"data"},
@@ -698,4 +701,19 @@ func (c *fakeFnosConn) grant(reqid string, key, iv []byte) []byte {
 		"result": "succ", "token": tok.token, "longToken": tok.long, "uid": 1000, "admin": admin,
 		"secret": base64.StdEncoding.EncodeToString(buf),
 	})
+}
+
+// fnosZFSStateBody 是 fnosZFSGeneralBody 那个存储空间的 stor.state：前三块成员在线，第四块写 last。last 不是 ONLINE 时
+// 照飞牛的写法：开机时就不在的盘（CANT_OPEN）没有名字、vdName 是 GUID，md 上带飞牛数出来的 degraded 与 fixNeedDisks。
+func fnosZFSStateBody(last string) string {
+	fourth, flags := `{"vdName":"/dev/disk/by-partuuid/p-sdh","name":"sdh","arrState":"ONLINE","arrSlot":3}`, ""
+	if last != "ONLINE" {
+		fourth = `{"vdName":"12697004958210563210","arrState":"` + last + `","arrSlot":3}`
+		flags = `"degraded":1,"fixNeedDisks":1,`
+	}
+	return `{"state":[{"name":"trim_zfs-2","uuid":"trim_zfs-2","level":"raidz1","fssize":46356564934656,"frsize":27995850670080,
+		"md":[{"vdName":"raidz1-0","level":"raidz1","raidDisks":4,` + flags + `"disk":[
+		{"vdName":"/dev/disk/by-partuuid/p-sda","name":"sda","arrState":"ONLINE","arrSlot":0},
+		{"vdName":"/dev/disk/by-partuuid/p-sdb","name":"sdb","arrState":"ONLINE","arrSlot":1},
+		{"vdName":"/dev/disk/by-partuuid/p-sdc","name":"sdc","arrState":"ONLINE","arrSlot":2},` + fourth + `]}]}]}`
 }

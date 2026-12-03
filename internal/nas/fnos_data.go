@@ -380,24 +380,47 @@ func (s fnosStorage) label() string {
 	return strings.TrimSpace(s.Name)
 }
 
-// fnosStorState 是 stor.state：各个存储空间底下的 md 阵列与成员盘的状态（mdadm 的 array_state、sync_action 与成员的
-// state）。
+// fnosStorState 是 stor.state：各个存储空间底下的 md 阵列与成员盘的状态。软 RAID（mdadm）的存储空间写的是 mdadm 的
+// array_state、sync_action 与成员的 state。
+//
+// ZFS 的存储空间（#992）照飞牛 1.1.31 的存储程序（storage.hdl）读出来的样子写，飞牛 1.2.1202 上报告人贴的回应与它一致：
+// 每个顶层 vdev 一条 md，没有 arrayState、syncAction，level 是 vdev 的类型（mirror、raidz1…），raidDisks 是它直接带的盘数，
+// 成员原样写 zpool status -j 的状态（ONLINE 这类）；换盘、热备盘顶上时新旧两块都列着。单盘的顶层 vdev 与热备盘写在存储空间
+// 自己的 disk 里（热备盘的 arrState 是 hotSpare）。池挂起（SUSPENDED）时存储空间的 arrayState 是 broken；池降级时飞牛在
+// md 与存储空间上写它数出来的 degraded（不是 ONLINE 的成员数）；scrub、resilver 进行中时存储空间上有 scanStats。
 type fnosStorState struct {
-	State []struct {
-		Name string   `json:"name"`
-		UUID string   `json:"uuid"`
-		MD   []fnosMD `json:"md"`
-	} `json:"state"`
+	State []fnosStorPool `json:"state"`
+}
+
+// fnosStorPool 是 stor.state 里的一个存储空间。
+type fnosStorPool struct {
+	Name       string         `json:"name"`
+	UUID       string         `json:"uuid"`
+	ArrayState string         `json:"arrayState"`
+	Degraded   synoNum        `json:"degraded"`
+	ScanStats  *fnosScanStats `json:"scanStats"`
+	MD         []fnosMD       `json:"md"`
+	Disk       []fnosMember   `json:"disk"`
+}
+
+// fnosScanStats 是 ZFS 正在做的 scrub 或 resilver：function 是 SCRUB、ERRORSCRUB 或 RESILVER（NONE 是没在做）。
+type fnosScanStats struct {
+	Function string `json:"function"`
 }
 
 type fnosMD struct {
-	RaidDisks  synoNum `json:"raidDisks"`
-	ArrayState string  `json:"arrayState"`
-	SyncAction string  `json:"syncAction"`
-	Disk       []struct {
-		Name     string `json:"name"`
-		ArrState string `json:"arrState"`
-	} `json:"disk"`
+	Level      string       `json:"level"`
+	RaidDisks  synoNum      `json:"raidDisks"`
+	ArrayState string       `json:"arrayState"`
+	SyncAction string       `json:"syncAction"`
+	Degraded   synoNum      `json:"degraded"`
+	Disk       []fnosMember `json:"disk"`
+}
+
+// fnosMember 是阵列或 vdev 的一块成员盘：name 是盘或分区的名字（ZFS 里开机时就不在的盘没有），arrState 是它的状态。
+type fnosMember struct {
+	Name     string `json:"name"`
+	ArrState string `json:"arrState"`
 }
 
 // fnosHealth 是一个阵列的状态：Healthy 为空是不知道。
@@ -424,10 +447,22 @@ func (h fnosHealth) worse(o fnosHealth) bool {
 	return rank(h) > rank(o)
 }
 
+// wantDisks 是阵列要几块盘：raidDisks；没给时是除了备用盘以外的成员数。
+func (md fnosMD) wantDisks(spare int) int {
+	want := len(md.Disk) - spare
+	if n, ok := md.RaidDisks.float(); ok && n > 0 && n < math.MaxInt32 {
+		want = int(n)
+	}
+	return want
+}
+
 // mdHealth 按 mdadm 的状态判断一个阵列：成员有 faulty、同步的成员比阵列要的盘少是降级（备用盘不算）；阵列 broken 是已损毁、inactive 是没在
 // 运行；在 recover（重建）是不健康；resync、reshape 时不说健不健康；check、repair（校验）照常是健康；clean、active 而成员都
-// 同步是正常。别的状态照原样写、不说健不健康。
+// 同步是正常。别的状态照原样写、不说健不健康。ZFS 的 vdev 按 zfsHealth 算。
 func mdHealth(md fnosMD) fnosHealth {
+	if md.zfs() {
+		return zfsHealth(md)
+	}
 	no, yes := false, true
 	state := strings.ToLower(strings.TrimSpace(md.ArrayState))
 	sync := strings.ToLower(strings.TrimSpace(md.SyncAction))
@@ -442,11 +477,7 @@ func mdHealth(md fnosMD) fnosHealth {
 			spare++
 		}
 	}
-	// 阵列要几块盘：raidDisks；没给时是除了备用盘以外的成员数
-	want := len(md.Disk) - spare
-	if n, ok := md.RaidDisks.float(); ok && n > 0 && n < math.MaxInt32 {
-		want = int(n)
-	}
+	want := md.wantDisks(spare)
 	switch {
 	case state == "broken":
 		return fnosHealthOf("已损毁", &no)
@@ -472,6 +503,78 @@ func mdHealth(md fnosMD) fnosHealth {
 		return fnosHealthOf("正常", &yes)
 	}
 	return fnosHealthOf(md.ArrayState, nil)
+}
+
+// fnosZFSStates 是 zpool status -j 给成员盘（叶子 vdev）写的状态，飞牛照原样写进 arrState（#992），值是在不在线。只有
+// ONLINE 是好的（zpool-status 文档的例子写的是 HEALTHY，也当在线）；DEGRADED（错误太多）、FAULTED、OFFLINE、REMOVED（被
+// 拔掉）、CANT_OPEN（打不开，开机时就不在的盘也是它）、CLOSED、UNKNOWN 都是这块盘出了问题，UNAVAIL 是文本输出里 CANT_OPEN
+// 的写法。飞牛自己也是这样算：不是 ONLINE 的成员都记成故障或缺失。
+var fnosZFSStates = map[string]bool{
+	"ONLINE": true, "HEALTHY": true,
+	"DEGRADED": false, "FAULTED": false, "OFFLINE": false, "REMOVED": false, "CANT_OPEN": false, "CLOSED": false,
+	"UNKNOWN": false, "UNAVAIL": false,
+}
+
+// fnosHotSpare 是飞牛给热备盘写的 arrState（ZFS 自己的 AVAIL、INUSE 飞牛不转）。
+const fnosHotSpare = "hotSpare"
+
+// fnosZFSState 报告成员盘的状态是不是 ZFS 的写法（known）、在不在线（online）。
+func fnosZFSState(arrState string) (online, known bool) {
+	online, known = fnosZFSStates[strings.ToUpper(strings.TrimSpace(arrState))]
+	return online, known
+}
+
+// fnosZFSLevel 报告 level 是不是 ZFS 的 vdev 类型：飞牛把 vdev 名去掉序号写成 level（mirror-0 写 mirror，raidz1-0 写
+// raidz1，还有 raidz2、raidz3、draid1–3 与 stripe），飞牛自己的网页也按它认 ZFS。软 RAID 写 raid1、basic 这些，撞不上。
+func fnosZFSLevel(level string) bool {
+	l := strings.ToLower(strings.TrimSpace(level))
+	return l == "mirror" || l == "stripe" || strings.HasPrefix(l, "raidz") || strings.HasPrefix(l, "draid")
+}
+
+// zfs 报告 md 是不是 ZFS 的 vdev：level 是 ZFS 的类型；没写 level 时，没有 arrayState、成员里有写 ZFS 状态的也算。
+func (md fnosMD) zfs() bool {
+	if fnosZFSLevel(md.Level) {
+		return true
+	}
+	if strings.TrimSpace(md.Level) != "" || strings.TrimSpace(md.ArrayState) != "" {
+		return false
+	}
+	for _, d := range md.Disk {
+		if _, known := fnosZFSState(d.ArrState); known {
+			return true
+		}
+	}
+	return false
+}
+
+// zfsHealth 判断 ZFS 的一个顶层 vdev（#992）：坏的盘超过冗余时飞牛写 arrayState broken，是已损毁；有不是 ONLINE 的成员（写
+// 热备盘的不算）、飞牛数出来的 degraded 大于 0、在线的成员比 raidDisks 少，都是降级；换盘、热备盘顶上时旧的那块坏着也算
+// 降级。成员一块都没有时不说健不健康，别的是正常。
+func zfsHealth(md fnosMD) fnosHealth {
+	no, yes := false, true
+	if strings.EqualFold(strings.TrimSpace(md.ArrayState), "broken") {
+		return fnosHealthOf("已损毁", &no)
+	}
+	online, bad, spare := 0, 0, 0
+	for _, d := range md.Disk {
+		if strings.EqualFold(strings.TrimSpace(d.ArrState), fnosHotSpare) {
+			spare++
+			continue
+		}
+		if ok, _ := fnosZFSState(d.ArrState); ok {
+			online++
+		} else {
+			bad++
+		}
+	}
+	degraded, _ := md.Degraded.float()
+	switch {
+	case bad > 0 || degraded > 0 || online < md.wantDisks(spare):
+		return fnosHealthOf("降级", &no)
+	case online == 0:
+		return fnosHealthOf("", nil)
+	}
+	return fnosHealthOf("正常", &yes)
 }
 
 // fnosPartRe 是分区的名字：成员盘写的可能是分区（sdb3、nvme0n1p2），算硬盘时去掉分区号。
@@ -501,7 +604,7 @@ func fnosPools(list []fnosStorage, st *fnosStorState) fnosStorageView {
 		if st != nil {
 			for _, x := range st.State {
 				if (s.UUID != "" && x.UUID == s.UUID) || (s.UUID == "" && x.Name != "" && x.Name == s.Name) {
-					p.Status, p.Healthy, p.Disks = view.apply(p.Name, x.MD)
+					p.Status, p.Healthy, p.Disks = view.apply(p.Name, x)
 					break
 				}
 			}
@@ -512,15 +615,19 @@ func fnosPools(list []fnosStorage, st *fnosStorState) fnosStorageView {
 }
 
 // apply 合并一个存储空间底下的各个阵列：状态取最差的那个；硬盘数是成员盘去重以后的块数，并记下每块硬盘在哪个存储空间里。
-func (v *fnosStorageView) apply(pool string, mds []fnosMD) (string, *bool, int) {
+// 存储空间自己写着 arrayState broken（ZFS 的池挂起）时是已损毁。ZFS 的存储空间另看这几项（#992）：单盘的顶层 vdev 同成员盘
+// 一样判断、计数（热备盘不算）；飞牛在存储空间上数出来的 degraded 大于 0 是降级；resilver 进行中是重建中，健康时在 scrub
+// 是校验中。
+func (v *fnosStorageView) apply(pool string, st fnosStorPool) (string, *bool, int) {
 	var worst *fnosHealth
-	seen := map[string]bool{}
-	for _, md := range mds {
-		h := mdHealth(md)
+	take := func(h fnosHealth) {
 		if worst == nil || h.worse(*worst) {
 			worst = &h
 		}
-		for _, d := range md.Disk {
+	}
+	seen := map[string]bool{}
+	count := func(members []fnosMember) {
+		for _, d := range members {
 			disk := fnosDiskOf(d.Name)
 			if disk == "" || seen[disk] {
 				continue
@@ -531,8 +638,44 @@ func (v *fnosStorageView) apply(pool string, mds []fnosMD) (string, *bool, int) 
 			}
 		}
 	}
+	zfs := false
+	for _, md := range st.MD {
+		zfs = zfs || md.zfs()
+		take(mdHealth(md))
+		count(md.Disk)
+	}
+	var single []fnosMember
+	for _, d := range st.Disk {
+		if _, known := fnosZFSState(d.ArrState); known {
+			single = append(single, d)
+		}
+	}
+	if len(single) > 0 {
+		zfs = true
+		take(zfsHealth(fnosMD{Disk: single}))
+		count(single)
+	}
+	no, yes := false, true
+	if strings.EqualFold(strings.TrimSpace(st.ArrayState), "broken") {
+		return "已损毁", &no, len(seen)
+	}
 	if worst == nil {
 		return "", nil, 0
+	}
+	if zfs {
+		if n, _ := st.Degraded.float(); n > 0 && (worst.Healthy == nil || *worst.Healthy) {
+			worst = &fnosHealth{Status: "降级", Healthy: &no}
+		}
+		scan := ""
+		if st.ScanStats != nil {
+			scan = strings.ToUpper(strings.TrimSpace(st.ScanStats.Function))
+		}
+		switch {
+		case scan == "RESILVER":
+			worst = &fnosHealth{Status: "重建中", Healthy: &no}
+		case (scan == "SCRUB" || scan == "ERRORSCRUB") && worst.Healthy != nil && *worst.Healthy:
+			worst = &fnosHealth{Status: "校验中", Healthy: &yes}
+		}
 	}
 	return worst.Status, worst.Healthy, len(seen)
 }
