@@ -308,6 +308,38 @@ func TestPush_MarkerKeepsNewerStoredReading(t *testing.T) {
 	}
 }
 
+// 库里留着以前那一份较旧的读取（再推以前推过、免费结束时被删掉的种子）：标记写下这次更新的读取，加入超时留给对账时，
+// 对账按这次的免费期算，不当成以前那一份的、记成不免费（#986 第 10 轮评审）。
+func TestPush_MarkerWritesNewerReadingOverOlderStored(t *testing.T) {
+	r := pushRig(t)
+	data := roundTorrentBytes("older-stored")
+	h := hashOfBytes(t, data)
+	pushed := true
+	dlID := r.dlID("qb")
+	oldEnd := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	oldRead := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	require.NoError(t, r.db.DB.Create(&models.TorrentInfo{
+		SiteName: "springsunday", TorrentID: "os", TorrentHash: &h, IsPushed: &pushed,
+		DownloaderID: &dlID, DownloaderName: "qb", IsPausedBySystem: true, PauseReason: "免费期结束，自动删除（未完成）",
+		IsFree: true, FreeLevel: "free", FreeValidity: string(v2.FreeUntil), FreeEndTime: &oldEnd, FreeVerifiedAt: &oldRead,
+	}).Error)
+	var during models.TorrentInfo
+	r.dls["qb"].onAdd = func(string) { during = r.record("os") }
+	r.dls["qb"].errOnAdd = map[string]error{h: errors.New("context deadline exceeded")}
+	now := time.Now()
+	end := now.Add(6 * time.Hour).Truncate(time.Second)
+	req := keepPausedNotify(r, "os", data, "qb")
+	req.Snapshot = untilSnap(now, end)
+
+	_, err := PushTorrentToDownloader(context.Background(), req)
+	require.Error(t, err)
+	require.NotNil(t, during.FreeEndTime)
+	assert.True(t, end.Equal(*during.FreeEndTime), "标记写下这次读到的免费期")
+	after := r.record("os")
+	require.NotNil(t, after.PushPendingAt, "标记留给对账")
+	assert.Nil(t, StaleFreeColumns(after), "对账按这次的免费期算")
+}
+
 // 推送的资格来自调用方带的信息（没有读取时间）：标记不盖掉库里有读取时间的那份（#986 第 9 轮评审）。
 func TestPush_UntimedMarkerSnapshotKeepsStoredReading(t *testing.T) {
 	r := pushRig(t)

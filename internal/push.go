@@ -989,7 +989,8 @@ func markPushPending(req PushTorrentRequest, target pushTarget, hash string, sna
 
 // markerSnapshotColumns 是推送标记写下的资格快照：只在不比库里的读取旧时写（同 RSS 刷新的 notOlderSnapshot），没有读取时间的
 // 不盖掉有读取时间的。不管新旧都写的话会把 free_verified_at 改早，加入期间比库里旧的读取（另一条 RSS 的刷新）就写得进来，
-// 连同它给受监控的那一份排下的计划暂停，没加进去时写回也去不掉（#986 第 9 轮评审）。对账照旧用库里的资格，那是两份里新的。
+// 连同它给受监控的那一份排下的计划暂停，没加进去时写回也去不掉（#986 第 9 轮评审）。对账照旧用库里的资格：两份里读取时间较新的，
+// 这次的读取更新时就是它。
 // UPDATE 里各列的 CASE 读到的都是改以前的 free_verified_at，要么全写要么全不写。
 func markerSnapshotColumns(snap v2.PromotionSnapshot) map[string]any {
 	cond, args := "free_verified_at IS NULL", []any{}
@@ -1050,8 +1051,8 @@ func markerUndoColumns(siteID, torrentID string, snap *v2.PromotionSnapshot) map
 // 「免费期过了」（free_ended_at）跟着写回：刷新按标记写下的临时资格（免费）记下的免费结束，在以前不免费时也要去掉，
 // 不然原来那一份同样被删掉（#986 第 6 轮评审）。UPDATE 里 CASE 读到的都是改以前的值。
 func snapshotUndoColumns(cur models.TorrentInfo, snap v2.PromotionSnapshot) map[string]any {
-	// 「更新的读取」按标记写下的读取与写标记以前库里的读取里较晚的那个比：标记不管新旧都写，可能把 free_verified_at 改早，
-	// 这期间写进来的、比以前那份旧的读取没有标记时写不进来，不能当成更新的留着（#986 第 8 轮评审）
+	// 「更新的读取」按标记写下的读取与写标记以前库里的读取里较晚的那个比。标记只写不比库里旧的读取（见 markerSnapshotColumns），
+	// 加入期间库里的 free_verified_at 本来就不早于这两个；别处写进来的更早或没有读取时间的资格不当成更新的留着（#986 第 8、9 轮评审）
 	ref := snapshotFieldsOf(snap).verified
 	if before := dbTimePtr(cur.FreeVerifiedAt); before != nil && (ref == nil || before.After(*ref)) {
 		ref = before
