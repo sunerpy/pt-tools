@@ -377,6 +377,13 @@ func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
 			note: "S01E02 按追剧推送时对的标题（跨季接着编号）算是 S02E02",
 		},
 		{
+			// 标题写明 S00（特别篇）：追剧不会按跨季收它，记的是以前没有跨季规则时的第 10 集；不按标题重算，照文件名
+			name: "标题写明 S00", title: "[GRP] The Last of Us S00E10 [1080p]", subtitle: "最后生还者 第二季",
+			torrent: "[GRP] The Last of Us S2 - 10 [1080p].mkv", files: map[string]int{"[GRP] The Last of Us S2 - 10 [1080p].mkv": 5}, rec: [2]int{10, 10},
+			want: map[string]string{"[GRP] The Last of Us S2 - 10 [1080p].mkv": "最后生还者 - S02E10.mkv"},
+			note: "-",
+		},
+		{
 			name: "推送以后改了规则、文件名也只写了集号", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us - 12 [1080p].mkv",
 			files: map[string]int{"[GRP] The Last of Us - 12 [1080p].mkv": 5}, rec: [2]int{3, 3}, rules: epoffset.Rules{"grp": {Offset: -10, Cross: true}},
 			want: map[string]string{"[GRP] The Last of Us - 12 [1080p].mkv": "最后生还者 - S02E02.mkv"},
