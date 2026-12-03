@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -333,28 +335,107 @@ func TestOrganizeCrossSeasonSeveralFollows(t *testing.T) {
 	}, targets)
 }
 
-// 种子里只有一个视频：追剧推送时只看站点标题（「- 12」，当作第 1 季跨季，第 3 集），整理时季也按标题，文件名里写的 S2 不算。
+// 种子里只有一个视频：季集照文件名（和按文件认集一样），标题与文件名的编号方式不同也对得上追剧记的集；两边对不上的种子追剧推送前
+// 就不要了（见 subscribe 的 singleVideoMismatch）。只下了一集的整季包也照文件名，和全下完时一样。
 func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
+	cases := []struct {
+		name, title, file string
+		total             int
+		want              string
+	}{
+		{"标题写这一季、文件名接着编号", "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP", "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv", 3, "最后生还者 - S02E01.mkv"},
+		{"标题接着编号、文件名写这一季", "The.Last.of.Us.S01E21.1080p.WEB-DL-GRP", "The.Last.of.Us.S02E12.1080p.WEB-DL-GRP.mkv", 24, "最后生还者 - S02E12.mkv"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.defaultLibraries()
+			e.settings(SettingsInput{MinVideoMB: 1})
+			const h = "babababababababababababababababababababa"
+			e.addTorrent(h, c.file, map[string]int{c.file: 5}, func(t *downloader.Torrent) { t.Category = "tv" })
+			hint := crossHint()
+			hint.Follows[0].Title, hint.Follows[0].Total = c.title, c.total
+			e.followHint(hint)
+			_, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
+			assert.Equal(t, map[string]string{c.file: c.want}, targets)
+		})
+	}
+
 	e := newEnv(t)
 	e.defaultLibraries()
 	e.settings(SettingsInput{MinVideoMB: 1})
-	const h = "babababababababababababababababababababa"
-	name := "[GRP] The Last of Us S2 - 12 [1080p].mkv"
-	e.addTorrent(h, name, map[string]int{name: 5}, func(t *downloader.Torrent) { t.Category = "tv" })
+	const h = "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc"
+	name := "The.Last.of.Us.S02E01-E03.1080p.WEB-DL-GRP"
+	e.addTorrent(h, name, map[string]int{
+		name + "/The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv": 5,
+		name + "/The.Last.of.Us.S01E11.1080p.WEB-DL-GRP.mkv": 5,
+		name + "/The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": 5,
+	}, func(t *downloader.Torrent) { t.Category = "tv" })
+	e.dl.mu.Lock()
+	for i := range e.dl.files[h] {
+		if !strings.HasSuffix(e.dl.files[h][i].Name, "S01E12.1080p.WEB-DL-GRP.mkv") {
+			e.dl.files[h][i].Progress = 0
+		}
+	}
+	e.dl.mu.Unlock()
 	hint := crossHint()
-	hint.Follows[0].Title = "[GRP] The Last of Us - 12 [1080p]"
+	hint.Follows[0].Title = name
 	e.followHint(hint)
-	_, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
-	assert.Equal(t, map[string]string{name: "最后生还者 - S02E03.mkv"}, targets)
+	p, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
+	require.Len(t, p.Items, 1, "只下了第 3 集")
+	assert.Equal(t, map[string]string{"The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E03.mkv"}, targets)
+}
 
-	// 标题写了这一季：按 TMDB 的集号，文件名照旧
-	hint.Follows[0].Title = "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP"
+// 已经按文件名的季集整理过的文件（那时还没有跨季的规则，剧集组里没有这一集）：再整理时照记录留着，剧集组的说明也照旧写。
+func TestOrganizeCrossSeasonKeepsGroupNote(t *testing.T) {
+	e := newEnv(t)
+	e.defaultLibraries()
+	e.settings(SettingsInput{MinVideoMB: 1})
+	e.crossTorrent()
+	title := crossHint().Follows[0].Title
+	e.followHint(MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, EpisodeGroup: tlouDVD, Follows: []FollowSeason{{Season: 1, Title: title}}})
+	_, err := e.svc.Organize(e.ctx, Request{DownloaderID: 1, Hash: crossHash})
+	require.NoError(t, err)
+	const file = "The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP.mkv"
+	const miss = "里没有第 1 组第 10–11 集，按文件名里的季集整理"
+
+	hint := crossHint()
+	hint.EpisodeGroup = tlouDVD
+	hint.Follows = append(hint.Follows, FollowSeason{Season: 1, Title: title})
 	e.followHint(hint)
-	const h2 = "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc"
-	name2 := "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP.mkv"
-	e.addTorrent(h2, name2, map[string]int{name2: 5}, func(t *downloader.Torrent) { t.Category = "tv" })
-	_, targets = previewTargets(t, e, Request{DownloaderID: 1, Hash: h2})
-	assert.Equal(t, map[string]string{name2: "最后生还者 - S02E01.mkv"}, targets)
+	p, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: crossHash})
+	assert.Equal(t, "最后生还者 - S01E10-E11.mkv", targets[file], "照记录留在原来的位置")
+	found := false
+	for _, it := range p.Items {
+		if filepath.Base(it.Rel) == file {
+			found = true
+			assert.Equal(t, ItemDone, it.Status)
+			assert.Contains(t, it.groupNote, miss)
+			assert.Empty(t, it.offsetNote)
+		}
+	}
+	require.True(t, found)
+	assert.True(t, slices.ContainsFunc(p.Notes, func(n string) bool { return strings.HasPrefix(n, file+"：") && strings.Contains(n, miss) }), p.Notes)
+
+	// 记录是按别的偏移换算过的（不是文件名的季集）：照记录留着，剧集组的说明不写
+	e2 := newEnv(t)
+	e2.defaultLibraries()
+	e2.settings(SettingsInput{MinVideoMB: 1})
+	e2.crossTorrent()
+	hint8 := crossHint()
+	hint8.EpisodeGroup = tlouDVD
+	hint8.Follows[0].Offsets = epoffset.Rules{"grp": {Offset: -8, Cross: true}}
+	e2.followHint(hint8)
+	_, err = e2.svc.Organize(e2.ctx, Request{DownloaderID: 1, Hash: crossHash})
+	require.NoError(t, err)
+	e2.followHint(hint)
+	p2, targets2 := previewTargets(t, e2, Request{DownloaderID: 1, Hash: crossHash})
+	assert.Equal(t, "最后生还者 - S02E02-E03.mkv", targets2[file])
+	for _, it := range p2.Items {
+		if filepath.Base(it.Rel) == file {
+			assert.Empty(t, it.groupNote)
+		}
+	}
 }
 
 // 最新那条记录的追剧选了剧集组（第 1 季，DVD），第 2 季的追剧跨季接着编号：剧集组里没有的文件照样按第 2 季的规则换算，

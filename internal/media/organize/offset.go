@@ -19,9 +19,9 @@ import (
 // shiftEpisodes 按追剧跨季接着编号的规则换算一个文件的季集（planItems 算好的季集：文件名里的，没写季时是种子名的，都没写时是
 // 第 1 季；按剧集组换算了的不到这里）。fm 是文件名解析出的。几个追剧（同一部剧的几季）都有这个种子时从后面的季往前试，换得出
 // 那一季的集的用它：接着编号时后面的季的偏移更大，换得出的集不会落在前面的季里。每个追剧按它对这个种子用的标题（见
-// FollowSeason.Title）选规则、认季：规则先按标题里的组，认不出时看文件名；季按文件名里写的，没写时按标题自己写的，都没写是第 1 季。
-// 种子里只有一个视频时季按标题：追剧推送时只看标题，不看文件名。写的季要在追剧的季前面，文件名写明 S00 的特别篇不算，选了剧集组的
-// 追剧没有集号偏移（剧集组自己换算季集）；换不出哪一季的集的（前面的季自己的集、更后面的季的集）照文件名。
+// FollowSeason.Title）选规则、认季：规则先按标题里的组，认不出时看文件名；季按文件名里写的，没写时按标题自己写的，都没写是第 1 季
+// （和追剧按文件认集一样；种子里只有一个视频时，追剧推送前核对过文件名算出的集和标题的一样）。写的季要在追剧的季前面，文件名写明
+// S00 的特别篇不算，选了剧集组的追剧没有集号偏移（剧集组自己换算季集）；换不出哪一季的集的（前面的季自己的集、更后面的季的集）照文件名。
 func (s *Service) shiftEpisodes(ctx context.Context, p *Plan, it *PlanItem, fm meta.Meta) {
 	h := p.follow
 	if h == nil || len(h.Follows) == 0 || h.MediaType != tmdb.KindTV || p.Match == nil || h.TMDBID != p.Match.ID {
@@ -37,7 +37,7 @@ func (s *Service) shiftEpisodes(ctx context.Context, p *Plan, it *PlanItem, fm m
 		tm := s.followTitle(ctx, p, f.Title)
 		r, ok := f.Offsets.For(firstNonEmpty(tm.Group, fm.Group))
 		season := fm.Season
-		if season == 0 || (len(p.Items) == 1 && tm.Episode > 0) {
+		if season == 0 {
 			season = tm.Season
 		}
 		if !ok || !r.Crosses(season, f.Season) {
@@ -48,6 +48,8 @@ func (s *Service) shiftEpisodes(ctx context.Context, p *Plan, it *PlanItem, fm m
 			continue
 		}
 		written := transfer.SeasonEpisode(max(season, 1), it.Episode, it.EpisodeEnd)
+		// 剧集组里没有、按文件名里的季集的说明不再成立；已经整理过、照记录留在文件名的季集上时再写回去（见 keepRowEpisodes）
+		it.unshifted, it.groupMiss = [3]int{it.Season, it.Episode, it.EpisodeEnd}, it.groupNote
 		p.dropNote(it)
 		it.Season, it.Episode, it.EpisodeEnd = f.Season, from, 0
 		if to > from {

@@ -167,6 +167,9 @@ type PlanItem struct {
 	groupNote string
 	// offsetNote 是按追剧的集号偏移换算这个文件的集号的说明（见 shiftEpisodes）：写进整理记录
 	offsetNote string
+	// unshifted、groupMiss 是跨季换算以前的季集与那时的剧集组说明（见 shiftEpisodes、keepRowEpisodes）
+	unshifted [3]int
+	groupMiss string
 	// prior 是换条目以前的整理记录（值拷贝，见 ItemChange）：换好以后按它删掉旧位置的文件
 	prior *models.MediaTransferHistory
 	// keep 表示条目变了、但这个文件不换（移动整理的、导入的、源文件不在、新位置被占着）：库里的文件与记录都原样不动

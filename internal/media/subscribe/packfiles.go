@@ -57,6 +57,44 @@ func (s *Service) fileMapper(ctx context.Context, sub *models.MediaSubscription,
 	return mp
 }
 
+// singleVideoMismatch 核对只有一个视频的种子（几集一起的也算）：追剧有跨季接着编号的规则时，追剧按标题算集，整理入库按文件名认
+// 季集（见 organize 的 shiftEpisodes，和按文件认集一样）。标题与文件名的编号方式不一样时（例如标题只写了集号、文件名写了这一季）
+// 两边算出的集不同，整理进库的那一集台账认不出、还会再下：这样的种子不推，返回原因。对得上、不是一个视频、追剧没有跨季的规则
+// （或者选了剧集组）时为空，和以前一样。
+func (s *Service) singleVideoMismatch(ctx context.Context, sub *models.MediaSubscription, o scored, data []byte) string {
+	files, err := reseed.TorrentFiles(data)
+	if err != nil {
+		return ""
+	}
+	video := ""
+	for _, f := range files {
+		if !transfer.IsVideo(f.Path) {
+			continue
+		}
+		if video != "" {
+			return ""
+		}
+		video = f.Path
+	}
+	mp := s.fileMapper(ctx, sub, o.c.Meta, o.c.Item.Title)
+	if video == "" || !mp.crossRule() || mp.grouped() {
+		return ""
+	}
+	var want []int
+	for n := o.sp.Start; n > 0 && n <= max(o.sp.End, o.sp.Start); n++ {
+		want = append(want, n)
+	}
+	got, _ := s.videoEpisodes(ctx, mp, video)
+	if slices.Equal(got, want) {
+		return ""
+	}
+	file := "对不出这一季的集"
+	if len(got) > 0 {
+		file = "是 " + episodeList(got)
+	}
+	return fmt.Sprintf("种子里的视频 %s 按集号规则%s，标题算的是 %s，整理入库会对不上，没有推送", path.Base(video), file, episodeList(want))
+}
+
 // planFiles 按种子文件算这次要下的集（m 是种子标题 title 解析出的）；单文件的种子没得选，返回 nil。
 func (s *Service) planFiles(ctx context.Context, sub *models.MediaSubscription, m meta.Meta, title string, data []byte, want map[int]bool) *filePlan {
 	files, err := reseed.TorrentFiles(data)
