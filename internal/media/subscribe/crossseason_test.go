@@ -641,6 +641,11 @@ func TestCrossViewSubtitleSeason(t *testing.T) {
 	assert.Equal(t, "标题只写了第 10 集（当作第 1 季），按集号偏移 -9 算作第 2 季第 1 集", o.note)
 
 	assert.Equal(t, 2, view("The.Last.of.Us.S02E01.1080p.WEB-DL-GRP", "最后生还者 第二季").Season, "标题自己写了季")
+	// 集号也只在副标题里：照样当作第 1 季跨季（organize 的 titleShift 对同样的标题与副标题算出同一集）
+	epSub := v2.TorrentItem{Title: "[GRP] The Last of Us [1080p]", Subtitle: "最后生还者 第二季 第10集"}
+	eo := mt.matchOffer(view(epSub.Title, epSub.Subtitle), epSub)
+	require.True(t, eo.ok, eo.why)
+	assert.Equal(t, span{Start: 1, End: 1}, eo.sp)
 	assert.Equal(t, 2, view("[YY] The Last of Us - 10 [1080p]", "最后生还者 第二季").Season, "这个组没有跨季的规则")
 	assert.Equal(t, e.svc.parse(e.ctx, it.Title, ""), view(it.Title, ""), "没有副标题时原样")
 	whole := v2.TorrentItem{Title: "[GRP] The Last of Us [1080p]", Subtitle: "最后生还者 第二季 全3集"}
@@ -674,6 +679,7 @@ func TestCrossViewSubtitleSeason(t *testing.T) {
 	require.Len(t, hint.Follows, 1)
 	assert.Equal(t, []int{1, 1}, []int{hint.Follows[0].Episode, max(hint.Follows[0].EpisodeEnd, hint.Follows[0].Episode)})
 	assert.False(t, hint.Follows[0].Planned, "按标题算的")
+	assert.Equal(t, it.Subtitle, hint.Follows[0].Subtitle, "副标题一起带上：整理时和推送一样按标题与副标题算")
 }
 
 // 整季包只在副标题里写了第几季、文件名只写了接着编的集号：文件按标题自己写的季（没写，当作第 1 季）跨季换算，和整理入库一样。

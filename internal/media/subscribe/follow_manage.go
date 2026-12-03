@@ -450,7 +450,7 @@ func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) 
 		return organize.MediaHint{}, false, nil
 	}
 	var rows []models.MediaSubscriptionTorrent
-	if err := s.cfg.DB.WithContext(ctx).Select("id", "subscription_id", "downloader_id", "title", "episode", "episode_end", "complete", "covered_episodes").
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "subscription_id", "downloader_id", "title", "subtitle", "episode", "episode_end", "complete", "covered_episodes").
 		Where("info_hash = ?", hash).Order("id DESC").Find(&rows).Error; err != nil {
 		return organize.MediaHint{}, false, fmt.Errorf("读取订阅的种子失败: %w", err)
 	}
@@ -513,7 +513,7 @@ func (s *Service) followSeasons(ctx context.Context, sub models.MediaSubscriptio
 	for _, f := range subs {
 		rec := recs[f.ID]
 		fs := organize.FollowSeason{
-			Season: f.Season, Total: f.TotalEpisodes, Title: rec.Title, Episode: rec.Episode, EpisodeEnd: rec.EpisodeEnd,
+			Season: f.Season, Total: f.TotalEpisodes, Title: rec.Title, Subtitle: rec.Subtitle, Episode: rec.Episode, EpisodeEnd: rec.EpisodeEnd,
 			Planned: rec.Complete || strings.TrimSpace(rec.CoveredEpisodes) != "",
 		}
 		// 选了剧集组的追剧不跨季：季集按剧集组换算

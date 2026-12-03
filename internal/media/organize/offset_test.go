@@ -339,14 +339,14 @@ func TestOrganizeCrossSeasonSeveralFollows(t *testing.T) {
 // 缺的集、认领）、记的集数和文件不一样（没下完）、追剧没有跨季的规则时照文件名。
 func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
 	cases := []struct {
-		name, title string
-		files       map[string]int
-		torrent     string
-		rec         [2]int
-		planned     bool
-		rules       epoffset.Rules
-		total       int
-		want        map[string]string
+		name, title, subtitle string
+		files                 map[string]int
+		torrent               string
+		rec                   [2]int
+		planned               bool
+		rules                 epoffset.Rules
+		total                 int
+		want                  map[string]string
 		// note 是那个文件的换算说明（"-" 是不该有说明）；为空时不查
 		note string
 	}{
@@ -361,6 +361,20 @@ func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
 			name: "推送以后改了规则：按现在的规则", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
 			files: map[string]int{"[GRP] The Last of Us S2 - 12 [1080p].mkv": 5}, rec: [2]int{3, 3}, rules: epoffset.Rules{"grp": {Offset: -10, Cross: true}},
 			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E02.mkv"},
+		},
+		{
+			// 标题没写集号，集号在副标题里，副标题写的季不算（和追剧对种子时一样）：当作第 1 季第 10 集，跨季是第 1 集
+			name: "集号在副标题里", title: "[GRP] The Last of Us [1080p]", subtitle: "最后生还者 第二季 第10集",
+			torrent: "The.Last.of.Us.S02E10.1080p.WEB-DL-GRP.mkv", files: map[string]int{"The.Last.of.Us.S02E10.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{1, 1},
+			want: map[string]string{"The.Last.of.Us.S02E10.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E01.mkv"},
+			note: "S02E10 按追剧推送时对的标题（跨季接着编号）算是 S02E01",
+		},
+		{
+			// 标题自己写了这一季：按 TMDB 的集号（文件名只写了集号，照文件名会进第 1 季）
+			name: "标题写了季、副标题也写了", title: "The.Last.of.Us.S02E02.1080p.WEB-DL-GRP", subtitle: "最后生还者 第二季",
+			torrent: "The.Last.of.Us.E02.1080p.WEB-DL-GRP.mkv", files: map[string]int{"The.Last.of.Us.E02.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{2, 2},
+			want: map[string]string{"The.Last.of.Us.E02.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E02.mkv"},
+			note: "S01E02 按追剧推送时对的标题（跨季接着编号）算是 S02E02",
 		},
 		{
 			name: "推送以后改了规则、文件名也只写了集号", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us - 12 [1080p].mkv",
@@ -452,7 +466,7 @@ func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
 			e.addTorrent(h, c.torrent, c.files, func(t *downloader.Torrent) { t.Category = "tv" })
 			hint := crossHint()
 			f := &hint.Follows[0]
-			f.Title, f.Episode, f.EpisodeEnd, f.Planned = c.title, c.rec[0], c.rec[1], c.planned
+			f.Title, f.Subtitle, f.Episode, f.EpisodeEnd, f.Planned = c.title, c.subtitle, c.rec[0], c.rec[1], c.planned
 			if c.total > 0 {
 				f.Total = c.total
 			}

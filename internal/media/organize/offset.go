@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
@@ -93,8 +94,9 @@ func (s *Service) fileShift(ctx context.Context, p *Plan, it *PlanItem, fm meta.
 
 // titleShift 是只有一个视频、追剧推送时按标题算集的种子按标题该进的季集（不改 it）。追剧推送这样的种子时只看标题（几个文件的种子
 // 才按文件认）；标题与文件名的编号方式不同时（标题只写了接着编的集号、文件名写了这一季，或者反过来）照文件名会算出别的集，台账
-// 认不出、还会再下。集按这个追剧现在的规则对标题重算（和追剧现在对这个标题的算法一样，推送以后改了规则时跟着新规则）：规则按标题的组
-// 选，季按标题自己写的（不看副标题，只写了集号的当作第 1 季），写的是前面的季时按偏移换算，写的就是这一季时按 TMDB 的集号。只在
+// 认不出、还会再下。集按这个追剧现在的规则对标题与副标题重算（和追剧对种子的算法一样，见 subscribe 的 crossView 与 crossSeason；
+// 推送以后改了规则时跟着新规则）：规则按标题的组选，集号标题里没写时看副标题，季只看标题自己写的（副标题里写的季不算，只写了集号的
+// 当作第 1 季），写的是前面的季时按偏移换算，写的就是这一季时按 TMDB 的集号。只在
 // 这个追剧记下的是按标题算的（不是按文件认的）、标题的组的规则跨季接着编号、算出的集数和这个文件一样（种子没下完、只整理到一部分
 // 时不算）时有，第二个返回值为真。
 func (s *Service) titleShift(ctx context.Context, p *Plan, it *PlanItem) (shift, bool) {
@@ -102,7 +104,10 @@ func (s *Service) titleShift(ctx context.Context, p *Plan, it *PlanItem) (shift,
 		if f.Planned || f.Episode <= 0 || f.Season <= 1 || len(f.Offsets) == 0 || epoffset.Special(f.Title) {
 			continue
 		}
-		tm := s.followTitle(ctx, p, f.Title)
+		tm := s.parseTitle(ctx, p, f.Title, f.Subtitle)
+		if tm.Season != 0 && strings.TrimSpace(f.Subtitle) != "" && s.followTitle(ctx, p, f.Title).Season == 0 {
+			tm.Season, tm.SeasonEnd = 0, 0
+		}
 		r, ok := f.Offsets.For(tm.Group)
 		if !ok || !r.Cross || r.Offset >= 0 || tm.Episode <= 0 || tm.SeasonEnd > max(tm.Season, 1) {
 			continue
@@ -133,17 +138,23 @@ func (s *Service) followTitle(ctx context.Context, p *Plan, title string) meta.M
 	if title == "" {
 		return p.meta
 	}
-	if m, ok := p.titleMetas[title]; ok {
+	return s.parseTitle(ctx, p, title, "")
+}
+
+// parseTitle 解析追剧对这个种子用的标题与副标题（有识别词时同样套用；一次整理里同样的只解析一次）。
+func (s *Service) parseTitle(ctx context.Context, p *Plan, title, subtitle string) meta.Meta {
+	key := title + "\x00" + subtitle
+	if m, ok := p.titleMetas[key]; ok {
 		return m
 	}
-	m, err := s.cfg.Recognizer.Parse(ctx, title, "")
+	m, err := s.cfg.Recognizer.Parse(ctx, title, subtitle)
 	if err != nil {
-		m = meta.Parse(title, "")
+		m = meta.Parse(title, subtitle)
 	}
 	if p.titleMetas == nil {
 		p.titleMetas = map[string]meta.Meta{}
 	}
-	p.titleMetas[title] = m
+	p.titleMetas[key] = m
 	return m
 }
 
