@@ -90,7 +90,7 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 			// 只带规则（快速筛认跨季接着编号的种子用），TMDB 的集列表评估时才读
 			mt = mt.withMapper(newEpisodeMapper(nil, rs))
 		}
-		if !mt.mayMatch(c.Meta, c.Item) {
+		if !mt.mayMatch(s.crossView(ctx, mt, c.Meta, c.Item), c.Item) {
 			continue
 		}
 		rctx, run := s.startRun(ctx, sub, models.MediaRunRSS)
@@ -413,6 +413,8 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 			}
 			repush = &linked[i]
 		}
+		// 跨季接着编号只看标题里写的季（见 crossView）；改过的解析结果跟着候选走，按文件认集时也用它
+		c.Meta = s.crossView(ctx, mt, c.Meta, c.Item)
 		mo := mt.matchOffer(c.Meta, c.Item)
 		sp, why := mo.sp, mo.why
 		if !mo.ok {
@@ -837,7 +839,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	// 开着洗版的订阅整个下：库里已有的集也按每一集比版本，好的换掉旧版本
 	var plan *filePlan
 	if want != nil && !sub.Upgrade && sub.MediaType == models.MediaKindTV && (o.sp.Whole || o.sp.End > o.sp.Start) {
-		if plan = s.planFiles(ctx, sub, o.c.Meta, data, want); plan != nil && plan.none() {
+		if plan = s.planFiles(ctx, sub, o.c.Meta, o.c.Item.Title, data, want); plan != nil && plan.none() {
 			return fmt.Sprintf("%s%s：种子里没有缺的集（种子里是 %s）", noWantedPrefix, o.c.Item.Title, episodeList(plan.all))
 		}
 	}
@@ -897,7 +899,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 			if plan != nil {
 				eps = plan.all
 			} else {
-				eps = s.packEpisodes(ctx, sub, o.c.Meta, data)
+				eps = s.packEpisodes(ctx, sub, o.c.Meta, o.c.Item.Title, data)
 			}
 		}
 		s.recordReseeded(ctx, sub, o, hash, size, hasHR, dlID, res.Message, eps)
@@ -919,7 +921,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	switch {
 	case o.repush != nil && res.Skipped:
 		// 再推的种子还在下载器里：把缺的集的文件改回下载，下完时整理入库再整理这几集
-		mp := s.fileMapper(ctx, sub, o.c.Meta)
+		mp := s.fileMapper(ctx, sub, o.c.Meta, o.c.Item.Title)
 		if plan != nil {
 			mp = plan.mp
 		}
@@ -993,7 +995,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		if plan != nil {
 			eps = plan.all
 		} else {
-			eps = s.packEpisodes(ctx, sub, o.c.Meta, data)
+			eps = s.packEpisodes(ctx, sub, o.c.Meta, o.c.Item.Title, data)
 		}
 		if len(eps) > 0 {
 			b, _ := json.Marshal(eps)
@@ -1045,14 +1047,14 @@ func (s *Service) recordReseeded(ctx context.Context, sub *models.MediaSubscript
 	}
 }
 
-// packEpisodes 是整季包里实际有的集：按种子的文件列表里每个视频文件的文件名解析（含剧集组的换算与集号映射；m 是种子标题解析出的）。
-// 读不出时为空（按整季算）。
-func (s *Service) packEpisodes(ctx context.Context, sub *models.MediaSubscription, m meta.Meta, data []byte) []int {
+// packEpisodes 是整季包里实际有的集：按种子的文件列表里每个视频文件的文件名解析（含剧集组的换算与集号映射；m 是种子标题 title
+// 解析出的）。读不出时为空（按整季算）。
+func (s *Service) packEpisodes(ctx context.Context, sub *models.MediaSubscription, m meta.Meta, title string, data []byte) []int {
 	files, err := reseed.TorrentFiles(data)
 	if err != nil {
 		return nil
 	}
-	mp := s.fileMapper(ctx, sub, m)
+	mp := s.fileMapper(ctx, sub, m, title)
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		paths = append(paths, f.Path)

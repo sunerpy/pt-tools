@@ -82,7 +82,7 @@ type episodeRuleIn struct {
 	Group   string `json:"group,omitempty" jsonschema:"release group the rule applies to (as in the torrent titles); empty applies to every group"`
 	Mode    string `json:"mode" jsonschema:"tmdb (the title's episode number is TMDB's), period_part (issue and part, e.g. a variety show's 'issue 1 part 2' is TMDB episode 2), date (by air date) or offset (TMDB episode = title's number + offset)"`
 	Offset  int    `json:"offset,omitempty" jsonschema:"offset mode: the number to add, -2000 to 2000 (not 0)"`
-	Cross   bool   `json:"cross_season,omitempty" jsonschema:"offset mode: the group keeps counting from earlier seasons (season 2 episode 1 released as S01E171); torrents labeled with an earlier season then count as this season's episodes, ones labeled with this season keep their normal numbering. Needs a negative offset (minus the episodes of the earlier seasons); not for season 1"`
+	Cross   bool   `json:"cross_season,omitempty" jsonschema:"offset mode: the group keeps counting from earlier seasons (season 2 episode 1 released as S01E171); torrents labeled with an earlier season then count as this season's episodes, ones labeled with this season keep their normal numbering. Needs a negative offset (minus the episodes of the earlier seasons); not for season 1 or follows with an episode group"`
 	Note    string `json:"note,omitempty" jsonschema:"why the rule is needed"`
 	Confirm bool   `json:"confirm,omitempty" jsonschema:"true to run it; without it nothing changes and you get a preview (changes and impact) to show the user first"`
 }
@@ -982,7 +982,7 @@ start_episode、follow_next_season、library_id、total_episodes（TMDB 的集�
 2. 写着「集号对不上」的多是综艺：get_episode_rules 看现有的规则，save_episode_rule 给那个制作组设一条：
    mode=period_part（按第几期与上下，比如「第 1 期下」是 TMDB 的第 2 集）、date（按播出日期）、offset（TMDB 的集号 = 标题里的集号 + offset）或 tmdb。
    有的组把后面的季接着前面的季往下编（第 1 季 170 集，第 2 季第 1 集写成 S01E171）：追第 2 季时给它设 offset=-170、cross_season=true，
-   写的是前面的季的种子才会按偏移算作这一季的集，写成这一季的照正常编号（不勾时季对不上的种子照旧不要）。
+   写的是前面的季的种子才会按偏移算作这一季的集，写成这一季的照正常编号（不勾时季对不上的种子照旧不要；选了剧集组的追剧不能勾）。
    group 不填的对所有组；设了以后尽快按它搜一次。delete_episode_rule 删掉一条。
 3. 推送失败（站点超时、种子文件下载失败）的种子没有记下：search_subscription 立即重新搜一次就会再推。暂停的订阅先 set_subscription_status 恢复。
 4. 下载了但没入库：get_subscription 的 torrents 里每个文件写明整理得怎样；改好原因（路径映射、媒体库）以后用 reorganize_subscription_torrent

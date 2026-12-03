@@ -76,7 +76,7 @@ func (mp *episodeMapper) forTorrent(m meta.Meta) *episodeMapper {
 		return nil
 	}
 	cp := *mp
-	cp.packSeason, cp.packGroup = epgroup.TitleSeason(m), strings.TrimSpace(m.Group)
+	cp.packSeason, cp.packGroup, cp.packTitleSeason = epgroup.TitleSeason(m), strings.TrimSpace(m.Group), m.Season
 	return &cp
 }
 

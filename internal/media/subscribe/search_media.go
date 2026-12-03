@@ -356,6 +356,7 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 		hr, def := siteHR(it.SourceSite)
 		cand := Candidate{Site: it.SourceSite, Item: it, Meta: s.parse(ctx, it.Title, it.Subtitle), From: fromSearch, SiteHR: hr, SeenAt: now}
 		m := memberOf(cand, def, now)
+		cand.Meta = s.crossView(ctx, mt, cand.Meta, it)
 		mo := mt.matchOffer(cand.Meta, it)
 		sp, why := mo.sp, mo.why
 		if !mo.ok {

@@ -1066,7 +1066,10 @@ func TestMediaFor(t *testing.T) {
 	assert.Equal(t, ptinternal.PushMedia{Type: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season}, *pushes[0].Media)
 
 	hash := e.hashOf("971")
-	want := organize.MediaHint{LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season, Total: e.subRow(sub.ID).TotalEpisodes}
+	want := organize.MediaHint{
+		LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID,
+		Follows: []organize.FollowSeason{{Season: sub.Season, Total: e.subRow(sub.ID).TotalEpisodes, Title: "Natural.High.S04E01.2023.2160p.TX.WEB-DL.H.265.DDP2.0-HHWEB"}},
+	}
 	hint, found, err := e.svc.MediaFor(e.ctx, 1, strings.ToUpper(hash))
 	require.NoError(t, err)
 	assert.True(t, found)
@@ -1092,7 +1095,10 @@ func TestMediaFor(t *testing.T) {
 	hint, found, err = e.svc.MediaFor(e.ctx, 1, e.hashOf("972"))
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.Equal(t, organize.MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Total: 3}, hint)
+	assert.Equal(t, organize.MediaHint{
+		MediaType: models.MediaKindTV, TMDBID: 100088,
+		Follows: []organize.FollowSeason{{Season: 2, Total: 3, Title: "The.Last.of.Us.S02E01.2160p.WEB-DL.H.265-HHWEB"}},
+	}, hint)
 
 	// 追剧的集号规则一起回（整理入库按偏移换算文件名里的集号）：别的方式的规则偏移是 0，这个组就不用所有组的偏移
 	for _, in := range []EpisodeRuleInput{
@@ -1106,8 +1112,9 @@ func TestMediaFor(t *testing.T) {
 	hint, found, err = e.svc.MediaFor(e.ctx, 1, e.hashOf("972"))
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.Equal(t, epoffset.Rules{"": {Offset: -9, Cross: true}, "hhweb": {Offset: 1}, "cmct": {}}, hint.Offsets)
-	assert.Equal(t, 2, hint.Season)
+	require.Len(t, hint.Follows, 1)
+	assert.Equal(t, epoffset.Rules{"": {Offset: -9, Cross: true}, "hhweb": {Offset: 1}, "cmct": {}}, hint.Follows[0].Offsets)
+	assert.Equal(t, 2, hint.Follows[0].Season)
 }
 
 // 只改定时：按新的定时排下次搜索，不马上搜；一样的再存一次什么都不变；改了版本锁马上搜

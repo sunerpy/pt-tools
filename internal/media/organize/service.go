@@ -118,11 +118,20 @@ type MediaHint struct {
 	TMDBID    int
 	// EpisodeGroup 是追剧选的 TMDB 剧集组（空串是没选）：文件名里的季集按它换成 TMDB 默认的季集再命名
 	EpisodeGroup string
-	// Season 是追剧的季，Total 是这一季的总集数（0 是不知道），Offsets 是追剧设的集号偏移（没有时为空）：跨季接着编号的组写的是
-	// 前面的季的文件按它换成这一季的集再命名（见 offset.go）
-	Season  int
-	Total   int
+	// Follows 是推送或认领了这个种子的这部剧的追剧，季从后往前（接着编号的合集可能跨了两季、两季都在追）：跨季接着编号的组
+	// 写的是前面的季的文件按它们的规则换成那一季的集再命名（见 offset.go）。电影的为空。
+	Follows []FollowSeason
+}
+
+// FollowSeason 是一个追剧的季与集号偏移（见 MediaHint.Follows）。
+type FollowSeason struct {
+	// Season 是追的季，Total 是这一季的总集数（0 是不知道）
+	Season, Total int
+	// Offsets 是这个追剧设的集号偏移（没有时为空；选了剧集组的追剧不跨季，也为空）
 	Offsets epoffset.Rules
+	// Title 是这个追剧推送或认领这个种子时对的标题（站点上的标题；认领的是下载器里的种子名）：规则按它的制作组选，文件名里没写季时
+	// 按它自己写的季（不看副标题），和追剧对种子时一样。为空时按下载器里的种子名
+	Title string
 }
 
 // MediaFor 按下载器里种子的编号找订阅推送或认领的种子，回那个订阅的条目与媒体库。不是订阅的种子 found 为假；

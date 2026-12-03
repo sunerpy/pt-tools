@@ -9,8 +9,9 @@
 package epoffset
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/sunerpy/pt-tools/internal/media/meta"
 )
 
 // Rule 是一个制作组的集号偏移。Offset 为 0 的是别的方式的规则（按 TMDB 的集号、按期号、按日期），不换算。
@@ -82,10 +83,9 @@ func (rs Rules) For(group string) (Rule, bool) {
 	return r, ok
 }
 
-// specialRe 是写明第 0 季的集（S00E05、S0E5、S00.E05）。
-var specialRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s0+[ ._-]?e\d`)
-
-// Special 报告标题或文件名写明了是第 0 季（特别篇）：解析出的季可能是 0（和只写了集号的一样）或副标题里写的季，跨季时要分开。
+// Special 报告标题或文件名写明了是第 0 季（特别篇：S00E05、S00.EP05、Season 0、第0季，认法同解析标题的，见 meta.WrittenSeason）：
+// 解析出的季可能是 0（和只写了集号的一样）或副标题里写的季，跨季时要分开。
 func Special(name string) bool {
-	return specialRe.MatchString(name)
+	season, ok := meta.WrittenSeason(name)
+	return ok && season == 0
 }

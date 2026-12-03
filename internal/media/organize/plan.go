@@ -242,6 +242,8 @@ type Plan struct {
 	follow *MediaHint
 	// seasonCounts 是 TMDB 上这部剧各季的集数（跨季接着编号时用，见 seasonCount；没读时为空）
 	seasonCounts map[int]int
+	// titleMetas 是追剧对种子时用的标题解析出的（跨季接着编号时用，见 followTitle；按标题记）
+	titleMetas map[string]meta.Meta
 	// group 是追剧选的剧集组（条目是追剧的那部剧、选了剧集组时才有）：文件名里的季集按它换算
 	group *epgroup.Map
 	// matchNote 是条目来源上要写进整理记录的说明（订阅或推送时说明的条目在 TMDB 上找不到了、改成自动识别）

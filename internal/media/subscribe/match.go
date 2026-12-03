@@ -1,6 +1,7 @@
 package subscribe
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"unicode"
@@ -164,6 +165,24 @@ func (mt matcher) crossSeason(m meta.Meta, it v2.TorrentItem) (span, string, boo
 		written = fmt.Sprintf("标题只写了%s（当作第 1 季）", raw.text())
 	}
 	return sp, fmt.Sprintf("%s，按集号偏移 %+d 算作第 %d 季%s", written, rule.Offset, mt.sub.Season, sp.text()), true
+}
+
+// crossView 是对种子用的解析结果 m（标题加副标题解析出的）在跨季接着编号时的样子：这个组的规则勾了跨季时，季只看标题里写的。
+// 站点常在副标题里写第几季，标题只写了接着编的集号（「[GRP] 某剧 - 25」，副标题「第二季」）：这样的季不算，按只写了集号
+// （当作第 1 季）跨季算，和整理入库、按文件认集看到的一样（它们不看副标题）；标题写明 S00 的也不算副标题的季，照样是特别篇。
+// 标题自己写了季、没有副标题、没写集号、这个组的规则不跨季时原样返回。
+func (s *Service) crossView(ctx context.Context, mt matcher, m meta.Meta, it v2.TorrentItem) meta.Meta {
+	if m.Season == 0 || m.Episode <= 0 || strings.TrimSpace(it.Subtitle) == "" {
+		return m
+	}
+	if _, ok := mt.mapper.crossRuleFor(m.Group); !ok {
+		return m
+	}
+	if s.parse(ctx, it.Title, "").Season > 0 {
+		return m
+	}
+	m.Season, m.SeasonEnd = 0, 0
+	return m
 }
 
 // grouped 报告这个追剧选了剧集组（种子里的季集要先换算）。

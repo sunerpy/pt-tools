@@ -170,9 +170,12 @@ const emptyRule = (): EpisodeRuleInput => ({
 const ruleForm = ref<EpisodeRuleInput>(emptyRule());
 const savingRule = ref(false);
 const ruleTip = computed(() => RULE_MODES.find((m) => m.value === ruleForm.value.mode)?.tip ?? "");
-// 跨季接着编号：集号偏移、追第 2 季以后才能勾
+// 跨季接着编号：集号偏移、追第 2 季以后、没选剧集组（剧集组自己换算季集）才能勾
 const canCross = computed(
-  () => ruleForm.value.mode === "offset" && (detail.value?.season ?? 0) > 1,
+  () =>
+    ruleForm.value.mode === "offset" &&
+    (detail.value?.season ?? 0) > 1 &&
+    !detail.value?.episode_group_id,
 );
 
 async function loadRules() {

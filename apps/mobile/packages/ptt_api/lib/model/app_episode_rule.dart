@@ -30,7 +30,7 @@ class AppEpisodeRule {
 
   int offset;
 
-  /// 这个组跨季接着编号：标题写的是前面的季的种子按 offset 算作这一季的集，写成这一季的按正常编号（只和小于 0 的 offset 一起用）
+  /// 这个组跨季接着编号：标题写的是前面的季的种子按 offset 算作这一季的集，写成这一季的按正常编号（只和小于 0 的 offset 一起用；追第 1 季、选了剧集组的追剧不能用）
   bool crossSeason;
 
   /// manual、ai 或 auto

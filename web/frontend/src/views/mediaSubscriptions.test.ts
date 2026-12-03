@@ -1126,6 +1126,48 @@ describe("订阅", () => {
     await vi.waitFor(() => expect(q("sub-detail-runs")!.textContent).toContain("没有新的"));
   });
 
+  it("选了剧集组的追剧：集号偏移没有跨季接着编号的勾选项", async () => {
+    await mountPage({ subs: [follow] });
+    api.get.mockResolvedValue({
+      ...follow,
+      episode_group_id: "5b11ba820e0a265a53000ce9",
+      progress: { ...follow.progress, episodes: [] },
+      torrent_list: [],
+    });
+    api.episodeRules.mockResolvedValue([]);
+    api.runs.mockResolvedValue({ items: [], total: 0 });
+    q("ms-detail-3")!.click();
+    await vi.waitFor(() => expect(q("sub-detail-rules")).not.toBeNull());
+    (
+      q("sub-rule-mode")!.querySelector<HTMLElement>(".el-select__wrapper") ?? q("sub-rule-mode")!
+    ).click();
+    await flush();
+    [...document.querySelectorAll<HTMLElement>(".el-select-dropdown__item")]
+      .find((el) => el.textContent?.trim() === "集号偏移")!
+      .click();
+    await flush();
+    expect(q("sub-rule-offset")).not.toBeNull();
+    expect(q("sub-rule-cross")).toBeNull();
+    expect(q("sub-detail-rules")!.textContent).not.toContain("跨季接着编号：");
+    const offsetInput = q("sub-rule-offset")!.querySelector("input")!;
+    offsetInput.value = "-1";
+    offsetInput.dispatchEvent(new Event("input"));
+    offsetInput.dispatchEvent(new Event("change"));
+    fill("sub-rule-group", "GRP");
+    await flush();
+    api.saveEpisodeRule.mockResolvedValue([]);
+    q("sub-rule-save")!.click();
+    await vi.waitFor(() =>
+      expect(api.saveEpisodeRule).toHaveBeenCalledWith(3, {
+        group: "GRP",
+        mode: "offset",
+        offset: -1,
+        cross_season: false,
+        note: "",
+      }),
+    );
+  });
+
   it("修改追剧：只发接口认的字段；清掉锁住的版本", async () => {
     await mountPage({ subs: [follow] });
     api.update.mockResolvedValue(follow);

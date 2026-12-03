@@ -1,8 +1,10 @@
 package subscribe
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -320,6 +322,8 @@ func (s *Service) SaveEpisodeRule(ctx context.Context, id uint, in EpisodeRuleIn
 		case !in.CrossSeason:
 		case sub.Season <= 1:
 			return nil, fmt.Errorf("%w: 追第 1 季不能勾跨季接着编号（前面没有季）", ErrInvalid)
+		case sub.EpisodeGroupID != "":
+			return nil, fmt.Errorf("%w: 选了剧集组的追剧不能勾跨季接着编号（季与集按剧集组换算）", ErrInvalid)
 		case in.Offset > 0:
 			return nil, fmt.Errorf("%w: 跨季接着编号的偏移要小于 0（减去前面各季的集数）", ErrInvalid)
 		}
@@ -437,15 +441,16 @@ func ruleText(r models.MediaEpisodeRule) string {
 }
 
 // MediaFor 是订阅的条目与媒体库（给整理入库用，见 organize.MediaFor）：按种子的编号找订阅推送或认领的种子（任何状态，
-// 同一个编号在几个下载器里时先看这个下载器的，再取最新的），回那个订阅的条目与媒体库（库为 0 是没指定）；追剧还回追的季、
-// 总集数与集号偏移，跨季接着编号的文件按它换成这一季的集再整理（和对种子时一样，见 epoffset）。
+// 同一个编号在几个下载器里时先看这个下载器的，再取最新的），回那个订阅的条目与媒体库（库为 0 是没指定）；剧集还回推送或认领了
+// 这个种子的这部剧的每个追剧的季、总集数、集号偏移与对种子用的标题（季从后往前），跨季接着编号的文件按它们换成那一季的集再整理
+// （和对种子时一样，见 epoffset）。
 func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) (organize.MediaHint, bool, error) {
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if hash == "" {
 		return organize.MediaHint{}, false, nil
 	}
 	var rows []models.MediaSubscriptionTorrent
-	if err := s.cfg.DB.WithContext(ctx).Select("id", "subscription_id", "downloader_id").Where("info_hash = ?", hash).Order("id DESC").Find(&rows).Error; err != nil {
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "subscription_id", "downloader_id", "title").Where("info_hash = ?", hash).Order("id DESC").Find(&rows).Error; err != nil {
 		return organize.MediaHint{}, false, fmt.Errorf("读取订阅的种子失败: %w", err)
 	}
 	if len(rows) == 0 {
@@ -468,13 +473,52 @@ func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) 
 	}
 	hint := organize.MediaHint{LibraryID: sub.LibraryID, MediaType: sub.MediaType, TMDBID: sub.TMDBID, EpisodeGroup: sub.EpisodeGroupID}
 	if sub.MediaType == models.MediaKindTV {
-		var rules []models.MediaEpisodeRule
-		if err := s.cfg.DB.WithContext(ctx).Where("subscription_id = ?", sub.ID).Find(&rules).Error; err != nil {
-			return organize.MediaHint{}, false, fmt.Errorf("读取集号规则失败: %w", err)
+		follows, err := s.followSeasons(ctx, sub, pick, rows)
+		if err != nil {
+			return organize.MediaHint{}, false, err
 		}
-		hint.Season, hint.Total, hint.Offsets = sub.Season, sub.TotalEpisodes, offsetRules(rules)
+		hint.Follows = follows
 	}
 	return hint, true, nil
+}
+
+// followSeasons 是推送或认领了这个种子（rows 是它的订阅种子记录，最新的在前；pick 是 MediaFor 选的那条）的、和 sub 同一部剧的
+// 每个追剧的季与集号偏移，季从后往前。对种子用的标题取 pick 的，别的追剧取它最新的那条记录的。
+func (s *Service) followSeasons(ctx context.Context, sub models.MediaSubscription, pick models.MediaSubscriptionTorrent,
+	rows []models.MediaSubscriptionTorrent,
+) ([]organize.FollowSeason, error) {
+	titles := map[uint]string{pick.SubscriptionID: pick.Title}
+	ids := []uint{pick.SubscriptionID}
+	for _, r := range rows {
+		if _, seen := titles[r.SubscriptionID]; !seen {
+			titles[r.SubscriptionID] = r.Title
+			ids = append(ids, r.SubscriptionID)
+		}
+	}
+	var subs []models.MediaSubscription
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "media_type", "tmdb_id", "season", "total_episodes", "episode_group_id").
+		Where("id IN ? AND media_type = ? AND tmdb_id = ?", ids, models.MediaKindTV, sub.TMDBID).Find(&subs).Error; err != nil {
+		return nil, fmt.Errorf("读取订阅失败: %w", err)
+	}
+	var rules []models.MediaEpisodeRule
+	if err := s.cfg.DB.WithContext(ctx).Where("subscription_id IN ?", ids).Find(&rules).Error; err != nil {
+		return nil, fmt.Errorf("读取集号规则失败: %w", err)
+	}
+	bySub := map[uint][]models.MediaEpisodeRule{}
+	for _, r := range rules {
+		bySub[r.SubscriptionID] = append(bySub[r.SubscriptionID], r)
+	}
+	out := make([]organize.FollowSeason, 0, len(subs))
+	for _, f := range subs {
+		fs := organize.FollowSeason{Season: f.Season, Total: f.TotalEpisodes, Title: titles[f.ID]}
+		// 选了剧集组的追剧不跨季：季集按剧集组换算
+		if f.EpisodeGroupID == "" {
+			fs.Offsets = offsetRules(bySub[f.ID])
+		}
+		out = append(out, fs)
+	}
+	slices.SortStableFunc(out, func(a, b organize.FollowSeason) int { return cmp.Compare(b.Season, a.Season) })
+	return out, nil
 }
 
 // offsetRules 是给整理入库的集号偏移（见 epoffset.Rules）：每个组一条，别的方式的规则偏移是 0。没有规则时为空。

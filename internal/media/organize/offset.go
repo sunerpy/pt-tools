@@ -16,28 +16,63 @@ import (
 // 相同（见 internal/media/epoffset），整理记录里的季集就是追剧推送时算的那几集，追剧台账认得出，不会当作还缺、再下一份。
 // 只有这种规则换算：没勾跨季的集号偏移整理时照文件名里的集号（和以前一样）。
 
-// shiftEpisodes 按追剧跨季接着编号的规则换算一个文件的季集（planItems 算好的：文件名里的，没写季时是种子标题的，都没写时是
-// 第 1 季）。fm 是文件名解析出的。规则按制作组选：种子标题里的组（推送时按它选的规则），认不出时看文件名里的。写的季要在追剧的
-// 季前面，文件名写明 S00 的特别篇不算，追剧选了剧集组的不换算（剧集组自己换算季集）；前面那一季自己的集、后面的季的集照文件名。
+// shiftEpisodes 按追剧跨季接着编号的规则换算一个文件的季集（planItems 算好的季集：文件名里的，没写季时是种子名的，都没写时是
+// 第 1 季）。fm 是文件名解析出的。几个追剧（同一部剧的几季）都有这个种子时从后面的季往前试，换得出那一季的集的用它：接着编号时
+// 后面的季的偏移更大，换得出的集不会落在前面的季里。每个追剧按它对这个种子用的标题（见 FollowSeason.Title）选规则、认季：规则先按
+// 标题里的组，认不出时看文件名；文件名里没写季时按标题自己写的季，都没写是第 1 季。写的季要在追剧的季前面，文件名写明 S00 的特别篇
+// 不算，追剧选了剧集组的不换算（剧集组自己换算季集）；换不出哪一季的集的（前面的季自己的集、更后面的季的集）照文件名。
 func (s *Service) shiftEpisodes(ctx context.Context, p *Plan, it *PlanItem, fm meta.Meta) {
-	f := p.follow
-	if f == nil || len(f.Offsets) == 0 || f.Season <= 1 || f.EpisodeGroup != "" || f.MediaType != tmdb.KindTV || p.Match == nil || f.TMDBID != p.Match.ID {
+	h := p.follow
+	if h == nil || len(h.Follows) == 0 || h.EpisodeGroup != "" || h.MediaType != tmdb.KindTV || p.Match == nil || h.TMDBID != p.Match.ID {
 		return
 	}
-	r, ok := f.Offsets.For(firstNonEmpty(p.meta.Group, fm.Group))
-	if !ok || !r.Crosses(it.Season, f.Season) || epoffset.Special(path.Base(it.Rel)) {
+	if epoffset.Special(path.Base(it.Rel)) {
 		return
 	}
-	written := transfer.SeasonEpisode(it.Season, it.Episode, it.EpisodeEnd)
-	from, to, ok := epoffset.Cross(r, it.Season, f.Season, it.Episode, it.EpisodeEnd, f.Total, func(n int) int { return s.seasonCount(ctx, p, n) })
-	if !ok {
+	for _, f := range h.Follows {
+		if len(f.Offsets) == 0 || f.Season <= 1 {
+			continue
+		}
+		tm := s.followTitle(ctx, p, f.Title)
+		r, ok := f.Offsets.For(firstNonEmpty(tm.Group, fm.Group))
+		season := fm.Season
+		if season == 0 {
+			season = tm.Season
+		}
+		if !ok || !r.Crosses(season, f.Season) {
+			continue
+		}
+		from, to, ok := epoffset.Cross(r, season, f.Season, it.Episode, it.EpisodeEnd, f.Total, func(n int) int { return s.seasonCount(ctx, p, n) })
+		if !ok {
+			continue
+		}
+		written := transfer.SeasonEpisode(max(season, 1), it.Episode, it.EpisodeEnd)
+		it.Season, it.Episode, it.EpisodeEnd = f.Season, from, 0
+		if to > from {
+			it.EpisodeEnd = to
+		}
+		it.offsetNote = fmt.Sprintf("%s 按集号偏移 %+d（跨季接着编号）是 %s", written, r.Offset, transfer.SeasonEpisode(it.Season, it.Episode, it.EpisodeEnd))
 		return
 	}
-	it.Season, it.Episode, it.EpisodeEnd = f.Season, from, 0
-	if to > from {
-		it.EpisodeEnd = to
+}
+
+// followTitle 是追剧对这个种子用的标题解析出的（只解析标题，不看副标题；有识别词时同样套用）；没有标题时是下载器里的种子名解析出的。
+func (s *Service) followTitle(ctx context.Context, p *Plan, title string) meta.Meta {
+	if title == "" {
+		return p.meta
 	}
-	it.offsetNote = fmt.Sprintf("%s 按集号偏移 %+d（跨季接着编号）是 %s", written, r.Offset, transfer.SeasonEpisode(it.Season, it.Episode, it.EpisodeEnd))
+	if m, ok := p.titleMetas[title]; ok {
+		return m
+	}
+	m, err := s.cfg.Recognizer.Parse(ctx, title, "")
+	if err != nil {
+		m = meta.Parse(title, "")
+	}
+	if p.titleMetas == nil {
+		p.titleMetas = map[string]meta.Meta{}
+	}
+	p.titleMetas[title] = m
+	return m
 }
 
 // seasonCount 是 TMDB 上这部剧第 n 季的集数（剧集详情的季列表，有缓存；一次整理只读一次），取不到时为 0。

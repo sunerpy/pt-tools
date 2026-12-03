@@ -118,6 +118,12 @@ func TestSpecial(t *testing.T) {
 		"The.Last.of.Us.S00.E05.1080p",
 		"s00e12.mkv",
 		"[GRP] Show - S00E01 [1080p]",
+		"The.Last.of.Us.S00.EP10.1080p.WEB-DL-GRP",
+		"The Last of Us S00 - E10 1080p WEB-DL-GRP",
+		"The.Last.of.Us.Season.0.E10.1080p.WEB-DL-GRP",
+		"最后生还者 第0季 第10集 1080p",
+		"The.Last.of.Us.S00_E05.mkv",
+		"The.Last.of.Us.S00.1080p",
 	} {
 		assert.True(t, Special(s), s)
 	}
@@ -127,7 +133,8 @@ func TestSpecial(t *testing.T) {
 		"[GRP] Show - 25 [1080p]",
 		"The.Last.of.Us.S10E05.1080p",
 		"Show.2026.DS00E1.1080p",
-		"The.Last.of.Us.S00.1080p",
+		"最后生还者 第二季 第10集",
+		"The.Last.of.Us.Season.10.E05",
 	} {
 		assert.False(t, Special(s), s)
 	}
