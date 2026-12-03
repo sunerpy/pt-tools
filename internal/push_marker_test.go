@@ -251,6 +251,41 @@ func TestPush_NotAddedKeepsNewerReadingDuringAdd(t *testing.T) {
 	}
 }
 
+// 推送读到的资格比库里以前那份旧（标记照样写下，把 free_verified_at 改早），加入期间写进来一份介于两者之间的读取：没有标记时
+// 它写不进来，没加进去时不当成更新的读取留着，写回以前那份（#986 第 8 轮评审）。
+func TestPush_NotAddedRestoresWhenRefreshOlderThanStored(t *testing.T) {
+	r := pushRig(t, "qb", "qb2")
+	data := roundTorrentBytes("older-refresh")
+	h := hashOfBytes(t, data)
+	pushed := true
+	dlID := r.dlID("qb")
+	base := time.Now().Truncate(time.Second)
+	stored := base
+	require.NoError(t, r.db.DB.Create(&models.TorrentInfo{
+		SiteName: "springsunday", TorrentID: "or", TorrentHash: &h, IsPushed: &pushed,
+		DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: h,
+		FreeValidity: string(v2.FreeNotFree), FreeVerifiedAt: &stored,
+	}).Error)
+	stale := r.record("or")
+	r.dls["qb2"].rejectOnAdd = map[string]bool{h: true}
+	r.dls["qb2"].onAdd = func(string) {
+		applied, err := refreshPushedRecord(&stale, *untilSnap(base.Add(-5*time.Second), base.Add(5*time.Hour)), time.Now())
+		require.NoError(t, err)
+		require.True(t, applied, "标记把 free_verified_at 改早了，这份读取写得进来")
+	}
+	req := keepPausedNotify(r, "or", data, "qb2")
+	req.Snapshot = untilSnap(base.Add(-10*time.Second), base.Add(6*time.Hour))
+
+	res, err := PushTorrentToDownloader(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, PushStatusFailed, res.Status)
+	ti := r.record("or")
+	assert.Equal(t, string(v2.FreeNotFree), ti.FreeValidity, "写回以前那份读取")
+	assert.False(t, ti.IsFree)
+	require.NotNil(t, ti.FreeVerifiedAt)
+	assert.True(t, stored.Equal(*ti.FreeVerifiedAt))
+}
+
 // 目标下载器本身不可用（没启用）：推送报错说明这次确定没有加进去。
 func TestPush_TargetUnavailableIsNotAdded(t *testing.T) {
 	r := pushRig(t)

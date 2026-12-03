@@ -1034,9 +1034,15 @@ func markerUndoColumns(siteID, torrentID string, snap *v2.PromotionSnapshot) map
 // 「免费期过了」（free_ended_at）跟着写回：刷新按标记写下的临时资格（免费）记下的免费结束，在以前不免费时也要去掉，
 // 不然原来那一份同样被删掉（#986 第 6 轮评审）。UPDATE 里 CASE 读到的都是改以前的值。
 func snapshotUndoColumns(cur models.TorrentInfo, snap v2.PromotionSnapshot) map[string]any {
+	// 「更新的读取」按标记写下的读取与写标记以前库里的读取里较晚的那个比：标记不管新旧都写，可能把 free_verified_at 改早，
+	// 这期间写进来的、比以前那份旧的读取没有标记时写不进来，不能当成更新的留着（#986 第 8 轮评审）
+	ref := snapshotFieldsOf(snap).verified
+	if before := dbTimePtr(cur.FreeVerifiedAt); before != nil && (ref == nil || before.After(*ref)) {
+		ref = before
+	}
 	newer, args := "free_verified_at IS NOT NULL", []any{}
-	if v := snapshotFieldsOf(snap).verified; v != nil {
-		newer, args = "(free_verified_at IS NOT NULL AND julianday(free_verified_at) > julianday(?))", []any{*v}
+	if ref != nil {
+		newer, args = "(free_verified_at IS NOT NULL AND julianday(free_verified_at) > julianday(?))", []any{*ref}
 	}
 	with := func(extra ...any) []any { return append(append([]any{}, args...), extra...) }
 	keepNewer := func(col string, before any) clause.Expr {

@@ -968,6 +968,41 @@ func TestNotAddedPushErrorWhenRoundEnds(t *testing.T) {
 	assert.Equal(t, 1, got.Failures)
 }
 
+// qBittorrent 5.2 起下载器回一个都没加是推送结果（PushStatusFailed）不是报错：这一轮恰好到时限时不当成被打断；上一次是自己
+// 推送报错的照旧按推送报错记（#986 第 8 轮评审）。
+func TestAddRejectedResultKeepsOwnState(t *testing.T) {
+	rejected := &ptinternal.PushTorrentResult{Status: ptinternal.PushStatusFailed, Message: "种子已存在或添加失败 (409 Conflict)"}
+	t.Run("这一轮恰好到时限", func(t *testing.T) {
+		e := newEnv(t)
+		w := e.create("1", nil)
+		e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+		ctx, cancel := context.WithCancel(e.ctx)
+		defer cancel()
+		e.svc.cfg.Push = func(context.Context, ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+			cancel()
+			return rejected, nil
+		}
+		e.svc.RunOnce(ctx)
+		got := e.row(w.ID)
+		assert.False(t, ownPushPending(got), "不当成被打断：%s", got.Message)
+		assert.Contains(t, got.Message, "409")
+	})
+	t.Run("上一次是自己推送报错", func(t *testing.T) {
+		e := newEnv(t)
+		w := e.create("1", nil)
+		e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+		e.pushErr = errors.New("context deadline exceeded")
+		e.svc.RunOnce(e.ctx)
+		require.True(t, ownPushPending(e.row(w.ID)))
+		e.pushErr, e.pushRes = nil, rejected
+		e.advance(time.Hour + time.Minute)
+		e.svc.RunOnce(e.ctx)
+		got := e.row(w.ID)
+		assert.True(t, ownPushPending(got), "照旧按推送报错记：%s", got.Message)
+		assert.Equal(t, 2, got.Failures)
+	})
+}
+
 // 只有上一次就是自己推送报错、被打断的才可能是自己推的（说明还是那一次写的）。
 func TestOwnPushPending(t *testing.T) {
 	for msg, want := range map[string]bool{
