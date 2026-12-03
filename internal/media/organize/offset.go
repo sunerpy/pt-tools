@@ -20,8 +20,9 @@ import (
 // 第 1 季；按剧集组换算了的不到这里）。fm 是文件名解析出的。几个追剧（同一部剧的几季）都有这个种子时从后面的季往前试，换得出
 // 那一季的集的用它：接着编号时后面的季的偏移更大，换得出的集不会落在前面的季里。每个追剧按它对这个种子用的标题（见
 // FollowSeason.Title）选规则、认季：规则先按标题里的组，认不出时看文件名；季按文件名里写的，没写时按标题自己写的，都没写是第 1 季
-// （和追剧按文件认集一样；种子里只有一个视频时，追剧推送前核对过文件名算出的集和标题的一样）。写的季要在追剧的季前面，文件名写明
-// S00 的特别篇不算，选了剧集组的追剧没有集号偏移（剧集组自己换算季集）；换不出哪一季的集的（前面的季自己的集、更后面的季的集）照文件名。
+// （和追剧按文件认集一样）；只有一个视频、追剧按标题算集的种子照追剧记下的集（见 recordedShift）。写的季要在追剧的季前面，
+// 文件名写明 S00 的特别篇不算，选了剧集组的追剧没有集号偏移（剧集组自己换算季集）；换不出哪一季的集的（前面的季自己的集、更后面的季的集）
+// 照文件名。
 func (s *Service) shiftEpisodes(ctx context.Context, p *Plan, it *PlanItem, fm meta.Meta) {
 	h := p.follow
 	if h == nil || len(h.Follows) == 0 || h.MediaType != tmdb.KindTV || p.Match == nil || h.TMDBID != p.Match.ID {
@@ -30,7 +31,44 @@ func (s *Service) shiftEpisodes(ctx context.Context, p *Plan, it *PlanItem, fm m
 	if epoffset.Special(path.Base(it.Rel)) {
 		return
 	}
-	for _, f := range h.Follows {
+	sh, ok := s.fileShift(ctx, p, it, fm)
+	if len(p.Items) == 1 {
+		if rec, has := s.recordedShift(ctx, p, it, fm); has {
+			switch {
+			case ok && sh.same(rec):
+				// 按文件名换算出的就是记的集：写换算的说明
+			case !ok && rec.same(shift{season: it.Season, from: it.Episode, to: max(it.EpisodeEnd, it.Episode)}):
+				return
+			default:
+				sh, ok = rec, true
+			}
+		}
+	}
+	if !ok {
+		return
+	}
+	// 剧集组里没有、按文件名里的季集的说明不再成立；已经整理过、照记录留在文件名的季集上时再写回去（见 keepRowEpisodes）
+	it.unshifted, it.groupMiss = [3]int{it.Season, it.Episode, it.EpisodeEnd}, it.groupNote
+	p.dropNote(it)
+	it.Season, it.Episode, it.EpisodeEnd = sh.season, sh.from, 0
+	if sh.to > sh.from {
+		it.EpisodeEnd = sh.to
+	}
+	it.offsetNote = sh.note + transfer.SeasonEpisode(it.Season, it.Episode, it.EpisodeEnd)
+}
+
+// shift 是换算出的季集（这一季的第 from 到第 to 集）与说明的前半句（后面接上换算出的季集）。
+type shift struct {
+	season, from, to int
+	note             string
+}
+
+func (a shift) same(b shift) bool { return a.season == b.season && a.from == b.from && a.to == b.to }
+
+// fileShift 按文件名与追剧跨季接着编号的规则算一个文件换成哪一季的哪几集（不改 it）：从后面的季的追剧往前试，换得出的用它。
+// 换不了时第二个返回值为假。
+func (s *Service) fileShift(ctx context.Context, p *Plan, it *PlanItem, fm meta.Meta) (shift, bool) {
+	for _, f := range p.follow.Follows {
 		if len(f.Offsets) == 0 || f.Season <= 1 {
 			continue
 		}
@@ -48,16 +86,32 @@ func (s *Service) shiftEpisodes(ctx context.Context, p *Plan, it *PlanItem, fm m
 			continue
 		}
 		written := transfer.SeasonEpisode(max(season, 1), it.Episode, it.EpisodeEnd)
-		// 剧集组里没有、按文件名里的季集的说明不再成立；已经整理过、照记录留在文件名的季集上时再写回去（见 keepRowEpisodes）
-		it.unshifted, it.groupMiss = [3]int{it.Season, it.Episode, it.EpisodeEnd}, it.groupNote
-		p.dropNote(it)
-		it.Season, it.Episode, it.EpisodeEnd = f.Season, from, 0
-		if to > from {
-			it.EpisodeEnd = to
-		}
-		it.offsetNote = fmt.Sprintf("%s 按集号偏移 %+d（跨季接着编号）是 %s", written, r.Offset, transfer.SeasonEpisode(it.Season, it.Episode, it.EpisodeEnd))
-		return
+		return shift{season: f.Season, from: from, to: max(to, from), note: fmt.Sprintf("%s 按集号偏移 %+d（跨季接着编号）是 ", written, r.Offset)}, true
 	}
+	return shift{}, false
+}
+
+// recordedShift 是只有一个视频的种子按追剧记下的集该进的季集（不改 it）。追剧推送这样的种子时按标题算集、不看文件名（几个文件的
+// 种子才按文件认）；标题与文件名的编号方式不同时（标题只写了接着编的集号、文件名写了这一季，或者反过来）照文件名会算出别的集，
+// 台账认不出、还会再下。只在这个追剧给标题的组设了跨季接着编号的规则、记的是按标题算的（不是按文件认的）、记的集数和这个文件
+// 一样（种子没下完、只整理到一部分时不算）时有，第二个返回值为真。
+func (s *Service) recordedShift(ctx context.Context, p *Plan, it *PlanItem, fm meta.Meta) (shift, bool) {
+	for _, f := range p.follow.Follows {
+		if f.Planned || f.Episode <= 0 || f.Season <= 1 || len(f.Offsets) == 0 {
+			continue
+		}
+		tm := s.followTitle(ctx, p, f.Title)
+		if r, ok := f.Offsets.For(firstNonEmpty(tm.Group, fm.Group)); !ok || !r.Cross || r.Offset >= 0 {
+			continue
+		}
+		end := max(f.EpisodeEnd, f.Episode)
+		if end-f.Episode != max(it.EpisodeEnd, it.Episode)-it.Episode {
+			continue
+		}
+		written := transfer.SeasonEpisode(it.Season, it.Episode, it.EpisodeEnd)
+		return shift{season: f.Season, from: f.Episode, to: end, note: written + " 照追剧记下的集（跨季接着编号，推送时按标题算的）是 "}, true
+	}
+	return shift{}, false
 }
 
 // followTitle 是追剧对这个种子用的标题解析出的（只解析标题，不看副标题；有识别词时同样套用）；没有标题时是下载器里的种子名解析出的。

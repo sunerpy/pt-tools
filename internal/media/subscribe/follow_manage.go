@@ -450,7 +450,8 @@ func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) 
 		return organize.MediaHint{}, false, nil
 	}
 	var rows []models.MediaSubscriptionTorrent
-	if err := s.cfg.DB.WithContext(ctx).Select("id", "subscription_id", "downloader_id", "title").Where("info_hash = ?", hash).Order("id DESC").Find(&rows).Error; err != nil {
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "subscription_id", "downloader_id", "title", "episode", "episode_end", "complete", "covered_episodes").
+		Where("info_hash = ?", hash).Order("id DESC").Find(&rows).Error; err != nil {
 		return organize.MediaHint{}, false, fmt.Errorf("读取订阅的种子失败: %w", err)
 	}
 	if len(rows) == 0 {
@@ -483,15 +484,15 @@ func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) 
 }
 
 // followSeasons 是推送或认领了这个种子（rows 是它的订阅种子记录，最新的在前；pick 是 MediaFor 选的那条）的、和 sub 同一部剧的
-// 每个追剧的季与集号偏移，季从后往前。对种子用的标题取 pick 的，别的追剧取它最新的那条记录的。
+// 每个追剧的季与集号偏移，季从后往前，带着它记下的这个种子（对种子用的标题、记的集）：pick 的追剧用 pick，别的追剧用它最新的那条。
 func (s *Service) followSeasons(ctx context.Context, sub models.MediaSubscription, pick models.MediaSubscriptionTorrent,
 	rows []models.MediaSubscriptionTorrent,
 ) ([]organize.FollowSeason, error) {
-	titles := map[uint]string{pick.SubscriptionID: pick.Title}
+	recs := map[uint]models.MediaSubscriptionTorrent{pick.SubscriptionID: pick}
 	ids := []uint{pick.SubscriptionID}
 	for _, r := range rows {
-		if _, seen := titles[r.SubscriptionID]; !seen {
-			titles[r.SubscriptionID] = r.Title
+		if _, seen := recs[r.SubscriptionID]; !seen {
+			recs[r.SubscriptionID] = r
 			ids = append(ids, r.SubscriptionID)
 		}
 	}
@@ -510,7 +511,11 @@ func (s *Service) followSeasons(ctx context.Context, sub models.MediaSubscriptio
 	}
 	out := make([]organize.FollowSeason, 0, len(subs))
 	for _, f := range subs {
-		fs := organize.FollowSeason{Season: f.Season, Total: f.TotalEpisodes, Title: titles[f.ID]}
+		rec := recs[f.ID]
+		fs := organize.FollowSeason{
+			Season: f.Season, Total: f.TotalEpisodes, Title: rec.Title, Episode: rec.Episode, EpisodeEnd: rec.EpisodeEnd,
+			Planned: rec.Complete || strings.TrimSpace(rec.CoveredEpisodes) != "",
+		}
 		// 选了剧集组的追剧不跨季：季集按剧集组换算
 		if f.EpisodeGroupID == "" {
 			fs.Offsets = offsetRules(bySub[f.ID])

@@ -335,55 +335,151 @@ func TestOrganizeCrossSeasonSeveralFollows(t *testing.T) {
 	}, targets)
 }
 
-// 种子里只有一个视频：季集照文件名（和按文件认集一样），标题与文件名的编号方式不同也对得上追剧记的集；两边对不上的种子追剧推送前
-// 就不要了（见 subscribe 的 singleVideoMismatch）。只下了一集的整季包也照文件名，和全下完时一样。
+// 只有一个视频、追剧推送时按标题算集的种子：照追剧记下的集整理（标题与文件名的编号方式不同也和台账一致）。按文件认的（整季包只下
+// 缺的集、认领）、记的集数和文件不一样（没下完）、追剧没有跨季的规则时照文件名。
 func TestOrganizeCrossSeasonSingleVideo(t *testing.T) {
 	cases := []struct {
-		name, title, file string
-		total             int
-		want              string
+		name, title string
+		files       map[string]int
+		torrent     string
+		rec         [2]int
+		planned     bool
+		rules       epoffset.Rules
+		total       int
+		want        map[string]string
+		// note 是那个文件的换算说明（"-" 是不该有说明）；为空时不查
+		note string
 	}{
-		{"标题写这一季、文件名接着编号", "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP", "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv", 3, "最后生还者 - S02E01.mkv"},
-		{"标题接着编号、文件名写这一季", "The.Last.of.Us.S01E21.1080p.WEB-DL-GRP", "The.Last.of.Us.S02E12.1080p.WEB-DL-GRP.mkv", 24, "最后生还者 - S02E12.mkv"},
+		{
+			name: "标题只写了接着编的集号、文件名写了这一季", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
+			files: map[string]int{"[GRP] The Last of Us S2 - 12 [1080p].mkv": 5}, rec: [2]int{3, 3},
+			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E03.mkv"},
+			note: "S02E12 照追剧记下的集（跨季接着编号，推送时按标题算的）是 S02E03",
+		},
+		{
+			name: "标题写这一季、文件名接着编号", title: "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv",
+			files: map[string]int{"The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{1, 1},
+			want: map[string]string{"The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E01.mkv"},
+			note: "S01E10 按集号偏移 -9（跨季接着编号）是 S02E01",
+		},
+		{
+			name: "文件名就是记的集", title: "The.Last.of.Us.S02E03.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S02E03.1080p.WEB-DL-GRP.mkv",
+			files: map[string]int{"The.Last.of.Us.S02E03.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{3, 3},
+			want: map[string]string{"The.Last.of.Us.S02E03.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E03.mkv"},
+			note: "-",
+		},
+		{
+			name: "标题接着编号、文件名写这一季", title: "The.Last.of.Us.S01E21.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S02E12.1080p.WEB-DL-GRP.mkv",
+			files: map[string]int{"The.Last.of.Us.S02E12.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{12, 12}, total: 24,
+			want: map[string]string{"The.Last.of.Us.S02E12.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E12.mkv"},
+		},
+		{
+			name: "标题写了这一季、文件名没写季", title: "[GRP] The Last of Us S2 - 03 [1080p]", torrent: "[GRP] The Last of Us - 03 [1080p].mkv",
+			files: map[string]int{"[GRP] The Last of Us - 03 [1080p].mkv": 5}, rec: [2]int{3, 3},
+			want: map[string]string{"[GRP] The Last of Us - 03 [1080p].mkv": "最后生还者 - S02E03.mkv"},
+		},
+		{
+			name: "带样片：样片不整理，正片照记的集", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us S2 - 12 [1080p]",
+			files: map[string]int{
+				"[GRP] The Last of Us S2 - 12 [1080p]/[GRP] The Last of Us S2 - 12 [1080p].mkv":               5,
+				"[GRP] The Last of Us S2 - 12 [1080p]/Sample/[GRP] The Last of Us S2 - 12 [1080p].sample.mkv": 1,
+			},
+			rec:  [2]int{3, 3},
+			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E03.mkv"},
+		},
+		{
+			name: "文件名里没有集号：照记的", title: "The.Last.of.Us.S01E11.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S01E11.1080p.WEB-DL-GRP",
+			files: map[string]int{"The.Last.of.Us.S01E11.1080p.WEB-DL-GRP/tlou-1080p.mkv": 5}, rec: [2]int{2, 2},
+			want: map[string]string{"tlou-1080p.mkv": "最后生还者 - S02E02.mkv"},
+		},
+		{
+			name: "几集一起的单个文件", title: "The.Last.of.Us.S01E10-E11.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S02E10-E11.1080p.WEB-DL-GRP.mkv",
+			files: map[string]int{"The.Last.of.Us.S02E10-E11.1080p.WEB-DL-GRP.mkv": 5}, rec: [2]int{1, 2},
+			want: map[string]string{"The.Last.of.Us.S02E10-E11.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E01-E02.mkv"},
+		},
+		{
+			name: "两个视频：照文件名，不按记的", title: "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP", torrent: "The.Last.of.Us.S01E10.1080p.WEB-DL-GRP",
+			files: map[string]int{
+				"The.Last.of.Us.S01E10.1080p.WEB-DL-GRP/The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv": 5,
+				"The.Last.of.Us.S01E10.1080p.WEB-DL-GRP/The.Last.of.Us.S01E05.1080p.WEB-DL-GRP.mkv": 5,
+			},
+			rec: [2]int{1, 1},
+			want: map[string]string{
+				"The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E01.mkv",
+				"The.Last.of.Us.S01E05.1080p.WEB-DL-GRP.mkv": "最后生还者 - S01E05.mkv",
+			},
+		},
+		{
+			name: "按文件认的（认领）照文件名", title: "[GRP] The Last of Us S2 - 12 [1080p].mkv", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
+			files: map[string]int{"[GRP] The Last of Us S2 - 12 [1080p].mkv": 5}, rec: [2]int{12, 12}, planned: true,
+			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E12.mkv"},
+		},
+		{
+			name: "没有跨季的规则照文件名", title: "[GRP] The Last of Us - 12 [1080p]", torrent: "[GRP] The Last of Us S2 - 12 [1080p].mkv",
+			files: map[string]int{"[GRP] The Last of Us S2 - 12 [1080p].mkv": 5}, rec: [2]int{3, 3}, rules: epoffset.Rules{"grp": {Offset: -9}},
+			want: map[string]string{"[GRP] The Last of Us S2 - 12 [1080p].mkv": "最后生还者 - S02E12.mkv"},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
 			e.defaultLibraries()
-			e.settings(SettingsInput{MinVideoMB: 1})
+			e.settings(SettingsInput{MinVideoMB: 2})
 			const h = "babababababababababababababababababababa"
-			e.addTorrent(h, c.file, map[string]int{c.file: 5}, func(t *downloader.Torrent) { t.Category = "tv" })
+			e.addTorrent(h, c.torrent, c.files, func(t *downloader.Torrent) { t.Category = "tv" })
 			hint := crossHint()
-			hint.Follows[0].Title, hint.Follows[0].Total = c.title, c.total
+			f := &hint.Follows[0]
+			f.Title, f.Episode, f.EpisodeEnd, f.Planned = c.title, c.rec[0], c.rec[1], c.planned
+			if c.total > 0 {
+				f.Total = c.total
+			}
+			if c.rules != nil {
+				f.Offsets = c.rules
+			}
 			e.followHint(hint)
-			_, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
-			assert.Equal(t, map[string]string{c.file: c.want}, targets)
+			p, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
+			assert.Equal(t, c.want, targets)
+			if c.note != "" {
+				require.Len(t, p.Items, 1)
+				want := c.note
+				if want == "-" {
+					want = ""
+				}
+				assert.Equal(t, want, p.Items[0].offsetNote)
+			}
 		})
 	}
 
-	e := newEnv(t)
-	e.defaultLibraries()
-	e.settings(SettingsInput{MinVideoMB: 1})
-	const h = "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc"
-	name := "The.Last.of.Us.S02E01-E03.1080p.WEB-DL-GRP"
-	e.addTorrent(h, name, map[string]int{
-		name + "/The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv": 5,
-		name + "/The.Last.of.Us.S01E11.1080p.WEB-DL-GRP.mkv": 5,
-		name + "/The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": 5,
-	}, func(t *downloader.Torrent) { t.Category = "tv" })
-	e.dl.mu.Lock()
-	for i := range e.dl.files[h] {
-		if !strings.HasSuffix(e.dl.files[h][i].Name, "S01E12.1080p.WEB-DL-GRP.mkv") {
-			e.dl.files[h][i].Progress = 0
+	// 只下了一集的季包：按文件认的（只下缺的集）、记的集数和文件不一样（洗版时整个下、只下完一集）都照文件名，和全下完时一样
+	for _, rec := range []struct {
+		ep, end int
+		planned bool
+	}{{3, 3, true}, {1, 3, false}, {2, 2, true}} {
+		e := newEnv(t)
+		e.defaultLibraries()
+		e.settings(SettingsInput{MinVideoMB: 1})
+		const h = "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc"
+		name := "The.Last.of.Us.S02E01-E03.1080p.WEB-DL-GRP"
+		e.addTorrent(h, name, map[string]int{
+			name + "/The.Last.of.Us.S01E10.1080p.WEB-DL-GRP.mkv": 5,
+			name + "/The.Last.of.Us.S01E11.1080p.WEB-DL-GRP.mkv": 5,
+			name + "/The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": 5,
+		}, func(t *downloader.Torrent) { t.Category = "tv" })
+		e.dl.mu.Lock()
+		for i := range e.dl.files[h] {
+			if !strings.HasSuffix(e.dl.files[h][i].Name, "S01E12.1080p.WEB-DL-GRP.mkv") {
+				e.dl.files[h][i].Progress = 0
+			}
 		}
+		e.dl.mu.Unlock()
+		hint := crossHint()
+		f := &hint.Follows[0]
+		f.Title, f.Episode, f.EpisodeEnd, f.Planned = name, rec.ep, rec.end, rec.planned
+		e.followHint(hint)
+		p, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
+		require.Len(t, p.Items, 1, "只下了第 3 集")
+		assert.Equal(t, map[string]string{"The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E03.mkv"}, targets, "%+v", rec)
 	}
-	e.dl.mu.Unlock()
-	hint := crossHint()
-	hint.Follows[0].Title = name
-	e.followHint(hint)
-	p, targets := previewTargets(t, e, Request{DownloaderID: 1, Hash: h})
-	require.Len(t, p.Items, 1, "只下了第 3 集")
-	assert.Equal(t, map[string]string{"The.Last.of.Us.S01E12.1080p.WEB-DL-GRP.mkv": "最后生还者 - S02E03.mkv"}, targets)
 }
 
 // 已经按文件名的季集整理过的文件（那时还没有跨季的规则，剧集组里没有这一集）：再整理时照记录留着，剧集组的说明也照旧写。
@@ -416,6 +512,19 @@ func TestOrganizeCrossSeasonKeepsGroupNote(t *testing.T) {
 	}
 	require.True(t, found)
 	assert.True(t, slices.ContainsFunc(p.Notes, func(n string) bool { return strings.HasPrefix(n, file+"：") && strings.Contains(n, miss) }), p.Notes)
+
+	// 后来去掉了跨季的规则：照记录留在换算过的位置，「剧集组里没有、按文件名」的说明不写（文件没按文件名放）
+	e3 := newEnv(t)
+	e3.defaultLibraries()
+	e3.settings(SettingsInput{MinVideoMB: 1})
+	e3.crossTorrent()
+	e3.followHint(hint)
+	_, err = e3.svc.Organize(e3.ctx, Request{DownloaderID: 1, Hash: crossHash})
+	require.NoError(t, err)
+	e3.followHint(MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, EpisodeGroup: tlouDVD, Follows: []FollowSeason{{Season: 1, Title: title}}})
+	p3, targets3 := previewTargets(t, e3, Request{DownloaderID: 1, Hash: crossHash})
+	assert.Equal(t, "最后生还者 - S02E01-E02.mkv", targets3[file])
+	assert.False(t, slices.ContainsFunc(p3.Notes, func(n string) bool { return strings.HasPrefix(n, file+"：") }), p3.Notes)
 
 	// 记录是按别的偏移换算过的（不是文件名的季集）：照记录留着，剧集组的说明不写
 	e2 := newEnv(t)

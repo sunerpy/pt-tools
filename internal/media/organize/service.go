@@ -132,6 +132,10 @@ type FollowSeason struct {
 	// Title 是这个追剧推送或认领这个种子时对的标题（站点上的标题；认领的是下载器里的种子名）：规则按它的制作组选，文件名里没写季时
 	// 按它自己写的季（不看副标题），和追剧对种子时一样。为空时按下载器里的种子名
 	Title string
+	// Episode、EpisodeEnd 是这个追剧记下的这个种子里的集（这一季的）；Planned 为真时是按种子里的文件认的（整季包、只下缺的集、
+	// 认领），为假时是推送时按标题算的。只有一个视频、按标题算的种子整理时照记的集（见 recordedShift）
+	Episode, EpisodeEnd int
+	Planned             bool
 }
 
 // MediaFor 按下载器里种子的编号找订阅推送或认领的种子，回那个订阅的条目与媒体库。不是订阅的种子 found 为假；

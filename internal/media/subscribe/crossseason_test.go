@@ -469,6 +469,12 @@ func TestCrossSeasonPackFiles(t *testing.T) {
 	require.Len(t, links, 1)
 	assert.Equal(t, []int{1, 2}, []int{links[0].Episode, links[0].EpisodeEnd})
 	assert.Empty(t, e2.dl.prioCalls(), "两个文件都要，不设不下载")
+	hint, found, err := e2.svc.MediaFor(e2.ctx, 1, e2.hashOf("401"))
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, hint.Follows, 1)
+	assert.Equal(t, []int{1, 2}, []int{hint.Follows[0].Episode, hint.Follows[0].EpisodeEnd})
+	assert.False(t, hint.Follows[0].Planned, "两个文件都要时记的是标题算的集；整理时种子里有两个视频，照文件名")
 }
 
 // RSS 送来跨季的组的另一个版本（第 1、2 集已经入库，用不上）：不留运行记录，跨季的说明只在推送时写（和同一季的种子一样）。
@@ -661,6 +667,13 @@ func TestCrossViewSubtitleSeason(t *testing.T) {
 	links := e.linked(sub.ID)
 	require.Len(t, links, 1)
 	assert.Equal(t, []int{1, 1}, []int{links[0].Episode, max(links[0].EpisodeEnd, links[0].Episode)})
+	// 整理入库拿到记下的集：只有一个视频、按标题算的，整理时照它（见 organize 的 recordedEpisodes）
+	hint, found, err := e.svc.MediaFor(e.ctx, 1, e.hashOf("901"))
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, hint.Follows, 1)
+	assert.Equal(t, []int{1, 1}, []int{hint.Follows[0].Episode, max(hint.Follows[0].EpisodeEnd, hint.Follows[0].Episode)})
+	assert.False(t, hint.Follows[0].Planned, "按标题算的")
 }
 
 // 整季包只在副标题里写了第几季、文件名只写了接着编的集号：文件按标题自己写的季（没写，当作第 1 季）跨季换算，和整理入库一样。
@@ -744,7 +757,11 @@ func TestMediaForSeveralFollows(t *testing.T) {
 		sub   uint
 		title string
 	}{{s2.ID, "The.Last.of.Us.S01E10-E15.1080p.WEB-DL-GRP"}, {other.ID, "x"}, {s4.ID, "y"}, {s3.ID, "The.Last.of.Us.S01E10-E15.1080p.WEB-DL-GRP.mkv"}} {
-		require.NoError(t, e.db.Create(&models.MediaSubscriptionTorrent{SubscriptionID: r.sub, SiteName: "hdsky", TorrentID: fmt.Sprint(r.sub), InfoHash: hash, Title: r.title, DownloaderID: 1}).Error)
+		row := models.MediaSubscriptionTorrent{SubscriptionID: r.sub, SiteName: "hdsky", TorrentID: fmt.Sprint(r.sub), InfoHash: hash, Title: r.title, DownloaderID: 1, Episode: 1, EpisodeEnd: 3}
+		if r.sub == s3.ID {
+			row.CoveredEpisodes = "[1,2,3]"
+		}
+		require.NoError(t, e.db.Create(&row).Error)
 	}
 	hint, found, err := e.svc.MediaFor(e.ctx, 1, hash)
 	require.NoError(t, err)
@@ -758,62 +775,10 @@ func TestMediaForSeveralFollows(t *testing.T) {
 	assert.Equal(t, []int{4, 3, 2}, seasons, "季从后往前，别的剧的不算")
 	assert.Nil(t, hint.Follows[0].Offsets, "选了剧集组的追剧不跨季")
 	assert.Equal(t, "The.Last.of.Us.S01E10-E15.1080p.WEB-DL-GRP.mkv", hint.Follows[1].Title)
+	assert.True(t, hint.Follows[1].Planned, "第 3 季的记录是按文件认的（有 covered_episodes）")
+	assert.False(t, hint.Follows[2].Planned)
+	assert.Equal(t, []int{1, 3}, []int{hint.Follows[2].Episode, hint.Follows[2].EpisodeEnd})
 	assert.Equal(t, epoffset.Rules{"grp": {Offset: -12, Cross: true}}, hint.Follows[1].Offsets)
 	assert.Equal(t, "The.Last.of.Us.S01E10-E15.1080p.WEB-DL-GRP", hint.Follows[2].Title)
 	assert.Equal(t, epoffset.Rules{"grp": {Offset: -9, Cross: true}}, hint.Follows[2].Offsets)
-}
-
-// 只有一个视频的种子推送前核对文件名：标题「- 12」（副标题写第二季）按跨季算是第 3 集，文件名写的「S2 - 12」是这一季的第 12 集，
-// 整理入库按文件名会进 S02E12、台账认不出：不推，写明原因。文件名也只写了集号的照常推。
-func TestCrossSeasonSingleVideoCheck(t *testing.T) {
-	e, sub := crossFollow(t)
-	title, subtitle := "[GRP] The Last of Us - 12 [1080p]", "最后生还者 第二季"
-	e.search.set(e.item("hdsky", "801", title, subtitle, 2, 10))
-	e.site.files["801"] = packBytes(title, "[GRP] The Last of Us S2 - 12 [1080p].mkv", "[GRP] The Last of Us S2 - 12 [1080p].chs.ass")
-	msg, err := e.svc.SearchNow(e.ctx, sub.ID)
-	require.NoError(t, err)
-	assert.Empty(t, pushedIDs(e), msg)
-	assert.Contains(t, runSteps(e, sub.ID), "种子里的视频 [GRP] The Last of Us S2 - 12 [1080p].mkv 按集号规则是 E12，标题算的是 E03，整理入库会对不上，没有推送")
-
-	e2, sub2 := crossFollow(t)
-	e2.search.set(e2.item("hdsky", "802", title, subtitle, 2, 10))
-	e2.site.files["802"] = packBytes(title, "[GRP] The Last of Us - 12 [1080p].mkv")
-	msg, err = e2.svc.SearchNow(e2.ctx, sub2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"802"}, pushedIDs(e2), msg)
-	links := e2.linked(sub2.ID)
-	require.Len(t, links, 1)
-	assert.Equal(t, 3, links[0].Episode)
-
-	// 只有一个视频的整季包不核对（标题没写集）；没有跨季规则的追剧也不核对，和以前一样推
-	e3, sub3 := crossFollow(t)
-	whole := "[GRP] The Last of Us [1080p]"
-	e3.search.set(e3.item("hdsky", "803", whole, "最后生还者 第二季 全3集", 2, 10))
-	e3.site.files["803"] = packBytes(whole, "[GRP] The Last of Us - 10 [1080p].mkv")
-	msg, err = e3.svc.SearchNow(e3.ctx, sub3.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"803"}, pushedIDs(e3), msg)
-
-	e4, sub4 := crossFollow(t)
-	_, err = e4.svc.DeleteEpisodeRule(e4.ctx, sub4.ID, "GRP")
-	require.NoError(t, err)
-	e4.search.set(e4.item("hdsky", "804", "The.Last.of.Us.S02E01.1080p.WEB-DL-GRP", "", 2, 10))
-	e4.site.files["804"] = packBytes("The.Last.of.Us.S02E01.1080p.WEB-DL-GRP", "The.Last.of.Us.S02E02.1080p.WEB-DL-GRP.mkv")
-	msg, err = e4.svc.SearchNow(e4.ctx, sub4.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"804"}, pushedIDs(e4), msg)
-
-	// 选了剧集组的追剧（规则上还留着跨季的勾）也不核对：剧集组的追剧照以前的做法
-	e5 := newEnv(t)
-	e5.tmdb.set("/3/tv/100088/season/2", `{"season_number":2,"episodes":[{"episode_number":1,"air_date":"2025-04-13"},
-		{"episode_number":2,"air_date":"2025-04-20"},{"episode_number":3,"air_date":"2025-04-27"}]}`)
-	sub5 := e5.tlouGroupSub(tlouAbsolute)
-	e5.enable(nil)
-	require.NoError(t, e5.db.Create(&models.MediaEpisodeRule{SubscriptionID: sub5.ID, Group: "GRP", Mode: models.MediaEpisodeRuleOffset, Offset: -1, CrossSeason: true}).Error)
-	gt := "The.Last.of.Us.E11.1080p.WEB-DL-GRP"
-	e5.search.set(e5.item("hdsky", "805", gt, "", 2, 10))
-	e5.site.files["805"] = packBytes(gt, "The.Last.of.Us.E12.1080p.WEB-DL-GRP.mkv")
-	msg, err = e5.svc.SearchNow(e5.ctx, sub5.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"805"}, pushedIDs(e5), msg)
 }

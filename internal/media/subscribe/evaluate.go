@@ -835,12 +835,6 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		return fmt.Sprintf("%s 的种子文件无法解析：%v", o.c.Item.Title, err)
 	}
 	hash = strings.ToLower(hash)
-	// 跨季接着编号的组只有一个视频的种子：文件名算出的集和标题算的不一样时不推（见 singleVideoMismatch）
-	if sub.MediaType == models.MediaKindTV && !o.sp.Whole {
-		if why := s.singleVideoMismatch(ctx, sub, o, data); why != "" {
-			return fmt.Sprintf("%s%s：%s", noWantedPrefix, o.c.Item.Title, why)
-		}
-	}
 	// 种子里有几集（整季包、多集）时：视频都对得出集、却没有一集是要的，不推；推送以后把不要的集设成不下载。
 	// 开着洗版的订阅整个下：库里已有的集也按每一集比版本，好的换掉旧版本
 	var plan *filePlan

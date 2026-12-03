@@ -1068,7 +1068,10 @@ func TestMediaFor(t *testing.T) {
 	hash := e.hashOf("971")
 	want := organize.MediaHint{
 		LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID,
-		Follows: []organize.FollowSeason{{Season: sub.Season, Total: e.subRow(sub.ID).TotalEpisodes, Title: "Natural.High.S04E01.2023.2160p.TX.WEB-DL.H.265.DDP2.0-HHWEB"}},
+		Follows: []organize.FollowSeason{{
+			Season: sub.Season, Total: e.subRow(sub.ID).TotalEpisodes, Title: "Natural.High.S04E01.2023.2160p.TX.WEB-DL.H.265.DDP2.0-HHWEB",
+			Episode: 1, EpisodeEnd: 1,
+		}},
 	}
 	hint, found, err := e.svc.MediaFor(e.ctx, 1, strings.ToUpper(hash))
 	require.NoError(t, err)
@@ -1097,7 +1100,7 @@ func TestMediaFor(t *testing.T) {
 	assert.True(t, found)
 	assert.Equal(t, organize.MediaHint{
 		MediaType: models.MediaKindTV, TMDBID: 100088,
-		Follows: []organize.FollowSeason{{Season: 2, Total: 3, Title: "The.Last.of.Us.S02E01.2160p.WEB-DL.H.265-HHWEB"}},
+		Follows: []organize.FollowSeason{{Season: 2, Total: 3, Title: "The.Last.of.Us.S02E01.2160p.WEB-DL.H.265-HHWEB", Episode: 1, EpisodeEnd: 1}},
 	}, hint)
 
 	// 追剧的集号规则一起回（整理入库按偏移换算文件名里的集号）：别的方式的规则偏移是 0，这个组就不用所有组的偏移

@@ -202,7 +202,8 @@ func keepRowEpisodes(p *Plan, it *PlanItem) {
 		return
 	}
 	it.Season, it.Episode, it.EpisodeEnd = r.Season, r.Episode, r.EpisodeEnd
-	it.groupNote, it.offsetNote = "", ""
+	p.dropNote(it)
+	it.offsetNote = ""
 	if it.groupMiss != "" && it.unshifted == [3]int{r.Season, r.Episode, r.EpisodeEnd} {
 		p.noteItem(it, it.groupMiss, path.Base(it.Rel))
 	}
