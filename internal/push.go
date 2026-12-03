@@ -981,10 +981,26 @@ func markPushPending(req PushTorrentRequest, target pushTarget, hash string, sna
 		cols["source_rss_id"] = gorm.Expr("COALESCE(source_rss_id, ?)", *req.Policy.SourceRSSID)
 	}
 	if snap != nil {
-		maps.Copy(cols, SnapshotColumns(*snap))
+		maps.Copy(cols, markerSnapshotColumns(*snap))
 	}
 	return global.GlobalDB.DB.Model(&models.TorrentInfo{}).
 		Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).Updates(cols).Error
+}
+
+// markerSnapshotColumns 是推送标记写下的资格快照：只在不比库里的读取旧时写（同 RSS 刷新的 notOlderSnapshot），没有读取时间的
+// 不盖掉有读取时间的。不管新旧都写的话会把 free_verified_at 改早，加入期间比库里旧的读取（另一条 RSS 的刷新）就写得进来，
+// 连同它给受监控的那一份排下的计划暂停，没加进去时写回也去不掉（#986 第 9 轮评审）。对账照旧用库里的资格，那是两份里新的。
+// UPDATE 里各列的 CASE 读到的都是改以前的 free_verified_at，要么全写要么全不写。
+func markerSnapshotColumns(snap v2.PromotionSnapshot) map[string]any {
+	cond, args := "free_verified_at IS NULL", []any{}
+	if v := snapshotFieldsOf(snap).verified; v != nil {
+		cond, args = "(free_verified_at IS NULL OR julianday(free_verified_at) <= julianday(?))", []any{*v}
+	}
+	cols := SnapshotColumns(snap)
+	for col, val := range cols {
+		cols[col] = gorm.Expr("CASE WHEN "+cond+" THEN ? ELSE "+col+" END", append(append([]any{}, args...), val)...)
+	}
+	return cols
 }
 
 // pushedRule 是写进 pushed_filter_rule_id 的值：RSS 暂存推送时就是记录上这一轮命中的规则（之后 filter_rule_id 每轮刷新，
