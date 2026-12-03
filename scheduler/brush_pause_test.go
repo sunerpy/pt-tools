@@ -129,6 +129,9 @@ func TestBrushMonitor_OffHoursRemovesIncomplete(t *testing.T) {
 			res, err := r.mon.RunTask(context.Background(), task.ID)
 			require.NoError(t, err)
 			assert.ElementsMatch(t, c.removed, r.dl.removedSingle, res.Summary())
+			assert.False(t, res.ListRead, "不加种的时段（或任务关着）不读列表")
+			assert.Contains(t, res.Summary(), "这一轮没读列表")
+			assert.NotRegexp(t, `列表 \d+ 个`, res.Summary())
 			if len(c.removed) > 0 {
 				ended, _, listErr := repo.ListTorrents(task.ID, models.BrushTorrentRemoved, 1, 10)
 				require.NoError(t, listErr)

@@ -165,6 +165,8 @@ func TestBrushMonitor_PauseThenResume(t *testing.T) {
 	assert.Equal(t, []string{"id-dl", "id-queued", "id-hr"}, p.dl.pausedIDs)
 	assert.Equal(t, 3, res.Paused)
 	assert.Contains(t, res.Summary(), "暂停 3 个没下完的")
+	assert.False(t, res.ListRead, "不加种的时段不读列表")
+	assert.Regexp(t, `^暂停加种，\d{2}:\d{2} 起恢复，这一轮没读列表，暂停 3 个没下完的$`, res.Summary())
 	for _, h := range []string{"dl", "queued", "hr"} {
 		require.NotNil(t, p.row(t, h).PausedAt, h)
 	}

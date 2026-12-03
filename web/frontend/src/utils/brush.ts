@@ -462,31 +462,49 @@ export const HR_UNKNOWN_REASON = "H&R 要求的做种时长未知";
 /** 普通种不在允许范围时的拒收原因（与后端 brushRejectDiscount(NONE) 一致） */
 export const NONE_REJECT_REASON = "优惠类型 无优惠 不在允许范围";
 
-/** 「立即运行」之后弹的提示：结论在前，原因在后 */
+/** 任务关闭时这一轮的停止原因（与后端 brushStopDisabled 一致） */
+export const DISABLED_STOP_REASON = "任务已关闭，不加种";
+
+/**
+ * 「立即运行」之后弹的提示：结论在前，原因在后。没读列表的一轮（任务关闭、不在运行时段、开始时就到了限额）不写
+ * 「列表 0 个」：停止原因在前，写明这一轮没读列表（不然看起来像站点返回了空列表）。因为任务关闭停下的一轮只处理了
+ * 已加入的种子，用黄色提示告诉用户打开开关才会加种；按这一轮的停止原因判断，不看页面上的开关（别的页面或 App
+ * 可能刚改过它，页面还没刷新）。
+ */
 export function runMessage(
   r: BrushRunResult,
   error?: string,
 ): { tone: "ok" | "warn" | "error"; text: string } {
   if (error) return { tone: "error", text: `运行失败：${error}` };
-  const parts = [`列表 ${r.listed} 个，符合条件 ${r.eligible} 个，加入 ${r.added} 个`];
-  const rejected = r.rejected ?? [];
-  if (!r.eligible && rejected.length) {
-    const top = rejected.slice(0, 2);
-    let why = `不符合的原因：${top.map((x) => `${x.reason} ${x.count} 个`).join("、")}`;
-    if (top.some((x) => x.reason === HR_UNKNOWN_REASON))
-      why += "（可以在站点设置里填写 H&R 做种要求）";
-    if (top.some((x) => x.reason === NONE_REJECT_REASON))
-      why += "（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）";
-    parts.push(why);
+  const off = !r.list_read && r.stopped === DISABLED_STOP_REASON;
+  const parts: string[] = [];
+  if (off) {
+    parts.push("任务没有开启：这一轮只处理了已加入的种子，没读列表、不加种");
+  } else if (!r.list_read) {
+    if (r.stopped) parts.push(r.stopped);
+    parts.push("这一轮没读列表");
+  } else {
+    parts.push(`列表 ${r.listed} 个，符合条件 ${r.eligible} 个，加入 ${r.added} 个`);
+    const rejected = r.rejected ?? [];
+    if (!r.eligible && rejected.length) {
+      const top = rejected.slice(0, 2);
+      let why = `不符合的原因：${top.map((x) => `${x.reason} ${x.count} 个`).join("、")}`;
+      if (top.some((x) => x.reason === HR_UNKNOWN_REASON))
+        why += "（可以在站点设置里填写 H&R 做种要求）";
+      if (top.some((x) => x.reason === NONE_REJECT_REASON))
+        why += "（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）";
+      parts.push(why);
+    }
   }
   if (r.removed) parts.push(`删除 ${r.removed} 个`);
   if (r.gone) parts.push(`${r.gone} 个已不在下载器里`);
   if (r.paused) parts.push(`暂停 ${r.paused} 个没下完的`);
   if (r.resumed) parts.push(`恢复 ${r.resumed} 个`);
-  if (r.stopped) parts.push(r.stopped);
+  if (r.list_read && r.stopped) parts.push(r.stopped);
   const errs = r.errors ?? [];
   if (errs.length) parts.push(`${errs.length} 个错误：${errs[0]}`);
-  return { tone: errs.length ? "warn" : "ok", text: parts.join("；") };
+  const text = parts.join("；") + (off ? "。打开开关后才会加种" : "");
+  return { tone: off || errs.length ? "warn" : "ok", text };
 }
 
 /**

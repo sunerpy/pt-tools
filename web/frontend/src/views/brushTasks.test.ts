@@ -639,7 +639,16 @@ describe("刷流任务页", () => {
       document.querySelector<HTMLButtonElement>("[aria-label='立即运行 HDSky 刷流']")!;
 
     api.run.mockResolvedValueOnce({
-      result: { task_id: 1, sampled: 3, removed: 0, gone: 0, listed: 10, eligible: 2, added: 1 },
+      result: {
+        task_id: 1,
+        sampled: 3,
+        removed: 0,
+        gone: 0,
+        listed: 10,
+        eligible: 2,
+        added: 1,
+        list_read: true,
+      },
     });
     runBtn().click();
     await vi.waitFor(() =>
@@ -654,6 +663,76 @@ describe("刷流任务页", () => {
     );
   });
 
+  it("立即运行：关闭的任务只处理已加入的种子，用黄色提示告诉用户打开开关", async () => {
+    await mountPage([task({ enabled: false })]);
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='立即运行 HDSky 刷流']")).not.toBeNull(),
+    );
+    api.run.mockResolvedValueOnce({
+      result: {
+        task_id: 1,
+        sampled: 1,
+        removed: 1,
+        gone: 0,
+        listed: 0,
+        eligible: 0,
+        added: 0,
+        list_read: false,
+        stopped: "任务已关闭，不加种",
+      },
+    });
+    document.querySelector<HTMLButtonElement>("[aria-label='立即运行 HDSky 刷流']")!.click();
+    await vi.waitFor(() =>
+      expect(ui.warning).toHaveBeenCalledWith(
+        "HDSky 刷流：任务没有开启：这一轮只处理了已加入的种子，没读列表、不加种；删除 1 个。打开开关后才会加种",
+      ),
+    );
+    expect(ui.success).not.toHaveBeenCalledWith(expect.stringContaining("列表 0 个"));
+  });
+
+  it("立即运行：按这一轮的结果判断任务开没开，不看页面上还没刷新的开关", async () => {
+    // 列表里还是开着的（别的页面或 App 刚把它关掉）：这一轮因为任务关闭停下，照样是黄色提示
+    await mountPage([task()]);
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='立即运行 HDSky 刷流']")).not.toBeNull(),
+    );
+    const notRead = {
+      task_id: 1,
+      sampled: 0,
+      removed: 0,
+      gone: 0,
+      listed: 0,
+      eligible: 0,
+      added: 0,
+      list_read: false,
+    };
+    api.run.mockResolvedValueOnce({ result: { ...notRead, stopped: "任务已关闭，不加种" } });
+    // 跑完以后列表重新读到的是关着的
+    api.list.mockResolvedValue([task({ enabled: false })]);
+    const runBtn = () =>
+      document.querySelector<HTMLButtonElement>("[aria-label='立即运行 HDSky 刷流']")!;
+    runBtn().click();
+    await vi.waitFor(() =>
+      expect(ui.warning).toHaveBeenCalledWith(
+        "HDSky 刷流：任务没有开启：这一轮只处理了已加入的种子，没读列表、不加种。打开开关后才会加种",
+      ),
+    );
+    await vi.waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    await flush();
+
+    // 反过来，列表里是关着的、其实刚被打开：开始时就到了限额是正常现象，照旧是成功提示
+    api.run.mockResolvedValueOnce({
+      result: { ...notRead, stopped: "同时下载已有 3 个，达到上限" },
+    });
+    runBtn().click();
+    await vi.waitFor(() =>
+      expect(ui.success).toHaveBeenCalledWith(
+        "HDSky 刷流：同时下载已有 3 个，达到上限；这一轮没读列表",
+      ),
+    );
+    expect(ui.warning).toHaveBeenCalledTimes(1);
+  });
+
   it("运行记录：按钮打开抽屉，最新一条展开、错误与步骤都在；再看 N 条接着往下读", async () => {
     await mountPage([task()]);
     api.runs
@@ -663,7 +742,7 @@ describe("刷流任务页", () => {
             id: 3,
             trigger: "manual",
             status: "failed",
-            summary: "列表 0 个、符合条件 0 个、加入 0 个",
+            summary: "这一轮没读列表",
             error: "读取 hdsky 的种子列表失败: authentication failed",
             steps: [
               {
@@ -735,7 +814,16 @@ describe("刷流任务页", () => {
     );
 
     api.run.mockResolvedValueOnce({
-      result: { task_id: 1, sampled: 0, removed: 0, gone: 0, listed: 10, eligible: 0, added: 0 },
+      result: {
+        task_id: 1,
+        sampled: 0,
+        removed: 0,
+        gone: 0,
+        listed: 10,
+        eligible: 0,
+        added: 0,
+        list_read: true,
+      },
     });
     document.querySelector<HTMLButtonElement>("[aria-label='立即运行 HDSky 刷流']")!.click();
     await vi.waitFor(() => expect(api.runs).toHaveBeenCalledTimes(2));

@@ -2736,6 +2736,8 @@ export interface BrushRunResult {
   listed: number;
   eligible: number;
   added: number;
+  /** 这一轮读没读站点列表；为假时 listed、eligible、added 没有意义（任务关闭、不在运行时段、开始时就到了限额） */
+  list_read: boolean;
   /** 不加种的时段里暂停、之后恢复的种子数（#932 P3） */
   paused?: number;
   resumed?: number;

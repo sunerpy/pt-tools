@@ -4,6 +4,7 @@ import { ApiError, type BrushTask } from "@/api";
 
 import {
   DAY_TYPES,
+  DISABLED_STOP_REASON,
   brushDeletedText,
   calendarNote,
   brushDeleteFailure,
@@ -90,6 +91,7 @@ describe("brush utils", () => {
       listed: 40,
       eligible: 3,
       added: 2,
+      list_read: true,
       stopped: "同时下载已有 3 个，达到上限",
     };
     expect(runMessage(r)).toEqual({
@@ -98,6 +100,42 @@ describe("brush utils", () => {
     });
     expect(runMessage({ ...r, errors: ["下载失败"] }).tone).toBe("warn");
     expect(runMessage(r, "站点 502").tone).toBe("error");
+  });
+
+  it("没读列表的一轮不写「列表 0 个」；关闭的任务立即运行用黄色提示，告诉用户打开开关", () => {
+    const r = {
+      task_id: 1,
+      sampled: 2,
+      removed: 0,
+      gone: 0,
+      listed: 0,
+      eligible: 0,
+      added: 0,
+      list_read: false,
+    };
+    const disabled = { ...r, stopped: DISABLED_STOP_REASON };
+    expect(DISABLED_STOP_REASON).toBe("任务已关闭，不加种");
+    expect(runMessage(disabled)).toEqual({
+      tone: "warn",
+      text: "任务没有开启：这一轮只处理了已加入的种子，没读列表、不加种。打开开关后才会加种",
+    });
+    expect(runMessage({ ...disabled, removed: 2 })).toEqual({
+      tone: "warn",
+      text: "任务没有开启：这一轮只处理了已加入的种子，没读列表、不加种；删除 2 个。打开开关后才会加种",
+    });
+    // 开着的任务开始时就到了限额：正常现象，照旧是成功提示
+    expect(runMessage({ ...r, stopped: "同时下载已有 3 个，达到上限" })).toEqual({
+      tone: "ok",
+      text: "同时下载已有 3 个，达到上限；这一轮没读列表",
+    });
+    expect(runMessage({ ...r, errors: ["下载器不可用"] }).text).toBe(
+      "这一轮没读列表；1 个错误：下载器不可用",
+    );
+    // 读完列表的一轮照常写计数，停止原因写在后面（只看这一轮读没读列表，不看原因的文字）
+    expect(runMessage({ ...disabled, list_read: true, listed: 5 })).toEqual({
+      tone: "ok",
+      text: "列表 5 个，符合条件 0 个，加入 0 个；任务已关闭，不加种",
+    });
   });
 
   it("一个都不符合时写出前两条原因，H&R 要求未知时提示去站点设置填写（#727）", () => {
@@ -109,6 +147,7 @@ describe("brush utils", () => {
       listed: 38,
       eligible: 0,
       added: 0,
+      list_read: true,
       rejected: [
         { reason: "H&R 要求的做种时长未知", count: 36 },
         { reason: "优惠类型 50% 不在允许范围", count: 1 },
@@ -487,9 +526,19 @@ describe("不加种的时段里暂停（#932 P3）", () => {
       }),
     );
     expect(removalSummary(c)).not.toContain("不加种的时段");
-    const r = { task_id: 1, sampled: 2, removed: 0, gone: 0, listed: 0, eligible: 0, added: 0 };
+    const r = {
+      task_id: 1,
+      sampled: 2,
+      removed: 0,
+      gone: 0,
+      listed: 0,
+      eligible: 0,
+      added: 0,
+      list_read: false,
+    };
+    // 不加种的时段里不读列表：停止原因在前，写明没读列表，不写「列表 0 个」
     expect(runMessage({ ...r, paused: 2, stopped: "暂停加种，07:00 起恢复" }).text).toBe(
-      "列表 0 个，符合条件 0 个，加入 0 个；暂停 2 个没下完的；暂停加种，07:00 起恢复",
+      "暂停加种，07:00 起恢复；这一轮没读列表；暂停 2 个没下完的",
     );
     expect(runMessage({ ...r, resumed: 3 }).text).toContain("恢复 3 个");
     expect(brushStepKind("pause")).toBe("暂停");
