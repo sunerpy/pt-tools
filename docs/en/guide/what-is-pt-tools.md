@@ -2,7 +2,7 @@
 
 This page explains what pt-tools is for, how it works and what each page of its web interface does, so you can decide whether it fits your setup.
 
-pt-tools is a self-hosted manager for private trackers (PT sites). It runs on your own server, NAS or computer and brings your trackers, downloaders and chat notifications into one web interface: its brush tasks pick new torrents to seed straight from a site's torrent list, with no RSS setup; it can also fetch RSS feeds on a schedule and push the matching torrents to a downloader, and it cross-seeds and transfers torrents, subscribes to films, follows series and files finished downloads into your media library, and collects every site's statistics and login status. You can check and control it from the mobile app, QQ, Telegram or Feishu, or hand tasks to the built-in AI assistant in plain language.
+pt-tools (also written PTTools) is a self-hosted manager for private trackers (PT sites). It runs on your own server, NAS or computer and brings your trackers, downloaders and chat notifications into one web interface: its brush tasks pick new torrents to seed straight from a site's torrent list, with no RSS setup; it can also fetch RSS feeds on a schedule and push the matching torrents to a downloader, and it cross-seeds and transfers torrents, subscribes to films, follows series and files finished downloads into your media library, and collects every site's statistics and login status. You can check and control it from the mobile app, QQ, Telegram or Feishu, or hand tasks to the built-in AI assistant in plain language.
 
 > [!NOTE]
 > The web interface is in Chinese. These pages give each label in Chinese next to its English name, for example Downloader settings (下载器设置).
