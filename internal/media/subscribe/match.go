@@ -136,7 +136,7 @@ func (mt matcher) matchOffer(m meta.Meta, it v2.TorrentItem) offer {
 	}
 	o := offer{sp: sp, ok: ok, why: why}
 	// 集号偏移只挪集号、去掉不到第 1 集的部分：种子里还是写的那几集
-	if r, has := mt.mapper.rule(m.Group); ok && has && r.Mode == models.MediaEpisodeRuleOffset && !r.CrossSeason && !raw.Whole && raw.Start > 0 {
+	if r, has := mt.mapper.rule(m.Group); ok && has && r.Mode == models.MediaEpisodeRuleOffset && !mt.mapper.acrossSeasons(r) && !raw.Whole && raw.Start > 0 {
 		o.n = raw.End - raw.Start + 1
 	}
 	return o

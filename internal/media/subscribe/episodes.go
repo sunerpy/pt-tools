@@ -262,13 +262,19 @@ func (mp *episodeMapper) countOf(n int) int {
 	return mp.counts[n]
 }
 
+// acrossSeasons 报告集号偏移规则 r 按跨季接着编号算：勾了跨季、追剧没选剧集组。选了剧集组的追剧上还勾着的（剧集组是后来选的，
+// 去掉勾没成）照普通的集号偏移算，按每集算体积也一样。
+func (mp *episodeMapper) acrossSeasons(r models.MediaEpisodeRule) bool {
+	return mp != nil && r.CrossSeason && !mp.grouped()
+}
+
 // crossRuleFor 是 group 的规则能不能跨季接着编号（见 epoffset；选了剧集组的追剧不跨季），能时返回它。
 func (mp *episodeMapper) crossRuleFor(group string) (epoffset.Rule, bool) {
 	if mp == nil || mp.grouped() {
 		return epoffset.Rule{}, false
 	}
 	r, ok := mp.rule(group)
-	if !ok || r.Mode != models.MediaEpisodeRuleOffset || !r.CrossSeason {
+	if !ok || r.Mode != models.MediaEpisodeRuleOffset || !mp.acrossSeasons(r) {
 		return epoffset.Rule{}, false
 	}
 	return epoffset.Rule{Offset: r.Offset, Cross: true}, true
@@ -325,9 +331,8 @@ func (mp *episodeMapper) mapEpisodes(m meta.Meta, title, subtitle string, sp spa
 	if r, ok := mp.rule(m.Group); ok {
 		switch r.Mode {
 		case models.MediaEpisodeRuleOffset:
-			if r.CrossSeason && !mp.grouped() {
-				// 跨季接着编号的组接着编的集写的是前面的季（见 matcher.crossSeason）；写成这一季的是正常编号的，按 TMDB 的集号。
-				// 选了剧集组的追剧不跨季，这条规则照普通的集号偏移算（剧集组是后来选的时候）
+			if mp.acrossSeasons(r) {
+				// 跨季接着编号的组接着编的集写的是前面的季（见 matcher.crossSeason）；写成这一季的是正常编号的，按 TMDB 的集号
 				return sp, true, ""
 			}
 			switch {

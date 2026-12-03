@@ -701,6 +701,16 @@ func TestCrossSeasonEpisodeGroup(t *testing.T) {
 		assert.Equal(t, span{Start: 1, End: 1}, sp, "cross=%v", cross)
 	}
 
+	// 按每集算体积也和普通的集号偏移一样：标题写的 2 集（剧集组换算成第 1–2 集，挪成第 0–1 集、去掉第 0 集）
+	pack := "The.Last.of.Us.E10-E11.1080p.WEB-DL-GRP"
+	for _, cross := range []bool{false, true} {
+		mp.rules = newEpisodeMapper(nil, []models.MediaEpisodeRule{offsetRule("GRP", -1, cross)}).rules
+		o := newMatcher(*sub).withMapper(mp).matchOffer(meta.Parse(pack, ""), v2.TorrentItem{Title: pack})
+		require.True(t, o.ok, o.why)
+		assert.Equal(t, span{Start: 1, End: 1}, o.sp, "cross=%v", cross)
+		assert.Equal(t, 2, o.count(3), "cross=%v", cross)
+	}
+
 	// 后来选了剧集组：规则上的勾去掉，运行记录写明
 	e2, s2 := crossFollow(t)
 	e2.withGroups()

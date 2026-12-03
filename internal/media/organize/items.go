@@ -105,10 +105,10 @@ func (s *Service) planItems(ctx context.Context, p *Plan, subs []transfer.File) 
 				it.fail(models.MediaFailRecognize, "文件名里没认出集数：可以加识别词，或改文件名后重试")
 				continue
 			}
-			if p.group != nil {
-				p.regroup(it)
+			// 剧集组换算了的不再按集号偏移跨季；没换算的（剧集组里没有）看别的追剧的跨季规则
+			if p.group == nil || !p.regroup(it) {
+				s.shiftEpisodes(ctx, p, it, fm)
 			}
-			s.shiftEpisodes(ctx, p, it, fm)
 			if sd := season(it.Season); sd != nil {
 				it.stillFor = sd
 				if ep := sd.Episode(it.Episode); ep != nil && ep.Name != "" {

@@ -42,7 +42,7 @@ class AppEpisodeRuleInput {
   ///
   int? offset;
 
-  /// mode 是 offset 时用：这个组跨季接着编号（例如第 2 季第 1 集写成 S01E171），offset 要小于 0，追第 1 季时不能用；不给是否
+  /// mode 是 offset 时用：这个组跨季接着编号（例如第 2 季第 1 集写成 S01E171），offset 要小于 0，追第 1 季、选了剧集组的追剧不能用；不给是否
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
   /// does not include a default value (using the "default:" property), however, the generated
