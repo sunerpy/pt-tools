@@ -703,12 +703,12 @@ func (c *fakeFnosConn) grant(reqid string, key, iv []byte) []byte {
 	})
 }
 
-// fnosZFSStateBody 是 fnosZFSGeneralBody 那个存储空间的 stor.state：前三块成员在线，第四块写 last。last 不是 ONLINE 时
-// 照飞牛的写法：开机时就不在的盘（CANT_OPEN）没有名字、vdName 是 GUID，md 上带飞牛数出来的 degraded 与 fixNeedDisks。
-func fnosZFSStateBody(last string) string {
+// fnosZFSStateBody 是 fnosZFSGeneralBody 那个存储空间的 stor.state：成员都在线；missing 为真时第四块盘开机时就不在，照飞牛
+// 的写法：CANT_OPEN、没有名字、vdName 是 GUID，md 上带飞牛数出来的 degraded 与 fixNeedDisks。
+func fnosZFSStateBody(missing bool) string {
 	fourth, flags := `{"vdName":"/dev/disk/by-partuuid/p-sdh","name":"sdh","arrState":"ONLINE","arrSlot":3}`, ""
-	if last != "ONLINE" {
-		fourth = `{"vdName":"12697004958210563210","arrState":"` + last + `","arrSlot":3}`
+	if missing {
+		fourth = `{"vdName":"12697004958210563210","arrState":"CANT_OPEN","arrSlot":3}`
 		flags = `"degraded":1,"fixNeedDisks":1,`
 	}
 	return `{"state":[{"name":"trim_zfs-2","uuid":"trim_zfs-2","level":"raidz1","fssize":46356564934656,"frsize":27995850670080,

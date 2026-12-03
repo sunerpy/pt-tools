@@ -922,7 +922,7 @@ func TestFnOSCollectPartial(t *testing.T) {
 		// stor.general 去掉了 fstype 与 md 的成员，stor.state 去掉了 fstype、mountpoint、addDiskCondition
 		{
 			"ZFS raidz1 的存储空间",
-			map[string]fnosFakeReply{fnosReqStorage: {body: fnosZFSGeneralBody}, fnosReqStorState: {body: fnosZFSStateBody("ONLINE")}},
+			map[string]fnosFakeReply{fnosReqStorage: {body: fnosZFSGeneralBody}, fnosReqStorState: {body: fnosZFSStateBody(false)}},
 			func(t *testing.T, snap *Snapshot) {
 				yes := true
 				require.Len(t, snap.Pools, 1)
@@ -935,7 +935,7 @@ func TestFnOSCollectPartial(t *testing.T) {
 		},
 		{
 			"ZFS raidz1 有一块盘开机时就不在",
-			map[string]fnosFakeReply{fnosReqStorage: {body: fnosZFSGeneralBody}, fnosReqStorState: {body: fnosZFSStateBody("CANT_OPEN")}},
+			map[string]fnosFakeReply{fnosReqStorage: {body: fnosZFSGeneralBody}, fnosReqStorState: {body: fnosZFSStateBody(true)}},
 			func(t *testing.T, snap *Snapshot) {
 				no := false
 				require.Len(t, snap.Pools, 1)
@@ -1196,8 +1196,8 @@ func TestMDHealth(t *testing.T) {
 		{"ZFS 成员都打不开", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("CANT_OPEN", "CANT_OPEN", "CANT_OPEN", "CANT_OPEN")}, fnosHealth{"降级", &no}},
 		{"ZFS 飞牛数出来降级", fnosMD{Level: "raidz1", RaidDisks: num("4"), Degraded: num("1"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
 		{
-			"ZFS 坏的盘超过冗余",
-			fnosMD{Level: "raidz1", RaidDisks: num("4"), ArrayState: "broken", Degraded: num("2"), Disk: disks("ONLINE", "ONLINE", "FAULTED", "FAULTED")},
+			"ZFS 飞牛数出坏的盘超过冗余",
+			fnosMD{Level: "raidz1", RaidDisks: num("4"), ArrayState: "broken", Degraded: num("2"), Disk: disks("ONLINE", "ONLINE", "DEGRADED", "FAULTED")},
 			fnosHealth{"已损毁", &no},
 		},
 		{"ZFS 少列了一块盘", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
@@ -1206,12 +1206,15 @@ func TestMDHealth(t *testing.T) {
 		{"ZFS 提前换盘时新旧都在线", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"正常", &yes}},
 		{"ZFS 成员里写热备盘的不算缺", fnosMD{Level: "mirror", Disk: disks("ONLINE", "ONLINE", "hotSpare")}, fnosHealth{"正常", &yes}},
 		{"ZFS 没有成员", fnosMD{Level: "raidz1"}, fnosHealth{"", nil}},
+		{"ZFS 没列成员", fnosMD{Level: "raidz1", RaidDisks: num("4")}, fnosHealth{"", nil}},
+		{"ZFS 没列成员、飞牛数出来降级", fnosMD{Level: "raidz1", RaidDisks: num("4"), Degraded: num("1")}, fnosHealth{"降级", &no}},
 		{"ZFS 只有热备盘", fnosMD{Level: "mirror", Disk: disks("hotSpare")}, fnosHealth{"", nil}},
 		// 软 RAID 照旧：有 arrayState、或者 level 是软 RAID 的写法时按 mdadm 算，成员写 ONLINE 不算同步
 		{"有 arrayState 时成员都写 ONLINE 也按 mdadm 算", fnosMD{RaidDisks: num("2"), ArrayState: "clean", Disk: disks("ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
 		{"mdadm 的成员不认 ONLINE", fnosMD{RaidDisks: num("2"), ArrayState: "clean", Disk: disks("in_sync", "ONLINE")}, fnosHealth{"降级", &no}},
 		{"mdadm 的 level 不当成 ZFS", fnosMD{Level: "raid1", RaidDisks: num("2"), Disk: disks("ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
 		{"没有 arrayState 的 mdadm 照旧说不出健不健康", fnosMD{Level: "raid1", RaidDisks: num("2"), Disk: disks("in_sync", "in_sync")}, fnosHealth{"", nil}},
+		{"没写 level、没有 arrayState 的 mdadm 也照旧", fnosMD{RaidDisks: num("2"), Disk: disks("in_sync", "in_sync")}, fnosHealth{"", nil}},
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.want, mdHealth(c.md), c.name)
@@ -1274,7 +1277,7 @@ func TestFnosZFSPools(t *testing.T) {
 	faulted := fnosMD{Level: "raidz1", RaidDisks: num("4"), Degraded: num("1"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "FAULTED", "sdh", "ONLINE")}
 	// 换盘：坏的 sdc 与新的 sdi 都列着
 	replacing := fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "FAULTED", "sdi", "ONLINE", "sdh", "ONLINE")}
-	broken := fnosMD{Level: "raidz1", RaidDisks: num("4"), ArrayState: "broken", Degraded: num("2"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "FAULTED", "sdh", "FAULTED")}
+	broken := fnosMD{Level: "raidz1", RaidDisks: num("4"), ArrayState: "broken", Degraded: num("2"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "DEGRADED", "sdh", "FAULTED")}
 	mdadm := fnosMD{Level: "raid1", RaidDisks: num("2"), ArrayState: "clean", SyncAction: "idle", Disk: fnosMembers("sda1", "in_sync", "sdb1", "in_sync")}
 	scan := func(f string) *fnosScanStats { return &fnosScanStats{Function: f} }
 	cases := []struct {
@@ -1288,16 +1291,26 @@ func TestFnosZFSPools(t *testing.T) {
 		{"池挂起时成员都还在线", fnosStorPool{ArrayState: "broken", MD: []fnosMD{online}}, "已损毁", &no, 4},
 		{"飞牛在存储空间上数出来降级", fnosStorPool{Degraded: num("1"), MD: []fnosMD{online}}, "降级", &no, 4},
 		{"健康时在 scrub", fnosStorPool{ScanStats: scan("SCRUB"), MD: []fnosMD{online}}, "校验中", &yes, 4},
-		{"健康时在 error scrub", fnosStorPool{ScanStats: scan("ERRORSCRUB"), MD: []fnosMD{online}}, "校验中", &yes, 4},
 		{"降级时在 scrub 照旧是降级", fnosStorPool{ScanStats: scan("scrub"), MD: []fnosMD{faulted}}, "降级", &no, 4},
 		{"换盘以后在 resilver", fnosStorPool{ScanStats: scan("RESILVER"), MD: []fnosMD{replacing}}, "重建中", &no, 5},
 		{"scan 的写法不分大小写", fnosStorPool{ScanStats: scan(" resilver "), MD: []fnosMD{online}}, "重建中", &no, 4},
 		{"scan 没在做", fnosStorPool{ScanStats: scan("NONE"), MD: []fnosMD{online}}, "正常", &yes, 4},
+		{"vdev 已损毁时在 resilver 照旧是已损毁", fnosStorPool{ScanStats: scan("RESILVER"), MD: []fnosMD{broken, online}}, "已损毁", &no, 4},
 		{"挂起时不写重建中", fnosStorPool{ArrayState: "broken", ScanStats: scan("RESILVER"), MD: []fnosMD{online}}, "已损毁", &no, 4},
 		{"单盘的顶层 vdev", fnosStorPool{Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdz", "hotSpare")}, "正常", &yes, 2},
 		{"只有单盘 vdev 时也看存储空间上的 degraded", fnosStorPool{Degraded: num("1"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE")}, "降级", &no, 2},
 		{"单盘的顶层 vdev 坏了", fnosStorPool{Disk: fnosMembers("sda", "ONLINE", "sdb", "FAULTED")}, "降级", &no, 2},
 		{"raidz 加一块单盘、单盘打不开", fnosStorPool{MD: []fnosMD{online}, Disk: fnosMembers("", "CANT_OPEN")}, "降级", &no, 4},
+		// 日志设备（SLOG）坏了 ZFS 把池记成降级：飞牛写在存储空间的 log 里，另数一份 degraded
+		{"日志设备坏了", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "FAULTED"), Degraded: num("1")}}, "降级", &no, 5},
+		{
+			"镜像的日志设备坏了一块",
+			fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{MD: []fnosMD{{Level: "mirror", RaidDisks: num("2"), Disk: fnosMembers("nvme0n1", "ONLINE", "nvme1n1", "FAULTED")}}}},
+			"降级", &no, 6,
+		},
+		{"日志设备坏了、没写 degraded", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "REMOVED")}}, "降级", &no, 5},
+		{"日志设备只写了 degraded", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Degraded: num("1")}}, "降级", &no, 4},
+		{"日志设备在线", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "ONLINE")}}, "正常", &yes, 5},
 		{"热备盘不算", fnosStorPool{MD: []fnosMD{online}, Disk: fnosMembers("sdz", "hotSpare")}, "正常", &yes, 4},
 		{"软 RAID 的存储空间写着 broken 也是已损毁", fnosStorPool{ArrayState: "broken", MD: []fnosMD{mdadm}}, "已损毁", &no, 2},
 		{"软 RAID 不看 degraded 与 scanStats", fnosStorPool{Degraded: num("1"), ScanStats: scan("RESILVER"), MD: []fnosMD{mdadm}}, "正常", &yes, 2},
@@ -1318,8 +1331,54 @@ func TestFnosZFSPools(t *testing.T) {
 		})
 	}
 
+	var view fnosStorageView
+	// 存储空间 disk 里的单盘顶层 vdev：每一种不是 ONLINE 的 ZFS 状态都认得、算降级
+	for _, st := range []string{"DEGRADED", "FAULTED", "OFFLINE", "REMOVED", "CANT_OPEN", "CLOSED", "UNKNOWN", "UNAVAIL"} {
+		view = fnosPools([]fnosStorage{{Name: "tank", UUID: "tank", Mountpoint: "/vol2"}}, &fnosStorState{State: []fnosStorPool{
+			{UUID: "tank", Disk: fnosMembers("sda", "ONLINE", "sdb", st)},
+		}})
+		assert.Equal(t, "降级", view.pools[0].Status, st)
+		assert.Equal(t, &no, view.pools[0].Healthy, st)
+		assert.Equal(t, 2, view.pools[0].Disks, st)
+	}
+
+	// 存储空间自己的几项按飞牛的写法解出来
+	var good fnosStorState
+	require.NoError(t, json.Unmarshal([]byte(`{"state":[{"name":"tank","uuid":"tank","arrayState":"broken","brokenFix":2,"degraded":1,
+		"scanStats":{"function":"RESILVER","bytesTotal":10,"bytesCompleted":4},
+		"disk":[{"name":"sdi","arrState":"ONLINE","arrSlot":0},{"name":"sdz","arrState":"hotSpare","vdType":"spare"}],
+		"log":{"disk":[{"name":"nvme0n1","arrState":"FAULTED"}],"degraded":1,"fixNeedDisks":1},
+		"md":[{"vdName":"raidz1-0","level":"raidz1","raidDisks":4,"degraded":1,"disk":[{"name":"sda","arrState":"ONLINE"}]}]}]}`), &good))
+	require.Len(t, good.State, 1)
+	gp := good.State[0]
+	assert.Equal(t, "broken", gp.ArrayState)
+	require.NotNil(t, gp.ScanStats)
+	assert.Equal(t, "RESILVER", gp.ScanStats.Function)
+	assert.Equal(t, fnosMembers("sdi", "ONLINE", "sdz", "hotSpare"), gp.Disk)
+	require.NotNil(t, gp.Log)
+	assert.Equal(t, fnosMembers("nvme0n1", "FAULTED"), gp.Log.Disk)
+	for name, n := range map[string]synoNum{"存储空间": gp.Degraded, "日志设备": gp.Log.Degraded, "md": gp.MD[0].Degraded} {
+		v, ok := n.float()
+		assert.True(t, ok && v == 1, name)
+	}
+	assert.Equal(t, "raidz1", gp.MD[0].Level)
+
+	// 存储空间自己的几项写法对不上时当没有，阵列照常判断（不让整份 stor.state 解析失败）
+	var weird fnosStorState
+	require.NoError(t, json.Unmarshal([]byte(`{"state":[{"name":"dm-0","uuid":"u-1","arrayState":1,"scanStats":"x","disk":["sda"],"log":[],"degraded":"2",
+		"md":[{"raidDisks":2,"arrayState":"clean","disk":[{"name":"sda1","arrState":"in_sync"},{"name":"sdb1","arrState":"in_sync"}]}]}]}`), &weird))
+	require.Len(t, weird.State, 1)
+	assert.Empty(t, weird.State[0].ArrayState)
+	assert.Nil(t, weird.State[0].ScanStats)
+	assert.Nil(t, weird.State[0].Log)
+	view = fnosPools([]fnosStorage{{Name: "dm-0", UUID: "u-1", Mountpoint: "/vol1"}}, &weird)
+	assert.Equal(t, "正常", view.pools[0].Status)
+	assert.Equal(t, &yes, view.pools[0].Healthy)
+	assert.Equal(t, 2, view.pools[0].Disks)
+	assert.Error(t, json.Unmarshal([]byte(`{"state":[{"name":1}]}`), &weird), "存储空间的名字写法不对照旧报错")
+
 	// 单盘的顶层 vdev 记在这个存储空间里，热备盘不记
-	view := fnosPools([]fnosStorage{{Name: "tank", UUID: "tank", Mountpoint: "/vol2"}}, &fnosStorState{State: []fnosStorPool{
+	view = fnosPools([]fnosStorage{{Name: "tank", UUID: "tank", Mountpoint: "/vol2"}}, &fnosStorState{State: []fnosStorPool{
 		{UUID: "tank", Disk: fnosMembers("sda", "ONLINE", "sdz", "hotSpare")},
 	}})
 	assert.Equal(t, map[string]string{"sda": "/vol2"}, view.diskOf)

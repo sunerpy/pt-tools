@@ -16,13 +16,15 @@ import (
 // 照旧报存储池不健康。
 func TestFnOSZFSPoolInHealthCheck(t *testing.T) {
 	for _, c := range []struct {
-		name, last, status, detail string
+		name           string
+		missing        bool
+		status, detail string
 	}{
-		{"成员都在线", "ONLINE", health.StatusOK, "1 个存储池都健康"},
-		{"一块盘打不开", "CANT_OPEN", health.StatusFail, "存储池不健康：/vol2（降级）"},
+		{"成员都在线", false, health.StatusOK, "1 个存储池都健康"},
+		{"一块盘开机时就不在", true, health.StatusFail, "存储池不健康：/vol2（降级）"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			snap := nas.CollectFakeFnOS(t, nas.FnosZFSGeneralBody, nas.FnosZFSStateBody(c.last))
+			snap := nas.CollectFakeFnOS(t, nas.FnosZFSGeneralBody, nas.FnosZFSStateBody(c.missing))
 			now := snap.At
 			st := nas.Status{ID: "7", Name: "飞牛", Kind: nas.KindFnOS, Enabled: true, State: nas.StateOK, LastOKAt: &now, Snapshot: snap}
 			items := health.NAS(func() []nas.Status { return []nas.Status{st} }, func() time.Time { return now }).Run(context.Background())
