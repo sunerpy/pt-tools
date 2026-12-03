@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0](https://github.com/sunerpy/pt-tools/compare/v1.2.0...v1.3.0) (2026-12-03)
+
+
+### Features
+
+* **brush:** 不加种的时段里没下完的种子可以暂停，能加种时只恢复刷流暂停过的 ([#970](https://github.com/sunerpy/pt-tools/issues/970)) ([5d39e3c](https://github.com/sunerpy/pt-tools/commit/5d39e3c2871176620568b7645c2480c3fd06c08f))
+* **brush:** 刷流任务加低收益规则组，组内条件都满足才删 ([#967](https://github.com/sunerpy/pt-tools/issues/967)) ([9ae87f9](https://github.com/sunerpy/pt-tools/commit/9ae87f97a4cad3221f13f1d4b85465bfafe02425))
+* **brush:** 刷流任务可以设停刷日期，不加种的时段里没下完的种子可以选择删除 ([#969](https://github.com/sunerpy/pt-tools/issues/969)) ([7bcbeff](https://github.com/sunerpy/pt-tools/commit/7bcbeff8227206bd012fe48b70de96b8043a1726))
+* **brush:** 刷流任务可以设运行时段，按星期和时段决定什么时候加种 ([#965](https://github.com/sunerpy/pt-tools/issues/965)) ([f5d9cc4](https://github.com/sunerpy/pt-tools/commit/f5d9cc4ccbe016b297c7e71a180fc5a964a1043a))
+* **brush:** 刷流任务的优惠类型支持「无优惠」 ([#959](https://github.com/sunerpy/pt-tools/issues/959)) ([22d9ef0](https://github.com/sunerpy/pt-tools/commit/22d9ef00f53158327c5fbc81c0bc0f50ab3afcf9)), closes [#941](https://github.com/sunerpy/pt-tools/issues/941)
+* **brush:** 推送前辅种接上刷流：刷流只查不辅种，别处已有这份数据的种子不收 ([#979](https://github.com/sunerpy/pt-tools/issues/979)) ([652badc](https://github.com/sunerpy/pt-tools/commit/652badc8163a9912529a1433b0cb66fdd9c0e49c))
+* **brush:** 运行时段可以按中国法定节假日选日子：工作日、周末、工作日里的法定假日 ([#972](https://github.com/sunerpy/pt-tools/issues/972)) ([ea51f0c](https://github.com/sunerpy/pt-tools/commit/ea51f0cb4f160bf7a93e46cde8e52ed57796f96c))
+* **free-watch:** 按搜索登记等免费：搜索订阅定时在一个站点上搜，命中的只登记成等免费，按作品去重 ([#975](https://github.com/sunerpy/pt-tools/issues/975)) ([027cf36](https://github.com/sunerpy/pt-tools/commit/027cf362d785bdbac2039e5788eec6813a73b433))
+* **free-watch:** 等免费加设置与统计，按站点限制每小时读详情，读详情前先看本地记录 ([#973](https://github.com/sunerpy/pt-tools/issues/973)) ([746b92b](https://github.com/sunerpy/pt-tools/commit/746b92bf7a414a4555bcfd2a2d359163097b6bfe))
+* **free-watch:** 等免费可以批量登记：搜索多选与 App API，登记前先试算会登记几条、跳过几条 ([#971](https://github.com/sunerpy/pt-tools/issues/971)) ([6c9b52c](https://github.com/sunerpy/pt-tools/commit/6c9b52ccf0a9278be0800565dd3b717a793b5ed5))
+* **free-watch:** 等免费的时长可以自己定：最长等待天数最多一年，新增默认等待天数，重启以后照常接着等 ([#976](https://github.com/sunerpy/pt-tools/issues/976)) ([043ae7f](https://github.com/sunerpy/pt-tools/commit/043ae7f2b9be004bb5390be4c1b596df780c44c0))
+* **reseed:** 推送前辅种：RSS、等免费推送一个新种子以前先在下载器里找同一份数据，找到了改为辅种 ([#977](https://github.com/sunerpy/pt-tools/issues/977)) ([21b1258](https://github.com/sunerpy/pt-tools/commit/21b12589d3f3e121ba8b6437858a45df90449f80))
+* **search:** 推送前辅种接上网页手动推送：推送一个种子以前先看下载器里有没有同一份数据，问你改为辅种还是照常下载 ([#980](https://github.com/sunerpy/pt-tools/issues/980)) ([9727337](https://github.com/sunerpy/pt-tools/commit/9727337f2a05d76d5d62d67eb89865cc06c0c44f))
+* **search:** 网页搜索可以选 M-Team 分区（综合区、成人区） ([#962](https://github.com/sunerpy/pt-tools/issues/962)) ([9838515](https://github.com/sunerpy/pt-tools/commit/983851512aeecfe1e4964c3ee9826e75738e2ed2))
+* **subscribe:** 推送前辅种接上订阅：订阅推送新种子以前先在下载器里找同一份数据，找到了改为辅种 ([#978](https://github.com/sunerpy/pt-tools/issues/978)) ([fd2570e](https://github.com/sunerpy/pt-tools/commit/fd2570ea27dffa6db88219bd43dcf69f5caf5c6f))
+
+
+### Bug Fixes
+
+* **brush:** 刷流采样按 UTC 存、按时刻比较，平均上传低速规则的窗口不再提前约 8 小时 ([#958](https://github.com/sunerpy/pt-tools/issues/958)) ([ca1bd4c](https://github.com/sunerpy/pt-tools/commit/ca1bd4c06bb592bc515072e49e8f7a2d13c86ec3))
+* **brush:** 放置闸门拒绝的种子 24 小时内不再下，删种前看进行中的辅种任务并重新确认共用数据 ([#983](https://github.com/sunerpy/pt-tools/issues/983)) ([5378ad2](https://github.com/sunerpy/pt-tools/commit/5378ad2dde0d3634e1fa619d100e54f1c2f43afd))
+* **brush:** 没读列表的一轮不再写「列表 0 个」 ([#991](https://github.com/sunerpy/pt-tools/issues/991)) ([d76bc5f](https://github.com/sunerpy/pt-tools/commit/d76bc5f2a864ecc61502cb3cbab483297edfc2d0))
+* **cleanup:** 自动删种里辅种跟着原种子：原种子还在就不单独删，删原种子时一起删 ([#981](https://github.com/sunerpy/pt-tools/issues/981)) ([a270993](https://github.com/sunerpy/pt-tools/commit/a2709933a0eea8a7b49339295cd478e87047fa32))
+* **media:** 定期扫描按 info hash 排队，和整理过的种子共用数据的辅种不再反复排 ([#984](https://github.com/sunerpy/pt-tools/issues/984)) ([c5845fc](https://github.com/sunerpy/pt-tools/commit/c5845fc66d551485024109132d3ce533d2909567))
+* **nas:** 飞牛的 ZFS 存储空间按成员盘的 zpool 状态判断，成员都在线时不再判成降级 ([#994](https://github.com/sunerpy/pt-tools/issues/994)) ([bc5432f](https://github.com/sunerpy/pt-tools/commit/bc5432ff524674becd9ca9f4ebf86470ff77a9d1))
+* **push:** 免费结束时删掉的种子再推进下载器时清掉系统暂停标记，免费结束的监控照常管它 ([#986](https://github.com/sunerpy/pt-tools/issues/986)) ([abce263](https://github.com/sunerpy/pt-tools/commit/abce263144d87fe0169be1642d78160e500d081c))
+* **reseed:** IYUU 辅种不接管别的下载器里同一个种子的记录：范围外的下载器里已经有就跳过，没下完的记录不改 ([#982](https://github.com/sunerpy/pt-tools/issues/982)) ([13dcd40](https://github.com/sunerpy/pt-tools/commit/13dcd40e8043e80eaa37c1bdaf16bc9c219e7f4a))
+* **reseed:** 辅种照原种子在下载器里的内容布局加入，转移与辅种照保存路径放 ([#963](https://github.com/sunerpy/pt-tools/issues/963)) ([cca4227](https://github.com/sunerpy/pt-tools/commit/cca4227445b360aa5beee941f96422f9ec66699f))
+* **search:** 分类筛选真的发给站点（HDSky、SpringSunday、HDDolby、M-Team） ([#968](https://github.com/sunerpy/pt-tools/issues/968)) ([7089d83](https://github.com/sunerpy/pt-tools/commit/7089d8389a2290e813555f5763e478663343b735))
+* **site:** MyPTCC 的 H&R 做种要求按站点公告改成 24 小时 ([#966](https://github.com/sunerpy/pt-tools/issues/966)) ([8dfba2c](https://github.com/sunerpy/pt-tools/commit/8dfba2c49100af55bbb5ccc97bdf7e32830aa71c))
+* **transfer:** 转移预览与定时规则不转和别的种子共用数据的种子 ([#974](https://github.com/sunerpy/pt-tools/issues/974)) ([28e1729](https://github.com/sunerpy/pt-tools/commit/28e172913992fb62b17cc0792dee9ae19c5ec384))
+
 ## [1.2.0](https://github.com/sunerpy/pt-tools/compare/v1.1.2...v1.2.0) (2026-11-30)
 
 
