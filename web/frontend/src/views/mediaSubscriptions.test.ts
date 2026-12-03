@@ -1077,7 +1077,40 @@ describe("订阅", () => {
         group: "XX",
         mode: "period_part",
         offset: 0,
+        cross_season: false,
         note: "第几期分上下",
+      }),
+    );
+    expect(q("sub-rule-cross"), "不是集号偏移时没有跨季").toBeNull();
+    // 集号偏移（追第 4 季）：可以勾跨季接着编号
+    (
+      q("sub-rule-mode")!.querySelector<HTMLElement>(".el-select__wrapper") ?? q("sub-rule-mode")!
+    ).click();
+    await flush();
+    const offsetItem = [
+      ...document.querySelectorAll<HTMLElement>(".el-select-dropdown__item"),
+    ].find((el) => el.textContent?.trim() === "集号偏移");
+    expect(offsetItem).toBeTruthy();
+    offsetItem!.click();
+    await flush();
+    expect(q("sub-detail-rules")!.textContent).toContain(
+      "跨季接着编号：有的组把这一季接着前面的季往下编",
+    );
+    const offsetInput = q("sub-rule-offset")!.querySelector("input")!;
+    offsetInput.value = "-170";
+    offsetInput.dispatchEvent(new Event("input"));
+    offsetInput.dispatchEvent(new Event("change"));
+    q("sub-rule-cross")!.querySelector("input")!.click();
+    fill("sub-rule-group", "GRP");
+    await flush();
+    q("sub-rule-save")!.click();
+    await vi.waitFor(() =>
+      expect(api.saveEpisodeRule).toHaveBeenLastCalledWith(3, {
+        group: "GRP",
+        mode: "offset",
+        offset: -170,
+        cross_season: true,
+        note: "",
       }),
     );
 

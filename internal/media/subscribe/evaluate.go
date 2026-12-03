@@ -87,7 +87,7 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 		}
 		mt := newMatcher(*sub)
 		if rs := rules[sub.ID]; len(rs) > 0 {
-			// 只带规则（快速筛看跨季连续编号用），TMDB 的集列表评估时才读
+			// 只带规则（快速筛认跨季接着编号的种子用），TMDB 的集列表评估时才读
 			mt = mt.withMapper(newEpisodeMapper(nil, rs))
 		}
 		if !mt.mayMatch(c.Meta, c.Item) {
@@ -107,11 +107,12 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 	}
 }
 
-// rulesOf 是这几个追剧设的集号规则（按订阅分开），RSS 的快速筛用；读不到时为空（快速筛照旧只认季对得上的）。
+// rulesOf 是这几个追剧设的集号规则（按订阅分开），RSS 的快速筛认跨季接着编号的种子用（见 matcher.crossSeason），所以只读
+// 追第 2 季以后、没选剧集组的；读不到时为空（快速筛照旧只认季对得上的）。
 func (s *Service) rulesOf(ctx context.Context, subs []models.MediaSubscription) map[uint][]models.MediaEpisodeRule {
 	var ids []uint
 	for _, sub := range subs {
-		if sub.MediaType == models.MediaKindTV {
+		if sub.MediaType == models.MediaKindTV && sub.Season > 1 && sub.EpisodeGroupID == "" {
 			ids = append(ids, sub.ID)
 		}
 	}
@@ -163,10 +164,11 @@ func (s *Service) SearchNow(ctx context.Context, id uint) (string, error) {
 	return s.searchOne(ctx, &sub, set, models.MediaRunManual), nil
 }
 
-// keywords 是主动搜索用的关键字：拉丁字母的名字（原名或英文别名）与中文名，最多两个。拉丁字母的名字剧集加季（S02）、
-// 电影加年份；中文名不加（中文标题多写成「第二季」「第2期」，加了 S02 搜不到）。选了剧集组的剧集不加季：种子按剧集组写季集
-// （绝对集号的动画多半不写季），加了 TMDB 的季号搜不到。
-func keywords(sub *models.MediaSubscription) []string {
+// keywords 是主动搜索用的关键字：拉丁字母的名字（原名或英文别名）与中文名。拉丁字母的名字剧集加季（S02）、电影加年份；
+// 中文名不加（中文标题多写成「第二季」「第2期」，加了 S02 搜不到）。选了剧集组的剧集不加季：种子按剧集组写季集（绝对集号的
+// 动画多半不写季），加了 TMDB 的季号搜不到。cross 为真（追剧有跨季接着编号的集号偏移，见 crossRule）时拉丁字母的名字再搜一次
+// 不加季的：这样的种子写的是前面的季，带着这一季的季号搜不到。
+func keywords(sub *models.MediaSubscription, cross bool) []string {
 	latin := ""
 	for _, n := range append([]string{sub.OriginalTitle}, decodeList(sub.Aliases)...) {
 		if n != "" && isLatin(n) {
@@ -175,6 +177,11 @@ func keywords(sub *models.MediaSubscription) []string {
 		}
 	}
 	var out []string
+	add := func(n string) {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
 	for _, n := range []string{latin, sub.Title} {
 		n = strings.TrimSpace(strings.NewReplacer(":", " ", "：", " ", "-", " ").Replace(n))
 		if n == "" {
@@ -184,15 +191,30 @@ func keywords(sub *models.MediaSubscription) []string {
 		case !isLatin(n):
 		case sub.MediaType == models.MediaKindTV && sub.EpisodeGroupID != "":
 		case sub.MediaType == models.MediaKindTV:
-			n = fmt.Sprintf("%s S%02d", n, sub.Season)
+			add(fmt.Sprintf("%s S%02d", n, sub.Season))
+			if !cross {
+				continue
+			}
 		case sub.Year > 0:
 			n = fmt.Sprintf("%s %d", n, sub.Year)
 		}
-		if !slices.Contains(out, n) {
-			out = append(out, n)
-		}
+		add(n)
 	}
 	return out
+}
+
+// crossRule 报告追剧有没有勾了「跨季接着编号」的集号偏移（主动搜索要多搜一次不加季的名字，见 keywords）。读不到时当作没有。
+func (s *Service) crossRule(ctx context.Context, sub *models.MediaSubscription) bool {
+	if sub.MediaType != models.MediaKindTV || sub.Season <= 1 || sub.EpisodeGroupID != "" {
+		return false
+	}
+	var n int64
+	if err := s.cfg.DB.WithContext(ctx).Model(&models.MediaEpisodeRule{}).
+		Where("subscription_id = ? AND mode = ? AND cross_season = ?", sub.ID, models.MediaEpisodeRuleOffset, true).Count(&n).Error; err != nil {
+		s.cfg.Logger.Warnf("[订阅] 读取集号规则失败: %v", err)
+		return false
+	}
+	return n > 0
 }
 
 func isLatin(s string) bool {
@@ -305,7 +327,7 @@ func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set
 	var cands []Candidate
 	seen := map[string]bool{}
 	var errs []string
-	for _, kw := range keywords(sub) {
+	for _, kw := range keywords(sub, s.crossRule(ctx, sub)) {
 		sctx, cancel := context.WithTimeout(ctx, searchTimeout)
 		searchedAt := s.cfg.Now()
 		res, err := s.cfg.Search.Search(sctx, v2.MultiSiteSearchQuery{SearchQuery: v2.SearchQuery{Keyword: kw}, Sites: sites, Timeout: searchTimeout, RawTitles: true})

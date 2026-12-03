@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/gorm/clause"
 
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/recognize"
@@ -280,7 +281,9 @@ type EpisodeRuleInput struct {
 	Group  string `json:"group"`
 	Mode   string `json:"mode"`
 	Offset int    `json:"offset"`
-	Note   string `json:"note"`
+	// CrossSeason 是这个组跨季接着编号（见 models.MediaEpisodeRule.CrossSeason）；不是集号偏移的规则不看它
+	CrossSeason bool   `json:"cross_season,omitempty"`
+	Note        string `json:"note"`
 	// Source 是规则从哪里来的（manual、ai；为空当作 manual）
 	Source string `json:"source,omitempty"`
 }
@@ -308,10 +311,17 @@ func (s *Service) SaveEpisodeRule(ctx context.Context, id uint, in EpisodeRuleIn
 	}
 	switch in.Mode {
 	case models.MediaEpisodeRuleTMDB, models.MediaEpisodeRulePeriodPart, models.MediaEpisodeRuleDate:
-		in.Offset = 0
+		in.Offset, in.CrossSeason = 0, false
 	case models.MediaEpisodeRuleOffset:
 		if in.Offset == 0 || in.Offset < -maxEpisodes || in.Offset > maxEpisodes {
 			return nil, fmt.Errorf("%w: 偏移要是不为 0 的整数", ErrInvalid)
+		}
+		switch {
+		case !in.CrossSeason:
+		case sub.Season <= 1:
+			return nil, fmt.Errorf("%w: 追第 1 季不能勾跨季接着编号（前面没有季）", ErrInvalid)
+		case in.Offset > 0:
+			return nil, fmt.Errorf("%w: 跨季接着编号的偏移要小于 0（减去前面各季的集数）", ErrInvalid)
 		}
 	default:
 		return nil, fmt.Errorf("%w: 规则要选 tmdb、period_part、date 或 offset", ErrInvalid)
@@ -328,10 +338,13 @@ func (s *Service) SaveEpisodeRule(ctx context.Context, id uint, in EpisodeRuleIn
 		return nil, fmt.Errorf("%w: 制作组或说明太长", ErrInvalid)
 	}
 	now := s.cfg.Now()
-	row := models.MediaEpisodeRule{SubscriptionID: id, Group: group, Mode: in.Mode, Offset: in.Offset, Source: in.Source, Note: strings.TrimSpace(in.Note), CreatedAt: now, UpdatedAt: now}
+	row := models.MediaEpisodeRule{
+		SubscriptionID: id, Group: group, Mode: in.Mode, Offset: in.Offset, CrossSeason: in.CrossSeason, Source: in.Source,
+		Note: strings.TrimSpace(in.Note), CreatedAt: now, UpdatedAt: now,
+	}
 	if err := s.cfg.DB.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "subscription_id"}, {Name: "group_name"}},
-		DoUpdates: clause.AssignmentColumns([]string{"mode", "offset", "source", "note", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"mode", "offset", "cross_season", "source", "note", "updated_at"}),
 	}).Create(&row).Error; err != nil {
 		return nil, fmt.Errorf("保存集号规则失败: %w", err)
 	}
@@ -415,13 +428,17 @@ func ruleText(r models.MediaEpisodeRule) string {
 	case models.MediaEpisodeRuleDate:
 		return "播出日期"
 	case models.MediaEpisodeRuleOffset:
+		if r.CrossSeason {
+			return fmt.Sprintf("集号偏移 %+d（跨季接着编号）", r.Offset)
+		}
 		return fmt.Sprintf("集号偏移 %+d", r.Offset)
 	}
 	return r.Mode
 }
 
 // MediaFor 是订阅的条目与媒体库（给整理入库用，见 organize.MediaFor）：按种子的编号找订阅推送或认领的种子（任何状态，
-// 同一个编号在几个下载器里时先看这个下载器的，再取最新的），回那个订阅的条目与媒体库（库为 0 是没指定）。
+// 同一个编号在几个下载器里时先看这个下载器的，再取最新的），回那个订阅的条目与媒体库（库为 0 是没指定）；追剧还回追的季与
+// 集号偏移，文件名里的集号按它换成 TMDB 的集号再整理（和对种子时一样，见 epoffset）。
 func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) (organize.MediaHint, bool, error) {
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if hash == "" {
@@ -442,14 +459,38 @@ func (s *Service) MediaFor(ctx context.Context, downloaderID uint, hash string) 
 		}
 	}
 	var sub models.MediaSubscription
-	if err := s.cfg.DB.WithContext(ctx).Select("id", "library_id", "media_type", "tmdb_id", "episode_group_id").Where("id = ?", pick.SubscriptionID).
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "library_id", "media_type", "tmdb_id", "season", "episode_group_id").Where("id = ?", pick.SubscriptionID).
 		Limit(1).Find(&sub).Error; err != nil {
 		return organize.MediaHint{}, false, fmt.Errorf("读取订阅失败: %w", err)
 	}
 	if sub.ID == 0 {
 		return organize.MediaHint{}, false, nil
 	}
-	return organize.MediaHint{LibraryID: sub.LibraryID, MediaType: sub.MediaType, TMDBID: sub.TMDBID, EpisodeGroup: sub.EpisodeGroupID}, true, nil
+	hint := organize.MediaHint{LibraryID: sub.LibraryID, MediaType: sub.MediaType, TMDBID: sub.TMDBID, EpisodeGroup: sub.EpisodeGroupID}
+	if sub.MediaType == models.MediaKindTV {
+		var rules []models.MediaEpisodeRule
+		if err := s.cfg.DB.WithContext(ctx).Where("subscription_id = ?", sub.ID).Find(&rules).Error; err != nil {
+			return organize.MediaHint{}, false, fmt.Errorf("读取集号规则失败: %w", err)
+		}
+		hint.Season, hint.Offsets = sub.Season, offsetRules(rules)
+	}
+	return hint, true, nil
+}
+
+// offsetRules 是给整理入库的集号偏移（见 epoffset.Rules）：每个组一条，别的方式的规则偏移是 0。没有规则时为空。
+func offsetRules(rules []models.MediaEpisodeRule) epoffset.Rules {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := epoffset.Rules{}
+	for _, r := range rules {
+		x := epoffset.Rule{}
+		if r.Mode == models.MediaEpisodeRuleOffset {
+			x = epoffset.Rule{Offset: r.Offset, Cross: r.CrossSeason}
+		}
+		out[epoffset.Key(r.Group)] = x
+	}
+	return out
 }
 
 // intervalText 是间隔的说法：整小时的写小时（整天的写天），其余写分钟。

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/internal/schedule"
@@ -1065,7 +1066,7 @@ func TestMediaFor(t *testing.T) {
 	assert.Equal(t, ptinternal.PushMedia{Type: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season}, *pushes[0].Media)
 
 	hash := e.hashOf("971")
-	want := organize.MediaHint{LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID}
+	want := organize.MediaHint{LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season}
 	hint, found, err := e.svc.MediaFor(e.ctx, 1, strings.ToUpper(hash))
 	require.NoError(t, err)
 	assert.True(t, found)
@@ -1091,7 +1092,22 @@ func TestMediaFor(t *testing.T) {
 	hint, found, err = e.svc.MediaFor(e.ctx, 1, e.hashOf("972"))
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.Equal(t, organize.MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088}, hint)
+	assert.Equal(t, organize.MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2}, hint)
+
+	// 追剧的集号规则一起回（整理入库按偏移换算文件名里的集号）：别的方式的规则偏移是 0，这个组就不用所有组的偏移
+	for _, in := range []EpisodeRuleInput{
+		{Mode: models.MediaEpisodeRuleOffset, Offset: -9, CrossSeason: true},
+		{Group: "HHWEB", Mode: models.MediaEpisodeRuleOffset, Offset: 1},
+		{Group: "CMCT", Mode: models.MediaEpisodeRuleTMDB},
+	} {
+		_, err = e.svc.SaveEpisodeRule(e.ctx, sub2.ID, in)
+		require.NoError(t, err)
+	}
+	hint, found, err = e.svc.MediaFor(e.ctx, 1, e.hashOf("972"))
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, epoffset.Rules{"": {Offset: -9, Cross: true}, "hhweb": {Offset: 1}, "cmct": {}}, hint.Offsets)
+	assert.Equal(t, 2, hint.Season)
 }
 
 // 只改定时：按新的定时排下次搜索，不马上搜；一样的再存一次什么都不变；改了版本锁马上搜

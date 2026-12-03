@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sunerpy/pt-tools/internal/media/epgroup"
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
@@ -224,8 +225,6 @@ type episodeMapper struct {
 	season   int
 	// packSeason 是种子标题写的组：文件名里只写了集时按它（见 forTorrent）
 	packSeason int
-	// counts 是 TMDB 上各季的集数（季号 → 集数），有集号偏移的规则时才取：认跨季连续编号的种子用（见 crossSeason）
-	counts map[int]int
 }
 
 func newEpisodeMapper(ix *episodeIndex, rules []models.MediaEpisodeRule) *episodeMapper {
@@ -234,6 +233,19 @@ func newEpisodeMapper(ix *episodeIndex, rules []models.MediaEpisodeRule) *episod
 		mp.rules[strings.ToLower(strings.TrimSpace(r.Group))] = r
 	}
 	return mp
+}
+
+// crossRule 报告有没有勾了「跨季接着编号」的集号偏移（mp 为空时没有）。
+func (mp *episodeMapper) crossRule() bool {
+	if mp == nil {
+		return false
+	}
+	for _, r := range mp.rules {
+		if r.Mode == models.MediaEpisodeRuleOffset && r.CrossSeason {
+			return true
+		}
+	}
+	return false
 }
 
 func (mp *episodeMapper) rule(group string) (models.MediaEpisodeRule, bool) {
@@ -260,10 +272,13 @@ func (mp *episodeMapper) mapEpisodes(m meta.Meta, title, subtitle string, sp spa
 				return sp, true, ""
 			case sp.Whole || sp.Start == 0:
 				return sp, false, "集号对不上：规则是按偏移算，标题里没有 E 集号"
-			case sp.Start+r.Offset < 1:
-				return sp, false, fmt.Sprintf("集号对不上：标题写的是%s，按集号偏移 %+d 算是第 %d 集", sp.text(), r.Offset, sp.Start+r.Offset)
 			}
-			return span{Start: sp.Start + r.Offset, End: sp.End + r.Offset}, true, ""
+			// 不到第 1 集的部分去掉（几集一起的种子里有这样的集时，其余的照收）
+			from, to, ok := epoffset.Shift(r.Offset, sp.Start, sp.End)
+			if !ok {
+				return sp, false, fmt.Sprintf("集号对不上：标题写的是%s，加上集号偏移 %+d 以后不到第 1 集", sp.text(), r.Offset)
+			}
+			return span{Start: from, End: to}, true, ""
 		case models.MediaEpisodeRuleTMDB:
 			if !h.empty() && (sp.Whole || sp.Start == 0) {
 				return sp, false, "集号对不上：规则是按 TMDB 集号算，标题里没有 E 集号"

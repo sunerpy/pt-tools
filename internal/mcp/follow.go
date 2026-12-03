@@ -82,6 +82,7 @@ type episodeRuleIn struct {
 	Group   string `json:"group,omitempty" jsonschema:"release group the rule applies to (as in the torrent titles); empty applies to every group"`
 	Mode    string `json:"mode" jsonschema:"tmdb (the title's episode number is TMDB's), period_part (issue and part, e.g. a variety show's 'issue 1 part 2' is TMDB episode 2), date (by air date) or offset (TMDB episode = title's number + offset)"`
 	Offset  int    `json:"offset,omitempty" jsonschema:"offset mode: the number to add, -2000 to 2000 (not 0)"`
+	Cross   bool   `json:"cross_season,omitempty" jsonschema:"offset mode: the group keeps counting from earlier seasons (season 2 episode 1 released as S01E171); torrents labeled with an earlier season then count as this season's episodes. Needs a negative offset (minus the episodes of the earlier seasons); not for season 1"`
 	Note    string `json:"note,omitempty" jsonschema:"why the rule is needed"`
 	Confirm bool   `json:"confirm,omitempty" jsonschema:"true to run it; without it nothing changes and you get a preview (changes and impact) to show the user first"`
 }
@@ -248,7 +249,7 @@ func registerFollowTools(s *sdk.Server, d *Deps) {
 		group := strings.TrimSpace(in.Group)
 		return call{
 			req: Request{Method: http.MethodPut, Path: subPath(in.ID, "/episode-rules"), Body: map[string]any{
-				"group": group, "mode": in.Mode, "offset": in.Offset, "note": strings.TrimSpace(in.Note),
+				"group": group, "mode": in.Mode, "offset": in.Offset, "cross_season": in.Cross, "note": strings.TrimSpace(in.Note),
 			}},
 			audit: map[string]any{"id": in.ID, "group": group, "mode": in.Mode},
 		}, nil
@@ -719,10 +720,12 @@ type episodeRuleNow struct {
 	Group  string `json:"group"`
 	Mode   string `json:"mode"`
 	Offset int    `json:"offset"`
+	Cross  bool   `json:"cross_season"`
 	Note   string `json:"note"`
 }
 
-func ruleLabel(mode string, offset int) string {
+// ruleLabel 是给人看的集号规则；cross 是跨季接着编号（只有集号偏移看它）。
+func ruleLabel(mode string, offset int, cross bool) string {
 	switch mode {
 	case "tmdb":
 		return "按 TMDB 的集号"
@@ -731,6 +734,9 @@ func ruleLabel(mode string, offset int) string {
 	case "date":
 		return "按播出日期"
 	case "offset":
+		if cross {
+			return fmt.Sprintf("集号偏移 %+d（跨季接着编号）", offset)
+		}
 		return fmt.Sprintf("集号偏移 %+d", offset)
 	default:
 		return mode
@@ -762,7 +768,10 @@ func episodeRulePreview(ctx context.Context, d *Deps, c Caller, in episodeRuleIn
 	if in.Mode == "offset" && in.Offset == 0 {
 		return p, errors.New("offset 方式要给不是 0 的 offset")
 	}
-	after := ruleLabel(in.Mode, in.Offset)
+	if in.Mode == "offset" && in.Cross && in.Offset > 0 {
+		return p, errors.New("跨季接着编号（cross_season）的 offset 要小于 0：减去前面各季的集数")
+	}
+	after := ruleLabel(in.Mode, in.Offset, in.Cross)
 	rules, err := readRules(ctx, d, c, in.ID)
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "没有编号") {
@@ -775,7 +784,7 @@ func episodeRulePreview(ctx context.Context, d *Deps, c Caller, in episodeRuleIn
 	before := ""
 	for _, r := range rules {
 		if r.Group == group {
-			before = ruleLabel(r.Mode, r.Offset)
+			before = ruleLabel(r.Mode, r.Offset, r.Cross)
 		}
 	}
 	p.Changes = []Change{{Label: groupLabel(group) + "的集号", Before: before, After: after}}
@@ -796,7 +805,7 @@ func episodeRuleDeletePreview(ctx context.Context, d *Deps, c Caller, in episode
 	}
 	for _, r := range rules {
 		if r.Group == group {
-			p.Changes = []Change{{Label: groupLabel(group) + "的集号", Before: ruleLabel(r.Mode, r.Offset), After: "删除"}}
+			p.Changes = []Change{{Label: groupLabel(group) + "的集号", Before: ruleLabel(r.Mode, r.Offset, r.Cross), After: "删除"}}
 			p.Impact = append(p.Impact, "之后这个组的集号按 pt-tools 自己的识别（综艺按期号、播出日期换算）；拿不准的不要")
 			return p, nil
 		}
@@ -971,8 +980,9 @@ start_episode、follow_next_season、library_id、total_episodes（TMDB 的集�
 
 1. list_subscription_runs 看每次搜索的经过：在哪些站点搜到几个、哪些种子为什么没要（不合质量档案、不是锁住的版本、集号对不上……）、推送了哪个、哪个失败了。
 2. 写着「集号对不上」的多是综艺：get_episode_rules 看现有的规则，save_episode_rule 给那个制作组设一条：
-   mode=period_part（按第几期与上下，比如「第 1 期下」是 TMDB 的第 2 集）、date（按播出日期）、offset（TMDB 的集号 = 标题里的集号 + offset；
-   跨季接着编号的组，比如第 2 季第 1 集写成 S01E171，offset=-170）或 tmdb。
+   mode=period_part（按第几期与上下，比如「第 1 期下」是 TMDB 的第 2 集）、date（按播出日期）、offset（TMDB 的集号 = 标题里的集号 + offset）或 tmdb。
+   有的组把后面的季接着前面的季往下编（第 1 季 170 集，第 2 季第 1 集写成 S01E171）：追第 2 季时给它设 offset=-170、cross_season=true，
+   写的是前面的季的种子才会按偏移算作这一季的集（不勾时季对不上的种子照旧不要）。
    group 不填的对所有组；设了以后尽快按它搜一次。delete_episode_rule 删掉一条。
 3. 推送失败（站点超时、种子文件下载失败）的种子没有记下：search_subscription 立即重新搜一次就会再推。暂停的订阅先 set_subscription_status 恢复。
 4. 下载了但没入库：get_subscription 的 torrents 里每个文件写明整理得怎样；改好原因（路径映射、媒体库）以后用 reorganize_subscription_torrent

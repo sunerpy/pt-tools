@@ -108,6 +108,7 @@ func (s *Service) planItems(ctx context.Context, p *Plan, subs []transfer.File) 
 			if p.group != nil {
 				p.regroup(it)
 			}
+			p.shiftEpisodes(it, fm)
 			if sd := season(it.Season); sd != nil {
 				it.stillFor = sd
 				if ep := sd.Episode(it.Episode); ep != nil && ep.Name != "" {

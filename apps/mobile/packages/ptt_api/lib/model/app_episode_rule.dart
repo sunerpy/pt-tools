@@ -16,6 +16,7 @@ class AppEpisodeRule {
     required this.group,
     required this.mode,
     required this.offset,
+    required this.crossSeason,
     required this.source_,
     this.note,
     required this.updatedAt,
@@ -28,6 +29,9 @@ class AppEpisodeRule {
   String mode;
 
   int offset;
+
+  /// 这个组跨季接着编号：标题写的是前面的季的种子也按 offset 算作这一季的集（只和小于 0 的 offset 一起用）
+  bool crossSeason;
 
   /// manual、ai 或 auto
   String source_;
@@ -47,6 +51,7 @@ class AppEpisodeRule {
     other.group == group &&
     other.mode == mode &&
     other.offset == offset &&
+    other.crossSeason == crossSeason &&
     other.source_ == source_ &&
     other.note == note &&
     other.updatedAt == updatedAt;
@@ -57,18 +62,20 @@ class AppEpisodeRule {
     (group.hashCode) +
     (mode.hashCode) +
     (offset.hashCode) +
+    (crossSeason.hashCode) +
     (source_.hashCode) +
     (note == null ? 0 : note!.hashCode) +
     (updatedAt.hashCode);
 
   @override
-  String toString() => 'AppEpisodeRule[group=$group, mode=$mode, offset=$offset, source_=$source_, note=$note, updatedAt=$updatedAt]';
+  String toString() => 'AppEpisodeRule[group=$group, mode=$mode, offset=$offset, crossSeason=$crossSeason, source_=$source_, note=$note, updatedAt=$updatedAt]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
       json[r'group'] = this.group;
       json[r'mode'] = this.mode;
       json[r'offset'] = this.offset;
+      json[r'cross_season'] = this.crossSeason;
       json[r'source'] = this.source_;
     if (this.note != null) {
       json[r'note'] = this.note;
@@ -96,6 +103,8 @@ class AppEpisodeRule {
         assert(json[r'mode'] != null, 'Required key "AppEpisodeRule[mode]" has a null value in JSON.');
         assert(json.containsKey(r'offset'), 'Required key "AppEpisodeRule[offset]" is missing from JSON.');
         assert(json[r'offset'] != null, 'Required key "AppEpisodeRule[offset]" has a null value in JSON.');
+        assert(json.containsKey(r'cross_season'), 'Required key "AppEpisodeRule[cross_season]" is missing from JSON.');
+        assert(json[r'cross_season'] != null, 'Required key "AppEpisodeRule[cross_season]" has a null value in JSON.');
         assert(json.containsKey(r'source'), 'Required key "AppEpisodeRule[source]" is missing from JSON.');
         assert(json[r'source'] != null, 'Required key "AppEpisodeRule[source]" has a null value in JSON.');
         assert(json.containsKey(r'updated_at'), 'Required key "AppEpisodeRule[updated_at]" is missing from JSON.');
@@ -107,6 +116,7 @@ class AppEpisodeRule {
         group: mapValueOfType<String>(json, r'group')!,
         mode: mapValueOfType<String>(json, r'mode')!,
         offset: mapValueOfType<int>(json, r'offset')!,
+        crossSeason: mapValueOfType<bool>(json, r'cross_season')!,
         source_: mapValueOfType<String>(json, r'source')!,
         note: mapValueOfType<String>(json, r'note'),
         updatedAt: mapValueOfType<int>(json, r'updated_at')!,
@@ -160,6 +170,7 @@ class AppEpisodeRule {
     'group',
     'mode',
     'offset',
+    'cross_season',
     'source',
     'updated_at',
   };

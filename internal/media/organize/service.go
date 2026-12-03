@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/sunerpy/pt-tools/internal/media/douban"
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/fanart"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/metadata"
@@ -117,6 +118,9 @@ type MediaHint struct {
 	TMDBID    int
 	// EpisodeGroup 是追剧选的 TMDB 剧集组（空串是没选）：文件名里的季集按它换成 TMDB 默认的季集再命名
 	EpisodeGroup string
+	// Season 是追剧的季，Offsets 是追剧设的集号偏移（没有时为空）：文件名里的集号按它换成 TMDB 的集号再命名（见 offset.go）
+	Season  int
+	Offsets epoffset.Rules
 }
 
 // MediaFor 按下载器里种子的编号找订阅推送或认领的种子，回那个订阅的条目与媒体库。不是订阅的种子 found 为假；

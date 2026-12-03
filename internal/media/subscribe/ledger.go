@@ -113,9 +113,6 @@ func (s *Service) mapperFor(ctx context.Context, sub *models.MediaSubscription, 
 		}
 		mp = newEpisodeMapper(newEpisodeIndex(season, s.genresFor(ctx, sub)), rules)
 		mp.today = s.cfg.Now().In(time.Local).Format(time.DateOnly)
-		if slices.ContainsFunc(rules, func(r models.MediaEpisodeRule) bool { return r.Mode == models.MediaEpisodeRuleOffset }) {
-			mp.counts = s.seasonCounts(ctx, sub)
-		}
 	}
 	if sub.EpisodeGroupID != "" {
 		if mp == nil {
@@ -132,26 +129,6 @@ func (s *Service) mapperFor(ctx context.Context, sub *models.MediaSubscription, 
 		mp.group = g
 	}
 	return mp
-}
-
-// seasonCounts 是 TMDB 上这部剧各季的集数（季号 → 集数；TMDB 详情的季列表，有缓存）。取不到时为空。
-func (s *Service) seasonCounts(ctx context.Context, sub *models.MediaSubscription) map[int]int {
-	c, err := s.cfg.Recognizer.TMDB(ctx)
-	if err != nil {
-		return nil
-	}
-	list, err := c.Seasons(ctx, sub.TMDBID)
-	if err != nil {
-		s.cfg.Logger.Warnf("[订阅] 读取「%s」的季列表失败: %v", sub.Title, err)
-		return nil
-	}
-	out := map[int]int{}
-	for _, ss := range list {
-		if ss.EpisodeCount > 0 {
-			out[ss.Number] = ss.EpisodeCount
-		}
-	}
-	return out
 }
 
 // libraryRows 是整理记录里这一季已入库的集（一集有几个文件时取最新的那条）。

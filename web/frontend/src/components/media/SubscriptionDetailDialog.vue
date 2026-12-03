@@ -33,6 +33,7 @@ import {
   seasonEpisode,
 } from "@/utils/media";
 import {
+  CROSS_SEASON_TIP,
   EPISODE_STATES,
   RULE_MODES,
   episodeState,
@@ -159,9 +160,20 @@ function unlock(e: SubscriptionEpisode, on: boolean) {
 
 // ---- 集号规则 ----
 const rules = ref<EpisodeRule[]>([]);
-const ruleForm = ref<EpisodeRuleInput>({ group: "", mode: "period_part", offset: 1, note: "" });
+const emptyRule = (): EpisodeRuleInput => ({
+  group: "",
+  mode: "period_part",
+  offset: 1,
+  cross_season: false,
+  note: "",
+});
+const ruleForm = ref<EpisodeRuleInput>(emptyRule());
 const savingRule = ref(false);
 const ruleTip = computed(() => RULE_MODES.find((m) => m.value === ruleForm.value.mode)?.tip ?? "");
+// 跨季接着编号：集号偏移、追第 2 季以后才能勾
+const canCross = computed(
+  () => ruleForm.value.mode === "offset" && (detail.value?.season ?? 0) > 1,
+);
 
 async function loadRules() {
   if (!props.id) return;
@@ -182,10 +194,11 @@ async function saveRule() {
         group: f.group.trim(),
         mode: f.mode,
         offset: f.mode === "offset" ? f.offset : 0,
+        cross_season: canCross.value && f.cross_season,
         note: f.note.trim(),
       })) ?? [];
     ElMessage.success("已保存集号规则，会尽快按它搜一次");
-    ruleForm.value = { group: "", mode: "period_part", offset: 1, note: "" };
+    ruleForm.value = emptyRule();
     await load();
     emit("changed");
   } catch (e) {
@@ -587,6 +600,13 @@ watch(
             :max="2000"
             controls-position="right"
             data-testid="sub-rule-offset" />
+          <el-checkbox
+            v-if="canCross"
+            v-model="ruleForm.cross_season"
+            size="small"
+            data-testid="sub-rule-cross"
+            >跨季接着编号</el-checkbox
+          >
           <el-input
             v-model="ruleForm.note"
             size="small"
@@ -602,6 +622,7 @@ watch(
           >
         </div>
         <div class="field-tip">{{ ruleTip }}</div>
+        <div v-if="canCross" class="field-tip">{{ CROSS_SEASON_TIP }}</div>
       </div>
 
       <div class="sdd__section">

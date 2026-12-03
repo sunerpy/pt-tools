@@ -242,13 +242,15 @@ const (
 	MediaRuleFromAI     = "ai"
 )
 
-// MediaEpisodeRule 是一个追剧对一个制作组（空 = 所有组）的集号规则。
+// MediaEpisodeRule 是一个追剧对一个制作组（空 = 所有组）的集号规则。CrossSeason 是这个组把这一季接着前面的季往下编
+// （第 2 季第 1 集写成 S01E171）：标题写的是前面的季的种子也按偏移算作这一季的集，只和小于 0 的集号偏移一起用，追第 1 季时不能用。
 type MediaEpisodeRule struct {
 	ID             uint      `gorm:"primaryKey" json:"id"`
 	SubscriptionID uint      `gorm:"not null;uniqueIndex:idx_media_episode_rule" json:"subscription_id"`
 	Group          string    `gorm:"column:group_name;size:64;not null;default:'';uniqueIndex:idx_media_episode_rule" json:"group"`
 	Mode           string    `gorm:"size:16;not null;default:''" json:"mode"`
 	Offset         int       `gorm:"not null;default:0" json:"offset"`
+	CrossSeason    bool      `gorm:"not null;default:false" json:"cross_season"`
 	Source         string    `gorm:"size:16;not null;default:''" json:"source"`
 	Note           string    `gorm:"size:255;not null;default:''" json:"note"`
 	CreatedAt      time.Time `json:"created_at"`

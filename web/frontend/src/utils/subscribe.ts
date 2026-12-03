@@ -364,16 +364,21 @@ export const RULE_MODES: readonly { value: EpisodeRule["mode"]; label: string; t
     label: "按播出日期",
     tip: "标题里写的是播出日期（20261002），按 TMDB 的播出日期对",
   },
-  {
-    value: "offset",
-    label: "集号偏移",
-    tip: "TMDB 的集号 = 标题里的集号 + 偏移；跨季接着编号的组（第 2 季第 1 集写成 S01E171）也用它，偏移填 -170",
-  },
+  { value: "offset", label: "集号偏移", tip: "TMDB 的集号 = 标题里的集号 + 偏移" },
 ];
 
+/** 「跨季接着编号」的说明（集号偏移、追第 2 季以后时显示）。 */
+export const CROSS_SEASON_TIP =
+  "跨季接着编号：有的组把这一季接着前面的季往下编（第 1 季 170 集，第 2 季第 1 集写成 S01E171），偏移填 -170 并勾上，写的是前面的季的种子也按偏移算作这一季的集";
+
 /** 一条集号规则写成一句话。 */
-export function ruleText(r: Pick<EpisodeRule, "mode" | "offset">): string {
-  if (r.mode === "offset") return `集号偏移 ${r.offset > 0 ? "+" : ""}${r.offset}`;
+export function ruleText(
+  r: Pick<EpisodeRule, "mode" | "offset"> & { cross_season?: boolean },
+): string {
+  if (r.mode === "offset") {
+    const text = `集号偏移 ${r.offset > 0 ? "+" : ""}${r.offset}`;
+    return r.cross_season ? `${text}（跨季接着编号）` : text;
+  }
   return RULE_MODES.find((m) => m.value === r.mode)?.label ?? r.mode;
 }
 

@@ -169,9 +169,22 @@ func TestAppFollow(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rules))
 	require.Len(t, rules, 1)
 	assert.Equal(t, AppEpisodeRule{Group: "XX", Mode: "offset", Offset: 1, Source: "manual", Note: "E02 是第 3 集", UpdatedAt: rules[0].UpdatedAt}, rules[0])
-	for _, body := range []string{`{"mode":"guess"}`, `{"mode":"offset"}`, `{"mode":"tmdb","source":"ai"}`} {
+	for _, body := range []string{
+		`{"mode":"guess"}`, `{"mode":"offset"}`, `{"mode":"tmdb","source":"ai"}`,
+		`{"group":"XX","mode":"offset","offset":-9,"cross_season":true}`, // 追第 1 季不能跨季
+	} {
 		assert.Equal(t, http.StatusBadRequest, appWithID(t, srv.appEpisodeRuleSave, http.MethodPut, "/api/app/v1/subscriptions/"+id+"/episode-rules", id, body).Code, body)
 	}
+	// 跨季接着编号（追第 2 季时）：存下、读回
+	require.NoError(t, global.GlobalDB.DB.Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).Update("season", 2).Error)
+	w = appWithID(t, srv.appEpisodeRuleSave, http.MethodPut, "/api/app/v1/subscriptions/"+id+"/episode-rules", id, `{"group":"YY","mode":"offset","offset":-9,"cross_season":true}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rules))
+	require.Len(t, rules, 2)
+	assert.Equal(t, AppEpisodeRule{Group: "YY", Mode: "offset", Offset: -9, CrossSeason: true, Source: "manual", UpdatedAt: rules[1].UpdatedAt}, rules[1])
+	w = appWithID(t, srv.appEpisodeRuleDelete, http.MethodDelete, "/api/app/v1/subscriptions/"+id+"/episode-rules?group=YY", id, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, global.GlobalDB.DB.Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).Update("season", 1).Error)
 	w = appWithID(t, srv.appEpisodeRules, http.MethodGet, "/api/app/v1/subscriptions/"+id+"/episode-rules", id, "")
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), `"group":"XX"`)
@@ -192,13 +205,13 @@ func TestAppFollow(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "10.0.0.5")
 	var runs AppPage[AppSubscriptionRun]
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &runs))
-	// 建立、两次修改、跳过、换版本、设规则、删规则，加上面那条
-	assert.Equal(t, 8, runs.Total)
+	// 建立、两次修改、跳过、换版本、设规则、设跨季的规则、删两条规则，加上面那条
+	assert.Equal(t, 10, runs.Total)
 	require.Len(t, runs.Items, 2)
 	assert.Equal(t, models.MediaRunFailed, runs.Items[0].Status)
 	require.Len(t, runs.Items[0].Steps, 1)
 	assert.Contains(t, runs.Items[0].Steps[0].Text, "connection refused")
-	w = appWithID(t, srv.appSubscriptionRuns, http.MethodGet, "/api/app/v1/subscriptions/"+id+"/runs?page=4&page_size=2", id, "")
+	w = appWithID(t, srv.appSubscriptionRuns, http.MethodGet, "/api/app/v1/subscriptions/"+id+"/runs?page=5&page_size=2", id, "")
 	require.Equal(t, http.StatusOK, w.Code)
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &runs))
 	require.Len(t, runs.Items, 2)

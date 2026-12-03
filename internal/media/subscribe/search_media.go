@@ -334,7 +334,7 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 		mt = mt.withMapper(s.mapperFor(ctx, sub, season))
 	}
 
-	res.Keywords = keywords(sub)
+	res.Keywords = keywords(sub, mt.mapper.crossRule())
 	items, errs, err := s.searchKeywords(ctx, res.Keywords, in.Sites, in.Deadline)
 	if err != nil {
 		return nil, err
@@ -612,9 +612,12 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		if m.Episode > 0 {
 			sp = span{Start: m.Episode, End: max(m.EpisodeEnd, m.Episode)}
 		}
-		if mapped, ok, _ := mp.mapEpisodes(m, t.Title, "", sp); ok {
-			sp = mapped
+		// 按现在的集号规则对不出集的不算（标题里的集号不是 TMDB 的集号，照它标会标错集）
+		mapped, ok, _ := mp.mapEpisodes(m, t.Title, "", sp)
+		if !ok {
+			continue
 		}
+		sp = mapped
 		var ref dlRef
 		if t.DownloaderID != nil && t.TorrentHash != nil {
 			ref = dlRef{downloaderID: *t.DownloaderID, hash: *t.TorrentHash, seen: recordSeen(t.CreatedAt, t.PushTime)}
