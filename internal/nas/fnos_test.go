@@ -1310,6 +1310,27 @@ func TestFnosZFSPools(t *testing.T) {
 		},
 		{"日志设备坏了、没写 degraded", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "REMOVED")}}, "降级", &no, 5},
 		{"日志设备只写了 degraded", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Degraded: num("1")}}, "降级", &no, 4},
+		{
+			"镜像的日志设备两块都坏了也只是降级",
+			fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Degraded: num("2"), MD: []fnosMD{
+				{Level: "mirror", RaidDisks: num("2"), ArrayState: "broken", Degraded: num("2"), Disk: append(fnosMembers("nvme0n1", "FAULTED"), fnosMember{ArrState: "REMOVED"})},
+			}}},
+			"降级", &no, 5,
+		},
+		{
+			"日志设备坏了、在 resilver",
+			fnosStorPool{ScanStats: scan("RESILVER"), MD: []fnosMD{online}, Log: &fnosStorLog{MD: []fnosMD{
+				{Level: "mirror", RaidDisks: num("2"), ArrayState: "broken", Disk: fnosMembers("nvme0n1", "FAULTED", "nvme1n1", "FAULTED")},
+			}}},
+			"重建中", &no, 6,
+		},
+		{
+			"缓存设备只计数、不判断",
+			fnosStorPool{MD: []fnosMD{online}, Cache: &fnosStorLog{Disk: fnosMembers("nvme2n1", "FAULTED"), Degraded: num("1"), MD: []fnosMD{
+				{Level: "mirror", Disk: fnosMembers("nvme3n1", "ONLINE")},
+			}}},
+			"正常", &yes, 6,
+		},
 		{"日志设备在线", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "ONLINE")}}, "正常", &yes, 5},
 		{"热备盘不算", fnosStorPool{MD: []fnosMD{online}, Disk: fnosMembers("sdz", "hotSpare")}, "正常", &yes, 4},
 		{"软 RAID 的存储空间写着 broken 也是已损毁", fnosStorPool{ArrayState: "broken", MD: []fnosMD{mdadm}}, "已损毁", &no, 2},
@@ -1347,7 +1368,7 @@ func TestFnosZFSPools(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"state":[{"name":"tank","uuid":"tank","arrayState":"broken","brokenFix":2,"degraded":1,
 		"scanStats":{"function":"RESILVER","bytesTotal":10,"bytesCompleted":4},
 		"disk":[{"name":"sdi","arrState":"ONLINE","arrSlot":0},{"name":"sdz","arrState":"hotSpare","vdType":"spare"}],
-		"log":{"disk":[{"name":"nvme0n1","arrState":"FAULTED"}],"degraded":1,"fixNeedDisks":1},
+		"log":{"disk":[{"name":"nvme0n1","arrState":"FAULTED"}],"degraded":1,"fixNeedDisks":1},"l2cache":{"disk":[{"name":"nvme1n1","arrState":"ONLINE"}]},
 		"md":[{"vdName":"raidz1-0","level":"raidz1","raidDisks":4,"degraded":1,"disk":[{"name":"sda","arrState":"ONLINE"}]}]}]}`), &good))
 	require.Len(t, good.State, 1)
 	gp := good.State[0]
@@ -1357,6 +1378,8 @@ func TestFnosZFSPools(t *testing.T) {
 	assert.Equal(t, fnosMembers("sdi", "ONLINE", "sdz", "hotSpare"), gp.Disk)
 	require.NotNil(t, gp.Log)
 	assert.Equal(t, fnosMembers("nvme0n1", "FAULTED"), gp.Log.Disk)
+	require.NotNil(t, gp.Cache)
+	assert.Equal(t, fnosMembers("nvme1n1", "ONLINE"), gp.Cache.Disk)
 	for name, n := range map[string]synoNum{"存储空间": gp.Degraded, "日志设备": gp.Log.Degraded, "md": gp.MD[0].Degraded} {
 		v, ok := n.float()
 		assert.True(t, ok && v == 1, name)
@@ -1365,12 +1388,13 @@ func TestFnosZFSPools(t *testing.T) {
 
 	// 存储空间自己的几项写法对不上时当没有，阵列照常判断（不让整份 stor.state 解析失败）
 	var weird fnosStorState
-	require.NoError(t, json.Unmarshal([]byte(`{"state":[{"name":"dm-0","uuid":"u-1","arrayState":1,"scanStats":"x","disk":["sda"],"log":[],"degraded":"2",
+	require.NoError(t, json.Unmarshal([]byte(`{"state":[{"name":"dm-0","uuid":"u-1","arrayState":1,"scanStats":"x","disk":["sda"],"log":[],"l2cache":7,"degraded":"2",
 		"md":[{"raidDisks":2,"arrayState":"clean","disk":[{"name":"sda1","arrState":"in_sync"},{"name":"sdb1","arrState":"in_sync"}]}]}]}`), &weird))
 	require.Len(t, weird.State, 1)
 	assert.Empty(t, weird.State[0].ArrayState)
 	assert.Nil(t, weird.State[0].ScanStats)
 	assert.Nil(t, weird.State[0].Log)
+	assert.Nil(t, weird.State[0].Cache)
 	view = fnosPools([]fnosStorage{{Name: "dm-0", UUID: "u-1", Mountpoint: "/vol1"}}, &weird)
 	assert.Equal(t, "正常", view.pools[0].Status)
 	assert.Equal(t, &yes, view.pools[0].Healthy)

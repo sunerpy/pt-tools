@@ -387,9 +387,9 @@ func (s fnosStorage) label() string {
 // ZFS 的存储空间（#992）照飞牛 1.1.31 的存储程序（storage.hdl）读出来的样子写，飞牛 1.2.1202 上报告人贴的回应与它一致：
 // 每个顶层 vdev 一条 md，没有 arrayState、syncAction，level 是 vdev 的类型（mirror、raidz1…），raidDisks 是它直接带的盘数，
 // 成员原样写 zpool status -j 的状态（ONLINE 这类）；换盘、热备盘顶上时新旧两块都列着。单盘的顶层 vdev 与热备盘写在存储空间
-// 自己的 disk 里（热备盘的 arrState 是 hotSpare），日志设备（SLOG）写在 log 里。池挂起（SUSPENDED）时存储空间的 arrayState
-// 是 broken；池降级时飞牛在 md 与存储空间上写它数出来的 degraded（不是 ONLINE 的成员数），log 上另数一份；scrub、resilver
-// 进行中时存储空间上有 scanStats。
+// 自己的 disk 里（热备盘的 arrState 是 hotSpare），日志设备（SLOG）与缓存设备（L2ARC）写在 log 与 l2cache 里。池挂起
+// （SUSPENDED）时存储空间的 arrayState 是 broken；池降级时飞牛在 md 与存储空间上写它数出来的 degraded（不是 ONLINE 的
+// 成员数），log 上另数一份；scrub、resilver 进行中时存储空间上有 scanStats。
 type fnosStorState struct {
 	State []fnosStorPool `json:"state"`
 }
@@ -404,10 +404,11 @@ type fnosStorPool struct {
 	MD         []fnosMD
 	Disk       []fnosMember
 	Log        *fnosStorLog
+	Cache      *fnosStorLog
 }
 
-// UnmarshalJSON 解析一个存储空间。存储空间自己的几项（#992 起读的 arrayState、scanStats、disk、log）写法和预想的对不上时
-// 当没有：不让整份 stor.state 解析失败、连阵列的状态也读不到。
+// UnmarshalJSON 解析一个存储空间。存储空间自己的几项（#992 起读的 arrayState、scanStats、disk、log、l2cache）写法和预想的
+// 对不上时当没有：不让整份 stor.state 解析失败、连阵列的状态也读不到。
 func (p *fnosStorPool) UnmarshalJSON(b []byte) error {
 	var raw struct {
 		Name       string          `json:"name"`
@@ -418,6 +419,7 @@ func (p *fnosStorPool) UnmarshalJSON(b []byte) error {
 		ScanStats  json.RawMessage `json:"scanStats"`
 		Disk       json.RawMessage `json:"disk"`
 		Log        json.RawMessage `json:"log"`
+		Cache      json.RawMessage `json:"l2cache"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
@@ -427,6 +429,7 @@ func (p *fnosStorPool) UnmarshalJSON(b []byte) error {
 	fnosLoose(raw.ScanStats, &p.ScanStats)
 	fnosLoose(raw.Disk, &p.Disk)
 	fnosLoose(raw.Log, &p.Log)
+	fnosLoose(raw.Cache, &p.Cache)
 	return nil
 }
 
@@ -443,7 +446,8 @@ type fnosScanStats struct {
 	Function string `json:"function"`
 }
 
-// fnosStorLog 是 ZFS 池的日志设备（SLOG）：镜像的写在 md 里、单块的写在 disk 里，飞牛在上面另数一份 degraded。
+// fnosStorLog 是 ZFS 池的日志设备（SLOG）或缓存设备（L2ARC）：镜像的写在 md 里、单块的写在 disk 里，飞牛在上面另数一份
+// degraded。
 type fnosStorLog struct {
 	MD       []fnosMD     `json:"md"`
 	Disk     []fnosMember `json:"disk"`
@@ -661,8 +665,9 @@ func fnosPools(list []fnosStorage, st *fnosStorState) fnosStorageView {
 
 // apply 合并一个存储空间底下的各个阵列：状态取最差的那个；硬盘数是成员盘去重以后的块数，并记下每块硬盘在哪个存储空间里。
 // 存储空间自己写着 arrayState broken（ZFS 的池挂起）时是已损毁。ZFS 的存储空间另看这几项（#992）：单盘的顶层 vdev 与日志
-// 设备同成员盘一样判断、计数（热备盘不算；日志设备坏了 ZFS 把池记成降级，缓存设备坏了不会，所以不看缓存设备）；飞牛在
-// 存储空间或日志设备上数出来的 degraded 大于 0 是降级；resilver 进行中是重建中（已损毁的不改），健康时在 scrub 是校验中。
+// 设备同成员盘一样判断、计数（热备盘不算）；日志设备整个坏了池也只是降级（ZIL 退回到主池），飞牛给它写的 broken 不算已损毁；
+// 缓存设备坏了 ZFS 不把池记成降级，只计数、不判断；飞牛在存储空间或日志设备上数出来的 degraded 大于 0 是降级；resilver
+// 进行中是重建中（已损毁的不改），健康时在 scrub 是校验中。
 func (v *fnosStorageView) apply(pool string, st fnosStorPool) (string, *bool, int) {
 	var worst *fnosHealth
 	take := func(h fnosHealth) {
@@ -707,6 +712,7 @@ func (v *fnosStorageView) apply(pool string, st fnosStorPool) (string, *bool, in
 	degraded, _ := st.Degraded.float()
 	if lg := st.Log; lg != nil {
 		for _, md := range lg.MD {
+			md.ArrayState = ""
 			take(zfsHealth(md))
 			count(md.Disk)
 		}
@@ -714,6 +720,12 @@ func (v *fnosStorageView) apply(pool string, st fnosStorPool) (string, *bool, in
 		if n, _ := lg.Degraded.float(); n > 0 {
 			degraded += n
 		}
+	}
+	if c := st.Cache; c != nil {
+		for _, md := range c.MD {
+			count(md.Disk)
+		}
+		count(c.Disk)
 	}
 	no, yes := false, true
 	if strings.EqualFold(strings.TrimSpace(st.ArrayState), "broken") {
