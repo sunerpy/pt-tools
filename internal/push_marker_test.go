@@ -189,6 +189,83 @@ func TestPush_NotAddedUndoesFreeEndedDuringAdd(t *testing.T) {
 	}
 }
 
+// 加入请求进行时 RSS 刷新写下了更新的读取：没加进去时留着它，不写回以前的资格（#986 第 7 轮评审）。站点又给了免费的，
+// 写回旧的「不免费、免费期已过」会让原来那一份被「免费到期没下完就删」删掉；站点取消了免费的，原来是免费的那一份照常记下
+// 免费结束。
+func TestPush_NotAddedKeepsNewerReadingDuringAdd(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wasFree bool
+		reading func(now time.Time) v2.PromotionSnapshot
+	}{
+		{"又给了免费", false, func(now time.Time) v2.PromotionSnapshot { return *untilSnap(now, now.Add(5*time.Hour)) }},
+		{"取消了免费", true, func(now time.Time) v2.PromotionSnapshot {
+			return v2.PromotionSnapshot{Level: v2.DiscountNone, Validity: v2.FreeNotFree, VerifiedAt: now}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pushRig(t, "qb", "qb2")
+			data := roundTorrentBytes("newer-reading")
+			h := hashOfBytes(t, data)
+			pushed := true
+			dlID := r.dlID("qb")
+			rec := models.TorrentInfo{
+				SiteName: "springsunday", TorrentID: "nr", TorrentHash: &h, IsPushed: &pushed,
+				DownloaderID: &dlID, DownloaderName: "qb", DownloaderTaskID: h,
+			}
+			if tc.wasFree {
+				end := time.Now().Add(6 * time.Hour).Truncate(time.Second)
+				rec.IsFree, rec.FreeLevel, rec.FreeValidity, rec.FreeEndTime = true, "free", string(v2.FreeUntil), &end
+			} else {
+				ended := time.Now().Add(-time.Hour).Truncate(time.Second)
+				rec.FreeValidity, rec.FreeEndedAt = string(v2.FreeNotFree), &ended
+			}
+			require.NoError(t, r.db.DB.Create(&rec).Error)
+			stale := r.record("nr")
+			r.dls["qb2"].rejectOnAdd = map[string]bool{h: true}
+			r.dls["qb2"].onAdd = func(string) {
+				_, err := refreshPushedRecord(&stale, tc.reading(time.Now()), time.Now())
+				require.NoError(t, err)
+			}
+			req := keepPausedNotify(r, "nr", data, "qb2")
+			now := time.Now()
+			req.Snapshot = untilSnap(now.Add(-time.Second), now.Add(6*time.Hour))
+
+			res, err := PushTorrentToDownloader(context.Background(), req)
+			require.NoError(t, err)
+			assert.Equal(t, PushStatusFailed, res.Status)
+			ti := r.record("nr")
+			assert.False(t, ti.PauseOnFreeEnd, "到期策略照旧写回")
+			require.NotNil(t, ti.DownloaderID)
+			assert.Equal(t, dlID, *ti.DownloaderID)
+			if tc.wasFree {
+				assert.False(t, ti.IsFree, "留着刷新读到的不免费")
+				assert.Equal(t, string(v2.FreeNotFree), ti.FreeValidity)
+				assert.NotNil(t, ti.FreeEndedAt, "原来是免费的：照常记下免费结束")
+				return
+			}
+			assert.True(t, ti.IsFree, "留着刷新读到的免费")
+			assert.Equal(t, string(v2.FreeUntil), ti.FreeValidity)
+			assert.Nil(t, ti.FreeEndedAt, "又免费了：不再算免费期已过")
+		})
+	}
+}
+
+// 目标下载器本身不可用（没启用）：推送报错说明这次确定没有加进去。
+func TestPush_TargetUnavailableIsNotAdded(t *testing.T) {
+	r := pushRig(t)
+	off := models.DownloaderSetting{Name: "qb-off", Type: "qbittorrent", URL: "http://127.0.0.1:1", Enabled: true}
+	require.NoError(t, r.db.DB.Create(&off).Error)
+	require.NoError(t, r.db.DB.Model(&off).Update("enabled", false).Error)
+	_, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "off", TorrentData: roundTorrentBytes("target-off"), DownloaderID: off.ID,
+		Policy: AdmissionPolicy{SourceKind: SourceKindManual, AttemptStart: time.Now()},
+	})
+	require.Error(t, err)
+	assert.True(t, IsPushNotAdded(err))
+	assert.False(t, IsPushNotAdded(errors.New("context deadline exceeded")), "分不清加没加的不算")
+}
+
 // 记录上本来就有上一次推送留下的标记（暂停加入以后记账没写成，等对账补上）：这一次加入时下载器说原来就有，标记照旧留着，
 // 对账接着补上一次的记账（和预检查到时一样不动它）。
 func TestPush_NotAddedKeepsEarlierMarker(t *testing.T) {

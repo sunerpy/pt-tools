@@ -913,6 +913,61 @@ func TestNotAddedPushErrorIsNotOwnPush(t *testing.T) {
 	assert.Empty(t, e.kinds(), "不发「已推送」的通知")
 }
 
+// 上一次自己推送报错（种子其实可能加进去了），这一次下载器不可用、推送报「确定没加进去」：照旧按推送报错记，这一次没加进去
+// 说明不了上一次。下载器恢复以后在里面看到上一次加进去的那一份，按自己推的结束、发「已推送」的通知（#986 第 7 轮评审）。
+func TestNotAddedAfterOwnPushErrorKeepsOwnState(t *testing.T) {
+	file := []byte("d4:infod6:lengthi1048576e4:name14:Fake.Movie.mkv12:piece lengthi16384eee")
+	parsed, err := v2.ParseTorrent(file)
+	require.NoError(t, err)
+	hash := strings.ToLower(parsed.InfoHash)
+	e := newEnv(t)
+	e.sites["hdtime"].file = file
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+	e.pushErr = errors.New("context deadline exceeded")
+	e.svc.RunOnce(e.ctx)
+	require.True(t, ownPushPending(e.row(w.ID)))
+
+	e.svc.cfg.Present = func(context.Context, uint, []string) (map[string]bool, error) {
+		return nil, errors.New("下载器连不上")
+	}
+	e.pushErr = fmt.Errorf("推送种子失败: %w", downloader.AddRejected("add failed"))
+	e.advance(time.Hour + time.Minute)
+	e.svc.RunOnce(e.ctx)
+	got := e.row(w.ID)
+	require.Equal(t, models.FreeWatchWatching, got.Status)
+	assert.True(t, ownPushPending(got), "照旧按推送报错记：%s", got.Message)
+	e.pushErr = nil
+
+	e.svc.cfg.Present = func(_ context.Context, id uint, _ []string) (map[string]bool, error) {
+		return map[string]bool{hash: id == e.dlID}, nil
+	}
+	e.advance(2*time.Hour + time.Minute)
+	e.svc.RunOnce(e.ctx)
+	got = e.row(w.ID)
+	assert.Equal(t, models.FreeWatchEndPushed, got.EndReason, got.Message)
+	assert.Equal(t, []string{KindPushed + ":1"}, e.kinds())
+}
+
+// 推送报「确定没加进去」时这一轮恰好到时限或停机：照常记失败，不当成被打断（被打断算自己推送报错，下一轮会把下载器里
+// 本来就有的那一份当成自己推的，#986 第 7 轮评审）。
+func TestNotAddedPushErrorWhenRoundEnds(t *testing.T) {
+	e := newEnv(t)
+	w := e.create("1", nil)
+	e.setSnap("1", v2.DiscountFree, v2.FreePermanent, 0)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	e.svc.cfg.Push = func(context.Context, ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+		cancel()
+		return nil, fmt.Errorf("推送种子失败: %w", downloader.AddRejected("add failed"))
+	}
+	e.svc.RunOnce(ctx)
+	got := e.row(w.ID)
+	assert.True(t, strings.HasPrefix(got.Message, pushNotAddedText), got.Message)
+	assert.False(t, ownPushPending(got))
+	assert.Equal(t, 1, got.Failures)
+}
+
 // 只有上一次就是自己推送报错、被打断的才可能是自己推的（说明还是那一次写的）。
 func TestOwnPushPending(t *testing.T) {
 	for msg, want := range map[string]bool{

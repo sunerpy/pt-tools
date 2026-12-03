@@ -556,7 +556,11 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	// 推成了、下载器里本来就有、改为辅种或者在等原种子（#933，辅种任务或等待已经记下了）都算推送有了结果
 	done := err == nil && res != nil && (res.Success || res.Skipped || res.Status == ptinternal.PushStatusDuplicate ||
 		res.Status == ptinternal.PushStatusReseedQueued || res.Status == ptinternal.PushStatusReseedWaiting)
-	if !done && ctx.Err() != nil {
+	// 这次确定没有加进下载器（预检查报错、下载器不可用，或者下载器明确说一个都没加），上一次也不是自己推送报错、被打断的：
+	// 照常记失败，不当成被打断，也不按「自己推送报错、种子其实可能加进去了」处理，不然选的下载器里本来就有的那一份会被记成
+	// 自己推的、发「已推送」通知。上一次是的照旧按推送报错记：这一次没加进去说明不了那一次（#986 第 6、7 轮评审）
+	notAdded := err != nil && ptinternal.IsPushNotAdded(err) && !ownPushPending(w)
+	if !done && !notAdded && ctx.Err() != nil {
 		// 这一轮超时或停机打断了推送（推送出错、闸门读不到磁盘多半就是因为这个）：第一次只写说明、不推迟，下一轮马上再试；
 		// 连着两次被打断按失败退避（不然推送总跑不完时每一轮都重读详情、重下种子文件）
 		s.cfg.Logger.Infof("[等免费] 推送「%s」时这一轮被打断: err=%v, ctx=%v", w.Title, err, ctx.Err())
@@ -567,9 +571,7 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	// 记录还是「在等」，下一轮的本地判断会把它记成从别处下载，也不发「已推送」的通知
 	ctx = context.WithoutCancel(ctx)
 	switch {
-	case err != nil && ptinternal.IsPushNotAdded(err):
-		// 这次确定没有加进下载器（预检查报错、下载器不可用，或者下载器明确说一个都没加）：照常记失败，但不按「自己推送报错、
-		// 种子其实可能加进去了」处理，不然选的下载器里本来就有的那一份会被记成自己推的、发「已推送」通知（#986 第 6 轮评审）
+	case notAdded:
 		s.failed(ctx, w, pushNotAddedText+err.Error(), r)
 	case err != nil:
 		s.failed(ctx, w, pushFailedText+err.Error(), r)

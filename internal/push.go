@@ -465,7 +465,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	// 加入失败、或者下载器说原来就有时，标记改过的列按 undo 写回去（见 markerUndoColumns）
 	var undo map[string]any
 	if record && pausePromised {
-		undo = markerUndoColumns(req.SiteID, req.TorrentID, snap != nil)
+		undo = markerUndoColumns(req.SiteID, req.TorrentID, snap)
 		if markErr := markPushPending(req, target, torrentHash, snap); markErr != nil {
 			release()
 			return nil, fmt.Errorf("写入推送标记失败: %w", markErr)
@@ -1003,10 +1003,10 @@ func clearPushPending(siteID, torrentID string) {
 	}
 }
 
-// markerUndoColumns 是 markPushPending 要改的列在写标记以前的值（snap 为真时含资格快照的列）。推送没有新加进下载器时
-// （加入失败，或者预检查没查到、加入时下载器才说原来就有）按它写回去，和预检查到时一样不改那一份的记录：不然下载器里
-// 已有的那一份带着这一次的到期策略，原来不受到期监控的会被按免费到期暂停或删掉（#986 第 5 轮评审）。读不到记录时只清标记。
-func markerUndoColumns(siteID, torrentID string, snap bool) map[string]any {
+// markerUndoColumns 是 markPushPending 要改的列在写标记以前的值（snap 是标记要写的资格快照，为 nil 时不写资格）。推送没有
+// 新加进下载器时（加入失败，或者预检查没查到、加入时下载器才说原来就有）按它写回去，和预检查到时一样不改那一份的记录：不然
+// 下载器里已有的那一份带着这一次的到期策略，原来不受到期监控的会被按免费到期暂停或删掉（#986 第 5 轮评审）。读不到记录时只清标记。
+func markerUndoColumns(siteID, torrentID string, snap *v2.PromotionSnapshot) map[string]any {
 	var cur models.TorrentInfo
 	if err := global.GlobalDB.DB.Where("site_name = ? AND torrent_id = ?", siteID, torrentID).First(&cur).Error; err != nil {
 		return map[string]any{"push_pending_at": nil}
@@ -1022,21 +1022,46 @@ func markerUndoColumns(siteID, torrentID string, snap bool) map[string]any {
 		"pushed_filter_rule_id": cur.PushedFilterRuleID,
 		"source_rss_id":         cur.SourceRSSID,
 	}
-	if snap {
-		maps.Copy(undo, map[string]any{
-			"is_free":            cur.IsFree,
-			"free_level":         cur.FreeLevel,
-			"free_end_time":      dbTimePtr(cur.FreeEndTime),
-			"free_validity":      cur.FreeValidity,
-			"free_verified_at":   dbTimePtr(cur.FreeVerifiedAt),
-			"free_status_source": cur.FreeStatusSource,
-			"free_status_error":  cur.FreeStatusError,
-			// 加入期间 RSS 刷新读到不免费时，按标记写下的资格（原来免费）记下了免费结束：资格写回以前的，它也要写回，
-			// 不然原来那一份被「免费到期没下完就删」删掉（#986 第 6 轮评审）
-			"free_ended_at": dbTimePtr(cur.FreeEndedAt),
-		})
+	if snap != nil {
+		maps.Copy(undo, snapshotUndoColumns(cur, *snap))
 	}
 	return undo
+}
+
+// snapshotUndoColumns 是写回标记写下的资格快照的列。资格还是标记写下的那份时写回以前的；加入期间 RSS 刷新写下了更新的
+// 读取（free_verified_at 比标记的晚，刷新只写不比库里旧的读取）时留着它：写回旧的会盖掉站点刚给的免费或刚取消的免费，
+// 例如又给了免费、写回以后又变成「免费期已过」，原来那一份被「免费到期没下完就删」删掉（#986 第 7 轮评审）。
+// 「免费期过了」（free_ended_at）跟着写回：刷新按标记写下的临时资格（免费）记下的免费结束，在以前不免费时也要去掉，
+// 不然原来那一份同样被删掉（#986 第 6 轮评审）。UPDATE 里 CASE 读到的都是改以前的值。
+func snapshotUndoColumns(cur models.TorrentInfo, snap v2.PromotionSnapshot) map[string]any {
+	newer, args := "free_verified_at IS NOT NULL", []any{}
+	if v := snapshotFieldsOf(snap).verified; v != nil {
+		newer, args = "(free_verified_at IS NOT NULL AND julianday(free_verified_at) > julianday(?))", []any{*v}
+	}
+	with := func(extra ...any) []any { return append(append([]any{}, args...), extra...) }
+	keepNewer := func(col string, before any) clause.Expr {
+		return gorm.Expr("CASE WHEN "+newer+" THEN "+col+" ELSE ? END", with(before)...)
+	}
+	ended := dbTimePtr(cur.FreeEndedAt)
+	return map[string]any{
+		"is_free":            keepNewer("is_free", cur.IsFree),
+		"free_level":         keepNewer("free_level", cur.FreeLevel),
+		"free_end_time":      keepNewer("free_end_time", dbTimePtr(cur.FreeEndTime)),
+		"free_validity":      keepNewer("free_validity", cur.FreeValidity),
+		"free_verified_at":   keepNewer("free_verified_at", dbTimePtr(cur.FreeVerifiedAt)),
+		"free_status_source": keepNewer("free_status_source", cur.FreeStatusSource),
+		"free_status_error":  keepNewer("free_status_error", cur.FreeStatusError),
+		"free_ended_at": gorm.Expr("CASE WHEN NOT "+newer+" THEN ? WHEN free_validity = ? AND ? = 0 THEN ? ELSE free_ended_at END",
+			with(ended, string(v2.FreeNotFree), boolInt(cur.IsFree), ended)...),
+	}
+}
+
+// boolInt 是 SQL 里和整数比较用的布尔值（SQLite 按 0/1 存布尔）。
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // restorePushMarker 写回推送标记改过的列（undo 见 markerUndoColumns）。
