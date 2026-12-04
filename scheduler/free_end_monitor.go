@@ -12,11 +12,13 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/events"
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/internal/redact"
+	"github.com/sunerpy/pt-tools/internal/taskrecord"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -1124,6 +1126,7 @@ func (m *FreeEndMonitor) periodicArchive() {
 	defer m.wg.Done()
 
 	m.archiveOldTorrents()
+	m.cleanTaskRecords()
 
 	ticker := time.NewTicker(archiveCheckInterval)
 	defer ticker.Stop()
@@ -1134,7 +1137,44 @@ func (m *FreeEndMonitor) periodicArchive() {
 			return
 		case <-ticker.C:
 			m.archiveOldTorrents()
+			m.cleanTaskRecords()
 		}
+	}
+}
+
+// cleanTaskRecords 是任务记录的自动清理（任务列表与归档，规则见 internal/taskrecord）：没推送过的、种子已经不在任何启用的
+// 下载器里的记录，最后一次变动早于全局设置的保留天数就删掉；保留天数为 0 时不清。删掉的记录还排着的免费结束计时一并取消。
+func (m *FreeEndMonitor) cleanTaskRecords() {
+	settings, err := core.NewConfigStore(&models.TorrentDB{DB: m.db}).TaskCleanupSettings()
+	if err != nil {
+		global.GetSlogger().Warnf("[任务记录清理] 读取保留天数失败，这次不清理: %v", err)
+		return
+	}
+	if settings.RetentionDays <= 0 {
+		return
+	}
+	var dls taskrecord.Downloaders
+	if m.downloaderMgr != nil {
+		dls = m.downloaderMgr
+	}
+	cleaner := taskrecord.New(taskrecord.Config{DB: m.db, Presence: taskrecord.DownloaderPresence(m.db, dls)})
+	started := time.Now()
+	rep, err := cleaner.Run(m.ctx, taskrecord.Options{
+		OlderThan: time.Duration(settings.RetentionDays) * 24 * time.Hour,
+		Archive:   true,
+	})
+	if rep != nil {
+		for _, id := range rep.DeletedActiveIDs {
+			m.CancelTorrent(id)
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return // 停止时被打断：不当成一次结果
+	}
+	// 网页「清理记录」里写明上次自动清理的时间与条数
+	taskrecord.SetLastAutoRun(taskrecord.AutoRunOf(started, settings.RetentionDays, rep, err))
+	if err != nil {
+		global.GetSlogger().Errorf("[任务记录清理] 自动清理失败: %v", err)
 	}
 }
 

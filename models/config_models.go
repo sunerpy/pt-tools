@@ -18,6 +18,13 @@ const (
 	MaxConcurrency     int32 = 10 // 最大并发数
 )
 
+// 任务记录自动清理的保留天数（SettingsGlobal.TaskRecordRetentionDays）：默认 30 天，0 不自动清理，最多 3650 天。
+// 默认值同时写在列的 gorm default 里（已有的安装加列时用它），两处要一致。
+const (
+	DefaultTaskRecordRetentionDays = 30
+	MaxTaskRecordRetentionDays     = 3650
+)
+
 // FilterMode controls which download channels are active for an RSS feed.
 type FilterMode string
 
@@ -145,6 +152,12 @@ type SettingsGlobal struct {
 	DeadTorrentScanEnabled    bool   `json:"dead_torrent_scan_enabled" gorm:"default:false"`
 	DeadTorrentScanIntervalH  int    `json:"dead_torrent_scan_interval_h" gorm:"default:0"`
 	DeadTorrentScanChannelIDs string `json:"dead_torrent_scan_channel_ids" gorm:"size:512;default:''"`
+
+	// TaskRecordRetentionDays 是任务记录自动清理的保留天数（任务列表与归档）：没推送过的、种子已经不在任何启用的下载器里的记录，
+	// 最后一次变动早于这么多天就删掉，随归档每 6 小时一次（见 internal/taskrecord）。0 是不自动清理。
+	// 已有的安装加列时也是 30（默认开启，DefaultTaskRecordRetentionDays）；只经 ConfigStore.SaveTaskCleanupSettings 写，
+	// SaveGlobalSettings 不改这一列。
+	TaskRecordRetentionDays int `json:"task_record_retention_days" gorm:"default:30"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
