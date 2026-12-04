@@ -484,9 +484,11 @@ function getStatusText(task: TaskItem): string {
 function getDiscount(task: TaskItem): { text: string; tone: Tone } {
   const level = (task.freeLevel || "").toUpperCase();
 
+  /* 库里存过几代拼法，认法与后端的 models.FreeLevelAliases 一致（「2X FREE」「2X」「2X50%」是旧拼法） */
   switch (level) {
     case "2XFREE":
     case "_2X_FREE":
+    case "2X FREE":
       return { text: "2xFree", tone: "ok" };
     case "FREE":
       return { text: "Free", tone: "ok" };
@@ -501,9 +503,11 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
       return { text: "70%", tone: "warn" };
     case "2XUP":
     case "_2X_UP":
+    case "2X":
       return { text: "2xUp", tone: "info" };
     case "2X50":
     case "_2X_PERCENT_50":
+    case "2X50%":
       return { text: "2x50%", tone: "warn" };
     case "NONE":
     case "":
@@ -512,7 +516,8 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
       if (task.isFree) {
         return { text: "Free", tone: "ok" };
       }
-      if (level) {
+      /* NORMAL 是建表默认值（没写过优惠档），和 NONE、空串一样是「没有优惠」；以前原样印成橙色的「NORMAL」 */
+      if (level && level !== "NORMAL") {
         return { text: level, tone: "warn" };
       }
       return { text: "普通", tone: "neutral" };
