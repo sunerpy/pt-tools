@@ -87,7 +87,7 @@ func (s *Server) configResources() []*configResource {
 				"id", "created_at", "updated_at", "attendance_window_start", "attendance_window_end", "attendance_ai_enabled",
 				"attendance_vision_model", "attendance_notify_enabled", "attendance_notify_channel_ids", "daily_report_enabled",
 				"daily_report_time", "daily_report_channel_ids", "daily_report_scope", "dead_torrent_scan_enabled", "dead_torrent_scan_interval_h",
-				"dead_torrent_scan_channel_ids",
+				"dead_torrent_scan_channel_ids", "task_record_retention_days",
 			},
 			Hints: map[string]string{
 				"default_filter_mode":      "auto_free（免费的自动下、命中规则的也下）、filter_only（只下命中规则的）、free_only（只下来得及下完的免费种子）",

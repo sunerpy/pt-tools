@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -627,6 +628,30 @@ func pauseDueBy(snap *v2.PromotionSnapshot, t time.Time) bool {
 
 // placementLocks 按站点与种子哈希串行化推送（见 pushTorrent）。
 var placementLocks keyedMutex
+
+// LockTorrentPlacement 拿下同一个种子的推送用的放置锁（pushTorrent 从写记录、加入下载器到记账全程拿着它），
+// 删除种子记录以前用它等正在进行的推送做完：不然推送加进下载器以后记账时记录已经没了，下载器里多出一个没人管的种子。
+// 推送按 site|哈希 拿锁，算不出哈希时按 site|id:编号；这里给了几个就拿几把，按键排序依次拿（推送只拿一把，不会互相等）。
+// 返回解锁函数。
+func LockTorrentPlacement(site, hash, torrentID string) (unlock func()) {
+	keys := make([]string, 0, 2)
+	if h := strings.ToLower(strings.TrimSpace(hash)); h != "" {
+		keys = append(keys, site+"|"+h)
+	}
+	if torrentID != "" {
+		keys = append(keys, site+"|id:"+torrentID)
+	}
+	slices.Sort(keys)
+	unlocks := make([]func(), 0, len(keys))
+	for _, k := range keys {
+		unlocks = append(unlocks, placementLocks.lock(k))
+	}
+	return func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+	}
+}
 
 // keyedMutex 是按键的互斥锁；没人用的键会被清掉。
 type keyedMutex struct {
