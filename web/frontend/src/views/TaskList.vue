@@ -3,6 +3,7 @@ import { type TaskItem, type TaskListResponse, tasksApi, type TaskStatsResponse 
 import TransferDialog from "@/components/downloader/TransferDialog.vue";
 import OrganizeDialog, { type OrganizeTarget } from "@/components/media/OrganizeDialog.vue";
 import PtIcon from "@/components/PtIcon";
+import TaskCleanupDialog from "@/components/tasks/TaskCleanupDialog.vue";
 import PtBars from "@/components/ui/PtBars.vue";
 import PtBreakdown, { type BreakdownRow } from "@/components/ui/PtBreakdown.vue";
 import PtDataState from "@/components/ui/PtDataState.vue";
@@ -16,6 +17,7 @@ import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
 import { formatShortDateTime } from "@/utils/format";
 import { freeEndLabel, freeStatusReasons } from "@/utils/freeStatus";
+import { deleteResultText, downloaderErrorText } from "@/utils/taskCleanup";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { computed, onMounted, ref } from "vue";
 
@@ -25,6 +27,8 @@ const isMobile = useIsMobile();
 const tasks = ref<TaskItem[]>([]);
 /** 转移做种（路线图 M5）：勾选的记录里已经推送到下载器的那些，按下载器和 info hash 交给转移对话框 */
 const transferDialogVisible = ref(false);
+/** 「清理记录」：自动清理的保留天数与按天数立即清理（TaskCleanupDialog） */
+const cleanupVisible = ref(false);
 const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
@@ -390,9 +394,11 @@ function clearSelection() {
   tableRef.value?.clearSelection();
 }
 
-/** 移动端行卡上的勾选。el-table 的多选是它自己管的，卡片这边自己维护同一份 id 列表 */
+/**
+ * 移动端行卡上的勾选。el-table 的多选是它自己管的，卡片这边自己维护同一份 id 列表。
+ * 已推送的也能勾：删除时服务端看种子还在不在下载器里（还在就留着并写明原因），转移做种也要勾已推送的
+ */
 function toggleSelect(task: TaskItem) {
-  if (task.isPushed) return; // 与桌面 :selectable 一致：已推送的不可删，也就不可选
   const i = selectedIds.value.indexOf(task.id);
   if (i === -1) selectedIds.value.push(task.id);
   else selectedIds.value.splice(i, 1);
@@ -402,24 +408,46 @@ async function handleBatchDelete() {
   if (selectedIds.value.length === 0) return;
 
   try {
-    await ElMessageBox.confirm(`确认删除 ${selectedIds.value.length} 条记录吗？`, "警告", {
-      type: "warning",
-      confirmButtonText: "确定",
-      cancelButtonText: "取消",
-    });
+    await ElMessageBox.confirm(
+      `删除选中的 ${selectedIds.value.length} 条任务记录？只删 pt-tools 里的记录，不动下载器里的种子和文件。` +
+        "已推送的种子还在下载器里时记录会留着（免费结束暂停、自动删种和 H&R 保护要靠它）。" +
+        "删掉以后，RSS 里还能看到的种子下一轮会重新判断，可能再次下载。",
+      "删除任务记录",
+      {
+        type: "warning",
+        confirmButtonText: "删除",
+        cancelButtonText: "取消",
+      },
+    );
+  } catch {
+    return;
+  }
 
+  try {
     const res = await tasksApi.batchDelete(selectedIds.value);
+    const text = deleteResultText(res);
+    const dlErrors = (res.downloader_errors ?? []).map(downloaderErrorText);
     if (res.failed > 0) {
-      ElMessage.warning(`删除完成：成功 ${res.success} 条，失败 ${res.failed} 条`);
+      ElMessage({
+        type: "warning",
+        message: dlErrors.length ? `${text}。${dlErrors.join("；")}` : text,
+        duration: 8000,
+        showClose: true,
+      });
     } else {
-      ElMessage.success(`成功删除 ${res.success} 条记录`);
+      ElMessage.success(text);
     }
     loadTasks();
+    loadStats();
   } catch (e: unknown) {
-    if ((e as string) !== "cancel") {
-      ElMessage.error((e as Error).message || "批量删除失败");
-    }
+    ElMessage.error((e as Error).message || "删除任务记录失败");
   }
+}
+
+/** 「清理记录」里真删过一次：重新加载列表与吞吐 */
+function onCleaned() {
+  loadTasks();
+  loadStats();
 }
 
 function formatTime(timeStr: string): string {
@@ -531,14 +559,21 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
     <PtHeadSub v-if="headSub">{{ headSub }}</PtHeadSub>
 
     <!--
-      画板 head 的右侧动作组（y=16 高 32）。本页只有「刷新」是真实入口：
+      画板 head 的右侧动作组（y=16 高 32）。画板上是「刷新」：
       画板上还有「批量操作」与「添加种子」，前者在本页就是多选带里的批量删除，
       后者本页没有添加种子的入口（任务记录由 RSS 流水线写入），都不凭空造。
+      「清理记录」是画板之后加的（记录多了列表会慢）：入口要一眼看得到，所以是带文字的按钮，
+      不是工具栏里的一枚图标。
 
-      窄屏 .pt-head 整条是 display:none，所以手机上这枚钮改挂在工具栏右侧，
-      否则刷新入口会连着页头一起消失。
+      窄屏 .pt-head 整条是 display:none，所以手机上这两个入口改挂在工具栏右侧，
+      否则会连着页头一起消失。
     -->
     <Teleport v-if="!isMobile" to="#pt-head-acts">
+      <el-tooltip content="自动清理旧记录，或按天数立即清理" placement="bottom">
+        <el-button data-testid="tasks-cleanup-btn" @click="cleanupVisible = true">
+          <PtIcon name="calendar-clock" :size="15" /><span>清理记录</span>
+        </el-button>
+      </el-tooltip>
       <el-tooltip content="刷新任务列表" placement="bottom">
         <!-- 包一层：加载中按钮是 disabled 的，禁用的按钮不发 mouseenter -->
         <span class="pt-tip-anchor">
@@ -613,6 +648,14 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
       </el-select>
 
       <template #right>
+        <!-- 手机上没有页头，「清理记录」落在这一行的最前面 -->
+        <el-button
+          v-if="isMobile"
+          size="small"
+          data-testid="tasks-cleanup-btn"
+          @click="cleanupVisible = true">
+          <PtIcon name="calendar-clock" :size="14" /><span>清理记录</span>
+        </el-button>
         <!-- 画板 bar-64 右端的 bi-columns-3 -->
         <el-tooltip content="列设置" placement="top">
           <span class="pt-tip-anchor">
@@ -693,10 +736,8 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
           </PtDataState>
         </template>
 
-        <el-table-column
-          type="selection"
-          width="46"
-          :selectable="(row: Record<string, any>) => !row.isPushed" />
+        <!-- 已推送的也能勾：删除时服务端看种子还在不在下载器里，「转移到…」也要勾已推送的 -->
+        <el-table-column type="selection" width="46" />
 
         <!--
             站点名是纯文本：画板 15 / 16 的首列是 13/500 #10141A，画板 26 的站点列是
@@ -846,7 +887,6 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
           <template #lead>
             <el-checkbox
               :model-value="selectedIds.includes(task.id)"
-              :disabled="task.isPushed"
               :aria-label="`选择 ${task.title}`"
               @update:model-value="toggleSelect(task)" />
           </template>
@@ -899,7 +939,7 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
     <div v-if="selectedIds.length > 0" class="pt-band--sel">
       <PtIcon name="square-check" :size="15" />
       <span>已选 {{ selectedIds.length }} 条</span>
-      <span class="pt-band__note">仅未推送的记录可以删除</span>
+      <span class="pt-band__note">只删记录；已推送的种子还在下载器里时记录留着</span>
       <span class="pt-band__spacer" />
       <el-button size="small" @click="clearSelection">
         <PtIcon name="x" :size="14" /><span>取消选择</span>
@@ -911,12 +951,18 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
         @click="transferDialogVisible = true">
         <PtIcon name="arrow-right-left" :size="14" /><span>转移到…</span>
       </el-button>
-      <el-button type="danger" plain size="small" @click="handleBatchDelete">
+      <el-button
+        type="danger"
+        plain
+        size="small"
+        data-testid="tl-batch-delete"
+        @click="handleBatchDelete">
         <PtIcon name="trash-2" :size="14" /><span>删除 {{ selectedIds.length }} 条</span>
       </el-button>
     </div>
     <TransferDialog v-model="transferDialogVisible" :items="transferItems" />
     <OrganizeDialog v-model="organizeVisible" :target="organizeTarget" />
+    <TaskCleanupDialog v-model="cleanupVisible" @cleaned="onCleaned" />
 
     <!-- 页脚带 —— 画板 gfoot-518 1112×34：左口径说明，右分页 -->
     <div v-if="total > 0" class="pt-band--foot tl-foot">

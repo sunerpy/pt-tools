@@ -210,11 +210,75 @@ export interface LogsResponse {
   truncated: boolean;
 }
 
+/** 任务记录留着没删的原因（internal/taskrecord 的 Reason），text 是后端给的完整说明 */
+export interface TaskKeptReason {
+  reason: string;
+  text: string;
+  count: number;
+}
+
+/** 读不出种子列表的下载器：有它们时已推送的记录都留着 */
+export interface TaskDownloaderError {
+  id: number;
+  name: string;
+  error: string;
+}
+
+/** 勾选删除的结果：failed 是留着没删的（每条「标题: 原因」在 failed_errors，按原因的合计在 kept） */
 export interface DeleteTasksResponse {
   success: number;
   failed: number;
-  failed_ids: number[];
-  failed_errors: string[];
+  failed_ids: number[] | null;
+  failed_errors: string[] | null;
+  kept?: TaskKeptReason[];
+  downloader_errors?: TaskDownloaderError[];
+}
+
+/** 一张表里删掉（预览时是能删）的条数：没推送过的、种子已经不在下载器里的 */
+export interface TaskCleanupCounts {
+  unpushed: number;
+  gone: number;
+}
+
+/** POST /api/tasks/cleanup 的结果（dry_run 时 active / archive / deleted 是能删的条数） */
+export interface TaskCleanupResult {
+  dry_run: boolean;
+  older_than_days: number;
+  include_archive: boolean;
+  active: TaskCleanupCounts;
+  archive: TaskCleanupCounts;
+  deleted: number;
+  kept_total: number;
+  kept: TaskKeptReason[];
+  downloader_errors: TaskDownloaderError[];
+  /** 最后一次变动还在这几天以内、这次不在范围里的条数（没勾归档时 archive_recent 是 0） */
+  active_recent: number;
+  archive_recent: number;
+}
+
+/** 任务记录的自动清理：retention_days 为 0 是不自动清理 */
+export interface TaskCleanupSettings {
+  retention_days: number;
+}
+
+/** 最近一次自动清理（随归档每 6 小时一次，程序启动时也跑一次）的结果；只在内存里 */
+export interface TaskCleanupAutoRun {
+  at: string;
+  older_than_days: number;
+  active: TaskCleanupCounts;
+  archive: TaskCleanupCounts;
+  deleted: number;
+  kept_total: number;
+  kept: TaskKeptReason[];
+  /** 读不出种子列表的下载器台数：有它们时已推送的记录那一轮都留着 */
+  downloader_errors: number;
+  /** 这一轮没跑完的原因 */
+  error?: string;
+}
+
+/** GET/PUT /api/tasks/cleanup/settings 的结果：last_auto_run 为 null 是这次启动以来还没自动清理过 */
+export interface TaskCleanupSettingsResponse extends TaskCleanupSettings {
+  last_auto_run: TaskCleanupAutoRun | null;
 }
 
 /** 站点代理的模式：全部站点、只有选中的站点、除了选中的站点 */
@@ -671,6 +735,12 @@ export const tasksApi = {
     api.get<TaskListResponse>(`/api/tasks?${params.toString()}`, { signal }),
   stats: () => api.get<TaskStatsResponse>("/api/tasks/stats"),
   batchDelete: (ids: number[]) => api.post<DeleteTasksResponse>("/api/tasks/batch-delete", { ids }),
+  /** 按天数清理任务记录（dryRun 只预览），规则与自动清理相同 */
+  cleanup: (body: { older_than_days: number; include_archive: boolean; dry_run: boolean }) =>
+    api.post<TaskCleanupResult>("/api/tasks/cleanup", body),
+  cleanupSettings: () => api.get<TaskCleanupSettingsResponse>("/api/tasks/cleanup/settings"),
+  saveCleanupSettings: (s: TaskCleanupSettings) =>
+    api.put<TaskCleanupSettingsResponse>("/api/tasks/cleanup/settings", s),
 };
 
 /** 日志目录清单 —— 画板 29 左栏的「文件清单 / 归档」 */
