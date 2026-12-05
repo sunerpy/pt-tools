@@ -83,6 +83,10 @@ type PushTorrentRequest struct {
 	ReseedSource *PushReseedSource
 	// DetailID 是站内种子编号（RSS 的 TorrentID 是条目 GUID）；推送前辅种写进辅种记录，手动重试按它下种子。为空时用 TorrentID
 	DetailID string
+	// TakeOverFor 不为空时（追剧用，写追剧的名字），下载器里已经有这个种子、数据在刷流那边（刷流任务在管，或者是刷流种子的辅种）
+	// 时从刷流接过来：移到这次的保存路径，改成这次的分类与标签，刷流记录交还，再按这次的策略记账（见 push_takeover.go）。
+	// 和别的种子用着同一个文件时不接，推送算没成。为空时照旧只返回跳过（或按 AdoptExisting 记账）
+	TakeOverFor string
 }
 
 // PushTorrentMeta 是推送时一并写进 TorrentInfo 的种子信息。H&R 与体积会被自动清理的 H&R 保护用到
@@ -126,6 +130,8 @@ type PushTorrentResult struct {
 	Status PushStatus
 	// Reseed 是推送前辅种改了这次推送的结果时查到的情况（数据所在的下载器等），其余时候为空
 	Reseed *PushReseedResult
+	// TakenOver 是下载器里已经有的这个种子从刷流接了过来（见 PushTorrentRequest.TakeOverFor）：Success、Skipped 也为真
+	TakenOver bool
 }
 
 // pushTarget 是这次推送的下载器。
@@ -260,6 +266,11 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 	}
 	if exists {
+		if req.TakeOverFor != "" && record {
+			if res, handled := takeOverBrush(ctx, dl, target, req, torrentHash, snap, decision); handled {
+				return res, nil
+			}
+		}
 		if req.AdoptExisting && record {
 			return adoptExistingTorrent(dl, target, req, torrentHash, snap, decision, addedByEarlierAttempt(dl, req, target, torrentHash))
 		}
@@ -537,6 +548,11 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		case record && pausePromised:
 			// 不是这次加的：推送标记改过的列写回去，和预检查到时一样不改那一份的记录
 			restorePushMarker(req.SiteID, req.TorrentID, undo)
+		}
+		if req.TakeOverFor != "" && record {
+			if res, handled := takeOverBrush(ctx, dl, target, req, torrentHash, snap, decision); handled {
+				return res, nil
+			}
 		}
 		if req.AdoptExisting && record {
 			// RSS 暂存推送：和预检查到时一样记账、按策略登记监控；不是这次加入的，不改它的运行状态
