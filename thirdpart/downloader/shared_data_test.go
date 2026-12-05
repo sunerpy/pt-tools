@@ -197,3 +197,13 @@ func TestDataSharingFileSharers(t *testing.T) {
 	assert.Equal(t, []Torrent{ep1}, NewDataSharing([]Torrent{ghost, ep1}, lister).FileSharers(ghost), "自己的文件列表读不到也一样")
 	assert.Empty(t, NewDataSharing([]Torrent{ep1}, lister).FileSharers(ep1), "只有自己")
 }
+
+// 明确在跑的是下载、做种、排队；停着的与校验、出错、移动这些盖住暂停的状态都不算。
+func TestRunning(t *testing.T) {
+	for state, want := range map[TorrentState]bool{
+		TorrentDownloading: true, TorrentSeeding: true, TorrentQueued: true,
+		TorrentPaused: false, TorrentStopped: false, TorrentChecking: false, TorrentError: false, TorrentUnknown: false,
+	} {
+		assert.Equal(t, want, Running(Torrent{State: state}), string(state))
+	}
+}

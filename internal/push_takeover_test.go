@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,8 +26,9 @@ type takeoverQB struct {
 	torrents []map[string]any
 	files    map[string][]map[string]any
 	calls    []string
-	// failLocation 为真时设保存路径回 409
+	// failLocation、failCategory 为真时设保存路径、改分类回 409
 	failLocation bool
+	failCategory bool
 	defaultPath  string
 }
 
@@ -109,6 +111,10 @@ func (q *takeoverQB) server(t *testing.T) *httptest.Server {
 			call("createCategory " + r.Form.Get("category"))
 		case "/api/v2/torrents/setCategory":
 			call("setCategory " + hash + " " + r.Form.Get("category"))
+			if q.failCategory {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			if cur != nil {
 				cur["category"] = r.Form.Get("category")
 			}
@@ -385,4 +391,65 @@ func TestTakeOverWaitsForPendingReseed(t *testing.T) {
 	require.NoError(t, e.db.DB.Model(job).Update("state", models.TransferRolledBack).Error)
 	res = e.push(t, "/medias/initial/Tv")
 	assert.True(t, res.TakenOver, res.Message)
+}
+
+// 移到追剧的目录以后分类没改成：照样接过来（种子已经在追剧的目录里，停下反倒留给了刷流），说明里写明，刷流记录照样交还。
+func TestTakeOverCategoryFails(t *testing.T) {
+	e := newTakeoverEnv(t)
+	bt := e.brushHolds(t, false)
+	e.qb.add(e.hash, "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv", "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "uploading")
+	e.qb.failCategory = true
+
+	res := e.push(t, "/medias/initial/Tv")
+	assert.True(t, res.TakenOver)
+	assert.Contains(t, res.Message, "接了过来：移到 /medias/initial/Tv，分类改成「追剧」（分类没改成：")
+	assert.Equal(t, "/medias/initial/Tv", e.qb.field(e.hash, "save_path"))
+	assert.Equal(t, models.BrushTorrentGone, e.brushState(t, bt.ID).State)
+}
+
+// 刷流种子的辅种，原种子还是刷流在管的（还在下载器里）：用着同一个文件，不接。
+func TestTakeOverReseedOfHeldSource(t *testing.T) {
+	e := newTakeoverEnv(t)
+	src := "eeee000000000000000000000000000000000006"
+	require.NoError(t, e.db.DB.Create(&models.BrushTorrent{
+		TaskID: e.task.ID, InfoHash: src, SiteName: "mteam", TorrentID: "777", DownloaderID: e.dlID, State: models.BrushTorrentActive, AddedAt: time.Now(),
+	}).Error)
+	require.NoError(t, e.db.DB.Create(&models.ReseedRecord{
+		InfoHash: e.hash, SiteName: "hdsky", SourceHash: src, DownloaderID: e.dlID, State: models.ReseedDone,
+	}).Error)
+	name := "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv"
+	e.qb.add(src, name, "/tmpdir/SSDTMP", "", "pt-tools-brush", "uploading", name)
+	e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "", "IYUU", "uploading", name)
+
+	res := e.push(t, "/medias/initial/Tv")
+	assert.False(t, res.Success)
+	assert.Contains(t, res.Message, "这个种子是刷流种子的辅种，和另外 1 个种子用着同一份数据")
+	assert.Empty(t, e.qb.got())
+}
+
+// labelDL 是只实现了 Transmission 改 labels 那几个方法的假下载器（别的方法没用到）。
+type labelDL struct {
+	downloader.Downloader
+	typ  downloader.DownloaderType
+	tags []string
+	fail error
+}
+
+func (d *labelDL) GetType() downloader.DownloaderType { return d.typ }
+func (d *labelDL) SetTorrentTags(_, tags string) error {
+	d.tags = append(d.tags, tags)
+	return d.fail
+}
+
+// Transmission 没有分类：labels 整份改写一次，追剧的分类在前，原来的分类与刷流的标签去掉；改不成时写明。
+func TestSetTakeOverLabelsTransmission(t *testing.T) {
+	dl := &labelDL{typ: downloader.DownloaderTransmission}
+	tr := downloader.Torrent{ID: "12", Tags: "SSDTMP,mteam,pt-tools-brush,pt-brush-3"}
+	require.NoError(t, setTakeOverLabels(dl, tr, "追剧", "追剧"))
+	assert.Equal(t, []string{"追剧,mteam"}, dl.tags)
+
+	dl = &labelDL{typ: downloader.DownloaderTransmission, fail: errors.New("RPC 失败")}
+	err := setTakeOverLabels(dl, tr, "追剧", "")
+	require.Error(t, err)
+	assert.Equal(t, "分类与标签没改成：RPC 失败", err.Error())
 }
