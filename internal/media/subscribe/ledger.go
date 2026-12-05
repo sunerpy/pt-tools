@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/cachectl"
 	"github.com/sunerpy/pt-tools/internal/media/serverindex"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
@@ -316,6 +317,21 @@ func (s *Service) brushPushed(ctx context.Context, hash string) bool {
 	return n > 0
 }
 
+// brushReseed 报告下载器 dlID 里的这个种子（小写 info hash）是刷流种子的辅种：辅种记录（links，见 ptinternal.ReseedLinks）
+// 里它的原种子是刷流推的（这台下载器上刷流在管，或者种子记录的来源是刷流，原种子删了也算）。读不出来时当作是（不认领）。
+func (s *Service) brushReseed(ctx context.Context, dlID uint, hash string, links map[string]string) bool {
+	src := links[hash]
+	if src == "" {
+		return false
+	}
+	held, err := models.NewBrushRepository(s.cfg.DB.WithContext(ctx)).HoldsOn(dlID, src)
+	if err != nil {
+		s.cfg.Logger.Warnf("[订阅] 查辅种的原种子是不是刷流在管失败: %v", err)
+		return true
+	}
+	return held || s.brushPushed(ctx, src)
+}
+
 // adoptedSite 是认领的下载器里的种子记在订阅种子表里的站点名。
 func adoptedSite(downloaderID uint) string {
 	return models.MediaAdoptedSitePrefix + strconv.FormatUint(uint64(downloaderID), 10)
@@ -349,6 +365,8 @@ func (s *Service) adopt(ctx context.Context, sub *models.MediaSubscription, set 
 	profile := s.profileFor(ctx, sub, set)
 	// taken 是这一轮已经认领的种子里有的集（两个种子都有同一集时只认领先加的）
 	taken := map[int]bool{}
+	// links 是这台下载器的辅种记录（辅种 → 原种子），用到时才读
+	var links map[string]string
 	still := func(n int) bool { return need(n) && !taken[n] }
 	var out []models.MediaSubscriptionTorrent
 	for _, t := range list {
@@ -376,6 +394,18 @@ func (s *Service) adopt(ctx context.Context, sub *models.MediaSubscription, set 
 		// （2026-11-04 刷流的季包被认领成第 44 集的来源，几小时后删了，这一集一直没下）
 		if s.brushPushed(ctx, hash) {
 			step(ctx, stepInfo, "%s 是刷流下的种子，刷流会按自己的规则删掉，不认领", t.Name)
+			continue
+		}
+		// 刷流种子的辅种：数据在刷流的目录里（原种子删了也还在那里），整理入库看不到、自动整理的分类也对不上，认领了要等 7 天
+		// 才算失败（2026-12-02 织梦的辅种被认领成《风生水起》E15–E16）。辅种记录用到时才读，一轮读一次
+		if links == nil {
+			if links, err = ptinternal.ReseedLinks(s.cfg.DB.WithContext(ctx), dlID); err != nil {
+				s.cfg.Logger.Warnf("[订阅] 读取辅种记录失败，这一轮不再认领: %v", err)
+				return out, nil
+			}
+		}
+		if s.brushReseed(ctx, dlID, hash, links) {
+			step(ctx, stepInfo, "%s 是刷流种子的辅种，数据在刷流的目录里，不认领", t.Name)
 			continue
 		}
 		eps, sure := s.selectedEpisodes(ctx, mp.forTorrent(m), dl, t, sp)
