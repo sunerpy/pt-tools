@@ -117,3 +117,38 @@ func TestAdoptSkipsBrushReseed(t *testing.T) {
 	require.Len(t, linked, 1)
 	assert.Equal(t, "cccc0000000000000000000000000000000000e3", linked[0].TorrentID)
 }
+
+// 再推过一次的订阅种子按再推的时间算：刷流删在再推以前的不算（那一次的删除已经放开过）；读不了刷流记录时这一轮不放开。
+func TestBrushRemovedUsesRepushTime(t *testing.T) {
+	e := newEnv(t)
+	e.enable(nil)
+	tv, tor := followOneEpisode(t, e)
+	repushed := tor.CreatedAt.Add(2 * time.Hour)
+	require.NoError(t, e.db.Model(&models.MediaSubscriptionTorrent{}).Where("id = ?", tor.ID).
+		Updates(map[string]any{"status": models.MediaSubTorrentFailed, "repushed_at": repushed}).Error)
+	task := &models.BrushTask{Name: "hdsky 刷流", SiteName: "hdsky", DownloaderID: tor.DownloaderID}
+	require.NoError(t, models.NewBrushRepository(e.db).SaveTask(task))
+	at := tor.CreatedAt.Add(time.Hour) // 记下以后、再推以前
+	require.NoError(t, e.db.Create(&models.BrushTorrent{
+		TaskID: task.ID, InfoHash: tor.InfoHash, SiteName: "hdsky", TorrentID: "91", DownloaderID: tor.DownloaderID,
+		State: models.BrushTorrentRemoved, AddedAt: tor.CreatedAt, RemovedAt: &at,
+	}).Error)
+
+	sub := e.subRow(tv.ID)
+	e.svc.releaseBrushRemoved(e.ctx, &sub)
+	require.Len(t, e.linked(tv.ID), 1, "刷流删在再推以前：不放开")
+
+	later := repushed.Add(time.Minute)
+	require.NoError(t, e.db.Model(&models.BrushTorrent{}).Where("info_hash = ?", tor.InfoHash).Update("removed_at", later).Error)
+	require.NoError(t, e.db.Migrator().DropTable(&models.BrushTorrent{}))
+	e.svc.releaseBrushRemoved(e.ctx, &sub)
+	require.Len(t, e.linked(tv.ID), 1, "读不了刷流记录：这一轮不放开")
+
+	require.NoError(t, e.db.AutoMigrate(&models.BrushTorrent{}))
+	require.NoError(t, e.db.Create(&models.BrushTorrent{
+		TaskID: task.ID, InfoHash: tor.InfoHash, SiteName: "hdsky", TorrentID: "91", DownloaderID: tor.DownloaderID,
+		State: models.BrushTorrentRemoved, AddedAt: tor.CreatedAt, RemovedAt: &later,
+	}).Error)
+	e.svc.releaseBrushRemoved(e.ctx, &sub)
+	assert.Empty(t, e.linked(tv.ID), "刷流删在再推以后：放开")
+}

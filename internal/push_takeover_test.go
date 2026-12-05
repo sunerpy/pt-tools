@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
@@ -26,10 +27,13 @@ type takeoverQB struct {
 	torrents []map[string]any
 	files    map[string][]map[string]any
 	calls    []string
-	// failLocation、failCategory 为真时设保存路径、改分类回 409
+	// failLocation、failCategory 为真时设保存路径、改分类回 409；fail 里的接口（路径）回 500
 	failLocation bool
 	failCategory bool
-	defaultPath  string
+	fail         map[string]bool
+	// ghost 里的种子按 hash 查得到（torrents/properties），列表里却没有（刚被删掉）
+	ghost       map[string]bool
+	defaultPath string
 }
 
 func (q *takeoverQB) add(hash, name, savePath, category, tags, state string, files ...string) {
@@ -80,20 +84,35 @@ func (q *takeoverQB) server(t *testing.T) *httptest.Server {
 		hash := r.Form.Get("hashes")
 		cur := q.find(hash)
 		call := func(s string) { q.calls = append(q.calls, s) }
+		failed := func() bool {
+			if q.fail[r.URL.Path] {
+				w.WriteHeader(http.StatusInternalServerError)
+				return true
+			}
+			return false
+		}
 		switch r.URL.Path {
 		case "/api/v2/auth/login":
 			_, _ = w.Write([]byte("Ok."))
 		case "/api/v2/app/version":
 			_, _ = w.Write([]byte("v4.6.0"))
 		case "/api/v2/app/preferences":
+			if failed() {
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"save_path": q.defaultPath})
 		case "/api/v2/torrents/properties":
-			if q.find(r.URL.Query().Get("hash")) == nil {
+			if h := r.URL.Query().Get("hash"); q.find(h) == nil && !q.ghost[strings.ToLower(h)] {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			_, _ = w.Write([]byte(`{"save_path":"/x"}`))
+		case "/api/v2/sync/maindata":
+			_, _ = w.Write([]byte(`{"server_state":{"free_space_on_disk":` + itoa(500*gb) + `}}`))
 		case "/api/v2/torrents/info":
+			if failed() {
+				return
+			}
 			_ = json.NewEncoder(w).Encode(q.torrents)
 		case "/api/v2/torrents/files":
 			_ = json.NewEncoder(w).Encode(q.files[strings.ToLower(r.URL.Query().Get("hash"))])
@@ -109,6 +128,7 @@ func (q *takeoverQB) server(t *testing.T) *httptest.Server {
 			}
 		case "/api/v2/torrents/createCategory":
 			call("createCategory " + r.Form.Get("category"))
+			failed()
 		case "/api/v2/torrents/setCategory":
 			call("setCategory " + hash + " " + r.Form.Get("category"))
 			if q.failCategory {
@@ -120,13 +140,20 @@ func (q *takeoverQB) server(t *testing.T) *httptest.Server {
 			}
 		case "/api/v2/torrents/addTags":
 			call("addTags " + hash + " " + r.Form.Get("tags"))
+			if failed() {
+				return
+			}
 			if cur != nil {
 				cur["tags"] = strings.Trim(cur["tags"].(string)+","+r.Form.Get("tags"), ",")
 			}
 		case "/api/v2/torrents/removeTags":
 			call("removeTags " + hash + " " + r.Form.Get("tags"))
+			failed()
 		case "/api/v2/torrents/resume", "/api/v2/torrents/start":
 			call("resume " + hash)
+			if failed() {
+				return
+			}
 			if cur != nil {
 				cur["state"] = "downloading"
 			}
@@ -190,13 +217,23 @@ func (e *takeoverEnv) brushHolds(t *testing.T, paused bool) *models.BrushTorrent
 	return bt
 }
 
-func (e *takeoverEnv) push(t *testing.T, savePath string) *PushTorrentResult {
-	t.Helper()
-	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+// request 是追剧推这个种子的请求（同订阅推送时带的那些）。
+func (e *takeoverEnv) request(savePath string) PushTorrentRequest {
+	return PushTorrentRequest{
 		SiteID: "mteam", TorrentID: "1305192", TorrentData: e.data, Title: "Rising Turbulence S01E18 2160p MWeb",
 		Category: "追剧", Tags: "追剧", SavePath: savePath, DownloaderID: e.dlID, Source: "subscription",
 		Media: &PushMedia{Type: models.MediaKindTV, TMDBID: 339341, Season: 1}, TakeOverFor: "风生水起",
-	})
+	}
+}
+
+func (e *takeoverEnv) push(t *testing.T, savePath string) *PushTorrentResult {
+	t.Helper()
+	return e.pushReq(t, e.request(savePath))
+}
+
+func (e *takeoverEnv) pushReq(t *testing.T, req PushTorrentRequest) *PushTorrentResult {
+	t.Helper()
+	res, err := PushTorrentToDownloader(context.Background(), req)
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	return res
@@ -452,4 +489,215 @@ func TestSetTakeOverLabelsTransmission(t *testing.T) {
 	err := setTakeOverLabels(dl, tr, "追剧", "")
 	require.Error(t, err)
 	assert.Equal(t, "分类与标签没改成：RPC 失败", err.Error())
+}
+
+// dupOnAddQB 是预检查查不到、加入时才说已经有了的 qBittorrent（Transmission 的 torrent-duplicate 就是这样）。
+type dupOnAddQB struct{ *qbit.QbitClient }
+
+func (dupOnAddQB) CheckTorrentExists(string) (bool, error) { return false, nil }
+
+func (dupOnAddQB) AddTorrentFileExContext(_ context.Context, data []byte, _ downloader.AddTorrentOptions) (downloader.AddTorrentResult, error) {
+	h, err := qbit.ComputeTorrentHash(data)
+	return downloader.AddTorrentResult{Success: true, Duplicate: true, Hash: h}, err
+}
+
+// 预检查没查到、加入时下载器才说已经有了：照样从刷流接过来。
+func TestTakeOverWhenAddReportsDuplicate(t *testing.T) {
+	e := newTakeoverEnv(t)
+	bt := e.brushHolds(t, false)
+	e.qb.add(e.hash, "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv", "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "uploading")
+	t.Cleanup(SwapPushDownloaderFactory(func(s models.DownloaderSetting) (downloader.Downloader, error) {
+		dl, err := qbit.NewQbitClient(qbit.NewQBitConfig(s.URL, s.Username, s.Password), s.Name)
+		if err != nil {
+			return nil, err
+		}
+		return dupOnAddQB{dl.(*qbit.QbitClient)}, nil
+	}))
+
+	res := e.push(t, "/medias/initial/Tv")
+	assert.True(t, res.TakenOver, res.Message)
+	assert.Equal(t, "/medias/initial/Tv", e.qb.field(e.hash, "save_path"))
+	assert.Equal(t, models.BrushTorrentGone, e.brushState(t, bt.ID).State)
+}
+
+// 下载器出错的几种情况：移动以前出错的不接（推送算没成，刷流记录不动），移动以后分类、标签没改成的照样接、写明。
+func TestTakeOverDownloaderFailures(t *testing.T) {
+	const name = "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv"
+	for _, c := range []struct {
+		name     string
+		paused   bool
+		savePath string
+		prep     func(e *takeoverEnv)
+		taken    bool
+		msg      string
+	}{
+		{
+			name: "读不到种子列表", savePath: "/tv", prep: func(e *takeoverEnv) { e.qb.fail = map[string]bool{"/api/v2/torrents/info": true} },
+			msg: "下载器里已经有这个种子，刷流在用它；读不到下载器里的种子",
+		},
+		{
+			name: "刚被删掉", savePath: "/tv", prep: func(e *takeoverEnv) {
+				e.qb.torrents = nil
+				e.qb.ghost = map[string]bool{e.hash: true}
+			},
+			msg: "这个种子刚从下载器里没了（刷流刚删掉），这次没有推送，下一轮再推",
+		},
+		{
+			name: "恢复刷流暂停的下载失败", paused: true, savePath: "/tv", prep: func(e *takeoverEnv) {
+				e.qb.torrents[0]["state"] = "pausedDL"
+				e.qb.fail = map[string]bool{"/api/v2/torrents/start": true, "/api/v2/torrents/resume": true}
+			},
+			msg: "恢复刷流暂停的下载失败",
+		},
+		{
+			name: "读不到默认保存路径", prep: func(e *takeoverEnv) { e.qb.fail = map[string]bool{"/api/v2/app/preferences": true} },
+			msg: "读不到下载器的默认保存路径",
+		},
+		{name: "没有默认保存路径", prep: func(e *takeoverEnv) { e.qb.defaultPath = "" }, msg: "下载器没有默认保存路径，这次没有接过来"},
+		{
+			name: "建分类失败", savePath: "/tv", prep: func(e *takeoverEnv) { e.qb.fail = map[string]bool{"/api/v2/torrents/createCategory": true} },
+			taken: true, msg: "（建分类「追剧」失败：",
+		},
+		{
+			name: "标签没加上", savePath: "/tv", prep: func(e *takeoverEnv) { e.qb.fail = map[string]bool{"/api/v2/torrents/addTags": true} },
+			taken: true, msg: "标签没加上：",
+		},
+		{
+			name: "刷流的标签没去掉", savePath: "/tv", prep: func(e *takeoverEnv) { e.qb.fail = map[string]bool{"/api/v2/torrents/removeTags": true} },
+			taken: true, msg: "刷流的标签没去掉：",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTakeoverEnv(t)
+			bt := e.brushHolds(t, c.paused)
+			e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush,pt-brush-1", "uploading")
+			e.qb.mu.Lock()
+			c.prep(e)
+			e.qb.mu.Unlock()
+
+			res := e.push(t, c.savePath)
+			assert.Contains(t, res.Message, c.msg)
+			assert.Equal(t, c.taken, res.TakenOver)
+			assert.Equal(t, c.taken, res.Success)
+			want := models.BrushTorrentActive
+			if c.taken {
+				want = models.BrushTorrentGone
+			}
+			assert.Equal(t, want, e.brushState(t, bt.ID).State)
+		})
+	}
+}
+
+// 读不了库：查不出是不是刷流的不接；刷流记录交还不了时不接（种子已经挪了，刷流下一轮看到没有任务标签会交还）；
+// 种子记录记不下来时照样接过来、写明。
+func TestTakeOverDatabaseFailures(t *testing.T) {
+	const name = "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv"
+	t.Run("读不到辅种记录", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		e.brushHolds(t, false)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "", "uploading")
+		require.NoError(t, e.db.DB.Migrator().DropTable(&models.ReseedRecord{}))
+		res := e.push(t, "/tv")
+		assert.False(t, res.Success)
+		assert.Contains(t, res.Message, "下载器里已经有这个种子，查不出是不是刷流的")
+		assert.Empty(t, e.qb.got())
+	})
+	t.Run("读不到刷流记录", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "", "uploading")
+		require.NoError(t, e.db.DB.Migrator().DropTable(&models.BrushTorrent{}))
+		res := e.push(t, "/tv")
+		assert.False(t, res.Success)
+		assert.Contains(t, res.Message, "查不出是不是刷流的")
+	})
+	t.Run("刷流记录交还不了", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		bt := e.brushHolds(t, false)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "uploading")
+		const cb = "test:fail_brush_end"
+		require.NoError(t, e.db.DB.Callback().Update().Before("gorm:update").Register(cb, func(tx *gorm.DB) {
+			if cols, ok := tx.Statement.Dest.(map[string]any); ok {
+				if _, has := cols["remove_reason"]; has {
+					_ = tx.AddError(errors.New("disk I/O error"))
+				}
+			}
+		}))
+		t.Cleanup(func() { _ = e.db.DB.Callback().Update().Remove(cb) })
+		res := e.push(t, "/tv")
+		assert.False(t, res.Success)
+		assert.Contains(t, res.Message, "已经把种子移到 /tv，刷流记录没改")
+		assert.Equal(t, models.BrushTorrentActive, e.brushState(t, bt.ID).State)
+	})
+	t.Run("种子记录记不下来", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		e.brushHolds(t, false)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "", "uploading")
+		failBookkeeping(t, e.db.DB)
+		res := e.push(t, "/tv")
+		assert.True(t, res.TakenOver)
+		assert.Contains(t, res.Message, "（种子记录没更新：")
+	})
+}
+
+// 推送承诺了免费结束时暂停（结束时间可信）：接过来以后按这次的策略记账、登记监控。
+func TestTakeOverAppliesMonitorPolicy(t *testing.T) {
+	e := newTakeoverEnv(t)
+	e.brushHolds(t, false)
+	e.qb.add(e.hash, "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv", "/tmpdir/SSDTMP", "SSDTMP", "", "uploading")
+	now := time.Now()
+	req := e.request("/tv")
+	req.Policy = AdmissionPolicy{PauseOnFreeEnd: true, SourceKind: SourceKindSubscribe, AttemptStart: now}
+	req.Snapshot = untilSnap(now, now.Add(3*time.Hour))
+
+	res := e.pushReq(t, req)
+	assert.True(t, res.TakenOver, res.Message)
+	ti, err := e.db.GetTorrentBySiteAndID("mteam", "1305192")
+	require.NoError(t, err)
+	assert.True(t, ti.PauseOnFreeEnd)
+	assert.NotNil(t, ti.PausePlannedAt, "按这次的免费结束时间计划暂停")
+}
+
+// 等删除锁的时候刷流记录交还给了用户（点了保留）：不再是刷流的种子，照旧按下载器里已有的处理，不挪、不改。
+func TestTakeOverHandedBackWhileWaiting(t *testing.T) {
+	e := newTakeoverEnv(t)
+	e.brushHolds(t, false)
+	e.qb.add(e.hash, "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv", "/tmpdir/SSDTMP", "SSDTMP", "", "uploading")
+	mu := RemovalMutex()
+	mu.Lock()
+	beforeRemovalWait = func() {
+		_, err := models.NewBrushRepository(e.db.DB).EndActiveByHash(e.dlID, e.hash, "在种子列表点了「保留」，交还给用户", time.Now())
+		assert.NoError(t, err)
+		mu.Unlock()
+	}
+	t.Cleanup(func() { beforeRemovalWait = nil })
+
+	res := e.push(t, "/tv")
+	assert.True(t, res.Skipped)
+	assert.False(t, res.TakenOver)
+	assert.Equal(t, "种子已存在于下载器中", res.Message)
+	assert.Empty(t, e.qb.got())
+}
+
+// 删除锁一直被占着（自动删种一轮删很多种子）：等满时限就不接，推送算没成，下一轮再试。
+func TestTakeOverLockTimeout(t *testing.T) {
+	e := newTakeoverEnv(t)
+	bt := e.brushHolds(t, false)
+	e.qb.add(e.hash, "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv", "/tmpdir/SSDTMP", "SSDTMP", "", "uploading")
+	takeOverWait = 50 * time.Millisecond
+	released := make(chan struct{})
+	afterAbandonedLock = func() { close(released) }
+	t.Cleanup(func() { afterAbandonedLock = nil })
+	mu := RemovalMutex()
+	mu.Lock()
+	res := e.push(t, "/tv")
+	mu.Unlock()
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("放弃等锁以后没有放掉删除锁")
+	}
+	assert.False(t, res.Success)
+	assert.Equal(t, "下载器里已经有这个种子，刷流在用它；等删除锁超时，这次没有接过来", res.Message)
+	assert.Empty(t, e.qb.got())
+	assert.Equal(t, models.BrushTorrentActive, e.brushState(t, bt.ID).State)
 }
