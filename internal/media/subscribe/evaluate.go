@@ -382,6 +382,8 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 		return "订阅没在找资源"
 	}
 	*sub = fresh
+	// 被刷流删掉的失败种子不挡着同一个种子（见 brushremoved.go）：先清掉，再读台账与订阅的种子
+	s.releaseBrushRemoved(ctx, sub)
 	profile := s.profileFor(ctx, sub, set)
 	mt := newMatcher(*sub)
 	var lg *ledger
@@ -884,6 +886,9 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		AdoptExisting: o.repush != nil,
 		// 推送前辅种（#933）：再推的不查（下载器里本来就有，或者辅种没成以后照常推）
 		ReseedCheck: reseedCheckFor(o),
+		// 下载器里已经有、数据在刷流那边的同一个种子：从刷流接过来（移到追剧的目录、改分类与标签，刷流不再删它），
+		// 不然刷流按自己的规则删掉以后这几集要等很久才重新找（2026-12-04《风生水起》E18）
+		TakeOverFor: subTitle(sub),
 	})
 	if err != nil {
 		return fmt.Sprintf("推送 %s 失败：%v", o.c.Item.Title, err)
@@ -965,10 +970,14 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	row := models.MediaSubscriptionTorrent{
 		SubscriptionID: sub.ID, SiteName: o.c.Site, TorrentID: o.c.Item.ID, InfoHash: hash, Title: truncate(o.c.Item.Title, 512),
 		Subtitle: truncate(o.c.Item.Subtitle, 512), Score: o.v.Score, Episode: o.sp.Start, EpisodeEnd: o.sp.End, Complete: o.sp.Whole,
-		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Adopted: res.Skipped,
+		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Adopted: res.Skipped && !res.TakenOver,
 		Status: models.MediaSubTorrentDownloading, CreatedAt: now, UpdatedAt: now,
 	}
-	if res.Skipped {
+	switch {
+	case res.TakenOver:
+		// 从刷流接过来的：移进了追剧的目录、改成了追剧的分类，是追剧自己的种子（洗版照常换、能拉黑、能再推）
+		row.Message = truncate(res.Message, 1024)
+	case res.Skipped:
 		row.Message = "下载器里已经有这个种子"
 		if res.Status == ptinternal.PushStatusSkippedElsewhere {
 			row.Message = res.Message
@@ -1006,8 +1015,11 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		s.cfg.Logger.Warnf("[订阅] 记下订阅的种子失败: %v", err)
 	}
 	s.notify(ctx, sub, o, set, kept)
-	if len(kept) > 0 {
+	switch {
+	case len(kept) > 0:
 		return "下载了 " + o.c.Item.Title + "（只下 " + episodeList(kept) + "）"
+	case res.TakenOver:
+		return "下载了 " + o.c.Item.Title + "（" + res.Message + "）"
 	}
 	return "下载了 " + o.c.Item.Title
 }
