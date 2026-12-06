@@ -393,8 +393,8 @@ func testSJTUSearch(t *testing.T) {
 	assert.Equal(t, 0, thirty.Leechers)
 	assert.Equal(t, 84, thirty.Snatched)
 	assert.Equal(t, "体育", thirty.Category)
-	// 发布时间取 span 的 title；与别的 NexusPHP 站一样按 UTC 记
-	assert.Equal(t, time.Date(2026, 9, 24, 17, 20, 36, 0, time.UTC).Unix(), thirty.UploadedAt)
+	// 发布时间取 span 的 title，按站点时区解析
+	assert.Equal(t, time.Date(2026, 9, 24, 17, 20, 36, 0, v2.CSTLocation).Unix(), thirty.UploadedAt)
 	assert.Equal(t, ss.URL+"/details.php?id=300101&hit=1&hitfrom=sticky", thirty.URL)
 	assert.Equal(t, "/api/site/sjtu/torrent/300101/download", thirty.DownloadURL)
 
@@ -413,7 +413,7 @@ func testSJTUSearch(t *testing.T) {
 	assert.Equal(t, "示例 *内封命名章节|繁简英日等字幕* *Dolby Vision+Dolby Atmos*", hot.Subtitle)
 	assert.Equal(t, v2.DiscountPercent30, hot.DiscountLevel)
 	assert.Equal(t, int64(20.25*gib), hot.SizeBytes)
-	assert.Equal(t, time.Date(2021, 2, 8, 13, 12, 52, 0, time.UTC).Unix(), hot.UploadedAt)
+	assert.Equal(t, time.Date(2021, 2, 8, 13, 12, 52, 0, v2.CSTLocation).Unix(), hot.UploadedAt)
 
 	fresh := items[3]
 	assert.Equal(t, "300104", fresh.ID)

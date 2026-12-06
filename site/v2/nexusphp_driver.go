@@ -588,6 +588,16 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		return nil, ErrParseError
 	}
 
+	// Most NexusPHP trackers publish local times in China Standard Time.
+	uploadLocation := CSTLocation
+	if d.siteDefinition != nil && d.siteDefinition.TimezoneOffset != "" {
+		offset := d.siteDefinition.TimezoneOffset
+		if parsed, err := time.Parse("-0700", offset); err == nil {
+			_, seconds := parsed.Zone()
+			uploadLocation = time.FixedZone(offset, seconds)
+		}
+	}
+
 	var items []TorrentItem
 
 	res.Document.Find(d.Selectors.TableRows).Each(func(i int, s *goquery.Selection) {
@@ -706,14 +716,14 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 			if uploadTimeElem.Length() > 0 {
 				// Try to get time from title attribute first (more precise)
 				if title, exists := uploadTimeElem.Attr("title"); exists && title != "" {
-					if t := parseTime(title); !t.IsZero() {
+					if t := parseUploadTime(title, uploadLocation); !t.IsZero() {
 						item.UploadedAt = t.Unix()
 					}
 				}
 				// Fallback to text content
 				if item.UploadedAt == 0 {
 					timeText := strings.TrimSpace(uploadTimeElem.Text())
-					if t := parseTime(timeText); !t.IsZero() {
+					if t := parseUploadTime(timeText, uploadLocation); !t.IsZero() {
 						item.UploadedAt = t.Unix()
 					}
 				}
@@ -2245,8 +2255,8 @@ func parseDiscountEndTime(value string) (time.Time, error) {
 	return time.Time{}, errDiscountEndTimeFormat
 }
 
-// parseTime parses various time formats
-func parseTime(timeStr string) time.Time {
+// parseUploadTime interprets timestamps without a zone in the site's location.
+func parseUploadTime(timeStr string, location *time.Location) time.Time {
 	timeStr = strings.TrimSpace(timeStr)
 	if timeStr == "" {
 		return time.Time{}
@@ -2265,7 +2275,7 @@ func parseTime(timeStr string) time.Time {
 	}
 
 	for _, format := range formats {
-		if t, err := time.Parse(format, timeStr); err == nil {
+		if t, err := time.ParseInLocation(format, timeStr, location); err == nil {
 			return t
 		}
 	}

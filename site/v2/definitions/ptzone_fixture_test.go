@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -189,7 +190,7 @@ func testPtzoneSearch(t *testing.T) {
 	// 此处保留该样本作为共享层千分位解析的回归守卫
 	assert.Equal(t, 7170, permanent2xFree.Snatched)
 	assert.Equal(t, "Others(其它）", permanent2xFree.Category)
-	assert.Equal(t, int64(1731398950), permanent2xFree.UploadedAt)
+	assert.Equal(t, time.Date(2024, 11, 12, 8, 9, 10, 0, v2.CSTLocation).Unix(), permanent2xFree.UploadedAt)
 
 	timedFree := items[1]
 	assert.Equal(t, "20002", timedFree.ID)
