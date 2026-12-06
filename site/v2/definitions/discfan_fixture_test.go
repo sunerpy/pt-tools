@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,7 +185,7 @@ func testDiscfanSearch(t *testing.T) {
 	assert.Equal(t, 0, free.Leechers)
 	assert.Equal(t, 23, free.Snatched)
 	assert.Equal(t, "剧集", free.Category)
-	assert.Equal(t, int64(1612881739), free.UploadedAt)
+	assert.Equal(t, time.Date(2021, 2, 9, 14, 42, 19, 0, v2.CSTLocation).Unix(), free.UploadedAt)
 
 	twoXFree := items[1]
 	assert.Equal(t, "10002", twoXFree.ID)

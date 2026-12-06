@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -239,7 +240,7 @@ func testHdareaSearch(t *testing.T) {
 	// 不能误取第 5 列的存活时间 span，也不能误取豆瓣评分 span[title="豆瓣评分"]
 	require.False(t, free.DiscountEndTime.IsZero(), "discount end time should be parsed")
 	assert.Equal(t, "2026-07-28 15:09:57", free.DiscountEndTime.Format("2006-01-02 15:04:05"))
-	assert.Equal(t, int64(1785164997), free.UploadedAt)
+	assert.Equal(t, time.Date(2026, 7, 27, 15, 9, 57, 0, v2.CSTLocation).Unix(), free.UploadedAt)
 
 	// 2X 免费：内置分支先判 free2up，不会退化成 DiscountFree；font color 与免费不同
 	twoXFree := items[1]
