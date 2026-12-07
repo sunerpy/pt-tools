@@ -12,6 +12,9 @@ import (
 func ProbeMTorrent(ctx context.Context, site v2.Site, clock Clock) (*ProbeResult, error) {
 	_ = clock
 	info, err := site.GetUserInfo(ctx)
+	if info.Site == "" && site != nil {
+		info.Site = site.ID()
+	}
 	// 只少了做种体积、时魔这类不必需的接口而个人资料到手了：登录是好的，按取到的部分判断
 	return classifyMTorrentResult(info, v2.IgnorePartial(info, err)), nil
 }
@@ -22,6 +25,13 @@ func classifyMTorrentResult(info v2.UserInfo, err error) *ProbeResult {
 	}
 
 	if info.LastAccess <= 0 {
+		if strings.EqualFold(info.Site, "colapt") {
+			return &ProbeResult{
+				Status:     UNSUPPORTED,
+				Source:     ProbeSourceHTTPAPIKey,
+				Diagnostic: "Cola PT 个人资料接口不返回 lastBrowse，跳过保号活跃时间探测",
+			}
+		}
 		return &ProbeResult{
 			Status:     PARSE_ERROR,
 			Source:     ProbeSourceHTTPAPIKey,
