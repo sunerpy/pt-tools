@@ -6,9 +6,9 @@ require (
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/PuerkitoBio/goquery v1.14.0
 	github.com/RomiChan/websocket v1.4.3-0.20251002072000-d3eb41798438
-	github.com/chromedp/cdproto v0.160.12
-	github.com/chromedp/chromedp v0.24.0
-	github.com/coder/websocket v1.8.15
+	github.com/chromedp/cdproto v0.161.1
+	github.com/chromedp/chromedp v0.24.3
+	github.com/coder/websocket v1.8.16
 	github.com/fatih/color v1.19.0
 	github.com/flynn/noise v1.1.0
 	github.com/fsnotify/fsnotify v1.10.1
@@ -22,11 +22,11 @@ require (
 	github.com/mmcdole/gofeed v1.5.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/mymmrac/telego v1.14.0
-	github.com/openai/openai-go/v3 v3.108.0
+	github.com/openai/openai-go/v3 v3.111.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/sunerpy/requests v0.2.0
-	github.com/tidwall/gjson v1.20.7
+	github.com/tidwall/gjson v1.21.2
 	github.com/wdvxdr1123/ZeroBot v1.8.2
 	github.com/zeebo/bencode v1.0.0
 	go.uber.org/zap v1.28.0
@@ -75,8 +75,8 @@ require (
 	github.com/sirupsen/logrus v1.9.3 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/stretchr/objx v0.5.3 // indirect
-	github.com/tidwall/match v1.1.1 // indirect
-	github.com/tidwall/pretty v1.3.0 // indirect
+	github.com/tidwall/match v1.2.0 // indirect
+	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
