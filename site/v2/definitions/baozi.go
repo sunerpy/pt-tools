@@ -29,6 +29,10 @@ var BaoziDefinition = &v2.SiteDefinition{
 				Assertion:     map[string]string{"id": "params.id"},
 				Fields:        []string{"uploaded", "downloaded", "levelName", "joinTime", "lastAccessAt"},
 			},
+			{
+				RequestConfig: v2.RequestConfig{URL: "/mybonus.php", ResponseType: "document"},
+				Fields:        []string{"bonusPerHour"},
+			},
 		},
 		Selectors: map[string]v2.FieldSelector{
 			"id": {
@@ -63,10 +67,17 @@ var BaoziDefinition = &v2.SiteDefinition{
 				},
 			},
 			"bonus": {
-				Selector: []string{"#info_block"},
+				Selector: []string{"#info_block a.userbar__bonus-value", "a.userbar__bonus-value", "#info_block"},
+				Filters: []v2.Filter{
+					{Name: "regex", Args: []any{`(?:魔力值\s*[：:]\s*|^\s*)([\d.,]+)`}},
+					{Name: "parseNumber"},
+				},
+			},
+			"bonusPerHour": {
+				Selector: []string{"#outer", "body"},
 				Attr:     "html",
 				Filters: []v2.Filter{
-					{Name: "regex", Args: []any{`魔力值\s*[：:]\s*</span>\s*</a>\s*([\d.,]+)`}},
+					{Name: "regex", Args: []any{`(?:合计|合計|Total)</td>.*?<td rowspan="\d+">([\d.,]+)</td>`}},
 					{Name: "parseNumber"},
 				},
 			},
