@@ -1428,6 +1428,8 @@ async function pushWith(mode: TorrentPushReseedMode) {
       torrentTitle: currentPushTorrent.value.title,
       sourceSite: currentPushTorrent.value.sourceSite,
       sizeBytes: currentPushTorrent.value.sizeBytes,
+      // 搜索结果里标了 H&R 的种子：加进下载器以后记进种子记录，自动删种按它保护（#936）
+      hasHR: currentPushTorrent.value.hasHR || undefined,
       // 按条目搜索的结果带上条目：写进种子记录，整理入库按它整理；选了时按条目建子目录
       ...(pushMedia.value
         ? {
@@ -1517,6 +1519,7 @@ async function doBatchPush() {
       torrentTitle: t.title,
       sourceSite: t.sourceSite,
       sizeBytes: t.sizeBytes,
+      hasHR: t.hasHR || undefined,
     }));
 
     const resp = await torrentPushApi.batchPush({

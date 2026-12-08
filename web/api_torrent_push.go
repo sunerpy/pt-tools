@@ -15,7 +15,9 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 )
 
 // TorrentPushRequest 种子推送请求
@@ -35,6 +37,8 @@ type TorrentPushRequest struct {
 	TorrentTitle string `json:"torrentTitle,omitempty"`
 	SourceSite   string `json:"sourceSite,omitempty"`
 	SizeBytes    int64  `json:"sizeBytes,omitempty"`
+	// HasHR 是搜索结果里这个种子带 H&R 标记（#936）：加进下载器以后记进种子记录，自动删种按它保护
+	HasHR bool `json:"hasHR,omitempty"`
 
 	// 条目（可选，按条目搜索的结果里推送时带上）：写进种子记录，整理入库按它整理，不再识别
 	MediaType string `json:"mediaType,omitempty"` // movie 或 tv
@@ -107,6 +111,7 @@ type TorrentPushItem struct {
 	TorrentTitle string `json:"torrentTitle,omitempty"`
 	SourceSite   string `json:"sourceSite,omitempty"`
 	SizeBytes    int64  `json:"sizeBytes,omitempty"`
+	HasHR        bool   `json:"hasHR,omitempty"`
 	// 条目（可选，同 TorrentPushRequest）
 	MediaType string `json:"mediaType,omitempty"`
 	TMDBID    int    `json:"tmdbId,omitempty"`
@@ -342,6 +347,10 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 
 		response.Results = append(response.Results, result)
 	}
+	// 种子已经在下载器里（跳过）也记：再推一次带 H&R 的搜索结果，能给以前没记下标记的记录补上保护
+	if successCount > 0 && req.HasHR {
+		markPushedHR(siteID, torrentID, req.SizeBytes, torrentData)
+	}
 
 	if successCount == 0 {
 		response.Success = false
@@ -517,6 +526,7 @@ func (s *Server) processBatchTorrentPush(r *http.Request, req BatchTorrentPushRe
 			TorrentTitle:  torrent.TorrentTitle,
 			SourceSite:    torrent.SourceSite,
 			SizeBytes:     torrent.SizeBytes,
+			HasHR:         torrent.HasHR,
 			MediaType:     torrent.MediaType,
 			TMDBID:        torrent.TMDBID,
 			Season:        torrent.Season,
@@ -561,6 +571,28 @@ func (s *Server) processBatchTorrentPush(r *http.Request, req BatchTorrentPushRe
 		response.TotalCount, response.SuccessCount, response.SkippedCount, response.FailedCount)
 
 	return response
+}
+
+// markPushedHR 给网页推送成功（加进下载器，或者下载器里本来就有）、搜索结果里带 H&R 标记的种子写种子记录的 has_hr 与做种要求
+// （按站点定义、站点设置算），自动删种按它保护（#936）。只更新已有的记录，不为 pt-tools 没推过的种子新建记录；
+// 只写这两列：推送请求不带优惠信息，借用 PushTorrentMeta 会按它生成资格快照。
+// 没带标记的推送不调用它，记录里已有的标记（RSS 读详情页时记下的）不会被清掉。
+func markPushedHR(siteID, torrentID string, size int64, data []byte) {
+	if global.GlobalDB == nil {
+		return
+	}
+	if size <= 0 {
+		if n, err := qbit.ComputeTorrentSize(data); err == nil {
+			size = n
+		}
+	}
+	def, _ := v2.GetDefinitionRegistry().Get(siteID)
+	hours := internal.HRSeedTimeH(siteID, def, size)
+	if err := global.GlobalDB.DB.Model(&models.TorrentInfo{}).
+		Where("site_name = ? AND torrent_id = ?", siteID, torrentID).
+		Updates(map[string]any{"has_hr": true, "hr_seed_time_h": hours}).Error; err != nil {
+		global.GetSlogger().Warnf("[TorrentPush] 记下 H&R 失败: site=%s, id=%s: %v", siteID, torrentID, err)
+	}
 }
 
 type parsedDownloadURL struct {
