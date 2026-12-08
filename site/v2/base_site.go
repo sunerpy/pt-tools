@@ -23,6 +23,9 @@ type BaseSite[Req any, Res any] struct {
 	creds    Credentials
 	loggedIn bool
 	mu       sync.RWMutex
+	// searchInterval 是站点要求的两次搜索的最短间隔（见 SiteDefinition.SearchInterval），searches 按它排队
+	searchInterval time.Duration
+	searches       searchGate
 }
 
 // BaseSiteConfig holds configuration for creating a BaseSite
@@ -32,7 +35,9 @@ type BaseSiteConfig struct {
 	Kind      SiteKind
 	RateLimit float64 // Requests per second
 	RateBurst int     // Maximum burst size
-	Logger    *zap.Logger
+	// SearchInterval 是两次搜索至少隔多久（站点定义的 SearchInterval）；0 是不限
+	SearchInterval time.Duration
+	Logger         *zap.Logger
 }
 
 // NewBaseSite creates a new BaseSite with the given driver and configuration
@@ -53,13 +58,43 @@ func NewBaseSite[Req, Res any](driver Driver[Req, Res], config BaseSiteConfig) *
 	}
 
 	return &BaseSite[Req, Res]{
-		id:      config.ID,
-		name:    config.Name,
-		kind:    config.Kind,
-		driver:  driver,
-		limiter: rate.NewLimiter(rate.Limit(rateLimit), rateBurst),
-		logger:  logger,
+		id:             config.ID,
+		name:           config.Name,
+		kind:           config.Kind,
+		driver:         driver,
+		limiter:        rate.NewLimiter(rate.Limit(rateLimit), rateBurst),
+		logger:         logger,
+		searchInterval: max(config.SearchInterval, 0),
 	}
+}
+
+// searchGap 是两次搜索至少隔多久：建站点时给的，没给时用驱动带着的站点定义里的 SearchInterval（站点定义可以在建好以后才设上）。
+func (b *BaseSite[Req, Res]) searchGap() time.Duration {
+	if b.searchInterval > 0 {
+		return b.searchInterval
+	}
+	if sd, ok := any(b.driver).(siteDefinitionDriver); ok {
+		if def := sd.GetSiteDefinition(); def != nil && def.SearchInterval > 0 {
+			return def.SearchInterval
+		}
+	}
+	return 0
+}
+
+// NextSearch 是下一次搜索最早能发出去的时刻（见 SearchPacer）：站点没有搜索间隔时是零值。
+func (b *BaseSite[Req, Res]) NextSearch() time.Time {
+	if b.searchGap() <= 0 {
+		return time.Time{}
+	}
+	return b.searches.nextAt()
+}
+
+// searchWait 是一次搜索请求发出去以前要等的：先按站点的搜索间隔排队（见 searchGate），再拿限速的令牌。
+func (b *BaseSite[Req, Res]) searchWait(ctx context.Context) error {
+	if err := b.searches.wait(ctx, b.searchGap()); err != nil {
+		return err
+	}
+	return b.limiter.Wait(ctx)
 }
 
 // ID returns the unique site identifier
@@ -102,8 +137,12 @@ func (b *BaseSite[Req, Res]) Search(ctx context.Context, query SearchQuery) ([]T
 		return nil, fmt.Errorf("invalid query: %w", err)
 	}
 
-	// Rate limiting
-	if err := b.limiter.Wait(ctx); err != nil {
+	// 按站点的搜索间隔排队、拿限速的令牌：等不到时不发请求（ErrSearchThrottled）
+	if err := b.searchWait(ctx); err != nil {
+		if IsSearchThrottled(err) {
+			b.logger.Info("Search skipped: site search interval", zap.String("site", b.name), zap.Error(err))
+			return nil, err
+		}
 		b.logger.Warn("Rate limit wait failed", zap.Error(err))
 		return nil, fmt.Errorf("rate limit: %w", err)
 	}
@@ -123,9 +162,12 @@ func (b *BaseSite[Req, Res]) Search(ctx context.Context, query SearchQuery) ([]T
 		return nil, fmt.Errorf("prepare search: %w", err)
 	}
 
-	// Execute request：一时的错误（网络、5xx）按指数退避再发，每次重试先等限速的令牌（见 retryTransient）
-	res, err := retryTransient(ctx, b.limiter.Wait, func() (Res, error) { return b.driver.Execute(ctx, req) })
+	// Execute request：一时的错误（网络、5xx）按指数退避再发，每次重试也是一次搜索请求，先排队、拿令牌（见 retryTransient）
+	res, err := retryTransient(ctx, b.searchWait, func() (Res, error) { return b.driver.Execute(ctx, req) })
 	if err != nil {
+		if errors.Is(err, ErrRateLimited) && !IsSearchThrottled(err) {
+			b.searches.hit(b.searchGap())
+		}
 		b.logger.Error("Failed to execute search request", zap.Error(err))
 		return nil, fmt.Errorf("execute search: %w", err)
 	}
@@ -133,6 +175,10 @@ func (b *BaseSite[Req, Res]) Search(ctx context.Context, query SearchQuery) ([]T
 	// Parse response
 	items, err := b.driver.ParseSearch(res)
 	if err != nil {
+		// 站点回了限流页：从现在起再等满搜索间隔（别处刚搜过，或者站点的计时和这里不一样）
+		if errors.Is(err, ErrRateLimited) {
+			b.searches.hit(b.searchGap())
+		}
 		b.logger.Error("Failed to parse search response", zap.Error(err))
 		return nil, fmt.Errorf("parse search: %w", err)
 	}
