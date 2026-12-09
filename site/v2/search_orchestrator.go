@@ -65,6 +65,8 @@ type MultiSiteSearchResult struct {
 type SearchError struct {
 	Site  string `json:"site"`
 	Error string `json:"error"`
+	// Throttled 为真时这个站点这次没有搜：站点要求的搜索间隔还没到，调用方等不了（ErrSearchThrottled），不是站点出了错
+	Throttled bool `json:"throttled,omitempty"`
 }
 
 // NewSearchOrchestrator creates a new SearchOrchestrator
@@ -252,8 +254,9 @@ func (o *SearchOrchestrator) searchConcurrently(ctx context.Context, sites []Sit
 					zap.Error(err),
 				)
 				errors = append(errors, SearchError{
-					Site:  s.ID(),
-					Error: err.Error(),
+					Site:      s.ID(),
+					Error:     err.Error(),
+					Throttled: IsSearchThrottled(err),
 				})
 				return
 			}
