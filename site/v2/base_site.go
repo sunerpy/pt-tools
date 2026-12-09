@@ -180,7 +180,7 @@ func (b *BaseSite[Req, Res]) Search(ctx context.Context, query SearchQuery) ([]T
 		done, err = b.searchTurn(ctx)
 		return err
 	}
-	if err := turn(ctx); err != nil {
+	if err = turn(ctx); err != nil {
 		if IsSearchThrottled(err) {
 			b.logger.Info("Search skipped: site search interval", zap.String("site", b.name), zap.Error(err))
 			return nil, err

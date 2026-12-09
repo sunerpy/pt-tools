@@ -174,11 +174,11 @@ func (g *searchGate) acquire(ctx context.Context, interval time.Duration) (done 
 	case <-ctx.Done():
 		g.mu.Lock()
 		g.pending--
-		now := nowFn()
-		at := g.estimate(now, interval)
+		left := nowFn()
+		at := g.estimate(left, interval)
 		g.mu.Unlock()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, &SearchThrottledError{Interval: interval, Wait: at.Sub(now)}
+			return nil, &SearchThrottledError{Interval: interval, Wait: at.Sub(left)}
 		}
 		return nil, ctx.Err()
 	}

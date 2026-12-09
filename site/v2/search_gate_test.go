@@ -200,8 +200,8 @@ func TestSearchGate_CancelledCallers(t *testing.T) {
 	waitCtx, waitCancel := context.WithCancel(context.Background())
 	got := make(chan error, 1)
 	go func() {
-		_, err := g.acquire(waitCtx, 61*time.Second)
-		got <- err
+		_, werr := g.acquire(waitCtx, 61*time.Second)
+		got <- werr
 	}()
 	require.Eventually(t, func() bool { return pendingOf(g) == 2 }, 5*time.Second, time.Millisecond)
 	waitCancel()
@@ -525,4 +525,19 @@ func TestSiteDefinition_SearchIntervalValidation(t *testing.T) {
 	err := def.Validate()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "SearchInterval")
+}
+
+// 真实的等待：等满时长回 nil，调用方先取消回 ctx.Err()。
+func TestSleepUntilDone(t *testing.T) {
+	require.NoError(t, sleepUntilDone(context.Background(), time.Millisecond))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, sleepUntilDone(ctx, time.Hour), context.Canceled)
+}
+
+// 建站点时给了搜索间隔的，用它，不看站点定义。
+func TestBaseSite_ConfigSearchInterval(t *testing.T) {
+	site := NewBaseSite[string, string](&paceDriver{def: &SiteDefinition{ID: "x", SearchInterval: 61 * time.Second}},
+		BaseSiteConfig{ID: "x", Name: "X", Kind: SiteNexusPHP, SearchInterval: 30 * time.Second, Logger: zap.NewNop()})
+	assert.Equal(t, 30*time.Second, site.searchGap())
 }
