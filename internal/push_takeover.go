@@ -193,7 +193,7 @@ func takeOverLocked(db *gorm.DB, dl downloader.Downloader, target pushTarget, re
 	if c := strings.TrimSpace(req.Category); c != "" {
 		msg += "，分类改成「" + c + "」"
 	}
-	if lerr := setTakeOverLabels(dl, t, req.Category, req.Tags); lerr != nil {
+	if lerr := setTakeOverLabels(dl, t, brushCategory(db, own), req.Category, req.Tags); lerr != nil {
 		msg += "（" + lerr.Error() + "）"
 	}
 	if len(own.held) > 0 {
@@ -239,6 +239,19 @@ func brushWhat(db *gorm.DB, own brushOwn) string {
 	return "刷流任务" + strings.Join(names, "、") + "在做这个种子"
 }
 
+// brushCategory 是管着这个种子的刷流任务的分类（第一个设了分类的任务）；刷流种子的辅种、任务都没设分类、读不到任务时为空。
+func brushCategory(db *gorm.DB, own brushOwn) string {
+	repo := models.NewBrushRepository(db)
+	for _, bt := range own.held {
+		if task, err := repo.GetTask(bt.TaskID); err == nil && task != nil {
+			if c := strings.TrimSpace(task.Category); c != "" {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
 // takeOverSharers 是和 t 用着同一个文件的种子：数据路径相同、文件有重叠（见 DataSharing.FileSharers），
 // 或者辅种记录连着（t 是它的原种子、它是 t 的原种子）。
 func takeOverSharers(dl downloader.Downloader, all []downloader.Torrent, t downloader.Torrent, links map[string]string) []downloader.Torrent {
@@ -278,12 +291,12 @@ func takeOverPath(dl downloader.Downloader, savePath string) (string, error) {
 
 // setTakeOverLabels 把接过来的种子改成这次推送的分类与标签，去掉刷流的标签（见 models.IsBrushTag）。
 // qBittorrent：分类先建（已经有了不算失败）再改；加上这次的标签，去掉刷流的。Transmission 没有分类，labels 只能整份改写：
-// 这次的分类在前、这次的标签跟上，原来的 labels 去掉第一个（原来的分类）和刷流的标签以后接在后面。
+// 这次的分类在前、这次的标签跟上，原来的 labels 去掉刷流的分类（oldCategory）和刷流的标签以后接在后面。
 // 返回没改成的部分（不中断：保存路径已经改了）。
-func setTakeOverLabels(dl downloader.Downloader, t downloader.Torrent, category, tags string) error {
+func setTakeOverLabels(dl downloader.Downloader, t downloader.Torrent, oldCategory, category, tags string) error {
 	category = strings.TrimSpace(category)
 	if dl.GetType() == downloader.DownloaderTransmission {
-		if err := dl.SetTorrentTags(t.ID, strings.Join(takeOverLabels(t, category, tags), ",")); err != nil {
+		if err := dl.SetTorrentTags(t.ID, strings.Join(takeOverLabels(t, oldCategory, category, tags), ",")); err != nil {
 			return fmt.Errorf("分类与标签没改成：%w", err)
 		}
 		return nil
@@ -324,7 +337,9 @@ func setTakeOverLabels(dl downloader.Downloader, t downloader.Torrent, category,
 }
 
 // takeOverLabels 是 Transmission 上接过来以后的 labels（见 setTakeOverLabels），去掉空的和重复的（不分大小写）。
-func takeOverLabels(t downloader.Torrent, category, tags string) []string {
+// 原来的第一个 label 只在它就是刷流任务的分类（oldCategory，不分大小写）时去掉：刷流任务没设分类时加种的 labels 第一个是
+// 站点名（见 transmission 的 addLabels），刷流种子的辅种不知道原来的分类，这两种都留着，追剧的分类照样排第一个。
+func takeOverLabels(t downloader.Torrent, oldCategory, category, tags string) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(l string) {
@@ -340,8 +355,8 @@ func takeOverLabels(t downloader.Torrent, category, tags string) []string {
 		add(l)
 	}
 	old := splitTags(t.Tags)
-	if len(old) > 0 {
-		old = old[1:] // 第一个是原来的分类
+	if oc := strings.TrimSpace(oldCategory); oc != "" && len(old) > 0 && strings.EqualFold(old[0], oc) {
+		old = old[1:] // 第一个是刷流的分类
 	}
 	for _, l := range old {
 		add(l)

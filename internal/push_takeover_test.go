@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -399,8 +400,14 @@ func TestTakeOverDefaultSavePath(t *testing.T) {
 // Transmission 没有分类，labels 整份改写：追剧的分类在前、追剧的标签跟上，原来的分类与刷流的标签去掉，别的留着。
 func TestTakeOverLabels(t *testing.T) {
 	tr := downloader.Torrent{Tags: "SSDTMP,mteam,pt-tools-brush,pt-brush-3,自己的"}
-	assert.Equal(t, []string{"追剧", "CMCT", "mteam", "自己的"}, takeOverLabels(tr, "追剧", "追剧, CMCT"))
-	assert.Equal(t, []string{"mteam"}, takeOverLabels(downloader.Torrent{Tags: "SSDTMP,mteam"}, "", ""))
+	assert.Equal(t, []string{"追剧", "CMCT", "mteam", "自己的"}, takeOverLabels(tr, "ssdtmp", "追剧", "追剧, CMCT"),
+		"第一个 label 是刷流任务的分类（不分大小写）：去掉")
+	assert.Equal(t, []string{"mteam"}, takeOverLabels(downloader.Torrent{Tags: "SSDTMP,mteam"}, "SSDTMP", "", ""))
+	// 刷流任务没设分类时加种的 labels 第一个就是站点名（addLabels("", TagList())）：不能当成分类去掉
+	assert.Equal(t, []string{"追剧", "mteam"}, takeOverLabels(downloader.Torrent{Tags: "mteam,pt-tools-brush,pt-brush-3"}, "", "追剧", "追剧"),
+		"刷流任务没有分类：第一个 label 是站点名，留着")
+	assert.Equal(t, []string{"追剧", "IYUU", "zmpt"}, takeOverLabels(downloader.Torrent{Tags: "IYUU,zmpt"}, "", "追剧", ""),
+		"刷流种子的辅种（不知道原来的分类）：原来的 labels 都留着，追剧的分类排第一个")
 }
 
 // 有进行中的辅种任务要用这个种子的数据（任务排队时辅种还没加进下载器，看不出共用）：不接，挪走以后辅种校验不过。
@@ -482,11 +489,11 @@ func (d *labelDL) SetTorrentTags(_, tags string) error {
 func TestSetTakeOverLabelsTransmission(t *testing.T) {
 	dl := &labelDL{typ: downloader.DownloaderTransmission}
 	tr := downloader.Torrent{ID: "12", Tags: "SSDTMP,mteam,pt-tools-brush,pt-brush-3"}
-	require.NoError(t, setTakeOverLabels(dl, tr, "追剧", "追剧"))
+	require.NoError(t, setTakeOverLabels(dl, tr, "SSDTMP", "追剧", "追剧"))
 	assert.Equal(t, []string{"追剧,mteam"}, dl.tags)
 
 	dl = &labelDL{typ: downloader.DownloaderTransmission, fail: errors.New("RPC 失败")}
-	err := setTakeOverLabels(dl, tr, "追剧", "")
+	err := setTakeOverLabels(dl, tr, "SSDTMP", "追剧", "")
 	require.Error(t, err)
 	assert.Equal(t, "分类与标签没改成：RPC 失败", err.Error())
 }
@@ -700,4 +707,139 @@ func TestTakeOverLockTimeout(t *testing.T) {
 	assert.Equal(t, "下载器里已经有这个种子，刷流在用它；等删除锁超时，这次没有接过来", res.Message)
 	assert.Empty(t, e.qb.got())
 	assert.Equal(t, models.BrushTorrentActive, e.brushState(t, bt.ID).State)
+}
+
+// failQuery 让满足 match 的查询（含 Count）报 disk I/O error，测试结束时去掉。
+func failQuery(t *testing.T, db *gorm.DB, name string, match func(*gorm.Statement) bool) {
+	t.Helper()
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(name, func(tx *gorm.DB) {
+		if match(tx.Statement) {
+			_ = tx.AddError(errors.New("disk I/O error"))
+		}
+	}))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(name) })
+}
+
+// whereHas 报告查询条件里有没有 needle（按条件的 SQL 文本找）。
+func whereHas(st *gorm.Statement, needle string) bool {
+	c, ok := st.Clauses["WHERE"]
+	return ok && strings.Contains(fmt.Sprint(c.Expression), needle)
+}
+
+// 接管要读的几样读不出来：查不清就不接（推送算没成，下载器一个改动都不发，刷流记录不动），说明里写读哪一样失败；
+// 种子已经接过来以后种子记录建不了，照样报接管成功、写明（刷流记录已经交还，不会再删它）。
+func TestTakeOverReadFailures(t *testing.T) {
+	const name = "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv"
+	t.Run("读不到辅种的原种子是不是刷流推的", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		src := "eeee000000000000000000000000000000000009"
+		require.NoError(t, e.db.DB.Create(&models.ReseedRecord{
+			InfoHash: e.hash, SiteName: "mteam", SourceHash: src, DownloaderID: e.dlID, State: models.ReseedDone,
+		}).Error)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "IYUU", "uploading")
+		failQuery(t, e.db.DB, "test:fail_brush_source", func(st *gorm.Statement) bool { return whereHas(st, "download_source = ?") })
+
+		res := e.push(t, "/tv")
+		assert.False(t, res.Success)
+		assert.False(t, res.TakenOver)
+		assert.Equal(t, "下载器里已经有这个种子，查不出是不是刷流的（读取种子记录失败: disk I/O error），这次没有推送", res.Message,
+			"查不清原种子是不是刷流的：不当成用户自己的种子跳过，也不接")
+		assert.Empty(t, e.qb.got())
+	})
+	t.Run("读不到进行中的辅种任务", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		bt := e.brushHolds(t, false)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "uploading")
+		failQuery(t, e.db.DB, "test:fail_reseed_busy", func(st *gorm.Statement) bool {
+			return st.TableExpr != nil && st.TableExpr.SQL == "reseed_records AS r"
+		})
+
+		res := e.push(t, "/tv")
+		assert.False(t, res.Success)
+		assert.Equal(t, "下载器里已经有这个种子，刷流任务「mt刷流」在做这个种子；读取进行中的辅种任务失败: disk I/O error，这次没有接过来", res.Message)
+		assert.Empty(t, e.qb.got(), "看不出有没有辅种任务要用它的数据：不挪")
+		assert.Equal(t, models.BrushTorrentActive, e.brushState(t, bt.ID).State)
+	})
+	t.Run("读不到刷流暂停过没有", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		bt := e.brushHolds(t, true)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "pausedUP")
+		failQuery(t, e.db.DB, "test:fail_paused", func(st *gorm.Statement) bool { return whereHas(st, "paused_at IS NOT NULL") })
+
+		res := e.push(t, "/tv")
+		assert.False(t, res.Success)
+		assert.Equal(t, "下载器里已经有这个种子，刷流任务「mt刷流」在做这个种子；读取刷流种子失败: disk I/O error，这次没有接过来", res.Message)
+		assert.Empty(t, e.qb.got(), "不知道要不要先恢复：不恢复、不挪（接过来以后停着的就没人恢复了）")
+		assert.Equal(t, "pausedUP", e.qb.field(e.hash, "state"))
+		assert.Equal(t, models.BrushTorrentActive, e.brushState(t, bt.ID).State)
+	})
+	t.Run("种子记录建不了", func(t *testing.T) {
+		e := newTakeoverEnv(t)
+		bt := e.brushHolds(t, false)
+		e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "uploading")
+		const cb = "test:fail_upsert"
+		require.NoError(t, e.db.DB.Callback().Create().Before("gorm:create").Register(cb, func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Model.(*models.TorrentInfo); ok {
+				_ = tx.AddError(errors.New("disk I/O error"))
+			}
+		}))
+		t.Cleanup(func() { _ = e.db.DB.Callback().Create().Remove(cb) })
+
+		res := e.push(t, "/tv")
+		assert.True(t, res.TakenOver)
+		assert.True(t, res.Success)
+		assert.Equal(t, "刷流任务「mt刷流」在做这个种子，接了过来：移到 /tv，分类改成「追剧」（种子记录没更新：保存种子记录失败: disk I/O error）", res.Message)
+		assert.Equal(t, "/tv", e.qb.field(e.hash, "save_path"))
+		assert.Equal(t, models.BrushTorrentGone, e.brushState(t, bt.ID).State, "种子已经挪进追剧的目录：刷流记录照样交还")
+		ti, err := e.db.GetTorrentBySiteAndID("mteam", "1305192")
+		require.NoError(t, err)
+		assert.Equal(t, models.DownloadSourceBrush, ti.DownloadSource, "记账没写成：种子记录还是刷流的")
+	})
+}
+
+// 等删除锁的时候库坏了（锁里重新读辅种记录、刷流记录读不出来）：不接，说明写读哪一样失败，下载器一个改动都不发。
+func TestTakeOverRereadFailsInsideLock(t *testing.T) {
+	const name = "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv"
+	for _, c := range []struct {
+		name  string
+		table any
+		msg   string
+	}{
+		{name: "辅种记录", table: &models.ReseedRecord{}, msg: "下载器里已经有这个种子，查不出是不是刷流的（读取辅种记录失败: "},
+		{name: "刷流记录", table: &models.BrushTorrent{}, msg: "下载器里已经有这个种子，查不出是不是刷流的（读取刷流种子失败: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newTakeoverEnv(t)
+			e.brushHolds(t, false)
+			e.qb.add(e.hash, name, "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "uploading")
+			mu := RemovalMutex()
+			mu.Lock()
+			beforeRemovalWait = func() {
+				// 锁外那一次已经读完、认出是刷流的：这时库坏了，锁里重读出错
+				assert.NoError(t, e.db.DB.Migrator().DropTable(c.table))
+				mu.Unlock()
+			}
+			t.Cleanup(func() { beforeRemovalWait = nil })
+
+			res := e.push(t, "/tv")
+			assert.False(t, res.Success)
+			assert.False(t, res.TakenOver)
+			assert.True(t, strings.HasPrefix(res.Message, c.msg), res.Message)
+			assert.True(t, strings.HasSuffix(res.Message, "），这次没有推送"), res.Message)
+			assert.Empty(t, e.qb.got())
+		})
+	}
+}
+
+// 读不到刷流任务的名字（任务已经删了）：说明里不写任务名，照样接过来。
+func TestTakeOverWithoutTaskName(t *testing.T) {
+	e := newTakeoverEnv(t)
+	bt := e.brushHolds(t, false)
+	e.qb.add(e.hash, "Rising.Turbulence.S01E18.2160p.WEB-DL-MWeb.mkv", "/tmpdir/SSDTMP", "SSDTMP", "pt-tools-brush", "uploading")
+	require.NoError(t, e.db.DB.Unscoped().Delete(&models.BrushTask{}, e.task.ID).Error)
+
+	res := e.push(t, "/tv")
+	assert.True(t, res.TakenOver, res.Message)
+	assert.Equal(t, "刷流任务在做这个种子，接了过来：移到 /tv，分类改成「追剧」", res.Message)
+	assert.Equal(t, models.BrushTorrentGone, e.brushState(t, bt.ID).State)
 }
