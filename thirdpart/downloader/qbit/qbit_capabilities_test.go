@@ -3,6 +3,7 @@ package qbit
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -82,6 +83,15 @@ func TestQbitEditTracker(t *testing.T) {
 	status = http.StatusConflict
 	err := c.EditTracker(context.Background(), "abc", "https://old/announce", "https://new/announce")
 	assert.ErrorIs(t, err, downloader.ErrTrackerNotFound)
+
+	// 别的不是 2xx 的回应（如参数不对的 400、下载器出错的 500）照常报失败，带上状态码
+	for _, code := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		status = code
+		err = c.EditTracker(context.Background(), "abc", "https://old/announce", "https://new/announce")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), fmt.Sprintf("HTTP %d", code))
+		assert.NotErrorIs(t, err, downloader.ErrTrackerNotFound)
+	}
 
 	assert.Error(t, c.EditTracker(context.Background(), "abc", "", "https://new/announce"), "地址不能为空")
 }
