@@ -385,3 +385,30 @@ export function ruleText(
 export function ruleSource(source: string): string {
   return { manual: "手动", ai: "AI", auto: "自动" }[source] ?? source;
 }
+
+/** 分钟数写成「1 小时 10 分钟」「40 分钟」。 */
+function minutesText(m: number): string {
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  if (!h) return `${r} 分钟`;
+  return r ? `${h} 小时 ${r} 分钟` : `${h} 小时`;
+}
+
+/** 预测窗口相对播出时刻的写法：「播出后 40 分钟到 1 小时 10 分钟」「播出前 20 分钟到播出后 40 分钟」。 */
+function windowText(from: number, to: number): string {
+  if (from >= 0) return `播出后 ${minutesText(from)}到 ${minutesText(to)}`;
+  if (to <= 0) return `播出前 ${minutesText(-from)}到 ${minutesText(-to)}`;
+  return `播出前 ${minutesText(-from)}到播出后 ${minutesText(to)}`;
+}
+
+/** 发布时间预测的一句话：「前几集一般在播出后 40 分钟到 1 小时 10 分钟出现（4 集），那段时间每 10 分钟搜一次」。 */
+export function forecastText(f: {
+  day_index: number;
+  from_minutes: number;
+  to_minutes: number;
+  samples: number;
+  probe_minutes: number;
+}): string {
+  const who = f.day_index > 0 ? `当天第 ${f.day_index + 1} 集` : "前几集";
+  return `${who}一般在${windowText(f.from_minutes, f.to_minutes)}出现（${f.samples} 集），那段时间每 ${f.probe_minutes} 分钟搜一次`;
+}

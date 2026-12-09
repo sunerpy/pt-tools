@@ -4745,8 +4745,19 @@ export interface SubscriptionTorrentFile {
   retrying?: boolean;
 }
 
+/** 按前几集的发布时间算的预测：当天第几集（0 起）在播出后 from 到 to 分钟出现（负的是播出以前），窗口里每 probe 分钟搜一次 */
+export interface SubscriptionForecast {
+  day_index: number;
+  from_minutes: number;
+  to_minutes: number;
+  samples: number;
+  probe_minutes: number;
+}
+
 export interface SubscriptionDetail extends Subscription {
   torrent_list: SubscriptionTorrent[];
+  /** 按播出时间搜索的追剧攒够了样本时才有 */
+  forecast?: SubscriptionForecast[];
 }
 
 /** 新建订阅前读的条目（GET /api/media/subscriptions/draft，只读） */

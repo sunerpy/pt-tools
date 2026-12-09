@@ -28,7 +28,7 @@ func TestWireServarr(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{},
 		&models.MediaSubscribeSetting{}, &models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
 		&models.MediaTorrentBlock{}, &models.APIToken{}, &models.ServarrTag{}, &models.ServarrTagLink{}, &models.ActionAudit{},
 	))
 	store := core.NewConfigStore(global.GlobalDB)

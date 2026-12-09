@@ -489,6 +489,8 @@ type SubscriptionDetail struct {
 	SubscriptionView
 	// TorrentList 是下载过的种子，带上每个文件整理、刮削得怎样（见 torrents.go）
 	TorrentList []TorrentView `json:"torrent_list"`
+	// Forecast 是按前几集的发布时间算的预测（按播出时间搜索的追剧，攒够了样本时才有，见 forecast.go）
+	Forecast []ForecastView `json:"forecast,omitempty"`
 }
 
 func (in SubscriptionInput) check(s *Service, ctx context.Context) error {
@@ -843,7 +845,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, id uint, in Subscripti
 	}
 	if !searchSoon && row.Status == models.MediaSubActive {
 		s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", id).
-			Update("next_search_at", s.nextSearch(&row, set, lg, s.cfg.Now()))
+			Update("next_search_at", s.nextSearch(&row, set, s.withForecast(ctx, &row, lg), s.cfg.Now()))
 	}
 	if row, err = s.subRow(ctx, id); err != nil {
 		return &row, err
@@ -894,7 +896,7 @@ func (s *Service) DeleteSubscription(ctx context.Context, id uint) error {
 		if err := tx.Where("subscription_id = ?", id).Delete(&models.MediaSubscriptionTorrent{}).Error; err != nil {
 			return fmt.Errorf("删除订阅的种子记录失败: %w", err)
 		}
-		for _, m := range []any{&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}} {
+		for _, m := range []any{&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaReleaseSample{}} {
 			if err := tx.Where("subscription_id = ?", id).Delete(m).Error; err != nil {
 				return fmt.Errorf("删除追剧的台账与记录失败: %w", err)
 			}
@@ -983,6 +985,9 @@ func (s *Service) Subscription(ctx context.Context, id uint) (*SubscriptionDetai
 	d := &SubscriptionDetail{SubscriptionView: v, TorrentList: views}
 	if p, err := s.progress(ctx, &row, true); err == nil {
 		d.Progress = p
+	}
+	if fc := s.forecastFor(ctx, &row); len(fc) > 0 {
+		d.Forecast = forecastViews(fc)
 	}
 	return d, nil
 }

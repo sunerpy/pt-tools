@@ -210,9 +210,13 @@ func (s *Service) nextSearch(sub *models.MediaSubscription, set Settings, lg *le
 		return now.Add(time.Duration(set.SearchIntervalHours)*time.Hour + s.cfg.Jitter(searchJitter))
 	}
 	var next time.Time
+	floor := now.Add(minNextSearch)
 	switch sub.ScheduleKind {
 	case models.MediaScheduleAirtime:
-		next = airtimeNext(sub, lg, now)
+		var probe bool
+		if next, probe = airtimeNext(sub, lg, now); probe {
+			floor = now.Add(probeFloor) // 预测的窗口里：按窗口搜，不受 30 分钟一次限制
+		}
 	case models.MediaScheduleInterval:
 		// 间隔从这次搜索算起；随机偏移最多前后各 5 分钟（短间隔按十分之一）
 		every := time.Duration(max(sub.ScheduleIntervalMinutes, minIntervalMinutes)) * time.Minute
@@ -225,7 +229,7 @@ func (s *Service) nextSearch(sub *models.MediaSubscription, set Settings, lg *le
 			next = now.Add(followCheckInterval)
 		}
 	}
-	if floor := now.Add(minNextSearch); next.Before(floor) {
+	if next.Before(floor) {
 		next = floor
 	}
 	return next
@@ -233,11 +237,12 @@ func (s *Service) nextSearch(sub *models.MediaSubscription, set Settings, lg *le
 
 // airtimeNext 按播出时间算下次搜索：必需集里还没有的每一集（缺的、等版本的、还没播的）各算一个时间，取最早的——
 // 还没到播出时刻加延迟的是那个时刻；播出以后集中重试的几天里是隔一段再搜；更早的与不知道播出日期的每天一次；
-// 都没有时也每天一次（看 TMDB 有没有新的集）。
-func airtimeNext(sub *models.MediaSubscription, lg *ledger, now time.Time) time.Time {
-	next := now.Add(followCheckInterval)
+// 都没有时也每天一次（看 TMDB 有没有新的集）。台账带了预测（见 forecast.go）时，预测的窗口还没到的取窗口开始，
+// 窗口里的隔 probeIn 再搜；probe 报告取的是预测的时间。
+func airtimeNext(sub *models.MediaSubscription, lg *ledger, now time.Time) (next time.Time, probe bool) {
+	next = now.Add(followCheckInterval)
 	if lg == nil {
-		return next
+		return next, false
 	}
 	delay, retry, window := hoursOr(sub.AirDelayHours, defaultAirDelay), hoursOr(sub.AirRetryHours, defaultAirRetry), airWindow(sub)
 	for _, n := range lg.required {
@@ -257,11 +262,24 @@ func airtimeNext(sub *models.MediaSubscription, lg *ledger, now time.Time) time.
 		default:
 			t = now.Add(followCheckInterval)
 		}
+		byForecast := false
+		if w, has := lg.forecast[lg.dayIndex(n)]; ok && has {
+			switch start, end := at.Add(w.From), at.Add(w.To); {
+			case now.Before(start) && start.Before(t):
+				t, byForecast = start, true
+			case !now.Before(start) && now.Before(end):
+				// 窗口里：隔 probeIn 再搜，原来的时间更早时用原来的，都不受 30 分钟一次限制
+				if p := now.Add(w.probeIn()); p.Before(t) {
+					t = p
+				}
+				byForecast = true
+			}
+		}
 		if t.Before(next) {
-			next = t
+			next, probe = t, byForecast
 		}
 	}
-	return next
+	return next, probe
 }
 
 // PreviewMax 是定时预览最多给几次。

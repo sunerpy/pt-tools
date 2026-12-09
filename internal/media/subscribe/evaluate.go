@@ -252,6 +252,7 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 	var lg *ledger
 	if sub.MediaType == models.MediaKindTV && sub.ScheduleKind == models.MediaScheduleAirtime {
 		lg, _ = s.ledgerRows(ctx, sub)
+		lg = s.withForecast(ctx, sub, lg)
 	}
 	next := s.nextSearch(sub, set, lg, now)
 	s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).
@@ -263,7 +264,7 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 	upd := map[string]any{"message": truncate(msg, 1024), "updated_at": s.cfg.Now()}
 	if sub.MediaType == models.MediaKindTV && sub.ScheduleKind == models.MediaScheduleAirtime {
 		if lg, err := s.ledgerRows(bctx, sub); err == nil {
-			next = s.nextSearch(sub, set, lg, now)
+			next = s.nextSearch(sub, set, s.withForecast(bctx, sub, lg), now)
 			upd["next_search_at"] = next
 		}
 	}
@@ -1019,6 +1020,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	if err := s.cfg.DB.WithContext(ctx).Create(&row).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 记下订阅的种子失败: %v", err)
 	}
+	s.recordRelease(ctx, sub, o)
 	s.notify(ctx, sub, o, set, kept)
 	switch {
 	case len(kept) > 0:
