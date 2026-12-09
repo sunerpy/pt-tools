@@ -3,16 +3,19 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' show MultipartFile;
 import 'package:ptt_api/api.dart';
 
 import '../../../l10n/app_localizations.dart';
 import '../icons.dart';
 import '../providers.dart';
 import '../theme.dart';
+import '../voice.dart';
 import '../widgets/common.dart';
 
 /// 对话页：打开最近的会话（没有就从空白开始）；进度经 GET /assistant/conversations/{id}/events 长轮询。
 /// 改动类操作出现确认卡片，设备有 app:write 才有「确认执行 / 拒绝」。
+/// 主机配了语音输入（状态里 voice 为真）时输入框旁有话筒：点一下开始说，再点一下停下，识别出的文字填进输入框，看一眼再发。
 class AssistantPage extends ConsumerStatefulWidget {
   const AssistantPage({super.key});
 
@@ -37,6 +40,12 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
   bool _loading = true;
   bool _sending = false;
   int _deciding = 0;
+
+  /// 语音输入：录音机（第一次点话筒时建）、在录还是在识别、录了多久
+  VoiceRecorder? _recorder;
+  _Voice _voice = _Voice.idle;
+  Duration _recorded = Duration.zero;
+  Timer? _voiceTick;
 
   /// 每打开一个会话加一：旧会话的长轮询看到对不上就退出。
   int _generation = 0;
@@ -82,6 +91,15 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     final abort = _abort;
     if (abort != null && !abort.isCompleted) abort.complete();
     _wake();
+    _voiceTick?.cancel();
+    final rec = _recorder;
+    if (rec != null) {
+      unawaited(
+        _voice == _Voice.recording
+            ? rec.cancel().whenComplete(rec.dispose)
+            : rec.dispose(),
+      );
+    }
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -306,6 +324,80 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     }
   }
 
+  /// 点话筒：没在录就开始，在录就停下来识别。
+  Future<void> _toggleVoice() async {
+    switch (_voice) {
+      case _Voice.idle:
+        await _startVoice();
+      case _Voice.recording:
+        await _finishVoice();
+      case _Voice.transcribing:
+        return;
+    }
+  }
+
+  Future<void> _startVoice() async {
+    final s = S.of(context);
+    final rec = _recorder ??= ref.read(voiceRecorderFactory)();
+    try {
+      if (!await rec.hasPermission()) {
+        if (mounted) _snack(s.assistantVoiceNoPermission);
+        return;
+      }
+      await rec.start();
+    } on Object catch (e) {
+      if (mounted) _snack(s.errorPrefix(describeError(e, s)));
+      return;
+    }
+    if (!mounted) {
+      unawaited(rec.cancel());
+      return;
+    }
+    final started = DateTime.now();
+    setState(() {
+      _voice = _Voice.recording;
+      _recorded = Duration.zero;
+    });
+    _voiceTick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _voice != _Voice.recording) return;
+      final d = DateTime.now().difference(started);
+      setState(() => _recorded = d);
+      // 到了最长时长自动停下来识别
+      if (d >= voiceMaxDuration) unawaited(_finishVoice());
+    });
+  }
+
+  Future<void> _finishVoice() async {
+    final rec = _recorder;
+    if (rec == null || _voice != _Voice.recording) return;
+    final s = S.of(context);
+    _voiceTick?.cancel();
+    setState(() => _voice = _Voice.transcribing);
+    try {
+      final wav = await rec.stop();
+      final got = await _api.transcribeAssistantVoice(
+        MultipartFile.fromBytes('file', wav, filename: 'speech.wav'),
+      );
+      final text = got?.text.trim() ?? '';
+      if (!mounted) return;
+      if (text.isEmpty) {
+        _snack(s.assistantVoiceEmpty);
+        return;
+      }
+      // 接在已经打了的字后面，光标放到最后
+      final cur = _input.text.trimRight();
+      final next = cur.isEmpty ? text : '$cur $text';
+      _input.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+      );
+    } on Object catch (e) {
+      if (mounted) _snack(s.errorPrefix(describeError(e, s)));
+    } finally {
+      if (mounted) setState(() => _voice = _Voice.idle);
+    }
+  }
+
   Future<void> _cancel() async {
     final conv = _conv;
     if (conv == null) return;
@@ -377,7 +469,7 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
-            _buildComposer(context),
+            _buildComposer(context, voice: st?.voice ?? false),
           ],
         ),
       ),
@@ -581,8 +673,14 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
     );
   }
 
-  Widget _buildComposer(BuildContext context) {
+  Widget _buildComposer(BuildContext context, {required bool voice}) {
     final s = S.of(context);
+    final theme = Theme.of(context);
+    final hint = switch (_voice) {
+      _Voice.recording => s.assistantVoiceRecording(voiceElapsed(_recorded)),
+      _Voice.transcribing => s.assistantVoiceTranscribing,
+      _Voice.idle => s.assistantHint,
+    };
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
       child: Column(
@@ -598,13 +696,41 @@ class _AssistantPageState extends ConsumerState<AssistantPage> {
                   maxLines: 4,
                   maxLength: 4000,
                   decoration: InputDecoration(
-                    hintText: s.assistantHint,
+                    hintText: hint,
                     counterText: '',
                     isDense: true,
                   ),
                 ),
               ),
               const SizedBox(width: 8),
+              if (voice || _voice != _Voice.idle) ...[
+                _voice == _Voice.transcribing
+                    ? const SizedBox(
+                        key: Key('assistant-mic-busy'),
+                        width: 40,
+                        height: 40,
+                        child: Padding(
+                          padding: EdgeInsets.all(10),
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : IconButton(
+                        key: const Key('assistant-mic'),
+                        tooltip: _voice == _Voice.recording
+                            ? s.assistantVoiceStop
+                            : s.assistantVoiceStart,
+                        isSelected: _voice == _Voice.recording,
+                        style: _voice == _Voice.recording
+                            ? IconButton.styleFrom(
+                                backgroundColor: theme.colorScheme.error,
+                                foregroundColor: theme.colorScheme.onError,
+                              )
+                            : null,
+                        icon: const PtIcon(PtGlyph.mic, size: 20),
+                        onPressed: _sending ? null : _toggleVoice,
+                      ),
+                const SizedBox(width: 4),
+              ],
               _running
                   ? IconButton.outlined(
                       key: const Key('assistant-stop'),
@@ -642,3 +768,6 @@ String plainAnswer(String s) => s
           : l,
     )
     .join('\n');
+
+/// 语音输入的状态：没在录、在录、录完在等识别。
+enum _Voice { idle, recording, transcribing }

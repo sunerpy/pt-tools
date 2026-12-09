@@ -190,6 +190,7 @@ part 'model/app_torrent_file.dart';
 part 'model/app_torrent_page.dart';
 part 'model/app_torrent_target.dart';
 part 'model/app_totals.dart';
+part 'model/app_transcript.dart';
 part 'model/app_updates.dart';
 
 

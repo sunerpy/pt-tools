@@ -351,7 +351,7 @@ type Status struct {
 	CanConfirm bool   `json:"can_confirm"`
 	// ChatOps 报告通知渠道里的非命令消息交不交给助手
 	ChatOps bool `json:"chatops"`
-	// Voice 报告配了语音输入（Voltip 的地址与访问令牌都有）。只给网页对话页：识别接口只认网页登录，App API 不回这一项
+	// Voice 报告配了语音输入（Voltip 的地址与访问令牌都有）：网页对话页与 App 据此显示话筒（识别接口见 Service.Transcribe）
 	Voice bool `json:"voice,omitempty"`
 }
 

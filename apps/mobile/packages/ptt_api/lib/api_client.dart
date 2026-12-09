@@ -503,6 +503,8 @@ class ApiClient {
           return AppTorrentTarget.fromJson(value);
         case 'AppTotals':
           return AppTotals.fromJson(value);
+        case 'AppTranscript':
+          return AppTranscript.fromJson(value);
         case 'AppUpdates':
           return AppUpdates.fromJson(value);
         default:

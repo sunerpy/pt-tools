@@ -1885,6 +1885,42 @@ abstract class S {
   /// **'停止'**
   String get assistantStop;
 
+  /// No description provided for @assistantVoiceStart.
+  ///
+  /// In zh, this message translates to:
+  /// **'说话输入'**
+  String get assistantVoiceStart;
+
+  /// No description provided for @assistantVoiceStop.
+  ///
+  /// In zh, this message translates to:
+  /// **'停止录音'**
+  String get assistantVoiceStop;
+
+  /// No description provided for @assistantVoiceRecording.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在录音 {time}，再点一下话筒停下'**
+  String assistantVoiceRecording(String time);
+
+  /// No description provided for @assistantVoiceTranscribing.
+  ///
+  /// In zh, this message translates to:
+  /// **'正在识别…'**
+  String get assistantVoiceTranscribing;
+
+  /// No description provided for @assistantVoiceNoPermission.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有麦克风权限：在系统设置里允许 pt-tools 使用麦克风'**
+  String get assistantVoiceNoPermission;
+
+  /// No description provided for @assistantVoiceEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有听到说话'**
+  String get assistantVoiceEmpty;
+
   /// No description provided for @assistantEmpty.
   ///
   /// In zh, this message translates to:

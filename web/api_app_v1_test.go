@@ -88,12 +88,17 @@ type appReq struct {
 	method, path, body string
 	bearer             string
 	session            bool
+	// contentType 不为空时用它（默认有请求体时是 application/json）
+	contentType string
 }
 
 func (e *appEnv) do(q appReq) *httptest.ResponseRecorder {
 	e.t.Helper()
 	req := httptest.NewRequest(q.method, q.path, bytes.NewBufferString(q.body))
-	if q.body != "" {
+	switch {
+	case q.contentType != "":
+		req.Header.Set("Content-Type", q.contentType)
+	case q.body != "":
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if q.bearer != "" {

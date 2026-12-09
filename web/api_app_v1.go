@@ -120,6 +120,7 @@ func (s *Server) appRoutes() []appRoute {
 		{http.MethodGet, "/images/tmdb/{size}/{file}", r, s.appTMDBImage},
 		// AI 助手（M19）：对话只要 app:read（改动类操作要另外确认）；确认要 app:write
 		{http.MethodGet, "/assistant/status", r, s.appAssistantStatus},
+		{http.MethodPost, "/assistant/transcribe", r, s.appAssistantTranscribe},
 		{http.MethodGet, "/assistant/conversations", r, s.appAssistantConversations},
 		{http.MethodPost, "/assistant/conversations", r, s.appAssistantConversationCreate},
 		{http.MethodGet, "/assistant/conversations/{id}", r, s.appAssistantConversation},

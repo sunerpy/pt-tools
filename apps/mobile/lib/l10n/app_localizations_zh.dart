@@ -1012,6 +1012,26 @@ class SZh extends S {
   String get assistantStop => '停止';
 
   @override
+  String get assistantVoiceStart => '说话输入';
+
+  @override
+  String get assistantVoiceStop => '停止录音';
+
+  @override
+  String assistantVoiceRecording(String time) {
+    return '正在录音 $time，再点一下话筒停下';
+  }
+
+  @override
+  String get assistantVoiceTranscribing => '正在识别…';
+
+  @override
+  String get assistantVoiceNoPermission => '没有麦克风权限：在系统设置里允许 pt-tools 使用麦克风';
+
+  @override
+  String get assistantVoiceEmpty => '没有听到说话';
+
+  @override
   String get assistantEmpty => '可以问：「我的站点数据怎么样」「下载器现在有多少在下载」「搜一下 沙丘 2160p」';
 
   @override

@@ -50,6 +50,9 @@ enum PtGlyph {
   terminal('M4 6l6 6-6 6M12 18h8'),
   stop('M6 6h12v12H6z'),
   send('M21 3 3 10l7 3.5L14 21zM21 3 10 13.5'),
+  mic(
+    'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3',
+  ),
   share('M12 15V3M8 7l4-4 4 4M5 11v9h14v-9'),
   upload('M12 16V4M6 10l6-6 6 6M4 20h16'),
   download('M12 3v12M7 10l5 5 5-5M4 21h16'),

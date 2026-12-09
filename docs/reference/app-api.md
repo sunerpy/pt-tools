@@ -100,6 +100,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | GET    | `/images/tmdb/{size}/{file}`                  | 读取        | TMDB 图片（海报），由 pt-tools 去取          |
 | GET    | `/updates`                                    | 读取        | 有没有新版本                                 |
 | GET    | `/assistant/status`                           | 读取        | AI 助手启用没有、用的模型、能不能确认        |
+| POST   | `/assistant/transcribe`                       | 读取        | 一段录音交给 Voltip 识别成文字               |
 | GET    | `/assistant/conversations`                    | 读取        | AI 助手的会话                                |
 | POST   | `/assistant/conversations`                    | 读取        | 新建会话，可以接着发第一条消息               |
 | GET    | `/assistant/conversations/{id}`               | 读取        | 一个会话的消息与待确认操作                   |
@@ -527,7 +528,13 @@ TMDB 的图片：`file` 是 `poster_path` 去掉开头的 `/`，`size` 是海报
 
 ### GET /assistant/status
 
-回应 `enabled`（启用了，而且接口地址与模型都配好了）、`model`、`can_confirm`（调用者能不能确认改动类操作）、`chatops`。不含 API Key 与接口地址。主机的版本没有这一组接口时，`GET /meta` 的 `features` 里没有 `assistant`。
+回应 `enabled`（启用了，而且接口地址与模型都配好了）、`model`、`can_confirm`（调用者能不能确认改动类操作）、`chatops`，配了语音输入（Voltip 的地址与访问令牌都填了）时还有 `voice: true`。不含 API Key 与接口地址。主机的版本没有这一组接口时，`GET /meta` 的 `features` 里没有 `assistant`；版本还不支持 App 语音输入时没有 `voice`。
+
+### POST /assistant/transcribe
+
+请求体是一段录音，`Content-Type: audio/wav`，16 kHz 单声道 16 位，最多 20 MB（经远程中继时一次请求最多 16 MB；App 最长录 5 分钟，约 9.6 MB）。`?language=` 可以指定识别语言（`zh`、`en` 这样的代码，或者 `auto`），不给时用设置里的。pt-tools 把录音交给设置里的 Voltip，回 `{"text": "…"}`；录音里没有说话时 `text` 是空串。Voltip 的地址与访问令牌只在主机上。
+
+出错时：没配语音输入回 409（`voice_disabled`）；不是 WAV、识别语言不对回 400（`invalid_argument`）；太大回 413（`too_large`）；Voltip 连不上、令牌不对、正忙回 502（`upstream`），`message` 写明原因。
 
 ### GET /assistant/conversations
 

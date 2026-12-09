@@ -4340,6 +4340,73 @@ class AppApi {
     return null;
   }
 
+  /// 把一段录音交给服务端配的 Voltip 识别成文字（状态里 voice 为真时才有用；Voltip 的地址与令牌只在服务端）
+  ///
+  /// 请求体是 16 kHz 单声道 16 位的 WAV，最多 20 MB；经远程中继时一次请求最多 16 MB，App 最长录 5 分钟（约 9.6 MB）。 没配语音输入回 409 voice_disabled；不是 WAV 或识别语言不对回 400；太大回 413 too_large；Voltip 连不上或出错回 502 upstream。
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [MultipartFile] body (required):
+  ///
+  /// * [String] language:
+  ///   识别语言（zh、en 这样的代码，或者 auto）；不给时用服务端设置里的
+  Future<Response> transcribeAssistantVoiceWithHttpInfo(MultipartFile body, { String? language, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/assistant/transcribe';
+
+    // ignore: prefer_final_locals
+    Object? postBody = body;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    if (language != null) {
+      queryParams.addAll(_queryParams('', 'language', language));
+    }
+
+    const contentTypes = <String>['audio/wav'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 把一段录音交给服务端配的 Voltip 识别成文字（状态里 voice 为真时才有用；Voltip 的地址与令牌只在服务端）
+  ///
+  /// 请求体是 16 kHz 单声道 16 位的 WAV，最多 20 MB；经远程中继时一次请求最多 16 MB，App 最长录 5 分钟（约 9.6 MB）。 没配语音输入回 409 voice_disabled；不是 WAV 或识别语言不对回 400；太大回 413 too_large；Voltip 连不上或出错回 502 upstream。
+  ///
+  /// Parameters:
+  ///
+  /// * [MultipartFile] body (required):
+  ///
+  /// * [String] language:
+  ///   识别语言（zh、en 这样的代码，或者 auto）；不给时用服务端设置里的
+  Future<AppTranscript?> transcribeAssistantVoice(MultipartFile body, { String? language, Future<void>? abortTrigger, }) async {
+    final response = await transcribeAssistantVoiceWithHttpInfo(body, language: language, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppTranscript',) as AppTranscript;
+
+    }
+    return null;
+  }
+
   /// 这一集不受版本锁限制（换别的组或分辨率，并马上搜一次），或恢复版本锁
   ///
   /// Note: This method returns the HTTP [Response].
