@@ -36,7 +36,7 @@ After a site moves its tracker to a new domain or you reset your passkey, the tr
 - After you edit either field, preview again before running the replacement, so it never uses text you have not previewed.
 - The addresses of a torrent are changed one at a time. When one fails, the result says how many addresses of that torrent were already changed.
 
-Both qBittorrent and Transmission can edit trackers. Transmission 4.0 and later update the whole tracker list (tiers stay as they are); older versions replace each address. When a downloader cannot edit trackers, the page says the preview is all it can do.
+Both qBittorrent and Transmission can edit trackers. qBittorrent 5.2 renamed a parameter of its tracker-editing API, and pt-tools works with both the old and the new versions. Transmission 4.0 and later update the whole tracker list (tiers stay as they are); older versions replace each address. When a downloader cannot edit trackers, the page says the preview is all it can do.
 
 ## Scheduled scan
 
