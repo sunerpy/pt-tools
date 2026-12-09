@@ -143,3 +143,20 @@ func TestIsBrushTag(t *testing.T) {
 		assert.Equal(t, want, IsBrushTag(tag), tag)
 	}
 }
+
+// 读不了刷流记录时报错，不当成「没有刷流在管」「不是刷流删的」：调用方据此不接管、不放开订阅的种子。
+func TestBrushRepository_ByHashReadErrors(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	require.NoError(t, db.Migrator().DropTable(&BrushTorrent{}))
+
+	rows, err := repo.ActiveByHash(1, "abc")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "读取刷流种子失败")
+	assert.Nil(t, rows)
+
+	removed, err := repo.RemovedSince(1, "abc", time.Now().Add(-time.Hour))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "读取刷流种子失败")
+	assert.False(t, removed)
+}
