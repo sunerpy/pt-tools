@@ -419,23 +419,27 @@ func TestBaseSite_ConcurrentSearchesGoOneByOne(t *testing.T) {
 	}
 }
 
-// 一时出错（502）以后的重试也是一次搜索：排在同一个队里，等上一次结束满间隔才发。
+// 一时出错（502）以后的重试也是一次搜索：排在同一个队里，等上一次请求结束满间隔才发（第一次请求花了 10 秒）。
 func TestBaseSite_SearchRetryWaitsForInterval(t *testing.T) {
 	oldBase, oldMin := siteRetryBase, siteRetryMinAttempt
 	siteRetryBase, siteRetryMinAttempt = time.Millisecond, 0
 	t.Cleanup(func() { siteRetryBase, siteRetryMinAttempt = oldBase, oldMin })
 	clock := newGateClock(t, time.Now())
+	var firstEnd, retryStart time.Time
 	drv := &paceDriver{execute: func(n int) error {
 		if n == 1 {
+			clock.Advance(10 * time.Second)
+			firstEnd = clock.Now()
 			return &HTTPStatusError{Code: http.StatusBadGateway}
 		}
+		retryStart = clock.Now()
 		return nil
 	}}
 	site := newPacedSite(drv)
 	_, err := site.Search(context.Background(), SearchQuery{Keyword: "a"})
 	require.NoError(t, err)
 	assert.Equal(t, 2, drv.count())
-	assert.Equal(t, []time.Duration{61 * time.Second}, clock.Slept(), "重试等满间隔")
+	assert.GreaterOrEqual(t, retryStart.Sub(firstEnd), 61*time.Second, "重试从第一次请求结束起等满间隔")
 }
 
 // 排队与拿限速令牌时调用方取消了：不发请求，排队还回去。
