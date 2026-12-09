@@ -4718,6 +4718,8 @@ export interface SubscriptionTorrent {
   adopted: boolean;
   status: "downloading" | "done" | "failed" | "replaced";
   message: string;
+  /** 下载中的种子下得怎么样：「下载停了 32 分钟」「下载很慢：……还要约 5 小时」，下得动时为空 */
+  slow_note?: string;
   created_at: string;
   /** 这个种子整理进媒体库的情况：每个视频文件一条整理记录（还没整理过时为空） */
   files?: SubscriptionTorrentFile[];

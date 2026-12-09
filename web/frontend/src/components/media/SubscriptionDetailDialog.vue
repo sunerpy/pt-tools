@@ -704,6 +704,12 @@ watch(
               <span>{{ formatShortDateTime(t.created_at) }}</span>
             </div>
             <div v-if="t.message" class="sdd__sub">{{ t.message }}</div>
+            <div
+              v-if="t.status === 'downloading' && t.slow_note"
+              class="sdd__sub sdd__slow"
+              :data-testid="`sub-torrent-slow-${t.id}`">
+              {{ t.slow_note }}
+            </div>
             <ul
               v-if="t.files?.length"
               class="sdd__files"
@@ -815,6 +821,11 @@ watch(
 
 .sdd__muted {
   color: var(--pt-t3);
+}
+
+/* 下载停了、很慢：用提醒色，和别的说明分开 */
+.sdd__slow {
+  color: var(--pt-warn);
 }
 
 .sdd__section {
