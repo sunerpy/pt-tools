@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2](https://github.com/sunerpy/pt-tools/compare/v1.3.1...v1.3.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **downloader:** qBittorrent 5.2 起批量替换 tracker 不再报缺参数 ([#1011](https://github.com/sunerpy/pt-tools/issues/1011)) ([15272e7](https://github.com/sunerpy/pt-tools/commit/15272e7a42658a7d3d29e75627de90b96be30eec))
+* **site:** HDSky 的所有搜索按 61 秒一次排队，追剧与按条目搜索不再被站点限流 ([#1010](https://github.com/sunerpy/pt-tools/issues/1010)) ([73d337b](https://github.com/sunerpy/pt-tools/commit/73d337b53714f11947b36252e4fc715c1bf4ede5))
+* **subscribe:** 追剧接过刷流在做的同一个种子，刷流删掉的种子不再挡着重推 ([#1002](https://github.com/sunerpy/pt-tools/issues/1002)) ([f3e7f78](https://github.com/sunerpy/pt-tools/commit/f3e7f78ee71fce3da6a89a33c9a20d05a5746363))
+
 ## [1.3.1](https://github.com/sunerpy/pt-tools/compare/v1.3.0...v1.3.1) (2026-12-03)
 
 
