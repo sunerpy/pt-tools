@@ -500,7 +500,7 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 	}
 	// TMDB 还没写播出日期、站点上已经有了的集：这一轮一起补（见 addReleasedEarly）
 	if early := lg.addReleasedEarly(ok); len(early) > 0 {
-		step(ctx, stepInfo, "%s TMDB 还没写播出日期，站点上已经有了，一起补", episodesText(early))
+		step(ctx, stepInfo, "%s TMDB 没写播出日期，站点上已经有了，一起补", episodesText(early))
 	}
 	msg := s.pickTV(ctx, sub, profile, ok, set, lg)
 	// 推送了的话按新的种子重建台账（锁住的版本也可能刚写上）：详情与进度马上看得到这几集在下载

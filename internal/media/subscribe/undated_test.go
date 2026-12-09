@@ -46,7 +46,7 @@ func TestFollowPushesUndatedEpisodeFoundOnSite(t *testing.T) {
 		pushed = append(pushed, p.TorrentID)
 	}
 	assert.ElementsMatch(t, []string{"1", "2", "4"}, pushed, msg)
-	assert.Contains(t, runSteps(e, sub.ID), "info:第 4 集 TMDB 还没写播出日期，站点上已经有了，一起补")
+	assert.Contains(t, runSteps(e, sub.ID), "info:第 4 集 TMDB 没写播出日期，站点上已经有了，一起补")
 
 	d, err := e.svc.Subscription(e.ctx, sub.ID)
 	require.NoError(t, err)
@@ -71,7 +71,7 @@ func TestFollowIgnoresUndatedEpisodeOnlyInSeasonPack(t *testing.T) {
 	for _, p := range e.gotPushes() {
 		assert.NotEqual(t, "9", p.TorrentID, "播出中的整季包不推")
 	}
-	assert.NotContains(t, runSteps(e, sub.ID), "TMDB 还没写播出日期")
+	assert.NotContains(t, runSteps(e, sub.ID), "TMDB 没写播出日期")
 }
 
 // 按条目搜索：没写日期的集的单集种子写「能补上」，整季包不写。
