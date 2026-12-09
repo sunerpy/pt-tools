@@ -634,7 +634,7 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		if ep := season.Episode(n); ep != nil {
 			e.AirDate, e.Name = ep.AirDate, ep.Name
 		}
-		aired := e.AirDate != "" && e.AirDate <= today
+		aired := airedOn(e.AirDate, today)
 		d, isDown := down[n]
 		h, inLib := lib[n]
 		hit, inServer := onServer[n]
@@ -821,6 +821,11 @@ func groupHits(hits []searchHit, p Profile, total int, states map[int]MediaSearc
 				switch states[n].State {
 				case models.MediaEpisodeMissing, models.MediaEpisodeWaitingVersion:
 					g.Covers = append(g.Covers, n)
+				case models.MediaEpisodeUpcoming:
+					// TMDB 还没写播出日期、站点上已经有了：追剧会一起补（见 addReleasedEarly），整季包不算
+					if states[n].AirDate == "" && !best.sp.Whole {
+						g.Covers = append(g.Covers, n)
+					}
 				case models.MediaEpisodeDownloading:
 					g.Downloading = append(g.Downloading, n)
 				}
