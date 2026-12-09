@@ -403,12 +403,14 @@ describe("订阅", () => {
           adopted: false,
           status: "downloading",
           message: "",
+          slow_note: "下载停了 32 分钟",
           created_at: "2026-10-08T10:00:00Z",
         },
       ],
     });
     q("ms-detail-2")!.click();
     await vi.waitFor(() => expect(q("sub-detail-episodes")).not.toBeNull());
+    expect(q("sub-torrent-slow-7")!.textContent).toContain("下载停了 32 分钟");
     const eps = q("sub-detail-episodes")!.textContent ?? "";
     expect(eps, "图例写明各种状态的集数").toContain("已入库 1");
     expect(eps).toContain("还没播 1");
