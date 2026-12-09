@@ -135,3 +135,30 @@ func TestScoreLevelsDominate(t *testing.T) {
 	highResNone := p.Score(cand("A.2024.1080p.DVD.H264-X", "", nil), 1)
 	assert.Greater(t, highResNone.Score, lowResAll.Score, "分辨率高一档胜过下面所有项")
 }
+
+// 档案的「杜比视界」：不要只有杜比视界的（P5）时，流媒体（WEB-DL、WEBRip）标题里只有 DV、没有 HDR10、HDR10+、HDR、HLG、
+// HDR Vivid 的挡掉（流媒体的杜比视界基本是 P5，不支持杜比视界的电视、手机和转码时偏紫偏绿）；原盘、REMUX 的 DV 是双层
+// （P7、P8）、DV 加 HDR10 的有回退，都不挡。不要杜比视界时有 DV 就挡。不限时都不挡。
+func TestProfileDolbyVision(t *testing.T) {
+	const p5Why = "只有杜比视界，没有 HDR10（多半是 P5）"
+	for _, c := range []struct {
+		title, sub  string
+		noP5, avoid string // 两种设置下的拒绝原因，空是不挡
+	}{
+		{"Rising.Turbulence.S01E18.2160p.TX.WEB-DL.AAC2.0.DV.H.265-MWeb", "", p5Why, "有杜比视界"},
+		{"Untold.Story.S01E10.2160p.WEB-DL.H265.DoVi.DDP5.1-LongWeb", "", p5Why, "有杜比视界"},
+		{"Show.S01E01.2160p.WEBRip.Dolby.Vision.H265-ADWeb", "", p5Why, "有杜比视界"},
+		{"Show.S01E01.2160p.WEB-DL.DV.HDR10.H265-HHWEB", "", "", "有杜比视界"},
+		{"Show.S01E01.2160p.WEB-DL.DV.HDR.H265-UBWEB", "", "", "有杜比视界"},
+		{"Show.S01E01.2160p.WEB-DL.DV.HDR10+.H265-X", "", "", "有杜比视界"},
+		{"Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD.7.1-FRDS", "", "", "有杜比视界"},
+		{"Still.a.Family.2026.S01E26.2160p.WEB-DL.HEVC.HDR.Vivid-QHstudIo", "", "", ""},
+		{"Show.S01E01.2160p.WEB-DL.H265.HDR10-HHWEB", "", "", ""},
+		{"Show.S01E01.1080p.WEB-DL.H264-HHWEB", "", "", ""},
+	} {
+		m := cand(c.title, c.sub, nil)
+		require.Empty(t, Profile{}.Score(m, 1).Reject, "不限时不挡：%s", c.title)
+		assert.Equal(t, c.noP5, Profile{DolbyVision: models.MediaDVNoP5}.Score(m, 1).Reject, "不要 P5：%s", c.title)
+		assert.Equal(t, c.avoid, Profile{DolbyVision: models.MediaPrefAvoid}.Score(m, 1).Reject, "不要杜比视界：%s", c.title)
+	}
+}

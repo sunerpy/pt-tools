@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DOLBY_VISION_OPTIONS,
   episodeState,
   keywordLines,
   prefOptions,
@@ -81,6 +82,22 @@ describe("订阅的文字", () => {
         exclude_hr: true,
       }),
     ).toBe("2160p > 1080p · UHD BluRay · Remux优先 · HDR不要 · 免费必须有 · 0–60 GB · 不要 H&R");
+    expect(DOLBY_VISION_OPTIONS.map((o) => o.value)).toEqual(["", "no_p5", "avoid"]);
+    const dv = {
+      resolutions: ["2160p"],
+      sources: [],
+      codecs: [],
+      remux: "",
+      hdr: "",
+      chinese_subs: "",
+      free: "",
+      min_size_gb: 0,
+      max_size_gb: 0,
+      exclude_hr: false,
+    };
+    expect(profileSummary({ ...dv, dolby_vision: "no_p5" })).toBe("2160p · 不要 P5 杜比视界");
+    expect(profileSummary({ ...dv, dolby_vision: "avoid" })).toBe("2160p · 不要杜比视界");
+    expect(profileSummary({ ...dv, dolby_vision: "" })).toBe("2160p");
     expect(
       profileSummary({
         resolutions: [],

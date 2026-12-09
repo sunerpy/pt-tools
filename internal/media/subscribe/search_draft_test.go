@@ -303,3 +303,18 @@ func TestMediaSearchInputValidate(t *testing.T) {
 		assert.ErrorIs(t, in.Validate(), ErrInvalid, "%+v", in)
 	}
 }
+
+// 试搜索按档案的「杜比视界」：不要 P5 时，只有 DV 的 WEB-DL 写明原因被挡，DV 带 HDR10 的照常。
+func TestSearchMediaDraftDolbyVision(t *testing.T) {
+	e := newEnv(t)
+	p, err := e.svc.SaveProfile(e.ctx, 0, ProfileInput{Name: "不要 P5", DolbyVision: models.MediaDVNoP5})
+	require.NoError(t, err)
+	e.enable(nil)
+	e.search.set(
+		e.item("hdsky", "7", "The.Last.of.Us.S02E01.2160p.WEB-DL.DV.H265-MWeb", "", 4, 20),
+		e.item("hdsky", "8", "The.Last.of.Us.S02E01.2160p.WEB-DL.DV.HDR10.H265-CHDWEB", "", 4, 20),
+	)
+	res := e.searchMedia(MediaSearchInput{MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Draft: &MediaSearchDraft{ProfileID: p.ID}})
+	assert.Equal(t, "只有杜比视界，没有 HDR10（多半是 P5）", memberVerdict(t, res, "hdsky", "7").Reject)
+	assert.Empty(t, memberVerdict(t, res, "hdsky", "8").Reject)
+}

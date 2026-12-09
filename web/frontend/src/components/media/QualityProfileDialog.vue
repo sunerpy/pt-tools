@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /*
  * 质量档案弹窗：分辨率、来源、编码按选的先后排偏好（不选不限）；Remux、HDR、中字、免费选不限、优先、必须有
- * （Remux 与 HDR 还能选不要）；偏好的制作组、体积区间（剧集按每集算）、最少做种数、不要 H&R。
+ * （Remux 与 HDR 还能选不要）；杜比视界能排除只有杜比视界的（P5）或全部；偏好的制作组、体积区间（剧集按每集算）、
+ * 最少做种数、不要 H&R。
  */
 import { type QualityProfile, type QualityProfileInput, subscribeApi } from "@/api";
 import { useIsMobile } from "@/composables/useIsMobile";
-import { prefOptions } from "@/utils/subscribe";
+import { DOLBY_VISION_OPTIONS, prefOptions } from "@/utils/subscribe";
 import { ElMessage } from "element-plus";
 import { computed, ref, watch } from "vue";
 
@@ -35,6 +36,7 @@ const blank = (): QualityProfileInput => ({
   hdr: "",
   chinese_subs: "",
   free: "",
+  dolby_vision: "",
   groups: [],
   min_size_gb: 0,
   max_size_gb: 0,
@@ -154,6 +156,23 @@ async function save() {
               :label="o.label" />
           </el-select>
         </el-form-item>
+      </div>
+      <el-form-item label="杜比视界">
+        <el-select
+          v-model="form.dolby_vision"
+          :empty-values="[null, undefined]"
+          data-testid="qp-dv">
+          <el-option
+            v-for="o in DOLBY_VISION_OPTIONS"
+            :key="o.value || 'any'"
+            :value="o.value"
+            :label="o.label" />
+        </el-select>
+      </el-form-item>
+      <div class="field-tip qp-tip">
+        P5 只有杜比视界、没有 HDR10，不支持杜比视界的电视、手机和 Jellyfin
+        转码时画面偏紫偏绿。标题有 DV、没有 HDR10 的 WEB-DL、WEBRip 按 P5 算；原盘与 Remux
+        的杜比视界带 HDR10，不算。
       </div>
       <el-form-item label="偏好的制作组（加分，不是必须）">
         <el-select

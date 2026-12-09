@@ -181,6 +181,7 @@ const profile = {
   hdr: "prefer",
   chinese_subs: "",
   free: "",
+  dolby_vision: "",
   groups: [],
   min_size_gb: 0,
   max_size_gb: 0,
@@ -241,6 +242,7 @@ async function mountPage(
     settingsFail?: boolean;
     keepSettings?: boolean;
     subs?: unknown[];
+    profiles?: unknown[];
     path?: string;
   } = {},
 ) {
@@ -249,7 +251,7 @@ async function mountPage(
   if (opts.listFail) api.list.mockRejectedValue(new Error("读取订阅失败"));
   else api.list.mockResolvedValue(opts.subs ?? [movie, tv]);
   api.profiles.mockResolvedValue({
-    items: [profile],
+    items: opts.profiles ?? [profile],
     resolutions: ["2160p", "1080p"],
     sources: ["BluRay"],
     codecs: ["H.265"],
@@ -908,12 +910,25 @@ describe("订阅", () => {
       hdr: "",
       chinese_subs: "",
       free: "",
+      dolby_vision: "",
       groups: [],
       min_size_gb: 0,
       max_size_gb: 0,
       min_seeders: 0,
       exclude_hr: false,
     });
+  });
+
+  it("质量档案的杜比视界：列表写明不要 P5，修改时原样带回去", async () => {
+    await mountPage({ profiles: [{ ...profile, dolby_vision: "no_p5" }] });
+    expect(q("ms-profiles")!.textContent).toContain("2160p · HDR优先 · 不要 P5 杜比视界");
+    api.updateProfile.mockResolvedValue({ ...profile, dolby_vision: "no_p5" });
+    q("ms-profile-edit-3")!.click();
+    await vi.waitFor(() => expect(q("profile-dialog")).not.toBeNull());
+    expect(q("profile-dialog")!.textContent).toContain("P5 只有杜比视界、没有 HDR10");
+    q("qp-save")!.click();
+    await vi.waitFor(() => expect(api.updateProfile).toHaveBeenCalledTimes(1));
+    expect(api.updateProfile.mock.calls[0]![1]).toMatchObject({ dolby_vision: "no_p5" });
   });
 
   it("豆瓣想看：异常写明原因，立即拉取写明建了几个订阅，条目列表", async () => {
