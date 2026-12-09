@@ -213,6 +213,8 @@ var appReadPosts = map[string]bool{
 	"DELETE /assistant/conversations/{id}":        true,
 	"POST /assistant/conversations/{id}/messages": true,
 	"POST /assistant/conversations/{id}/cancel":   true,
+	// 语音识别只把录音交给 Voltip、回文字，不改动任何东西
+	"POST /assistant/transcribe": true,
 	// 模板预览只渲染示例数据，不保存
 	"POST /templates/preview": true,
 	// 配置的预览只算会改什么，不保存
