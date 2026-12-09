@@ -422,6 +422,45 @@ func TestRefreshSiteRegistrations_ReRegisterUpdatesCreds(t *testing.T) {
 	assert.Contains(t, svc.ListSites(), "hdsky")
 }
 
+// 重建站点实例（改了 Cookie）以后，新实例接着用旧实例的搜索排队：HDSky 刚搜过，新实例不会马上再搜一次。
+func TestRefreshSiteRegistrations_KeepsSearchPacing(t *testing.T) {
+	svc := v2.NewUserInfoService(v2.UserInfoServiceConfig{})
+	InitUserInfoService(svc)
+	t.Cleanup(func() { InitUserInfoService(nil) })
+	InitSiteRegistry(v2.NewSiteRegistry(nil))
+	t.Cleanup(func() { InitSiteRegistry(nil) })
+	prevOrch := searchOrchestrator
+	searchOrchestrator = v2.NewCachedSearchOrchestrator(v2.NewSearchOrchestrator(v2.SearchOrchestratorConfig{}), v2.SearchCacheConfig{})
+	t.Cleanup(func() { searchOrchestrator = prevOrch })
+	now := time.Now()
+	t.Cleanup(v2.SetSearchGateClockForTest(func() time.Time { return now }, func(context.Context, time.Duration) error { return nil }))
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<html><body><table class=\"torrents\"></table></body></html>"))
+	}))
+	t.Cleanup(ts.Close)
+
+	enabled := true
+	cfg := func(cookie string) registerRefreshStore {
+		return registerRefreshStore{sites: map[models.SiteGroup]models.SiteConfig{
+			"hdsky": {Enabled: &enabled, Cookie: cookie, APIUrl: ts.URL},
+		}}
+	}
+	require.NoError(t, RefreshSiteRegistrations(cfg("c=1")))
+	old, ok := svc.GetSite("hdsky")
+	require.True(t, ok)
+	_, _ = old.Search(context.Background(), v2.SearchQuery{Keyword: "x"})
+	pacer, ok := old.(v2.SearchPacer)
+	require.True(t, ok)
+	next := pacer.NextSearch()
+	require.False(t, next.IsZero(), "搜过一次")
+
+	require.NoError(t, RefreshSiteRegistrations(cfg("c=2")))
+	rebuilt, ok := svc.GetSite("hdsky")
+	require.True(t, ok)
+	require.NotSame(t, old, rebuilt)
+	assert.Equal(t, next, rebuilt.(v2.SearchPacer).NextSearch(), "新实例接着排")
+}
+
 // ==== merged from api_userinfo_refresh_test.go ====
 // registerRefreshStore adapts an in-memory site map to the ListSites interface.
 type registerRefreshStore struct {

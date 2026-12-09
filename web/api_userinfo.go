@@ -177,6 +177,10 @@ func RefreshSiteRegistrations(store interface {
 			global.GetSlogger().Warnf("[Site] 创建站点 %s 失败: %v", siteID, createErr)
 			continue
 		}
+		// 新实例接着用旧实例的搜索排队：刚发过的搜索仍然算数，HDSky 这类有搜索间隔的站点不会马上再搜一次撞上限流
+		if old, ok := userInfoService.GetSite(siteID); ok {
+			v2.CarrySearchPacing(old, site)
+		}
 
 		// Update UserInfoService
 		if currentUserInfoSites[siteID] {

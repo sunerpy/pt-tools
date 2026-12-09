@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -54,36 +55,74 @@ func (c *gateClockRig) Slept() []time.Duration {
 	return append([]time.Duration(nil), c.slept...)
 }
 
-// 没有搜索间隔的站点不排队；有间隔时第二次搜索等到第一次以后满一个间隔，过了间隔的不等。
+// mustAcquire 排一次搜索，失败时测试失败。
+func mustAcquire(t *testing.T, g *searchGate, ctx context.Context, interval time.Duration) func(bool) {
+	t.Helper()
+	done, err := g.acquire(ctx, interval)
+	require.NoError(t, err)
+	return done
+}
+
+// pendingOf 是 g 里拿着或等着发请求资格的搜索有几个。
+func pendingOf(g *searchGate) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pending
+}
+
+// 没有搜索间隔的站点不排队；有间隔时第二次搜索等到第一次结束以后满一个间隔，过了间隔的不等。
 func TestSearchGate_Queues(t *testing.T) {
 	clock := newGateClock(t, time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC))
-	var g searchGate
-	require.NoError(t, g.wait(context.Background(), 0))
-	require.NoError(t, g.wait(context.Background(), 0))
+	g := newSearchGate()
+	mustAcquire(t, g, context.Background(), 0)(true)
+	mustAcquire(t, g, context.Background(), 0)(true)
 	assert.Empty(t, clock.Slept(), "没有间隔不等")
-	assert.True(t, g.nextAt().IsZero())
+	assert.True(t, g.nextAt(0).IsZero())
 
-	require.NoError(t, g.wait(context.Background(), 61*time.Second))
+	mustAcquire(t, g, context.Background(), 61*time.Second)(true)
 	assert.Empty(t, clock.Slept(), "第一次马上发")
 	clock.Advance(20 * time.Second)
-	require.NoError(t, g.wait(context.Background(), 61*time.Second))
+	mustAcquire(t, g, context.Background(), 61*time.Second)(true)
 	assert.Equal(t, []time.Duration{41 * time.Second}, clock.Slept(), "第二次等到第一次以后 61 秒")
 
 	clock.Advance(5 * time.Minute)
-	require.NoError(t, g.wait(context.Background(), 61*time.Second))
+	mustAcquire(t, g, context.Background(), 61*time.Second)(true)
 	assert.Len(t, clock.Slept(), 1, "过了间隔的不等")
+}
+
+// 间隔从上一次请求结束时算：请求经代理花了 10 秒，下一次在它结束以后满 61 秒才发（按开始算，站点看到的只隔 51 秒）。
+func TestSearchGate_CountsFromRequestEnd(t *testing.T) {
+	start := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	clock := newGateClock(t, start)
+	g := newSearchGate()
+	done := mustAcquire(t, g, context.Background(), 61*time.Second)
+	clock.Advance(10 * time.Second)
+	done(true)
+	assert.Equal(t, start.Add(71*time.Second), g.nextAt(61*time.Second))
+
+	mustAcquire(t, g, context.Background(), 61*time.Second)(true)
+	assert.Equal(t, []time.Duration{61 * time.Second}, clock.Slept())
+
+	// 没发出去的（done(false)）不改下一次的时刻；同一个 done 调两次只算一次
+	next := g.nextAt(61 * time.Second)
+	clock.Advance(2 * time.Minute)
+	d := mustAcquire(t, g, context.Background(), 61*time.Second)
+	d(false)
+	d(true)
+	assert.Equal(t, next, g.nextAt(61*time.Second))
+	assert.Zero(t, pendingOf(g))
 }
 
 // 调用方等不到轮到的时刻（还要给请求本身留 5 秒）时不排队、不占位，回 SearchThrottledError：它也算限流，写明间隔与还要等多久。
 func TestSearchGate_ThrottlesWhenCallerCannotWait(t *testing.T) {
-	newGateClock(t, time.Now())
-	var g searchGate
-	require.NoError(t, g.wait(context.Background(), 61*time.Second))
-	first := g.nextAt()
+	clock := newGateClock(t, time.Now())
+	g := newSearchGate()
+	mustAcquire(t, g, context.Background(), 61*time.Second)(true)
+	first := g.nextAt(61 * time.Second)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), clock.Now().Add(30*time.Second))
 	defer cancel()
-	err := g.wait(ctx, 61*time.Second)
+	_, err := g.acquire(ctx, 61*time.Second)
 	require.Error(t, err)
 	assert.True(t, IsSearchThrottled(err))
 	assert.True(t, errors.Is(err, ErrRateLimited), "本地没发的也算限流：刷流照样不再读这个站点")
@@ -93,29 +132,128 @@ func TestSearchGate_ThrottlesWhenCallerCannotWait(t *testing.T) {
 	assert.InDelta(t, 61, te.Wait.Seconds(), 1)
 	assert.Contains(t, err.Error(), "至少隔 61 秒")
 	assert.Contains(t, err.Error(), "这次没搜")
-	assert.Equal(t, first, g.nextAt(), "没排上的不占位")
+	assert.Equal(t, first, g.nextAt(61*time.Second), "没排上的不占位")
+	assert.Zero(t, pendingOf(g))
 
 	// 时限够等到轮到、还留出请求的时间：排上
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 70*time.Second)
+	ctx2, cancel2 := context.WithDeadline(context.Background(), clock.Now().Add(70*time.Second))
 	defer cancel2()
-	require.NoError(t, g.wait(ctx2, 61*time.Second))
-	assert.Equal(t, first.Add(61*time.Second), g.nextAt())
+	mustAcquire(t, g, ctx2, 61*time.Second)(true)
+	assert.Equal(t, first.Add(61*time.Second), g.nextAt(61*time.Second))
+
+	// 现在就能搜、只是剩下的时间不够发一次请求：不写「还要等 0 秒」
+	clock.Advance(5 * time.Minute)
+	ctx3, cancel3 := context.WithDeadline(context.Background(), clock.Now().Add(3*time.Second))
+	defer cancel3()
+	_, err = g.acquire(ctx3, 61*time.Second)
+	require.True(t, IsSearchThrottled(err))
+	assert.Contains(t, err.Error(), "剩下的时间不够发一次搜索")
+	assert.NotContains(t, err.Error(), "等 0 秒")
 }
 
-// 站点回了限流页（别处刚搜过）：从现在起再等满间隔；更晚的已占位不提前。
-func TestSearchGate_HitPushesNext(t *testing.T) {
-	start := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
-	clock := newGateClock(t, start)
-	var g searchGate
-	g.hit(0)
-	assert.True(t, g.nextAt().IsZero(), "没有间隔不记")
-	g.hit(61 * time.Second)
-	assert.Equal(t, start.Add(61*time.Second), g.nextAt())
-	clock.Advance(10 * time.Second)
-	require.NoError(t, g.wait(context.Background(), 61*time.Second))
-	assert.Equal(t, []time.Duration{51 * time.Second}, clock.Slept())
-	g.hit(61 * time.Second)
-	assert.Equal(t, start.Add(122*time.Second), g.nextAt(), "排在后面的位子不被限流页提前")
+// 一次只发一个：前一个还没结束时，后来的按「前一个结束 + 间隔」估算，等不到的马上回 throttled；排上的等前一个结束、
+// 再从那一刻起等满间隔。
+func TestSearchGate_OneAtATime(t *testing.T) {
+	clock := newGateClock(t, time.Now())
+	g := newSearchGate()
+	holder := mustAcquire(t, g, context.Background(), 61*time.Second)
+	assert.WithinDuration(t, clock.Now().Add(61*time.Second), g.nextAt(61*time.Second), time.Second, "前一个没结束：至少一个间隔以后")
+
+	short, cancel := context.WithDeadline(context.Background(), clock.Now().Add(30*time.Second))
+	defer cancel()
+	_, err := g.acquire(short, 61*time.Second)
+	require.True(t, IsSearchThrottled(err), "前一个在发：30 秒的时限等不到")
+
+	got := make(chan error, 1)
+	go func() {
+		done, err := g.acquire(context.Background(), 61*time.Second)
+		if err == nil {
+			done(true)
+		}
+		got <- err
+	}()
+	require.Eventually(t, func() bool { return pendingOf(g) == 2 }, 5*time.Second, time.Millisecond)
+	clock.Advance(8 * time.Second) // 前一个请求花了 8 秒
+	holder(true)
+	select {
+	case err := <-got:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("后一个一直没轮到")
+	}
+	assert.Equal(t, []time.Duration{61 * time.Second}, clock.Slept(), "从前一个结束起等满 61 秒")
+	assert.Zero(t, pendingOf(g))
+}
+
+// 调用方已经取消的不排队；排着的时候取消了，把位置还回去；轮到以后在等间隔时取消了，资格也还回去。
+func TestSearchGate_CancelledCallers(t *testing.T) {
+	clock := newGateClock(t, time.Now())
+	g := newSearchGate()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := g.acquire(cancelled, 61*time.Second)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, pendingOf(g))
+	assert.True(t, g.nextAt(61*time.Second).IsZero(), "取消的不占位")
+
+	holder := mustAcquire(t, g, context.Background(), 61*time.Second)
+	waitCtx, waitCancel := context.WithCancel(context.Background())
+	got := make(chan error, 1)
+	go func() {
+		_, err := g.acquire(waitCtx, 61*time.Second)
+		got <- err
+	}()
+	require.Eventually(t, func() bool { return pendingOf(g) == 2 }, 5*time.Second, time.Millisecond)
+	waitCancel()
+	require.ErrorIs(t, <-got, context.Canceled)
+	assert.Equal(t, 1, pendingOf(g))
+
+	holder(true)
+	assert.Zero(t, pendingOf(g))
+
+	// 轮到以后在等间隔时取消：资格还回去，下一次的时刻不动
+	next := g.nextAt(61 * time.Second)
+	stopping, stop := context.WithCancel(context.Background())
+	restore := SetSearchGateClockForTest(clock.Now, func(context.Context, time.Duration) error { stop(); return context.Canceled })
+	_, err = g.acquire(stopping, 61*time.Second)
+	restore()
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, pendingOf(g))
+	assert.Equal(t, next, g.nextAt(61*time.Second))
+	mustAcquire(t, g, context.Background(), 61*time.Second)(true)
+}
+
+// 排着的时候前一个请求拖得太久：轮到时剩下的时间不够了，不发、回 throttled、把资格还回去；时限到了还在排的也回 throttled。
+func TestSearchGate_DeadlineWhileQueued(t *testing.T) {
+	clock := newGateClock(t, time.Now())
+	g := newSearchGate()
+	holder := mustAcquire(t, g, context.Background(), 61*time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), clock.Now().Add(70*time.Second))
+	defer cancel()
+	got := make(chan error, 1)
+	go func() {
+		_, err := g.acquire(ctx, 61*time.Second)
+		got <- err
+	}()
+	require.Eventually(t, func() bool { return pendingOf(g) == 2 }, 5*time.Second, time.Millisecond)
+	clock.Advance(40 * time.Second) // 前一个请求花了 40 秒：轮到的时刻是 101 秒，时限 70 秒
+	holder(true)
+	err := <-got
+	require.True(t, IsSearchThrottled(err), "%v", err)
+	assert.Zero(t, pendingOf(g))
+	mustAcquire(t, g, context.Background(), 61*time.Second)(true)
+
+	// 前一个一直没结束、等着的时限到了：回 throttled，位置还回去
+	newGateClock(t, time.Now().Add(-time.Hour)) // 假时钟比真实时间早一小时：开头的估算不拦，时限按真实时间到
+	g2 := newSearchGate()
+	holder2 := mustAcquire(t, g2, context.Background(), 61*time.Second)
+	short, cancelShort := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelShort()
+	_, err = g2.acquire(short, 61*time.Second)
+	require.True(t, IsSearchThrottled(err), "%v", err)
+	assert.Equal(t, 1, pendingOf(g2))
+	holder2(true)
+	assert.Zero(t, pendingOf(g2))
 }
 
 // paceDriver 是有站点定义的假驱动：每次 Execute 记一次，ParseSearch 按 parseErr 回。
@@ -125,6 +263,8 @@ type paceDriver struct {
 	mu       sync.Mutex
 	executes int
 	parseErr error
+	// execute 不为 nil 时每次 Execute 调它（第几次，从 1 起），用它的错误
+	execute func(n int) error
 }
 
 func (d *paceDriver) GetSiteDefinition() *SiteDefinition { return d.def }
@@ -133,8 +273,14 @@ func (d *paceDriver) PrepareSearch(SearchQuery) (string, error) { return "torren
 
 func (d *paceDriver) Execute(context.Context, string) (string, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.executes++
+	n, fn := d.executes, d.execute
+	d.mu.Unlock()
+	if fn != nil {
+		if err := fn(n); err != nil {
+			return "", err
+		}
+	}
 	return "page", nil
 }
 
@@ -201,6 +347,147 @@ func TestBaseSite_RateLimitedPageDelaysNextSearch(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, IsSearchThrottled(err), "这是站点回的限流")
 	assert.WithinDuration(t, clock.Now().Add(61*time.Second), site.NextSearch(), time.Second)
+}
+
+// newPacedSite 建一个 61 秒搜索间隔的 HDSky 假站点。
+func newPacedSite(drv *paceDriver) *BaseSite[string, string] {
+	if drv.def == nil {
+		drv.def = &SiteDefinition{ID: "hdsky", SearchInterval: 61 * time.Second}
+	}
+	return NewBaseSite[string, string](drv, BaseSiteConfig{ID: "hdsky", Name: "HDSky", Kind: SiteNexusPHP, RateLimit: 100, RateBurst: 100, Logger: zap.NewNop()})
+}
+
+// 请求本身很慢（经代理 10 秒）时，站点看到的两次搜索也隔满 61 秒：下一次从上一次请求结束时算。
+func TestBaseSite_SearchGapCountsFromRequestEnd(t *testing.T) {
+	clock := newGateClock(t, time.Now())
+	var mu sync.Mutex
+	var starts, ends []time.Time
+	drv := &paceDriver{execute: func(int) error {
+		mu.Lock()
+		defer mu.Unlock()
+		starts = append(starts, clock.Now())
+		clock.Advance(10 * time.Second)
+		ends = append(ends, clock.Now())
+		return nil
+	}}
+	site := newPacedSite(drv)
+	for _, kw := range []string{"a", "b", "c"} {
+		_, err := site.Search(context.Background(), SearchQuery{Keyword: kw})
+		require.NoError(t, err)
+	}
+	require.Len(t, starts, 3)
+	for i := 1; i < 3; i++ {
+		assert.GreaterOrEqual(t, starts[i].Sub(ends[i-1]), 61*time.Second, "第 %d 次", i+1)
+	}
+}
+
+// 同一个站点同时来的几个搜索（按条目搜索几个关键字一起搜）一个一个发，每两个之间隔满间隔。
+func TestBaseSite_ConcurrentSearchesGoOneByOne(t *testing.T) {
+	clock := newGateClock(t, time.Now())
+	var mu sync.Mutex
+	inFlight, maxInFlight := 0, 0
+	var starts, ends []time.Time
+	drv := &paceDriver{execute: func(int) error {
+		mu.Lock()
+		inFlight++
+		maxInFlight = max(maxInFlight, inFlight)
+		starts = append(starts, clock.Now())
+		mu.Unlock()
+		clock.Advance(3 * time.Second)
+		mu.Lock()
+		inFlight--
+		ends = append(ends, clock.Now())
+		mu.Unlock()
+		return nil
+	}}
+	site := newPacedSite(drv)
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	for i := range 3 {
+		wg.Go(func() {
+			_, errs[i] = site.Search(context.Background(), SearchQuery{Keyword: fmt.Sprintf("k%d", i)})
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, maxInFlight, "一次只发一个")
+	require.Len(t, starts, 3)
+	for i := 1; i < 3; i++ {
+		assert.GreaterOrEqual(t, starts[i].Sub(ends[i-1]), 61*time.Second)
+	}
+}
+
+// 一时出错（502）以后的重试也是一次搜索：排在同一个队里，等上一次结束满间隔才发。
+func TestBaseSite_SearchRetryWaitsForInterval(t *testing.T) {
+	oldBase, oldMin := siteRetryBase, siteRetryMinAttempt
+	siteRetryBase, siteRetryMinAttempt = time.Millisecond, 0
+	t.Cleanup(func() { siteRetryBase, siteRetryMinAttempt = oldBase, oldMin })
+	clock := newGateClock(t, time.Now())
+	drv := &paceDriver{execute: func(n int) error {
+		if n == 1 {
+			return &HTTPStatusError{Code: http.StatusBadGateway}
+		}
+		return nil
+	}}
+	site := newPacedSite(drv)
+	_, err := site.Search(context.Background(), SearchQuery{Keyword: "a"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, drv.count())
+	assert.Equal(t, []time.Duration{61 * time.Second}, clock.Slept(), "重试等满间隔")
+}
+
+// 排队与拿限速令牌时调用方取消了：不发请求，排队还回去。
+func TestBaseSite_SearchCancelledBeforeSend(t *testing.T) {
+	newGateClock(t, time.Now())
+	drv := &paceDriver{}
+	site := newPacedSite(drv)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := site.Search(ctx, SearchQuery{Keyword: "a"})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, drv.count())
+	assert.True(t, site.NextSearch().IsZero(), "没发的不占位")
+
+	// 限速令牌等不到（令牌桶空了、时限很短）：排队还回去
+	slow := NewBaseSite[string, string](&paceDriver{def: &SiteDefinition{ID: "hdsky", SearchInterval: 61 * time.Second}},
+		BaseSiteConfig{ID: "hdsky", Name: "HDSky", Kind: SiteNexusPHP, RateLimit: 0.001, RateBurst: 1, Logger: zap.NewNop()})
+	slow.limiter.Allow()
+	short, cancelShort := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancelShort()
+	_, err = slow.Search(short, SearchQuery{Keyword: "a"})
+	require.Error(t, err)
+	assert.False(t, IsSearchThrottled(err))
+	assert.Zero(t, pendingOf(slow.searchGate()))
+	assert.True(t, slow.NextSearch().IsZero())
+}
+
+// 站点实例重建（改 Cookie、站点代理）以后，新实例接着用旧实例的排队：刚搜过的仍然算数。别的站点、nil 不动。
+func TestCarrySearchPacing(t *testing.T) {
+	clock := newGateClock(t, time.Now())
+	old := newPacedSite(&paceDriver{})
+	_, err := old.Search(context.Background(), SearchQuery{Keyword: "a"})
+	require.NoError(t, err)
+
+	next := newPacedSite(&paceDriver{})
+	CarrySearchPacing(old, next)
+	assert.Equal(t, old.NextSearch(), next.NextSearch())
+	ctx, cancel := context.WithDeadline(context.Background(), clock.Now().Add(20*time.Second))
+	defer cancel()
+	_, err = next.Search(ctx, SearchQuery{Keyword: "b"})
+	require.True(t, IsSearchThrottled(err), "新实例也知道刚搜过")
+
+	other := NewBaseSite[string, string](&paceDriver{def: &SiteDefinition{ID: "mteam"}}, BaseSiteConfig{ID: "mteam", Name: "M-Team", Kind: SiteMTorrent, Logger: zap.NewNop()})
+	CarrySearchPacing(old, other)
+	assert.NotSame(t, old.searchGate(), other.searchGate(), "不是同一个站点不接")
+	fresh := newPacedSite(&paceDriver{})
+	CarrySearchPacing(nil, fresh)
+	CarrySearchPacing(old, nil)
+	notPaced := &MockSite{}
+	notPaced.On("ID").Return("hdsky")
+	CarrySearchPacing(notPaced, fresh)
+	assert.True(t, fresh.NextSearch().IsZero())
 }
 
 // 多站点搜索：本地按间隔没发出的那个站点的错误标 Throttled，站点自己出的错不标。
