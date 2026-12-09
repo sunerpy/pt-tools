@@ -4522,6 +4522,9 @@ export type SubscriptionSource = "manual" | "explore" | "douban" | "chatops" | "
 /** 空串不限；prefer 优先；require 必须有；avoid 不要（只有 Remux 与 HDR 有） */
 export type QualityPref = "" | "prefer" | "require" | "avoid";
 
+/** 质量档案的杜比视界：不限、不要只有杜比视界的（P5）、不要杜比视界。 */
+export type DolbyVisionPref = "" | "no_p5" | "avoid";
+
 export interface SubscribeSettings {
   enabled: boolean;
   search_interval_hours: number;
@@ -4556,6 +4559,7 @@ export interface QualityProfile {
   hdr: QualityPref;
   chinese_subs: QualityPref;
   free: QualityPref;
+  dolby_vision: DolbyVisionPref;
   groups: string[];
   min_size_gb: number;
   max_size_gb: number;

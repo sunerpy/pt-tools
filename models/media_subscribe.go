@@ -33,6 +33,9 @@ const (
 	MediaPrefAvoid   = "avoid"
 )
 
+// MediaDVNoP5 是质量档案「杜比视界」的「不要只有杜比视界的（P5）」；这一项另外还有空串（不限）与 MediaPrefAvoid（不要杜比视界）。
+const MediaDVNoP5 = "no_p5"
+
 // 订阅下载的种子的状态。
 const (
 	MediaSubTorrentDownloading = "downloading"
@@ -64,6 +67,8 @@ type MediaQualityProfile struct {
 	HDR         string `gorm:"column:hdr;size:16;not null;default:''" json:"hdr"`
 	ChineseSubs string `gorm:"size:16;not null;default:''" json:"chinese_subs"`
 	Free        string `gorm:"size:16;not null;default:''" json:"free"`
+	// DolbyVision 是杜比视界：空串（不限）、MediaDVNoP5（不要只有杜比视界的，多半是 P5）、MediaPrefAvoid（不要杜比视界）
+	DolbyVision string `gorm:"size:16;not null;default:''" json:"dolby_vision"`
 	// Groups 是偏好的制作组（JSON 数组）
 	Groups string `gorm:"type:text;not null;default:''" json:"-"`
 	// MinSizeGB、MaxSizeGB 是体积区间（0 不限）：电影按整部算，剧集按每集算
