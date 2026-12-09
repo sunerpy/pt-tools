@@ -37,6 +37,7 @@ import {
   EPISODE_STATES,
   RULE_MODES,
   episodeState,
+  forecastText,
   isFollow,
   keywordLines,
   lockText,
@@ -471,6 +472,13 @@ watch(
         </div>
         <div v-if="followLine.length" class="sdd__sub" data-testid="sub-detail-follow">
           <span v-for="t in followLine" :key="t">{{ t }}</span>
+        </div>
+        <div
+          v-for="f in detail.forecast ?? []"
+          :key="f.day_index"
+          class="sdd__sub"
+          :data-testid="`sub-detail-forecast-${f.day_index}`">
+          {{ forecastText(f) }}
         </div>
         <div v-if="keywordLine.length" class="sdd__sub" data-testid="sub-detail-keywords">
           <span v-for="t in keywordLine" :key="t">{{ t }}</span>

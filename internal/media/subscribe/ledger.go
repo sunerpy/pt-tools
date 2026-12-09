@@ -36,6 +36,8 @@ type ledger struct {
 	rows          []models.MediaSubscriptionEpisode
 	// required 是必需集（起始集以后、没有跳过的），missing 是其中已播、不在库也不在下载的（含等版本的）
 	required, missing []int
+	// forecast 是按前几集的发布时间算的预测（按播出时间排下次搜索时用，见 forecast.go）；只有 withForecast 带上
+	forecast releaseForecast
 	// aired 是必需集里已经播出的集数
 	aired int
 	// listErr 不为空时读不到下载器里的种子：这一轮不推缺的集，免得重复下载正在下载的集

@@ -1003,6 +1003,7 @@ describe("订阅", () => {
         ],
       },
       torrent_list: [],
+      forecast: [{ day_index: 0, from_minutes: 40, to_minutes: 70, samples: 4, probe_minutes: 10 }],
     });
     api.episodeRules.mockResolvedValue([
       {
@@ -1037,6 +1038,9 @@ describe("订阅", () => {
     await vi.waitFor(() => expect(q("sub-ep-5")).not.toBeNull());
     expect(q("sub-detail-follow")!.textContent).toContain("版本锁 HHWEB 1080p");
     expect(q("sub-detail-follow")!.textContent).toContain("追完以后追下一季");
+    expect(q("sub-detail-forecast-0")!.textContent).toContain(
+      "前几集一般在播出后 40 分钟到 1 小时 10 分钟出现（4 集），那段时间每 10 分钟搜一次",
+    );
 
     // 在等锁住的版本的那一集：可以跳过，也可以换版本
     q("sub-ep-5")!.click();

@@ -155,7 +155,7 @@ func (s *Service) SetMonitored(ctx context.Context, id uint, on, searchNow bool)
 			lg, _ = s.rebuildLedger(ctx, &row, rebuildOpts{set: set})
 			s.mu.Unlock()
 		}
-		upd["status"], upd["next_search_at"] = models.MediaSubActive, s.nextSearch(&row, set, lg, now)
+		upd["status"], upd["next_search_at"] = models.MediaSubActive, s.nextSearch(&row, set, s.withForecast(ctx, &row, lg), now)
 	}
 	if len(upd) == 0 {
 		return &row, nil
