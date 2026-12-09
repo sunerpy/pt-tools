@@ -57,6 +57,35 @@ func (s *DataSharing) Sharers(t Torrent) []Torrent {
 	return out
 }
 
+// FileSharers 返回和 t 用着同一个文件的种子（不含 t 自己，按下载器列出的顺序）：数据路径相同、文件列表里有完整路径相同的文件，
+// 读不到哪一个的文件列表时也算。改 t 的保存路径会把它的文件挪走，这些种子就坏了。和 Sharers 不同，这里总要读文件列表：
+// 分集种子都放在同名的整季文件夹里时，数据路径相同、文件各是各的，挪一个不碍别的。
+func (s *DataSharing) FileSharers(t Torrent) []Torrent {
+	cands := s.candidates(t)
+	if len(cands) == 0 {
+		return nil
+	}
+	ft := s.fileSet(t)
+	var out []Torrent
+	for _, o := range cands {
+		fo := s.fileSet(o)
+		if ft == nil || fo == nil || overlaps(ft, fo) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// overlaps 报告两组文件里有没有同一个文件。
+func overlaps(a, b map[string]bool) bool {
+	for f := range a {
+		if b[f] {
+			return true
+		}
+	}
+	return false
+}
+
 // Check 和 Sharers 一样，只是分成确认共用的（shared）与读不到文件列表、按共用算的（unsure）：
 // 要写明原因的地方（转移做种）据此区分「确实共用」和「这次没能确认」。
 func (s *DataSharing) Check(t Torrent) (shared, unsure []Torrent) {
@@ -125,13 +154,11 @@ func (s *DataSharing) compare(a, b Torrent) int {
 		return dataSame
 	}
 	fa, fb := s.fileSet(a), s.fileSet(b)
-	if fa == nil || fb == nil {
+	switch {
+	case fa == nil || fb == nil:
 		return dataUnknown
-	}
-	for f := range fa {
-		if fb[f] {
-			return dataSame
-		}
+	case overlaps(fa, fb):
+		return dataSame
 	}
 	return dataDiffer
 }

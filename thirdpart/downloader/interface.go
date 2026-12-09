@@ -43,6 +43,17 @@ var (
 	ErrAddRejected = errors.New("add rejected by downloader")
 )
 
+// Running 报告种子是不是明确在跑：在下载、做种或排队。停着的（qBittorrent 4 的暂停、5 的停止，Transmission 的停止）之外，
+// 校验、出错（含文件丢失）、移动这些状态会盖住暂停，状态过去以后种子又是停着的；对这些状态调恢复是安全的。
+// 刷流交还暂停过的种子（见 scheduler.BrushRunning）、追剧接管刷流的种子时按它判断要不要先恢复。
+func Running(t Torrent) bool {
+	switch t.State {
+	case TorrentDownloading, TorrentSeeding, TorrentQueued:
+		return true
+	}
+	return false
+}
+
 // AddRejected 是下载器明确拒绝加入时返回的错误：文字是 msg，errors.Is(err, ErrAddRejected) 为真。
 func AddRejected(msg string) error { return addRejectedError{msg: msg} }
 
