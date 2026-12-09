@@ -100,6 +100,7 @@ An error responds with `{"error": "code", "message": "explanation"}`. `message` 
 | GET    | `/images/tmdb/{size}/{file}`                  | Read             | A TMDB image (poster), fetched by pt-tools                                    |
 | GET    | `/updates`                                    | Read             | Whether a newer release exists                                                |
 | GET    | `/assistant/status`                           | Read             | Whether the AI assistant is on, its model, and whether you can confirm        |
+| POST   | `/assistant/transcribe`                       | Read             | Have Voltip turn a recording into text                                        |
 | GET    | `/assistant/conversations`                    | Read             | Your AI assistant conversations                                               |
 | POST   | `/assistant/conversations`                    | Read             | Create a conversation, optionally sending the first message                   |
 | GET    | `/assistant/conversations/{id}`               | Read             | A conversation's messages and pending actions                                 |
@@ -527,7 +528,13 @@ These endpoints match the web page AI assistant; see [AI assistant](../guide/ass
 
 ### GET /assistant/status
 
-Responds with `enabled` (turned on, with an endpoint and a model configured), `model`, `can_confirm` (whether the caller can confirm actions) and `chatops`. It never contains the API key or the endpoint. On a host without these endpoints, `features` in `GET /meta` has no `assistant`.
+Responds with `enabled` (turned on, with an endpoint and a model configured), `model`, `can_confirm` (whether the caller can confirm actions) and `chatops`, plus `voice: true` when voice input is configured (both the Voltip endpoint and access token are set). It never contains the API key or the endpoint. On a host without these endpoints, `features` in `GET /meta` has no `assistant`; on a host whose version does not support voice input from the app yet, there is no `voice`.
+
+### POST /assistant/transcribe
+
+The request body is a recording with `Content-Type: audio/wav`, 16 kHz mono 16-bit, at most 20 MB (at most 16 MB per request over the remote relay; the app records up to 5 minutes, about 9.6 MB). `?language=` sets the recognition language (a code such as `zh` or `en`, or `auto`); without it the setting is used. pt-tools hands the recording to the configured Voltip and responds with `{"text": "…"}`; `text` is empty when nothing was said. The Voltip endpoint and access token stay on the host.
+
+Errors: 409 (`voice_disabled`) when voice input is not configured; 400 (`invalid_argument`) when the body is not a WAV or the language is invalid; 413 (`too_large`) when it is too large; 502 (`upstream`) when Voltip cannot be reached, rejects the token or is busy, with the reason in `message`.
 
 ### GET /assistant/conversations
 

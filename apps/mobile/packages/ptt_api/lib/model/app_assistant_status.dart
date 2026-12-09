@@ -17,6 +17,7 @@ class AppAssistantStatus {
     required this.model,
     required this.canConfirm,
     required this.chatops,
+    this.voice,
   });
 
   /// 启用了而且接口地址与模型都配好了
@@ -31,12 +32,22 @@ class AppAssistantStatus {
   /// 通知渠道里的非命令消息交不交给助手
   bool chatops;
 
+  /// 服务端配了语音输入（Voltip）：App 显示话筒，录音交给 transcribeAssistantVoice。没配、或者服务端版本还不支持时没有这一项
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  bool? voice;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppAssistantStatus &&
     other.enabled == enabled &&
     other.model == model &&
     other.canConfirm == canConfirm &&
-    other.chatops == chatops;
+    other.chatops == chatops &&
+    other.voice == voice;
 
   @override
   int get hashCode =>
@@ -44,10 +55,11 @@ class AppAssistantStatus {
     (enabled.hashCode) +
     (model.hashCode) +
     (canConfirm.hashCode) +
-    (chatops.hashCode);
+    (chatops.hashCode) +
+    (voice == null ? 0 : voice!.hashCode);
 
   @override
-  String toString() => 'AppAssistantStatus[enabled=$enabled, model=$model, canConfirm=$canConfirm, chatops=$chatops]';
+  String toString() => 'AppAssistantStatus[enabled=$enabled, model=$model, canConfirm=$canConfirm, chatops=$chatops, voice=$voice]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -55,6 +67,11 @@ class AppAssistantStatus {
       json[r'model'] = this.model;
       json[r'can_confirm'] = this.canConfirm;
       json[r'chatops'] = this.chatops;
+    if (this.voice != null) {
+      json[r'voice'] = this.voice;
+    } else {
+      json[r'voice'] = null;
+    }
     return json;
   }
 
@@ -85,6 +102,7 @@ class AppAssistantStatus {
         model: mapValueOfType<String>(json, r'model')!,
         canConfirm: mapValueOfType<bool>(json, r'can_confirm')!,
         chatops: mapValueOfType<bool>(json, r'chatops')!,
+        voice: mapValueOfType<bool>(json, r'voice'),
       );
     }
     return null;

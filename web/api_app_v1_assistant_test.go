@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/assistant"
+	"github.com/sunerpy/pt-tools/internal/remote"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/web/middleware"
 )
@@ -37,7 +40,7 @@ func newAppAssistantEnv(t *testing.T) (*appEnv, *fakeChatLLM) {
 		defer cancel()
 		_ = svc.Close(ctx)
 	})
-	// 也配上语音输入：App API 的状态里不回它（识别接口只认网页登录），见 TestAppAssistant_ReadOnlyTokenChats
+	// 也配上语音输入：App API 的状态里回 voice（见 TestAppAssistant_ReadOnlyTokenChats），识别见 TestAppAssistant_Transcribe
 	voiceURL, voiceToken := "http://127.0.0.1:47840/v1", "voltip-app-test-000000"
 	_, err := svc.SaveSettings(context.Background(), assistant.SettingsInput{
 		Enabled: true, BaseURL: srv.URL + "/v1", Model: "fake", VoiceBaseURL: &voiceURL, VoiceToken: &voiceToken,
@@ -100,7 +103,7 @@ func TestAppAssistant_ReadOnlyTokenChats(t *testing.T) {
 
 	w := e.do(appReq{method: http.MethodGet, path: "/api/app/v1/assistant/status", bearer: tok})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.JSONEq(t, `{"enabled":true,"model":"fake","can_confirm":false,"chatops":false}`, w.Body.String())
+	assert.JSONEq(t, `{"enabled":true,"model":"fake","can_confirm":false,"chatops":false,"voice":true}`, w.Body.String())
 
 	w = e.do(appReq{method: http.MethodPost, path: "/api/app/v1/assistant/conversations", body: `{"message":"最近抓了什么"}`, bearer: tok})
 	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
@@ -277,7 +280,7 @@ func TestAppAssistant_EveryRouteGuards(t *testing.T) {
 			routes = append(routes, rt)
 		}
 	}
-	require.Len(t, routes, 9)
+	require.Len(t, routes, 10)
 	for _, rt := range routes {
 		r := httptest.NewRequest(rt.Method, appPrefix+rt.Path, strings.NewReader(`{}`))
 		r.SetPathValue("id", "1")
@@ -413,4 +416,131 @@ func TestAppAssistant_ReasoningOnlyInMessages(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code, "App API 不收附件")
 	w = e.do(appReq{method: http.MethodPost, path: fmt.Sprintf("/api/app/v1/assistant/conversations/%d/messages", created.Conversation.ID), body: `{"text":"x","effort":"max"}`, bearer: tok})
 	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// fakeVoltip 是假的 Voltip 本机服务：识别回 text，busy 时回 503；记下收到的令牌与录音大小。
+type fakeVoltip struct {
+	mu    sync.Mutex
+	text  string
+	busy  bool
+	auths []string
+	sizes []int
+}
+
+func (f *fakeVoltip) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/v1/audio/transcriptions" {
+		http.NotFound(w, r)
+		return
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	data, _ := io.ReadAll(file)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.auths = append(f.auths, r.Header.Get("Authorization"))
+	f.sizes = append(f.sizes, len(data))
+	if f.busy {
+		http.Error(w, "Voltip 正忙", http.StatusServiceUnavailable)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"text": f.text})
+}
+
+// appWAV 是 n 字节音频数据的 WAV（只有识别要看的文件头）。
+func appWAV(n int) string {
+	b := make([]byte, 44+n)
+	copy(b, "RIFF")
+	copy(b[8:], "WAVEfmt ")
+	return string(b)
+}
+
+// App 的语音输入：服务端配了 Voltip 时状态回 voice，识别接口把 WAV 交给 Voltip、回文字（只读令牌就能用，令牌不出现在
+// 回应里）；没配、不是 WAV、语言不对、太大、Voltip 出错各自回明白的错误；远程设备经隧道同样能用。
+func TestAppAssistant_Transcribe(t *testing.T) {
+	e, _ := newAppAssistantEnv(t)
+	voltip := &fakeVoltip{text: "暂停所有下载"}
+	vs := httptest.NewServer(voltip)
+	t.Cleanup(vs.Close)
+	tok := e.token("app:read")
+	const voiceToken = "voltip-app-test-111111"
+	path := appPrefix + "/assistant/transcribe"
+	post := func(body, query string) *httptest.ResponseRecorder {
+		return e.do(appReq{method: http.MethodPost, path: path + query, body: body, contentType: "audio/wav", bearer: tok})
+	}
+
+	// 地址指向的 Voltip 没开：502，写明连不上，不带令牌
+	w := post(appWAV(320), "")
+	assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
+	assert.Equal(t, "upstream", errorCode(t, w))
+	assert.NotContains(t, w.Body.String(), "voltip-app-test-000000")
+
+	setVoice := func(base, token string) {
+		t.Helper()
+		cur, err := e.srv.assistant.Settings(context.Background())
+		require.NoError(t, err)
+		_, err = e.srv.assistant.SaveSettings(context.Background(), assistant.SettingsInput{
+			Enabled: true, BaseURL: cur.BaseURL, Model: "fake", VoiceBaseURL: &base, VoiceToken: &token,
+		})
+		require.NoError(t, err)
+	}
+	setVoice(vs.URL+"/v1", voiceToken)
+
+	w = post(appWAV(320), "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{"text":"暂停所有下载"}`, w.Body.String())
+	assertNoSecrets(t, w.Body.Bytes())
+	w = e.do(appReq{method: http.MethodGet, path: appPrefix + "/assistant/status", bearer: tok})
+	assert.Contains(t, w.Body.String(), `"voice":true`)
+	assertNoSecrets(t, w.Body.Bytes())
+	assert.NotContains(t, w.Body.String(), vs.URL, "Voltip 的地址不给 App")
+	voltip.mu.Lock()
+	assert.Equal(t, []string{"Bearer " + voiceToken}, voltip.auths[len(voltip.auths)-1:])
+	assert.Equal(t, 44+320, voltip.sizes[len(voltip.sizes)-1])
+	voltip.mu.Unlock()
+
+	for _, c := range []struct {
+		body, query string
+		status      int
+		code        string
+	}{
+		{"not a wav at all, just some text here.......", "", http.StatusBadRequest, "invalid_argument"},
+		{appWAV(16), "?language=zh%3Bx", http.StatusBadRequest, "invalid_argument"},
+		{appWAV(assistant.MaxVoiceBytes), "", http.StatusRequestEntityTooLarge, "too_large"},
+	} {
+		w = post(c.body, c.query)
+		assert.Equal(t, c.status, w.Code, w.Body.String())
+		assert.Equal(t, c.code, errorCode(t, w))
+	}
+
+	voltip.mu.Lock()
+	voltip.busy = true
+	voltip.mu.Unlock()
+	w = post(appWAV(16), "")
+	assert.Equal(t, http.StatusBadGateway, w.Code)
+	assert.Equal(t, "upstream", errorCode(t, w))
+	assert.Contains(t, w.Body.String(), "正忙")
+	assert.NotContains(t, w.Body.String(), voiceToken)
+	voltip.mu.Lock()
+	voltip.busy = false
+	voltip.mu.Unlock()
+
+	// 远程设备（只读）经隧道也能用：主体是设备，不是令牌
+	d := e.srv.RemoteDispatcher()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(appWAV(64)))
+	req.Header.Set("Content-Type", "audio/wav")
+	rw := httptest.NewRecorder()
+	d.ServeRemote(rw, req, remote.Peer{Device: remote.Device{ID: 7, Name: "手机", Scopes: remote.ScopesRead}, Via: remote.ViaRelay})
+	require.Equal(t, http.StatusOK, rw.Code, rw.Body.String())
+	assert.JSONEq(t, `{"text":"暂停所有下载"}`, rw.Body.String())
+
+	// 关掉语音输入：状态里没有 voice，识别回 409
+	setVoice("", "")
+	w = e.do(appReq{method: http.MethodGet, path: appPrefix + "/assistant/status", bearer: tok})
+	assert.NotContains(t, w.Body.String(), `"voice"`)
+	w = post(appWAV(16), "")
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Equal(t, "voice_disabled", errorCode(t, w))
 }

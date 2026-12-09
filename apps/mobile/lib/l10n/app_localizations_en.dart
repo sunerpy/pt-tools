@@ -1026,6 +1026,27 @@ class SEn extends S {
   String get assistantStop => 'Stop';
 
   @override
+  String get assistantVoiceStart => 'Voice input';
+
+  @override
+  String get assistantVoiceStop => 'Stop recording';
+
+  @override
+  String assistantVoiceRecording(String time) {
+    return 'Recording $time, tap the mic again to stop';
+  }
+
+  @override
+  String get assistantVoiceTranscribing => 'Transcribing…';
+
+  @override
+  String get assistantVoiceNoPermission =>
+      'No microphone access: allow pt-tools to use the microphone in system settings';
+
+  @override
+  String get assistantVoiceEmpty => 'No speech heard';
+
+  @override
   String get assistantEmpty =>
       'Try: \"How are my sites doing?\", \"How many torrents are downloading?\", \"Search for Dune 2160p\"';
 

@@ -169,5 +169,6 @@ lib/model/app_torrent_file.dart
 lib/model/app_torrent_page.dart
 lib/model/app_torrent_target.dart
 lib/model/app_totals.dart
+lib/model/app_transcript.dart
 lib/model/app_updates.dart
 pubspec.yaml
