@@ -72,7 +72,7 @@ Smart brushing (择优刷流) is off by default and needs a total size limit. Wh
 - At most 2 torrents are replaced per round. When two are not enough to make room, none is removed, the round stops there, and the run history says why.
 - Torrents are removed before the push: when the disk is nearly full, pushing first would be refused by the disk-space protection. If the push then fails (for example the site's seeding capacity is full), the removed torrents are not restored.
 - Replacement only happens when the total size limit blocks a new torrent. Reaching the concurrent download or daily limit still stops the round as before.
-- Removal follows the setting 删种时连数据一起删 (delete data with the torrent); data still used by another torrent is kept. The run history and the torrent list give the reason as "择优刷流：最近 24 小时上传效率 0.8 MB/GB·h，低于 50，换成 <new torrent title>" (smart brushing: 0.8 MB/GB·h over 24 hours, below 50, replaced by …).
+- Removal follows the setting 删种时连数据一起删 (delete data with the torrent); data still used by another torrent is kept. The run history and the torrent list give the reason as "择优刷流：最近 24 小时上传效率 0.8 MB/GB·h，低于 50，换成 …" (smart brushing: 0.8 MB/GB·h over 24 hours, below 50, replaced by the new torrent).
 - Pausing is not used instead of removing: a paused torrent stops reporting to the tracker, which risks H&R.
 
 ## Run windows
