@@ -456,6 +456,7 @@ describe("订阅", () => {
             {
               id: 31,
               name: "E01.mkv",
+              probe: "2160p · HEVC · HDR Vivid",
               episode: 1,
               status: "done",
               scrape_status: "partial",
@@ -505,6 +506,7 @@ describe("订阅", () => {
     expect(files).toContain("E01.mkv");
     expect(files).toContain("S04E01");
     expect(files).toContain("部分刮削");
+    expect(files).toContain("2160p · HEVC · HDR Vivid");
     expect(files).toContain("豆瓣没取到");
     expect(files).toContain("目标已有同名文件");
     expect(files).toContain("正在自动重试");

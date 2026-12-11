@@ -107,6 +107,8 @@ type Config struct {
 	SubtitleSites SubtitleSites
 	// CSFHTTP 为空时用 csf.NewHTTPClient（测试里换成 httptest 的）
 	CSFHTTP *http.Client
+	// Prober 实测整理好的文件的画面（probe.Runner，调本机的 mediainfo）；为空时不测
+	Prober Prober
 }
 
 // MediaHint 是订阅（追剧）推送或认领的种子要的条目与媒体库。
@@ -272,6 +274,8 @@ type Settings struct {
 	WatchIntervalMin int `json:"watch_interval_min"`
 	// WatchRealtime 是实时目录监控：监控目录里有改动时提前扫描那一项（默认开）
 	WatchRealtime bool `json:"watch_realtime"`
+	// ProbeAvailable 报告装没装 mediainfo（整理好的文件按它实测画面，见 probe.go）；只读，保存时不看
+	ProbeAvailable bool `json:"probe_available"`
 }
 
 // SettingsInput 是保存设置的请求（AutoSince 由服务在打开自动整理时记下）。
@@ -350,7 +354,14 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	return viewSettings(row), nil
+	return s.viewSettings(row), nil
+}
+
+// viewSettings 是给界面看的设置，带上装没装 mediainfo。
+func (s *Service) viewSettings(row models.MediaOrganizeSetting) Settings {
+	v := viewSettings(row)
+	v.ProbeAvailable = s.cfg.Prober != nil && s.cfg.Prober.Available()
+	return v
 }
 
 func cleanStrings(in []string, what, sep string) ([]string, error) {
@@ -462,7 +473,7 @@ func (s *Service) SaveSettings(ctx context.Context, in SettingsInput) (Settings,
 	}).Create(&row).Error; err != nil {
 		return Settings{}, fmt.Errorf("保存整理设置失败: %w", err)
 	}
-	return viewSettings(row), nil
+	return s.viewSettings(row), nil
 }
 
 // scope 是自动整理与定期扫描的范围。

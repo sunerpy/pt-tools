@@ -40,6 +40,8 @@ type TorrentFile struct {
 	NextRetryAt  *time.Time `json:"next_retry_at,omitempty"`
 	// Retrying 是整理队列里正在重试它
 	Retrying bool `json:"retrying,omitempty"`
+	// Probe 是实测的画面（「2160p · HEVC · 杜比视界 P5（没有 HDR10）」），还没测或测不了时为空
+	Probe string `json:"probe,omitempty"`
 }
 
 // torrentViews 给订阅的种子带上整理记录（一次查完这些种子的记录）。blocked 是这个订阅的条目的黑名单：
@@ -68,6 +70,7 @@ func (s *Service) torrentViews(ctx context.Context, torrents []models.MediaSubsc
 			f := TorrentFile{
 				ID: h.ID, Name: path.Base(strings.ReplaceAll(h.SourcePath, `\`, "/")), Episode: h.Episode, EpisodeEnd: h.EpisodeEnd,
 				Status: h.Status, Message: h.Message, ScrapeStatus: h.ScrapeStatus, ScrapeNote: h.ScrapeNote, NextRetryAt: h.NextRetryAt,
+				Probe: h.ProbeSummary,
 			}
 			if h.Status == models.MediaTransferFailed && s.cfg.Organizer != nil {
 				f.Retrying = s.cfg.Organizer.Retrying(h.ID)

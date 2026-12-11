@@ -488,7 +488,7 @@ func (s *Service) loop(ctx context.Context) {
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	// lastRecover 从开始时算起：worker 开始时已经恢复过一次
-	var lastSweep, lastScan, lastReconcile, lastWatch, lastFill time.Time
+	var lastSweep, lastScan, lastReconcile, lastWatch, lastFill, lastProbe time.Time
 	lastRecover := s.cfg.Now()
 	lc := libCheck{started: lastRecover}
 	for {
@@ -525,6 +525,10 @@ func (s *Service) loop(ctx context.Context) {
 		if now.Sub(lastRecover) >= sweepInterval {
 			lastRecover = now
 			s.recoverReplacements(ctx)
+		}
+		if now.Sub(lastProbe) >= probeEvery {
+			lastProbe = now
+			s.probePending(ctx)
 		}
 		if now.Sub(lastFill) >= fillCheck {
 			lastFill = now

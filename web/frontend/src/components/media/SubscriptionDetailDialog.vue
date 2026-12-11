@@ -720,6 +720,9 @@ watch(
                   size="sm"
                   >{{ fileScrape(f)?.label }}</PtStatusPill
                 >
+                <span v-if="f.probe" class="sdd__muted" :data-testid="`sub-file-probe-${f.id}`">{{
+                  f.probe
+                }}</span>
                 <span v-if="f.retrying" class="sdd__muted">正在自动重试</span>
                 <span v-else-if="f.next_retry_at && f.status === 'failed'" class="sdd__muted"
                   >{{ formatShortDateTime(f.next_retry_at) }} 自动重试</span

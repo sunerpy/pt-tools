@@ -3705,6 +3705,8 @@ export interface OrganizeSettings {
   watch_realtime: boolean;
   /** 定期扫描与目录监控扫描上一次、下一次大约什么时候（在内存里，重启以后从头算；只在读设置时回） */
   runs?: OrganizeRunTimes;
+  /** 装没装 mediainfo：装了时整理好的文件在后台实测画面（只读，保存时不带） */
+  probe_available?: boolean;
 }
 
 export interface OrganizeRunTimes {
@@ -3714,7 +3716,10 @@ export interface OrganizeRunTimes {
   watch_next?: string;
 }
 
-export type OrganizeSettingsInput = Omit<OrganizeSettings, "auto_since" | "runs">;
+export type OrganizeSettingsInput = Omit<
+  OrganizeSettings,
+  "auto_since" | "runs" | "probe_available"
+>;
 
 /** 刮削内容（和后端 scrape.AllItems 一致） */
 export type MediaScrapeItem =
@@ -4198,6 +4203,11 @@ export interface MediaHistoryItem {
   scrape_status: "" | MediaScrapeStatus;
   /** 刮削出的问题与说明（用了 TMDB 代替的一类） */
   scrape_note: string;
+  /** 实测的画面（mediainfo）：「2160p · HEVC · 杜比视界 P8.1 · HDR10」；还没测或没测成时为空 */
+  probe_summary?: string;
+  /** 没测成的原因（一天以后再试） */
+  probe_note?: string;
+  probed_at?: string;
   scraped_at?: string;
   created_at: string;
   updated_at: string;
@@ -4743,6 +4753,8 @@ export interface SubscriptionTorrentFile {
   next_retry_at?: string;
   /** 整理队列正在重试它 */
   retrying?: boolean;
+  /** 实测的画面（mediainfo），还没测或测不了时为空 */
+  probe?: string;
 }
 
 export interface SubscriptionDetail extends Subscription {
