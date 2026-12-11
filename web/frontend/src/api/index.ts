@@ -2656,6 +2656,12 @@ export interface BrushTaskConfig {
   remove_inactive_h: number;
   remove_free_expired_incomplete: boolean;
   remove_with_data: boolean;
+  /** 择优刷流：任务总体积到上限、又有新种子进不来时，换掉上传效率最低的已下完种子（一轮最多 2 个）；要先设任务总体积 */
+  smart_replace?: boolean;
+  /** 择优刷流只换做种满这么多小时的（0 按 24） */
+  smart_min_keep_h?: number;
+  /** 择优刷流只换最近 24 小时上传效率低于这个的（每 GB 每小时上传多少 MB，0 按 50） */
+  smart_max_mb_per_gb_h?: number;
   /** 运行时段（#932）：空 = 全天都能加种。不带时服务器保留原来的，带空数组才清空 */
   run_windows?: BrushRunWindow[];
   /** 运行时段的模式；空值同 inside */

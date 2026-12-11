@@ -383,16 +383,8 @@ func sortBrushCandidates(items []v2.TorrentItem) {
 // 包括免费到期还没下完的情况 —— 删掉未完成的 H&R 种子同样会被站点记一次 H&R。hrRatio 是站点设置里现在填的
 // 「H&R 上传量达标」（#542，0 是不用）：下完、上传量达到体积的这么多倍也算做满（体积用记录的，没有时用下载器给的）。
 func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.Torrent, samples []models.BrushTorrentSample, hrRatio float64, offHoursRemove bool, now time.Time) (bool, string) {
-	if bt.HasHR {
-		// 要求时长未知（<= 0）时按未满处理（fail-closed），只有上传量能放行；入场时已经拒收两样都判断不了的种子，这里兜底
-		size := bt.SizeBytes
-		if size <= 0 {
-			size = t.TotalSize
-		}
-		seeded := bt.HRSeedTimeH > 0 && t.SeedingTime >= int64(bt.HRSeedTimeH)*3600
-		if !seeded && !hrUploadMet(hrRatio, size, t.TotalUploaded, t.Progress) {
-			return false, ""
-		}
+	if brushHRPending(bt, t, hrRatio) {
+		return false, ""
 	}
 	completed := brushCompleted(t)
 	if task.RemoveFreeExpiredIncomplete && !completed && bt.FreeEndAt != nil {
@@ -438,6 +430,20 @@ func brushRemoval(task models.BrushTask, bt models.BrushTorrent, t downloader.To
 		}
 	}
 	return false, ""
+}
+
+// brushHRPending 报告 H&R 种子的要求还没做满（不能删）：要求时长未知（<= 0）时按未满处理（fail-closed），只有上传量能放行；
+// 入场时已经拒收两样都判断不了的种子，这里兜底。hrRatio 见 brushRemoval。
+func brushHRPending(bt models.BrushTorrent, t downloader.Torrent, hrRatio float64) bool {
+	if !bt.HasHR {
+		return false
+	}
+	size := bt.SizeBytes
+	if size <= 0 {
+		size = t.TotalSize
+	}
+	seeded := bt.HRSeedTimeH > 0 && t.SeedingTime >= int64(bt.HRSeedTimeH)*3600
+	return !seeded && !hrUploadMet(hrRatio, size, t.TotalUploaded, t.Progress)
 }
 
 // brushSampleMaxGap 是窗口里相邻两次采样最多隔多久：每轮采一次，隔一个检查间隔，再加一轮最长的运行时间和一分钟的
@@ -587,7 +593,11 @@ func brushSampleWindow(task models.BrushTask) time.Duration {
 	for _, r := range task.LowYieldRules {
 		minutes = max(minutes, r.WindowMin)
 	}
-	return time.Duration(minutes) * time.Minute
+	window := time.Duration(minutes) * time.Minute
+	if task.SmartReplace {
+		window = max(window, brushSmartWindow)
+	}
+	return window
 }
 
 // brushNeedsSeeds 报告有没有低收益规则组按做种人数判断：有时每轮采样顺带读做种人数，没有时不读（Transmission 要读 tracker）。
