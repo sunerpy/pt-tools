@@ -165,7 +165,7 @@ Switch to the new image or binary and start it as usual: the database schema is 
 
 ### Build from source
 
-With Go `1.26.11`, Node.js `25.2.0` and pnpm `10.25.0`, run `make build-local`; see the [development guide](../development.md) (in Chinese).
+With Go `1.26.12`, Node.js `25.2.0` and pnpm `10.25.0`, run `make build-local`; see the [development guide](../development.md) (in Chinese).
 
 ## Quick start
 
@@ -210,7 +210,7 @@ Features, fixes and upgrade notes for each version are in [Releases](https://git
 
 ## Development
 
-The repository pins Go `1.26.11`, Node.js `25.2.0` and pnpm `10.25.0`. After cloning, run the full local gate:
+The repository pins Go `1.26.12`, Node.js `25.2.0` and pnpm `10.25.0`. After cloning, run the full local gate:
 
 ```bash
 make check
