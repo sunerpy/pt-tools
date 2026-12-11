@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -93,12 +94,21 @@ func TestResolution(t *testing.T) {
 	}
 }
 
+// skipNoShell 跳过要用 sh 脚本当假 mediainfo 的测试（Windows 上没有 sh，脚本也不能直接执行）。
+func skipNoShell(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("假的 mediainfo 是 sh 脚本，Windows 上跑不了")
+	}
+}
+
 // Runner：没装 mediainfo 时回 ErrUnavailable；有的时候按 --ParseSpeed=0 --Output=JSON 读一个文件。测试里用假的 mediainfo。
 func TestRunner(t *testing.T) {
 	r := &Runner{look: func(string) (string, error) { return "", errors.New("not found") }}
 	_, err := r.Probe(context.Background(), "/x.mkv")
 	assert.ErrorIs(t, err, ErrUnavailable)
 	assert.False(t, r.Available())
+	skipNoShell(t)
 
 	dir := t.TempDir()
 	script := filepath.Join(dir, "mediainfo")
@@ -133,6 +143,7 @@ func TestDVProfile(t *testing.T) {
 
 // mediainfo 读太久、出错没写原因、输出太长时写明；读版本出错时为空。
 func TestRunnerFailures(t *testing.T) {
+	skipNoShell(t)
 	dir := t.TempDir()
 	write := func(name, body string) string {
 		p := filepath.Join(dir, name)
