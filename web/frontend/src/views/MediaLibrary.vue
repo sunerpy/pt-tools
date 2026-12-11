@@ -124,7 +124,7 @@ const channels = ref<NotificationConfig[]>([]);
 function fillSettings(s: OrganizeSettings) {
   settings.value = s;
   // 只读的字段不进表单：保存时按严格解析，带上会被拒
-  const { auto_since: _since, runs: _runs, ...rest } = s;
+  const { auto_since: _since, runs: _runs, probe_available: _probe, ...rest } = s;
   sform.value = { ...rest };
   savePaths.value = [...(s.save_paths ?? [])];
 }
@@ -1290,6 +1290,15 @@ onMounted(refresh);
                 class="field-tip"
                 data-testid="ml-watch-runs">
                 {{ watchRunText }}
+              </div>
+            </el-form-item>
+            <el-form-item v-if="settings" label="实测画面">
+              <div class="field-tip" data-testid="ml-probe">
+                {{
+                  settings.probe_available
+                    ? "装了 mediainfo：整理好的文件在后台读一次文件头，整理记录里写明实际的分辨率、HDR 与杜比视界 profile（以前整理的也会慢慢测完）"
+                    : "没装 mediainfo，不实测。Docker 镜像里自带；飞牛应用与直接运行的程序要自己装（例如 apt install mediainfo），装好以后重启 pt-tools"
+                }}
               </div>
             </el-form-item>
             <div class="ml-row">

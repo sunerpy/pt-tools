@@ -1,0 +1,51 @@
+{
+  "creatingLibrary": {
+    "name": "MediaInfoLib",
+    "version": "24.04",
+    "url": "https://mediaarea.net/MediaInfo"
+  },
+  "media": {
+    "track": [
+      {
+        "@type": "General",
+        "Format": "Matroska"
+      },
+      {
+        "@type": "Video",
+        "Format": "HEVC",
+        "Format_Profile": "Main 10",
+        "HDR_Format": "SMPTE ST 2086",
+        "HDR_Format_Compatibility": "HDR10",
+        "CodecID": "V_MPEGH/ISO/HEVC",
+        "Width": "3840",
+        "Height": "2160",
+        "FrameRate_Mode": "CFR",
+        "FrameRate": "23.976",
+        "BitDepth": "10",
+        "colour_primaries": "BT.2020",
+        "transfer_characteristics": "PQ",
+        "matrix_coefficients": "BT.2020 non-constant",
+        "MasteringDisplay_ColorPrimaries": "BT.2020",
+        "MasteringDisplay_Luminance": "min: 0.0001 cd/m2, max: 1000 cd/m2",
+        "MaxCLL": "850 cd/m2",
+        "MaxFALL": "191 cd/m2"
+      },
+      {
+        "@type": "Audio",
+        "Format": "DTS"
+      },
+      {
+        "@type": "Audio",
+        "Format": "PCM"
+      },
+      {
+        "@type": "Audio",
+        "Format": "PCM"
+      },
+      {
+        "@type": "Audio",
+        "Format": "AC-3"
+      }
+    ]
+  }
+}

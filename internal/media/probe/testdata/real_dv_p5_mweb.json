@@ -1,0 +1,35 @@
+{
+  "creatingLibrary": {
+    "name": "MediaInfoLib",
+    "version": "24.04",
+    "url": "https://mediaarea.net/MediaInfo"
+  },
+  "media": {
+    "track": [
+      {
+        "@type": "General",
+        "Format": "Matroska"
+      },
+      {
+        "@type": "Video",
+        "Format": "HEVC",
+        "Format_Profile": "Main 10",
+        "HDR_Format": "Dolby Vision",
+        "HDR_Format_Version": "1.0",
+        "HDR_Format_Profile": "dvhe.05",
+        "HDR_Format_Level": "07",
+        "HDR_Format_Settings": "BL+RPU",
+        "CodecID": "V_MPEGH/ISO/HEVC",
+        "Width": "3840",
+        "Height": "2160",
+        "FrameRate_Mode": "CFR",
+        "FrameRate": "25.000",
+        "BitDepth": "10"
+      },
+      {
+        "@type": "Audio",
+        "Format": "AAC"
+      }
+    ]
+  }
+}

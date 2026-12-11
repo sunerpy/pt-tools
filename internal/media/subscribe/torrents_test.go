@@ -35,7 +35,7 @@ func TestTorrentViewsAndActions(t *testing.T) {
 
 	// 一个文件整理好了（刮削部分成）、一个失败、一个失败但在自动重试（整季包是这样，单集也一样按种子算）
 	done := e.organized(hash, models.MediaKindTV, 100088, 2, 1, "/lib/S02E01.mkv")
-	require.NoError(t, e.db.Model(&done).Updates(map[string]any{"scrape_status": models.MediaScrapePartial, "scrape_note": "豆瓣没取到"}).Error)
+	require.NoError(t, e.db.Model(&done).Updates(map[string]any{"scrape_status": models.MediaScrapePartial, "scrape_note": "豆瓣没取到", "probe_summary": "2160p · HEVC · 杜比视界 P5（没有 HDR10）"}).Error)
 	failed := models.MediaTransferHistory{InfoHash: hash, SourcePath: "/dl/pack/S02E02.mkv", MediaType: models.MediaKindTV, TMDBID: 100088, Season: 2, Episode: 2, Status: models.MediaTransferFailed, Message: "目标已有同名文件"}
 	require.NoError(t, e.db.Create(&failed).Error)
 	retry := time.Now().Add(time.Hour)
@@ -49,6 +49,8 @@ func TestTorrentViewsAndActions(t *testing.T) {
 	require.Len(t, v.Files, 3)
 	assert.Equal(t, "1", v.Files[0].Name)
 	assert.Equal(t, models.MediaScrapePartial, v.Files[0].ScrapeStatus)
+	assert.Equal(t, "2160p · HEVC · 杜比视界 P5（没有 HDR10）", v.Files[0].Probe, "带上实测的画面")
+	assert.Empty(t, v.Files[1].Probe)
 	assert.Equal(t, "S02E02.mkv", v.Files[1].Name)
 	assert.Equal(t, "目标已有同名文件", v.Files[1].Message)
 	assert.True(t, v.Files[2].Retrying)
