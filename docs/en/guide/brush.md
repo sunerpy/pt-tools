@@ -64,6 +64,17 @@ Matching torrents are added in order of most leechers, then fewest seeders. A to
 
 Pushes go through the same entry point as RSS downloads, so the disk-space protection and per-site seeding capacity checks still apply. When a single torrent does not fit (adding it would take free space below the minimum), it is skipped and the next torrents are tried; torrents at least as large are not downloaded again in that round. A torrent that is already in another downloader under free-end monitoring is skipped too, and for 24 hours brush tasks of that site pushing to the same downloader do not download its torrent file again (pt-tools forgets this on restart). When free space is already at the minimum, free space cannot be read, or the site's seeding capacity is full, the round stops adding and tries again next round. The round also stops when three torrent files in a row fail to download, or when a torrent reaches the downloader but its local record cannot be written (that torrent is removed again).
 
+### Smart brushing
+
+Smart brushing (择优刷流) is off by default and needs a total size limit. When it is on and the task's total size is full while the list has new torrents that do not fit, the finished torrents with the lowest upload efficiency are removed to make room for them. Upload efficiency is the average upload over the last 24 hours divided by size, written as MB uploaded per GB per hour (MB/GB·h).
+
+- Only torrents that meet all of these are replaced: finished; seeded for at least the minimum (24 hours by default); H&R met (seeding time, or the upload amount set in the site settings); efficiency over the last 24 hours below the threshold (50 MB/GB·h by default); and complete samples for those 24 hours (a torrent that stopped, was paused or whose downloader restarted has an unknown efficiency and is not replaced). Torrents with a keep or protection tag, or used by a running cross-seed job, are still never removed.
+- At most 2 torrents are replaced per round. When two are not enough to make room, none is removed, the round stops there, and the run history says why.
+- Torrents are removed before the push: when the disk is nearly full, pushing first would be refused by the disk-space protection. If the push then fails (for example the site's seeding capacity is full), the removed torrents are not restored.
+- Replacement only happens when the total size limit blocks a new torrent. Reaching the concurrent download or daily limit still stops the round as before.
+- Removal follows the setting 删种时连数据一起删 (delete data with the torrent); data still used by another torrent is kept. The run history and the torrent list give the reason as "择优刷流：最近 24 小时上传效率 0.8 MB/GB·h，低于 50，换成 <new torrent title>" (smart brushing: 0.8 MB/GB·h over 24 hours, below 50, replaced by …).
+- Pausing is not used instead of removing: a paused torrent stops reporting to the tracker, which risks H&R.
+
 ## Run windows
 
 Run windows decide when a task may add new torrents, for example only at night, away from the hours you use the network. They only control adding: outside the allowed time, sampling and removal carry on and unfinished torrents keep downloading by default (you can have them paused or removed instead, see below). The task switch is never changed, so a task you turned off is not turned back on when a window starts.

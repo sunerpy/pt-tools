@@ -1364,6 +1364,45 @@ function progressText(t: BrushTorrent): string {
             <div class="field-tip">0 = 不限</div>
           </el-form-item>
         </div>
+        <el-form-item label="择优刷流">
+          <el-checkbox
+            v-model="form.smart_replace"
+            :disabled="!form.max_total_size_gb && !form.smart_replace"
+            data-testid="brush-smart"
+            >任务总体积满了、又有新种子时，换掉上传效率最低的已下完种子</el-checkbox
+          >
+          <div class="field-tip">
+            {{
+              form.max_total_size_gb
+                ? "一轮最多换 2 个；只换做种满下面的时长、H&R 已做满、最近 24 小时上传效率低于下面的值的。保留与保护标签、有辅种任务在用的不换。"
+                : "要先设上面的「任务总体积」。"
+            }}
+          </div>
+        </el-form-item>
+        <div
+          v-if="form.smart_replace"
+          class="field-row field-row--3"
+          data-testid="brush-smart-fields">
+          <el-form-item label="至少做种（小时）">
+            <el-input-number
+              v-model="form.smart_min_keep_h"
+              :min="0"
+              :max="720"
+              :precision="0"
+              style="width: 100%" />
+            <div class="field-tip">0 按 24 小时</div>
+          </el-form-item>
+          <el-form-item label="上传效率低于（MB/GB·h）">
+            <el-input-number
+              v-model="form.smart_max_mb_per_gb_h"
+              :min="0"
+              :max="100000"
+              :precision="0"
+              :step="10"
+              style="width: 100%" />
+            <div class="field-tip">每 GB 体积每小时上传多少 MB；0 按 50</div>
+          </el-form-item>
+        </div>
 
         <div class="field-head">运行时段</div>
         <el-form-item label="模式">

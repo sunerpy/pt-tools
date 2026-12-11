@@ -80,6 +80,10 @@ describe("brush utils", () => {
     expect(removalSummary(c)).toBe("分享率到 3、30 分钟平均上传低于 50 KB/s");
     c.max_total_size_gb = 500;
     expect(limitSummary(c)).toBe("同时下载 3 个 · 任务总体积 500 GB");
+    c.smart_replace = true;
+    expect(limitSummary(c)).toBe("同时下载 3 个 · 任务总体积 500 GB · 择优刷流");
+    c.max_total_size_gb = 0;
+    expect(limitSummary(c), "没有总体积上限时不会换").toBe("同时下载 3 个");
   });
 
   it("运行结果的提示：出错时优先报错误", () => {
