@@ -21,7 +21,8 @@ const (
 // 追剧不把它们认领成某一集的来源。
 const DownloadSourceBrush = "brush"
 
-// TorrentInfo 表示种子信息
+// TorrentInfo 表示种子信息。CreatedAt、PushTime 有索引：任务列表按入库时间排序分页，计数接口按天数入库与推送，
+// 记录多了以后不再整表排序、整表扫。
 type TorrentInfo struct {
 	ID             uint       `gorm:"primaryKey" json:"id"`
 	SiteName       string     `gorm:"uniqueIndex:idx_site_torrent" json:"siteName"`
@@ -33,11 +34,11 @@ type TorrentInfo struct {
 	IsSkipped      bool       `gorm:"default:false" json:"isSkipped"`
 	FreeLevel      string     `gorm:"default:'normal'" json:"freeLevel"`
 	FreeEndTime    *time.Time `gorm:"default:null" json:"freeEndTime"`
-	PushTime       *time.Time `gorm:"default:null" json:"pushTime"`
+	PushTime       *time.Time `gorm:"default:null;index" json:"pushTime"`
 	Title          string     `gorm:"default:''" json:"title"`
 	Category       string     `gorm:"default:''" json:"category"`
 	Tag            string     `gorm:"default:''" json:"tag"`
-	CreatedAt      time.Time  `json:"createdAt"`
+	CreatedAt      time.Time  `gorm:"index" json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 	IsExpired      bool       `gorm:"default:false" json:"isExpired"`
 	LastCheckTime  *time.Time `gorm:"default:null" json:"lastCheckTime"`
@@ -280,7 +281,8 @@ func NewDBWithVersionAndHooks(
 			RetainHours:            24,
 			MaxRetry:               3,
 			// 新安装提前 5 分钟暂停，留出 tracker 汇报延迟；已有安装保持原值（gorm 默认值仍是 0，明确设成 0 的不会被改）
-			FreeEndAdvanceMinutes: 5,
+			FreeEndAdvanceMinutes:   5,
+			TaskRecordRetentionDays: DefaultTaskRecordRetentionDays,
 		}
 		if err := db.Create(&def).Error; err != nil {
 			return nil, fmt.Errorf("写入默认全局设置失败: %w", err)

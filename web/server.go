@@ -211,6 +211,8 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("/api/filter-rules/hits", s.auth(s.apiFilterRuleHits))
 	mux.HandleFunc("/api/logs/files", s.auth(s.apiLogFiles))
 	mux.HandleFunc("/api/tasks/batch-delete", s.auth(s.apiDeleteTasks))
+	mux.HandleFunc("/api/tasks/cleanup", s.auth(s.apiTaskCleanup))
+	mux.HandleFunc("/api/tasks/cleanup/settings", s.auth(s.apiTaskCleanupSettings))
 	mux.HandleFunc("/api/logs", s.auth(s.apiLogs))
 	mux.HandleFunc("/api/control/stop", s.auth(s.apiStopAll))
 	mux.HandleFunc("/api/control/start", s.auth(s.apiStartAll))

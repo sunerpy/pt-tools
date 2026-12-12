@@ -382,6 +382,37 @@ The work folder cleanup runs in the safest way by default, and every deletion ha
 - **A second red-line check**: even if a candidate happens to land inside the allow-list, its file name is checked once more against the red lines (`torrents.db`/wal/shm, `secret.key`, the log files being written) and refused on a match.
 - **One refused file does not stop the rest**: a file refused because of a red line or an escape is only recorded as skipped (跳过); the cleanup of the other files carries on.
 
+## Cleaning task records (task list and archive)
+
+> **How this differs from the sections above**: this section cleans the **task records** in the pt-tools database, that is, the rows of Downloads → Task list (下载 → 任务列表) and the records under History archive (历史归档) on the Paused tasks (暂停任务) page. It does not delete torrents or files in your downloaders, and it does not touch the staged `.torrent` files. Records keep piling up, and with very many of them the task list and its statistics slow down, so pt-tools cleans old records automatically by default.
+
+### Which records can be deleted
+
+| Record                                                                                                                                                                                       | What happens                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Records that were never pushed (RSS judged the torrent but did not push it, the push failed, or the free period ended before a push)                                                         | Deleted                                                                                                                                                                             |
+| Pushed records whose torrent is no longer in any enabled downloader                                                                                                                          | Deleted                                                                                                                                                                             |
+| Pushed records whose torrent is still in a downloader                                                                                                                                        | Kept: pausing at the end of the free period, the auto-delete scope and H&R protection, following series and organizing all rely on the record to recognise the torrent as pt-tools' |
+| Pushed records when an enabled downloader cannot list its torrents, or the downloader they were pushed to is disabled                                                                        | Kept: pt-tools cannot confirm that the torrent is gone; the records are cleaned once the downloader is back                                                                         |
+| Records whose push is still being recorded (the torrent was added but the record was not written), or whose [reseed before push](reseed.md#reseed-before-push) is still waiting for a result | Kept                                                                                                                                                                                |
+
+Each record is checked once more right before it is deleted: if it was pushed again or checked in the meantime, it is not deleted this time; while the same torrent is being pushed, the check waits until the push has been recorded.
+
+After a record is deleted, the same torrent, if it still appears in an RSS feed, is judged as a new one in the next round and may be downloaded again when it qualifies. Automatic cleanup only handles records that have not changed for a long time, and such torrents have usually left the feed.
+
+### Automatic cleanup
+
+It is on by default and keeps 30 days, also after an upgrade from an older version. It runs every 6 hours together with archiving, and once when the program starts. It deletes the records whose last change is older than the number of days to keep and that the table above allows to delete, in the task list and the archive alike. The last change is the latest of the time the record was created, checked, pushed, finished downloading or paused.
+
+Click the Clean records (清理记录) button on the right of the task list page header (on a phone it is the first item of the row below the filters) to turn automatic cleanup off or change the number of days to keep (1–3650). Below the setting you can see when automatic cleanup last ran, how many records it deleted, and how many it kept and why. That result lives in memory only; after a restart, the run at startup fills it in again.
+
+### Manual cleanup
+
+- **Delete selected records**: tick records in the task list (pushed records can be ticked too) and click Delete N (删除 N 条) on the selection bar. The records that can be deleted are deleted, and the kept ones are summed up by reason, for example 种子还在下载器里 3 条 (3 still in a downloader).
+- **Clean by age**: in Clean records (清理记录), fill in Clean records older than (清理几天以前的记录) in days, choose whether to clean the archive records too, click Preview (预览) to see how many records can be deleted and which ones are kept and why, then click Clean (清理) and confirm. The rules are the same as for automatic cleanup, and this works with automatic cleanup turned off as well. The preview also tells you how many records changed within those days and are outside this run, for example 任务列表里另有 1076 条最近 30 天内有变动，不在这次范围内 (1076 more task list records changed in the last 30 days and are not in this run). When fewer records can be deleted than you expected, this is usually why; lower the number of days and preview again to see how many of them can go.
+
+The matching endpoints all need a web login: `POST /api/tasks/batch-delete` (delete selected records), `POST /api/tasks/cleanup` (clean by age; only a preview when `dry_run` is `true`; `active_recent` and `archive_recent` count the records outside the run) and `GET`/`PUT /api/tasks/cleanup/settings` (the number of days that automatic cleanup keeps, where `0` turns it off; `last_auto_run` is the result of the last automatic cleanup, `null` when it has not run since startup).
+
 ---
 
 Related pages:
