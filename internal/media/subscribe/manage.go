@@ -207,6 +207,7 @@ type ProfileInput struct {
 	HDR         string   `json:"hdr"`
 	ChineseSubs string   `json:"chinese_subs"`
 	Free        string   `json:"free"`
+	DolbyVision string   `json:"dolby_vision"`
 	Groups      []string `json:"groups"`
 	MinSizeGB   float64  `json:"min_size_gb"`
 	MaxSizeGB   float64  `json:"max_size_gb"`
@@ -266,6 +267,11 @@ func (in ProfileInput) row() (models.MediaQualityProfile, error) {
 			return models.MediaQualityProfile{}, err
 		}
 	}
+	switch in.DolbyVision {
+	case "", models.MediaDVNoP5, models.MediaPrefAvoid:
+	default:
+		return models.MediaQualityProfile{}, fmt.Errorf("%w: 杜比视界要选不限、不要只有杜比视界的（P5）或不要杜比视界", ErrInvalid)
+	}
 	var groups []string
 	for _, g := range in.Groups {
 		g = strings.TrimSpace(g)
@@ -288,7 +294,7 @@ func (in ProfileInput) row() (models.MediaQualityProfile, error) {
 	}
 	return models.MediaQualityProfile{
 		Name: name, Resolutions: encodeList(res), Sources: encodeList(src), Codecs: encodeList(codecs),
-		Remux: in.Remux, HDR: in.HDR, ChineseSubs: in.ChineseSubs, Free: in.Free, Groups: encodeList(groups),
+		Remux: in.Remux, HDR: in.HDR, ChineseSubs: in.ChineseSubs, Free: in.Free, DolbyVision: in.DolbyVision, Groups: encodeList(groups),
 		MinSizeGB: in.MinSizeGB, MaxSizeGB: in.MaxSizeGB, MinSeeders: in.MinSeeders, ExcludeHR: in.ExcludeHR,
 	}, nil
 }

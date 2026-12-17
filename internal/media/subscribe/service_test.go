@@ -51,6 +51,8 @@ func TestProfilesCRUD(t *testing.T) {
 		{Name: ""},
 		{Name: "x", Resolutions: []string{"8K"}},
 		{Name: "x", ChineseSubs: models.MediaPrefAvoid},
+		{Name: "x", DolbyVision: models.MediaPrefRequire},
+		{Name: "x", DolbyVision: "p5"},
 		{Name: "x", MinSizeGB: 10, MaxSizeGB: 5},
 		{Name: "x", MinSeeders: -1},
 		{Name: "4K"},
@@ -58,10 +60,11 @@ func TestProfilesCRUD(t *testing.T) {
 		_, perr := e.svc.SaveProfile(e.ctx, 0, bad)
 		require.ErrorIs(t, perr, ErrInvalid, bad)
 	}
-	p2, err := e.svc.SaveProfile(e.ctx, p.ID, ProfileInput{Name: "4K HDR", HDR: models.MediaPrefRequire})
+	p2, err := e.svc.SaveProfile(e.ctx, p.ID, ProfileInput{Name: "4K HDR", HDR: models.MediaPrefRequire, DolbyVision: models.MediaDVNoP5})
 	require.NoError(t, err)
 	assert.Equal(t, p.ID, p2.ID)
 	assert.Empty(t, p2.Resolutions)
+	assert.Equal(t, models.MediaDVNoP5, p2.DolbyVision, "杜比视界的设置存下来、读得回")
 
 	e.sub(SubscriptionInput{MediaType: models.MediaKindMovie, TMDBID: 693134, ProfileID: p.ID})
 	require.ErrorIs(t, e.svc.DeleteProfile(e.ctx, p.ID), ErrInvalid, "订阅在用")

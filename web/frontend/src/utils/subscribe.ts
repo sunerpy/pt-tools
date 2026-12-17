@@ -2,6 +2,7 @@
  * 订阅（路线图 M11）页面共用的文字与小函数：订阅状态、来源、质量档案的选项、进度、单集与种子状态。
  */
 import type {
+  DolbyVisionPref,
   EpisodeGroup,
   EpisodeRule,
   FollowSchedule,
@@ -156,6 +157,13 @@ export function prefLabel(v: string): string {
   return { "": "不限", prefer: "优先", require: "必须有", avoid: "不要" }[v] ?? v;
 }
 
+/** 质量档案「杜比视界」的选项。P5 只有杜比视界、没有 HDR10 兜底。 */
+export const DOLBY_VISION_OPTIONS: readonly { value: DolbyVisionPref; label: string }[] = [
+  { value: "", label: "不限" },
+  { value: "no_p5", label: "不要只有杜比视界的（P5）" },
+  { value: "avoid", label: "不要杜比视界" },
+];
+
 /** 质量档案的一句话说明：分辨率、来源、编码与几个要求。 */
 export function profileSummary(p: {
   resolutions: string[];
@@ -165,6 +173,7 @@ export function profileSummary(p: {
   hdr: string;
   chinese_subs: string;
   free: string;
+  dolby_vision?: string;
   min_size_gb: number;
   max_size_gb: number;
   exclude_hr: boolean;
@@ -181,6 +190,8 @@ export function profileSummary(p: {
   ] as const) {
     if (v) parts.push(`${name}${prefLabel(v)}`);
   }
+  if (p.dolby_vision === "no_p5") parts.push("不要 P5 杜比视界");
+  else if (p.dolby_vision === "avoid") parts.push("不要杜比视界");
   if (p.min_size_gb > 0 || p.max_size_gb > 0) {
     parts.push(`${p.min_size_gb || 0}–${p.max_size_gb || "∞"} GB`);
   }
