@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0](https://github.com/sunerpy/pt-tools/compare/v1.3.1...v1.4.0) (2026-12-17)
+
+
+### Features
+
+* **brush:** 择优刷流：任务总体积满了时换掉上传效率最低的已下完种子 ([#1021](https://github.com/sunerpy/pt-tools/issues/1021)) ([76f4ab8](https://github.com/sunerpy/pt-tools/commit/76f4ab8b9ffacb985e634177378921bef6d4926a))
+* **media:** 整理好的文件用 mediainfo 实测分辨率、HDR 与杜比视界 profile ([#1020](https://github.com/sunerpy/pt-tools/issues/1020)) ([4080ca1](https://github.com/sunerpy/pt-tools/commit/4080ca155d5e9f8f25681695d89a7cc376b46734))
+* **mobile:** 手机 App 的 AI 助手能用语音输入（主机配了 Voltip 时） ([#1015](https://github.com/sunerpy/pt-tools/issues/1015)) ([1080e2f](https://github.com/sunerpy/pt-tools/commit/1080e2fa1a4c44c9f4da64dcf27995e304e89630))
+* **subscribe:** 按播出时间追剧按前几集的发布时间预测下一集，那段时间每 10 分钟搜一次 ([#1017](https://github.com/sunerpy/pt-tools/issues/1017)) ([48e95a2](https://github.com/sunerpy/pt-tools/commit/48e95a29d4630cef48796133bc38b92ce10e64be))
+* **subscribe:** 质量档案能排除只有杜比视界的种子（P5） ([#1014](https://github.com/sunerpy/pt-tools/issues/1014)) ([3a6e21e](https://github.com/sunerpy/pt-tools/commit/3a6e21ec8da9a146d4188ceee3bd97c65021aa15))
+* **subscribe:** 追剧下载停了或很慢时在种子下面写明，第一次记一条运行记录 ([#1016](https://github.com/sunerpy/pt-tools/issues/1016)) ([5d5df03](https://github.com/sunerpy/pt-tools/commit/5d5df0364426151012b762af01c536e1fd846a7d))
+* **task:** 任务列表加「清理记录」：勾选删除、按天数清理与自动清理（默认保留 30 天），种子还在下载器里的记录留着 ([#999](https://github.com/sunerpy/pt-tools/issues/999)) ([684acce](https://github.com/sunerpy/pt-tools/commit/684acce4897d6745e1252141aaf692c8caeb2a47))
+
+
+### Bug Fixes
+
+* **build:** Go 升到 1.26.12、golang.org/x/net 升到 v0.64.0（标准库与 x/net 安全修复） ([#1022](https://github.com/sunerpy/pt-tools/issues/1022)) ([224f7a8](https://github.com/sunerpy/pt-tools/commit/224f7a88d2d72ff259e511f3c6287a22cfc2804c))
+* **downloader:** qBittorrent 5.2 起批量替换 tracker 不再报缺参数 ([#1011](https://github.com/sunerpy/pt-tools/issues/1011)) ([15272e7](https://github.com/sunerpy/pt-tools/commit/15272e7a42658a7d3d29e75627de90b96be30eec))
+* **site:** HDSky 的所有搜索按 61 秒一次排队，追剧与按条目搜索不再被站点限流 ([#1010](https://github.com/sunerpy/pt-tools/issues/1010)) ([73d337b](https://github.com/sunerpy/pt-tools/commit/73d337b53714f11947b36252e4fc715c1bf4ede5))
+* **subscribe:** TMDB 没写播出日期的集站点上有了就补，进度照样数上 ([#1013](https://github.com/sunerpy/pt-tools/issues/1013)) ([f9a15b5](https://github.com/sunerpy/pt-tools/commit/f9a15b53616bcb9824ed17e0d665b5573db58b9f))
+* **subscribe:** 追剧接过刷流在做的同一个种子，刷流删掉的种子不再挡着重推 ([#1002](https://github.com/sunerpy/pt-tools/issues/1002)) ([f3e7f78](https://github.com/sunerpy/pt-tools/commit/f3e7f78ee71fce3da6a89a33c9a20d05a5746363))
+
 ## [1.3.1](https://github.com/sunerpy/pt-tools/compare/v1.3.0...v1.3.1) (2026-12-03)
 
 
