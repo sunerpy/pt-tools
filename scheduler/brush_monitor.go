@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -975,9 +976,13 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 	}
 	res.step(brushStepInfo, "任务名下在做 %d 个种子（下载中 %d 个，共 %s），今天已加入 %s",
 		len(active), downloading, brushGB(totalSize), brushGB(todayAdded))
-	if stop := brushLimitReached(task, downloading, totalSize, todayAdded, 0); stop != "" {
-		res.stop(stop)
-		return nil
+	smart := m.newBrushSmart(task, dl, active, byHash)
+	if stop, totalOnly := brushLimit(task, downloading, totalSize, todayAdded, 0); stop != "" {
+		if !totalOnly || smart == nil {
+			res.stop(stop)
+			return nil
+		}
+		res.step(brushStepInfo, "%s，开了择优刷流：有新种子时换掉上传效率低的已下完种子", stop)
 	}
 
 	if m.cfg.Sites == nil {
@@ -1088,9 +1093,18 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			res.stop(why)
 			return nil
 		}
-		if stop := brushLimitReached(task, downloading, totalSize, todayAdded, it.SizeBytes); stop != "" {
-			res.stop(stop)
-			return nil
+		// 只差任务总体积、开了择优刷流时先看能不能换出位置（换不了的不下种子文件），推送以前再删
+		var victims []brushSmartPick
+		if stop, totalOnly := brushLimit(task, downloading, totalSize, todayAdded, it.SizeBytes); stop != "" {
+			if !totalOnly || smart == nil {
+				res.stop(stop)
+				return nil
+			}
+			var why string
+			if victims, why = smart.plan(brushOverTotal(task, totalSize, it.SizeBytes), res); why != "" {
+				res.stop(stop + "；" + why)
+				return nil
+			}
 		}
 		if tooLarge > 0 && it.SizeBytes >= tooLarge {
 			res.addSkip(it.Title, fmt.Sprintf("体积 %s，不小于刚才放不下的 %s，跳过", brushGB(it.SizeBytes), brushGB(tooLarge)))
@@ -1119,8 +1133,23 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			if s, sizeErr := qbit.ComputeTorrentSize(data); sizeErr == nil {
 				size = s
 			}
-			if stop := brushLimitReached(task, downloading, totalSize, todayAdded, size); stop != "" {
-				res.stop(stop)
+			if stop, totalOnly := brushLimit(task, downloading, totalSize, todayAdded, size); stop != "" {
+				if !totalOnly || smart == nil {
+					res.stop(stop)
+					return nil
+				}
+				var why string
+				if victims, why = smart.plan(brushOverTotal(task, totalSize, size), res); why != "" {
+					res.stop(stop + "；" + why)
+					return nil
+				}
+			}
+		}
+		if len(victims) > 0 {
+			freed, ok := smart.replace(victims, it.Title, res)
+			totalSize -= freed
+			if !ok {
+				res.stop("择优刷流没有删成要换掉的种子，本轮停止加种")
 				return nil
 			}
 		}
@@ -1248,18 +1277,24 @@ func (m *BrushMonitor) lockSite(site string) func() {
 	return l.Unlock
 }
 
-// brushLimitReached 返回已经达到的限额（加上下一个种子的体积 next 之后）；都没到时为空。
-func brushLimitReached(task *models.BrushTask, downloading int, totalSize, todayAdded, next int64) string {
+// brushLimit 返回已经达到的限额（加上下一个种子的体积 next 之后，都没到时为空），另外报告是不是只差任务总体积
+// （同时下载数、每天体积都没到，择优刷流能换出位置）。
+func brushLimit(task *models.BrushTask, downloading int, totalSize, todayAdded, next int64) (why string, totalOnly bool) {
 	if task.MaxDownloading > 0 && downloading >= task.MaxDownloading {
-		return fmt.Sprintf("同时下载已有 %d 个，达到上限", downloading)
-	}
-	if task.MaxTotalSizeGB > 0 && float64(totalSize+next) > task.MaxTotalSizeGB*gib {
-		return fmt.Sprintf("任务总体积将超过 %.1f GB", task.MaxTotalSizeGB)
+		return fmt.Sprintf("同时下载已有 %d 个，达到上限", downloading), false
 	}
 	if task.MaxDailyDownloadGB > 0 && float64(todayAdded+next) > task.MaxDailyDownloadGB*gib {
-		return fmt.Sprintf("今天加入的体积将超过 %.1f GB", task.MaxDailyDownloadGB)
+		return fmt.Sprintf("今天加入的体积将超过 %.1f GB", task.MaxDailyDownloadGB), false
 	}
-	return ""
+	if task.MaxTotalSizeGB > 0 && float64(totalSize+next) > task.MaxTotalSizeGB*gib {
+		return fmt.Sprintf("任务总体积将超过 %.1f GB", task.MaxTotalSizeGB), true
+	}
+	return "", false
+}
+
+// brushOverTotal 是加上 next 以后超出任务总体积多少字节（没超出时不大于 0）。
+func brushOverTotal(task *models.BrushTask, totalSize, next int64) int64 {
+	return totalSize + next - int64(math.Floor(task.MaxTotalSizeGB*gib))
 }
 
 // fetchTorrent 经站点实例下载种子文件（走站点限速）；HDDolby 这类要 hash 的站点从下载地址里取 downhash。

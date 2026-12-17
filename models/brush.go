@@ -91,6 +91,12 @@ type BrushTask struct {
 	RemoveInactiveH             float64 `gorm:"not null;default:0" json:"remove_inactive_h"`
 	RemoveFreeExpiredIncomplete bool    `gorm:"not null;default:false" json:"remove_free_expired_incomplete"`
 	RemoveWithData              bool    `gorm:"not null;default:false" json:"remove_with_data"`
+	// 择优刷流（默认关）：任务总体积到上限、又有新种子因为它进不来时，删掉上传效率最低的已下完种子换进新种子，一轮最多
+	// BrushSmartMaxPerRound 个。只换做种满 SmartMinKeepH 小时、H&R 已做满、最近 24 小时上传效率（每 GB 体积每小时上传多少 MB）
+	// 低于 SmartMaxMBPerGBH、采样完整的；保留与保护标签、有进行中辅种任务的照旧不删。要先设任务总体积上限
+	SmartReplace     bool    `gorm:"not null;default:false" json:"smart_replace"`
+	SmartMinKeepH    float64 `gorm:"not null;default:0" json:"smart_min_keep_h"`
+	SmartMaxMBPerGBH float64 `gorm:"not null;default:0" json:"smart_max_mb_per_gb_h"`
 	// LowYieldRules 是低收益规则组（#934）：组内的条件都满足才删，组与组之间、组与上面的单条规则之间任一满足即删。
 	// 默认为空（不按组删），最多 MaxBrushLowYieldRules 组；库里存成 JSON 文本，见 BrushLowYieldRules。
 	LowYieldRules BrushLowYieldRules `gorm:"type:text;default:''" json:"low_yield_rules"`
@@ -239,7 +245,11 @@ const (
 	BrushProgressDownloading = "downloading"
 	BrushProgressCompleted   = "completed"
 	MaxBrushLowYieldRules    = 5
-	maxBrushLowYieldName     = 20
+	// BrushSmartMaxPerRound 是择优刷流一轮最多换掉几个种子；DefaultBrushSmartMinKeepH、DefaultBrushSmartMaxMBPerGBH 是两项设置的默认值
+	BrushSmartMaxPerRound        = 2
+	DefaultBrushSmartMinKeepH    = 24
+	DefaultBrushSmartMaxMBPerGBH = 50
+	maxBrushLowYieldName         = 20
 )
 
 // BrushLowYieldRules 是刷流任务的低收益规则组，库里存成 JSON 文本（没有时是空串），接口里是数组（没有时是 []）。

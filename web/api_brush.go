@@ -74,6 +74,11 @@ type BrushTaskRequest struct {
 	// （空继续下载、remove 删除）；没带时保留原来的，停刷日期带空数组才清空
 	PauseDates         *[]schedule.DateRange `json:"pause_dates,omitempty"`
 	OffHoursIncomplete *string               `json:"off_hours_incomplete,omitempty"`
+	// SmartReplace、SmartMinKeepH、SmartMaxMBPerGBH 是择优刷流（见 models.BrushTask.SmartReplace）；没带时保留原来的。
+	// 打开时两个数没填（0）的按默认值（24 小时、50 MB/GB·h）存
+	SmartReplace     *bool    `json:"smart_replace,omitempty"`
+	SmartMinKeepH    *float64 `json:"smart_min_keep_h,omitempty"`
+	SmartMaxMBPerGBH *float64 `json:"smart_max_mb_per_gb_h,omitempty"`
 }
 
 // BrushWindowState 是运行时段的当前状态（只读）：现在能不能加种、不能时的原因、下次能否加种的状态变化的时刻。
@@ -677,6 +682,27 @@ func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask
 	if req.OffHoursIncomplete != nil {
 		t.OffHoursIncomplete = *req.OffHoursIncomplete
 	}
+	if req.SmartReplace != nil {
+		t.SmartReplace = *req.SmartReplace
+	}
+	if req.SmartMinKeepH != nil {
+		t.SmartMinKeepH = *req.SmartMinKeepH
+	}
+	if req.SmartMaxMBPerGBH != nil {
+		t.SmartMaxMBPerGBH = *req.SmartMaxMBPerGBH
+	}
+	if t.SmartReplace {
+		// 择优刷流只在任务总体积到上限时换：没有上限就不会换
+		if t.MaxTotalSizeGB <= 0 {
+			return nil, http.StatusBadRequest, errors.New("择优刷流要先设「任务总体积」上限")
+		}
+		if t.SmartMinKeepH <= 0 {
+			t.SmartMinKeepH = models.DefaultBrushSmartMinKeepH
+		}
+		if t.SmartMaxMBPerGBH <= 0 {
+			t.SmartMaxMBPerGBH = models.DefaultBrushSmartMaxMBPerGBH
+		}
+	}
 	return t, 0, nil
 }
 
@@ -823,6 +849,12 @@ func validateBrushTask(req *BrushTaskRequest) (int, error) {
 		if err := schedule.ValidateDateRanges(*req.PauseDates); err != nil {
 			return bad("%v", err)
 		}
+	}
+	if req.SmartMinKeepH != nil && (*req.SmartMinKeepH < 0 || *req.SmartMinKeepH > 720) {
+		return bad("择优刷流的最少做种时长应为 0–720 小时（0 按 24 小时）")
+	}
+	if req.SmartMaxMBPerGBH != nil && (*req.SmartMaxMBPerGBH < 0 || *req.SmartMaxMBPerGBH > 100000) {
+		return bad("择优刷流的上传效率阈值应为 0–100000 MB/GB·h（0 按 50）")
 	}
 	if req.OffHoursIncomplete != nil {
 		v := strings.ToLower(strings.TrimSpace(*req.OffHoursIncomplete))
