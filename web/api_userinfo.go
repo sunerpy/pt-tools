@@ -177,11 +177,14 @@ func RefreshSiteRegistrations(store interface {
 			global.GetSlogger().Warnf("[Site] 创建站点 %s 失败: %v", siteID, createErr)
 			continue
 		}
+		// 新实例接着用旧实例的搜索排队：刚发过的搜索仍然算数，HDSky 这类有搜索间隔的站点不会马上再搜一次撞上限流
+		if old, ok := userInfoService.GetSite(siteID); ok {
+			v2.CarrySearchPacing(old, site)
+		}
 
-		// Update UserInfoService
+		// Update UserInfoService：同一个站点 ID 直接换成新实例，不先注销（两次刷新同时进行时，
+		// 另一次在中间读不到旧实例，搜索排队就接不上了）
 		if currentUserInfoSites[siteID] {
-			// Site was already registered, unregister first then re-register with new credentials
-			userInfoService.UnregisterSite(siteID)
 			global.GetSlogger().Debugf("[UserInfo] 站点 %s 凭证已更新，重新注册", siteID)
 		}
 		userInfoService.RegisterSite(site)
@@ -192,7 +195,6 @@ func RefreshSiteRegistrations(store interface {
 		// Update SearchOrchestrator
 		if searchOrchestrator != nil {
 			if currentSearchSites[siteID] {
-				searchOrchestrator.UnregisterSite(siteID)
 				global.GetSlogger().Debugf("[Search] 站点 %s 凭证已更新，重新注册", siteID)
 			}
 			searchOrchestrator.RegisterSite(site)
