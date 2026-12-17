@@ -53,6 +53,42 @@ func (lg *ledger) row(n int) *models.MediaSubscriptionEpisode {
 	return &lg.rows[i]
 }
 
+// addReleasedEarly 把站点上已经有、TMDB 列出了却还没写播出日期的集加进这一轮缺的集，返回加了哪几集。台账里这样的集是
+// 「还没播」，追剧不去补：国产剧平台常常先上线，TMDB 的日期跟不上（2026-12-09《此刻的生活》TMDB 只给前 12 集写了日期，
+// 站点上已经有 E13、E14，追剧一直显示 12/12）。只看这一轮过了档案、标题写明集号的候选（整季包不算）；写了日期、日期还没到的
+// 集照旧等。
+func (lg *ledger) addReleasedEarly(ok []scored) []int {
+	if lg == nil {
+		return nil
+	}
+	have := make(map[int]bool, len(lg.missing))
+	for _, n := range lg.missing {
+		have[n] = true
+	}
+	var added []int
+	for _, r := range lg.rows {
+		n := r.Episode
+		if r.State != models.MediaEpisodeUpcoming || r.AirDate != "" || have[n] {
+			continue
+		}
+		if !slices.ContainsFunc(ok, func(o scored) bool { return !o.sp.Whole && o.sp.covers(n) }) {
+			continue
+		}
+		have[n] = true
+		added = append(added, n)
+	}
+	if len(added) > 0 {
+		lg.missing = append(lg.missing, added...)
+		slices.Sort(lg.missing)
+	}
+	return added
+}
+
+// airedOn 报告写了播出日期的集到 today 是不是播出了。
+func airedOn(airDate, today string) bool {
+	return airDate != "" && airDate <= today
+}
+
 // requiredAired 报告必需集是不是都播出了，而且 TMDB 已经列出了全部的集（有效总集数大于列出的集数时还有没列出的）。
 func (lg *ledger) requiredAired() bool {
 	return lg != nil && len(lg.required) > 0 && lg.aired == len(lg.required) && lg.total <= lg.listed
@@ -551,10 +587,12 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 			r.AirDate, r.Name = e.AirDate, truncate(e.Name, 255)
 		}
 		r.Source, r.Ref, r.VersionGroup, r.VersionResolution = "", "", "", ""
-		aired := r.AirDate != "" && r.AirDate <= today
 		h, inLib := lib[n]
 		hit, inServer := onServer[n]
 		t := downloadingAt(n)
+		// TMDB 没写播出日期、已经入库或在下载的集也算播出了（站点上先有了，见 addReleasedEarly），进度照样数上；
+		// 写了以后日期的集提前入库了也不算（Sonarr 的百分比到 100 为止）
+		aired := airedOn(r.AirDate, today) || (r.AirDate == "" && (inLib || inServer || t != nil))
 		switch {
 		case inLib:
 			r.State, r.Source, r.Ref = models.MediaEpisodeLibrary, models.MediaEpisodeFromLibrary, strconv.FormatUint(uint64(h.ID), 10)
@@ -671,7 +709,7 @@ func (s *Service) ledgerRows(ctx context.Context, sub *models.MediaSubscription)
 			continue
 		}
 		lg.required = append(lg.required, r.Episode)
-		if r.AirDate != "" && r.AirDate <= today {
+		if airedOn(r.AirDate, today) || (r.AirDate == "" && (r.State == models.MediaEpisodeLibrary || r.State == models.MediaEpisodeDownloading)) {
 			lg.aired++
 		}
 		if r.State == models.MediaEpisodeMissing || r.State == models.MediaEpisodeWaitingVersion {
