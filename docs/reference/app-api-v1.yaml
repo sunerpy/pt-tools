@@ -962,6 +962,32 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppAssistantStatus" }
         default: { $ref: "#/components/responses/Error" }
+  /assistant/transcribe:
+    post:
+      operationId: transcribeAssistantVoice
+      tags: [App]
+      summary: 把一段录音交给服务端配的 Voltip 识别成文字（状态里 voice 为真时才有用；Voltip 的地址与令牌只在服务端）
+      description: >-
+        请求体是 16 kHz 单声道 16 位的 WAV，最多 20 MB；经远程中继时一次请求最多 16 MB，App 最长录 5 分钟（约 9.6 MB）。
+        没配语音输入回 409 voice_disabled；不是 WAV 或识别语言不对回 400；太大回 413 too_large；Voltip 连不上或出错回 502 upstream。
+      parameters:
+        - name: language
+          in: query
+          required: false
+          description: 识别语言（zh、en 这样的代码，或者 auto）；不给时用服务端设置里的
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          audio/wav:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: 识别出的文字（录音里没有说话时是空串）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppTranscript" }
+        default: { $ref: "#/components/responses/Error" }
   /assistant/conversations:
     get:
       operationId: listAssistantConversations
@@ -1472,7 +1498,7 @@ components:
       properties:
         error:
           type: string
-          description: invalid_body、invalid_argument、unauthorized、forbidden、not_found、method_not_allowed、busy、conflict、rate_limited、internal、search_failed、download_failed、attend_failed、upstream、unavailable、timeout、assistant_disabled、decided、too_many 等
+          description: invalid_body、invalid_argument、unauthorized、forbidden、not_found、method_not_allowed、busy、conflict、rate_limited、internal、search_failed、download_failed、attend_failed、upstream、unavailable、timeout、assistant_disabled、decided、too_many、voice_disabled、too_large 等
         message: { type: string }
     AppOK:
       type: object
@@ -3325,6 +3351,14 @@ components:
         model: { type: string, description: "没启用时为空" }
         can_confirm: { type: boolean, description: "调用者能不能确认改动类操作（有 app:write）" }
         chatops: { type: boolean, description: "通知渠道里的非命令消息交不交给助手" }
+        voice:
+          type: boolean
+          description: "服务端配了语音输入（Voltip）：App 显示话筒，录音交给 transcribeAssistantVoice。没配、或者服务端版本还不支持时没有这一项"
+    AppTranscript:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
     AppAssistantConversation:
       type: object
       required: [id, title, entry, running, created_at, updated_at]

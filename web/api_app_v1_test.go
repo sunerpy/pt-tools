@@ -88,12 +88,17 @@ type appReq struct {
 	method, path, body string
 	bearer             string
 	session            bool
+	// contentType 不为空时用它（默认有请求体时是 application/json）
+	contentType string
 }
 
 func (e *appEnv) do(q appReq) *httptest.ResponseRecorder {
 	e.t.Helper()
 	req := httptest.NewRequest(q.method, q.path, bytes.NewBufferString(q.body))
-	if q.body != "" {
+	switch {
+	case q.contentType != "":
+		req.Header.Set("Content-Type", q.contentType)
+	case q.body != "":
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if q.bearer != "" {
@@ -208,6 +213,8 @@ var appReadPosts = map[string]bool{
 	"DELETE /assistant/conversations/{id}":        true,
 	"POST /assistant/conversations/{id}/messages": true,
 	"POST /assistant/conversations/{id}/cancel":   true,
+	// 语音识别只把录音交给 Voltip、回文字，不改动任何东西
+	"POST /assistant/transcribe": true,
 	// 模板预览只渲染示例数据，不保存
 	"POST /templates/preview": true,
 	// 配置的预览只算会改什么，不保存
