@@ -40,7 +40,7 @@ func newSubscribeEnv(t *testing.T, opts ...func(*subscribe.Config)) (*Server, *h
 		&models.MediaSetting{}, &models.MediaWordRule{}, &models.MediaOverride{}, &models.MediaCache{}, &models.MediaTransferHistory{},
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{}, &models.MediaSubscribeSetting{},
 		&models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaLibrary{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaLibrary{},
 		&models.MediaTorrentBlock{}, &models.MediaServer{}, &models.MediaServerItem{}, &models.MediaIssue{},
 	))
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

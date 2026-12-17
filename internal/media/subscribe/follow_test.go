@@ -74,6 +74,9 @@ func (e *env) noticesOf(kind string) []Notice {
 func off() *bool { v := false; return &v }
 
 // sameTime 按时刻比较（库里读出来的时间与测试里的时区不同）。
+// first 是两个返回值里的第一个。
+func first[A, B any](a A, _ B) A { return a }
+
 func sameTime(t *testing.T, want, got time.Time, msg ...any) {
 	t.Helper()
 	assert.True(t, want.Equal(got), "want %s, got %s %v", want, got, msg)
@@ -234,30 +237,30 @@ func TestNextSearch(t *testing.T) {
 		return l
 	}
 	tomorrow := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming, AirDate: day(1)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, tomorrow, now), "播出在一天以后：先按每天一次看 TMDB")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, tomorrow, now)), "播出在一天以后：先按每天一次看 TMDB")
 	soonAt := local.Add(3 * time.Hour)
 	airing := &models.MediaSubscription{MediaType: models.MediaKindTV, ScheduleKind: models.MediaScheduleAirtime, ScheduleAt: soonAt.Format("15:04")}
 	later := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming, AirDate: soonAt.Format(time.DateOnly)})
 	ta, ok := airTime(airing, soonAt.Format(time.DateOnly))
 	require.True(t, ok)
 	sameTime(t, soonAt.Truncate(time.Minute), ta, "播出时刻按订阅的钟点")
-	sameTime(t, now.Add(5*time.Hour), airtimeNext(airing, later, now), "还没播的：播出时刻加 2 小时")
+	sameTime(t, now.Add(5*time.Hour), first(airtimeNext(airing, later, now)), "还没播的：播出时刻加 2 小时")
 	yesterday := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-1)})
-	sameTime(t, now.Add(6*time.Hour), airtimeNext(sub, yesterday, now), "播出以后 7 天里：隔 6 小时再搜")
+	sameTime(t, now.Add(6*time.Hour), first(airtimeNext(sub, yesterday, now)), "播出以后 7 天里：隔 6 小时再搜")
 	old := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-10)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, old, now), "更早的每天一次")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, old, now)), "更早的每天一次")
 	undated := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, undated, now))
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, undated, now)))
 	have := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeLibrary, AirDate: day(-1)}, models.MediaSubscriptionEpisode{State: models.MediaEpisodeDownloading, AirDate: day(-1)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, have, now), "都有了也每天看一次 TMDB")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, have, now)), "都有了也每天看一次 TMDB")
 	both := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-10)}, models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming, AirDate: soonAt.Format(time.DateOnly)})
-	sameTime(t, now.Add(5*time.Hour), airtimeNext(airing, both, now), "取最早的")
+	sameTime(t, now.Add(5*time.Hour), first(airtimeNext(airing, both, now)), "取最早的")
 
 	custom := &models.MediaSubscription{MediaType: models.MediaKindTV, ScheduleKind: models.MediaScheduleAirtime, ScheduleAt: soonAt.Format("15:04"), AirDelayHours: 1, AirRetryHours: 3, AirWindowDays: 2}
-	sameTime(t, now.Add(4*time.Hour), airtimeNext(custom, later, now))
-	sameTime(t, now.Add(3*time.Hour), airtimeNext(custom, yesterday, now))
+	sameTime(t, now.Add(4*time.Hour), first(airtimeNext(custom, later, now)))
+	sameTime(t, now.Add(3*time.Hour), first(airtimeNext(custom, yesterday, now)))
 	threeDays := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-3)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(custom, threeDays, now), "集中重试只有 2 天")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(custom, threeDays, now)), "集中重试只有 2 天")
 
 	// 今天的这一集再过 10 分钟就到「播出时刻加 2 小时」：下次搜索按 30 分钟算
 	soon := &models.MediaSubscription{MediaType: models.MediaKindTV, ScheduleKind: models.MediaScheduleAirtime, ScheduleAt: local.Add(-110 * time.Minute).Format("15:04")}
