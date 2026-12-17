@@ -120,6 +120,10 @@ func (d *SiteDefinition) Validate() error {
 		addErr("RateBurst", "InvalidValue", "must be ≥ 0")
 	}
 
+	if d.SearchInterval < 0 {
+		addErr("SearchInterval", "InvalidValue", "must be ≥ 0")
+	}
+
 	if d.TimezoneOffset != "" && !timezonePattern.MatchString(d.TimezoneOffset) {
 		addErr("TimezoneOffset", "Format", fmt.Sprintf("%q must match format like \"+0800\" or \"-0500\"", d.TimezoneOffset))
 	}
@@ -381,18 +385,21 @@ type SiteDefinition struct {
 	WebURL      string   `json:"webUrl,omitempty"`
 	LegacyURLs  []string `json:"legacyUrls,omitempty"`
 	// TrackerHosts 是 tracker 用的主机名或可注册域，只在它们与站点地址的可注册域不同时才需要写。
-	TrackerHosts      []string         `json:"trackerHosts,omitempty"`
-	FaviconURL        string           `json:"faviconUrl,omitempty"`
-	Unavailable       bool             `json:"unavailable,omitempty"`
-	UnavailableReason string           `json:"unavailableReason,omitempty"`
-	AuthMethod        AuthMethod       `json:"authMethod,omitempty"`
-	RateLimit         float64          `json:"rateLimit,omitempty"`
-	RateBurst         int              `json:"rateBurst,omitempty"`
-	RateWindow        time.Duration    `json:"-"`
-	RateWindowLimit   int              `json:"rateWindowLimit,omitempty"`
-	HREnabled         bool             `json:"hrEnabled,omitempty"`
-	HRSeedTimeHours   int              `json:"hrSeedTimeHours,omitempty"`
-	HRSeedTimeRules   []HRSeedTimeRule `json:"hrSeedTimeRules,omitempty"`
+	TrackerHosts      []string      `json:"trackerHosts,omitempty"`
+	FaviconURL        string        `json:"faviconUrl,omitempty"`
+	Unavailable       bool          `json:"unavailable,omitempty"`
+	UnavailableReason string        `json:"unavailableReason,omitempty"`
+	AuthMethod        AuthMethod    `json:"authMethod,omitempty"`
+	RateLimit         float64       `json:"rateLimit,omitempty"`
+	RateBurst         int           `json:"rateBurst,omitempty"`
+	RateWindow        time.Duration `json:"-"`
+	RateWindowLimit   int           `json:"rateWindowLimit,omitempty"`
+	// SearchInterval 是站点要求的两次搜索（打开种子列表或搜索）的最短间隔：同一个站点实例的每一次搜索按它排队，
+	// 轮到的时刻超出调用方的时限时不发请求（见 search_gate.go）。只在站点自己限制搜索频率时写（HDSky 60 秒一次，写 61 秒）；0 是不限
+	SearchInterval  time.Duration    `json:"-"`
+	HREnabled       bool             `json:"hrEnabled,omitempty"`
+	HRSeedTimeHours int              `json:"hrSeedTimeHours,omitempty"`
+	HRSeedTimeRules []HRSeedTimeRule `json:"hrSeedTimeRules,omitempty"`
 
 	// HRCalcSeedTime is an optional custom function that calculates the required
 	// HR seed time (in hours) for a torrent based on its size in bytes.

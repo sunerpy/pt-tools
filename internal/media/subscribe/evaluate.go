@@ -340,6 +340,11 @@ func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set
 		}
 		step(ctx, stepSearch, "搜索「%s」：%d 个结果", kw, len(res.Items))
 		for _, e := range res.Errors {
+			// 站点要求的搜索间隔还没到、这次等不了（见 v2.ErrSearchThrottled）：没有发请求，不算站点出错
+			if e.Throttled {
+				step(ctx, stepInfo, "%s 这次没搜「%s」：%s", e.Site, kw, e.Error)
+				continue
+			}
 			errs = append(errs, fmt.Sprintf("%s：%s", e.Site, e.Error))
 			step(ctx, stepFail, "%s 搜索出错：%s", e.Site, e.Error)
 		}
