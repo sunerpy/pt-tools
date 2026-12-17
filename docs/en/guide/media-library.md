@@ -484,6 +484,15 @@ Rescrape (重新刮削) rewrites the NFO files and images of the record's movie 
 
 When deleting, you can check Also delete the organised files in the library (同时删除库里整理出的文件): videos and subtitles are deleted only when still confirmed to be the files pt-tools created (hard links and copies by file ID: device, inode, size and modification time; symbolic links by their target); NFO files and images only when they are the copies pt-tools wrote, and the folder's posters, backgrounds, logos and NFO files only once no video is left; empty folders go last. Replaced or edited files stay and are listed after the deletion. When a record turns skipped or failed (for example because the video in the library was replaced with another file), the subtitles and scraped files organised earlier stay recorded on it and are cleaned up by the same rules when it is deleted. Moved files are the only copy and are never deleted here. Files in the download folder are never touched.
 
+### Measured picture
+
+Torrent titles are not always right: a release marked 2160p may be 1080p, a streaming release marked "DV" usually has Dolby Vision only, with no HDR10 base (Profile 5, which shows purple and green tints on TVs, phones and Jellyfin transcodes without Dolby Vision support), and many releases marked "HDR" are actually HDR Vivid. With [mediainfo](https://mediaarea.net/MediaInfo) installed, pt-tools reads the header of each organised file once in the background (at most 20 files every 2 minutes, newest first). The history record then says "实测：2160p · HEVC · 杜比视界 P5（没有 HDR10）" (measured: 2160p, HEVC, Dolby Vision P5 without HDR10), and so does the file list in the subscription details. Records organised earlier are measured over time too.
+
+- It records the resolution tier (a 3840×1600 widescreen file counts as 2160p), the codec, and Dolby Vision (with the profile; P8 is split into 8.1 and 8.4), HDR10+, HDR10, HLG and HDR Vivid; with none of these it says SDR.
+- When the library file is gone, the source file in the download folder is read instead. When neither exists, or mediainfo cannot read the file, the record says why ("实测没成", not measured), and it is tried again a day later.
+- The Docker image includes mediainfo. The fnOS app and the standalone binary need it installed separately (for example `apt install mediainfo`); restart pt-tools afterwards. The organise settings (整理设置) say whether it is installed.
+- For now this is display only. Comparing the measured picture of old and new releases when upgrading comes in a later version.
+
 ## Missing library files
 
 Once a day pt-tools checks that the files of organised records are still in the library (hard links and copies by the file itself, symbolic links also by their target, discs by the main file). When one is gone it records an issue:

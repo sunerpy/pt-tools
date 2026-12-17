@@ -1,0 +1,19 @@
+{
+  "creatingLibrary": {
+    "name": "MediaInfoLib",
+    "version": "24.04",
+    "url": "https://mediaarea.net/MediaInfo"
+  },
+  "media": {
+    "track": [
+      {
+        "@type": "General",
+        "Format": "Matroska"
+      },
+      {
+        "@type": "Audio",
+        "Format": "AAC"
+      }
+    ]
+  }
+}
