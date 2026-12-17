@@ -36,7 +36,7 @@ pt-tools 按 tracker 地址认出种子属于哪个站点（见下文[按 tracke
 - 改了原内容或替换成之后，要重新预览才能执行，防止按没有预览过的内容替换。
 - 一个种子的几个地址逐个修改。中途失败时，结果里会写明这个种子已经改了几个地址。
 
-qBittorrent 和 Transmission 都支持修改 tracker：Transmission 4.0 起整份更新 tracker 列表（分层保持不变），更早的版本逐个替换。下载器不支持时页面会提示只能预览。
+qBittorrent 和 Transmission 都支持修改 tracker：qBittorrent 5.2 起修改 tracker 的接口参数改了名，新旧版本 pt-tools 都能改；Transmission 4.0 起整份更新 tracker 列表（分层保持不变），更早的版本逐个替换。下载器不支持时页面会提示只能预览。
 
 ## 定时扫描
 

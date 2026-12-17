@@ -163,3 +163,47 @@ func TestKeepSharedData(t *testing.T) {
 	assert.Len(t, withData, 2, "两个一起删：数据可以一起删")
 	assert.Empty(t, keep)
 }
+
+// 改一个种子的保存路径会把它的文件挪走：只有用着同一个文件的种子会坏。分集种子都放在同名的整季文件夹里时，数据路径相同、
+// 文件各是各的，挪一个不碍别的；辅种与原种子文件相同，挪了就坏。读不到文件列表时按会坏算。
+func TestDataSharingFileSharers(t *testing.T) {
+	ep1 := Torrent{ID: "e1", InfoHash: "e1", Name: "Show.S01", SavePath: "/tmp/brush", ContentPath: "/tmp/brush/Show.S01"}
+	ep2 := Torrent{ID: "e2", InfoHash: "e2", Name: "Show.S01", SavePath: "/tmp/brush", ContentPath: "/tmp/brush/Show.S01"}
+	reseed := Torrent{ID: "r1", InfoHash: "r1", Name: "Show.S01", SavePath: "/tmp/brush/", ContentPath: "/tmp/brush/Show.S01/"}
+	ghost := Torrent{ID: "g", InfoHash: "g", Name: "Show.S01", SavePath: "/tmp/brush", ContentPath: "/tmp/brush/Show.S01"}
+	elsewhere := Torrent{ID: "x", InfoHash: "x", Name: "Show.S01", SavePath: "/tv", ContentPath: "/tv/Show.S01"}
+	files := map[string][]TorrentFile{
+		"e1": {{Name: "Show.S01/Show.S01E01.mkv"}},
+		"e2": {{Name: "Show.S01/Show.S01E02.mkv"}},
+		"r1": {{Name: "Show.S01/Show.S01E01.mkv"}},
+		"x":  {{Name: "Show.S01/Show.S01E01.mkv"}},
+	}
+	lister := func(t Torrent) ([]TorrentFile, error) {
+		if fs, ok := files[t.ID]; ok {
+			return fs, nil
+		}
+		return nil, errors.New("读不到")
+	}
+
+	s := NewDataSharing([]Torrent{ep1, ep2, elsewhere}, lister)
+	assert.Equal(t, []Torrent{ep2}, s.Sharers(ep1), "Sharers 按数据路径算：同一个整季文件夹就算共用")
+	assert.Empty(t, s.FileSharers(ep1), "文件各是各的：挪 E01 不碍 E02；别的目录里文件同名的不算")
+
+	s = NewDataSharing([]Torrent{ep1, ep2, reseed}, lister)
+	assert.Equal(t, []Torrent{reseed}, s.FileSharers(ep1), "辅种用着同一个文件")
+
+	s = NewDataSharing([]Torrent{ep1, ghost}, lister)
+	assert.Equal(t, []Torrent{ghost}, s.FileSharers(ep1), "读不到文件列表：按会坏算")
+	assert.Equal(t, []Torrent{ep1}, NewDataSharing([]Torrent{ghost, ep1}, lister).FileSharers(ghost), "自己的文件列表读不到也一样")
+	assert.Empty(t, NewDataSharing([]Torrent{ep1}, lister).FileSharers(ep1), "只有自己")
+}
+
+// 明确在跑的是下载、做种、排队；停着的与校验、出错、移动这些盖住暂停的状态都不算。
+func TestRunning(t *testing.T) {
+	for state, want := range map[TorrentState]bool{
+		TorrentDownloading: true, TorrentSeeding: true, TorrentQueued: true,
+		TorrentPaused: false, TorrentStopped: false, TorrentChecking: false, TorrentError: false, TorrentUnknown: false,
+	} {
+		assert.Equal(t, want, Running(Torrent{State: state}), string(state))
+	}
+}

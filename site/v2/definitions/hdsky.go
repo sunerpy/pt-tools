@@ -178,6 +178,9 @@ var hdSkyOldLevelRequirements = []v2.SiteLevelRequirement{
 	},
 }
 
+// hdskySearchInterval 是 HDSky 两次搜索（打开种子列表）至少隔多久：站点限制 60 秒一次，多留 1 秒。
+const hdskySearchInterval = 61 * time.Second
+
 // HDSkyDefinition is the site definition for HDSky
 var HDSkyDefinition = &v2.SiteDefinition{
 	ID:             "hdsky",
@@ -191,6 +194,9 @@ var HDSkyDefinition = &v2.SiteDefinition{
 	TimezoneOffset: "+0800",
 	RateLimit:      0.5,
 	RateBurst:      2,
+	// 站点限制访问频率：两次打开种子列表或搜索要隔 60 秒，否则回标题 403 的「请求过于频繁，限制访问间隔 60 秒/次」页
+	// （RSS 不受限）。所有搜索按它排队（刷流读列表、追剧、按条目搜索、网页与 App 的搜索），见 v2 的 search_gate.go
+	SearchInterval: hdskySearchInterval,
 	UserInfo: &v2.UserInfoConfig{
 		PickLast:     []string{"id"},
 		RequestDelay: 500,
@@ -420,7 +426,7 @@ var HDSkyDefinition = &v2.SiteDefinition{
 	BrushList: &v2.BrushListConfig{
 		DiscountFilters: map[v2.DiscountLevel]string{v2.DiscountFree: "2", v2.Discount2xFree: "4"},
 		Paging:          true,
-		MinInterval:     61 * time.Second,
+		MinInterval:     hdskySearchInterval,
 	},
 }
 

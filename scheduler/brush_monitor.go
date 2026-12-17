@@ -835,11 +835,7 @@ func brushPausable(t downloader.Torrent) bool {
 // 出错（含文件丢失）、移动这些状态会盖住暂停，状态过去以后种子又是停着的。对这些状态调恢复是安全的：qBittorrent 会取消
 // 「校验完再停下」，Transmission 校验完就开始。网页的保留与删除任务也按它判断。
 func BrushRunning(t downloader.Torrent) bool {
-	switch t.State {
-	case downloader.TorrentDownloading, downloader.TorrentSeeding, downloader.TorrentQueued:
-		return true
-	}
-	return false
+	return downloader.Running(t)
 }
 
 // endGone 把刷流记录记成 gone（终态）：种子不在了，或者交还给了用户。
