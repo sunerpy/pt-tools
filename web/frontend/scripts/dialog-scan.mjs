@@ -173,6 +173,9 @@ const NOT_ON_BOARD = {
     "豆瓣想看来源的添加与修改（路线图 M11）晚于画板 40 定稿",
   "components/downloader/TransferDialog.vue":
     "「转移到其他下载器」（路线图 M5）晚于画板 40 定稿：下载器 Web UI 与任务列表的批量操作共用这个弹窗",
+  "components/tasks/TaskCleanupDialog.vue":
+    "任务列表的「清理任务记录」（2026-12-04）晚于画板 40 定稿：自动清理的保留天数，与按天数预览、确认后清理任务记录；" +
+    "样式沿用自动删种页的「清理工作目录」，规则见 docs/guide/auto-cleanup.md 的「任务记录清理」",
   "views/DynamicSiteSettings.vue":
     "动态站点两个弹窗：路由在 router/index.ts 里已注释掉，画板刻意不画（design-system.md 的说明）",
   "views/AutoCleanup.vue#cpTitle":
