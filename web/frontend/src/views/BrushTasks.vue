@@ -29,12 +29,14 @@ import PtTag from "@/components/ui/PtTag.vue";
 import PtToolbar from "@/components/ui/PtToolbar.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
+import { ratioGuardTrippedIds, refreshRatioGuardIfStale } from "@/composables/useRatioGuard";
 import {
   allowsPaidDiscounts,
   BRUSH_DISCOUNTS,
   BRUSH_SECTIONS,
   brushDeletedText,
   brushDeleteFailure,
+  brushGuardReason,
   brushPausedReason,
   brushSectionFor,
   type BrushTaskForm,
@@ -221,7 +223,15 @@ async function loadAll() {
   sideFailed.value = data.failed;
 }
 
-onMounted(() => void loadAll());
+onMounted(() => {
+  void loadAll();
+  refreshRatioGuardIfStale();
+});
+
+/* 任务的站点处于分享率保护触发状态：列表与行卡写明「分享率保护已停止加种」（状态来自外壳轮询的 GET /api/ratio-guard） */
+function guardReason(t: BrushTask): string {
+  return brushGuardReason(t, ratioGuardTrippedIds.value);
+}
 
 /* ------------------------------------------------------------------ KPI 与收益 */
 
@@ -483,14 +493,16 @@ function nextRunText(t: BrushTask): string {
   return formatShortDateTime(at);
 }
 
-/* 手机卡片的状态：开着、运行时段里现在不能加种时写「暂停加种」（#932） */
+/* 手机卡片的状态：开着、运行时段里现在不能加种时写「暂停加种」（#932）；站点的分享率保护触发时写「保护已停止」 */
 function cardStatus(t: BrushTask): string {
   if (!t.enabled) return "已关闭";
+  if (guardReason(t)) return "保护已停止";
   return brushPausedReason(t) ? "暂停加种" : "已开启";
 }
 
-function cardTone(t: BrushTask): "ok" | "warn" | "neutral" {
+function cardTone(t: BrushTask): "ok" | "warn" | "dang" | "neutral" {
   if (!t.enabled) return "neutral";
+  if (guardReason(t)) return "dang";
   return brushPausedReason(t) ? "warn" : "ok";
 }
 
@@ -909,6 +921,13 @@ function progressText(t: BrushTorrent): string {
               }}<span v-if="!row.site_enabled" class="brush-warn"> · 站点未启用</span>
             </div>
             <div
+              v-if="guardReason(row)"
+              class="brush-sub brush-guard brush-1line"
+              :title="`${guardReason(row)}：站点 ${row.site_name} 的分享率保护已触发，到「全局设置 → 分享率保护」恢复`"
+              data-testid="brush-guard">
+              {{ guardReason(row) }}
+            </div>
+            <div
               v-if="brushPausedReason(row)"
               class="brush-sub brush-warn brush-1line"
               :title="brushPausedReason(row)"
@@ -1051,6 +1070,12 @@ function progressText(t: BrushTorrent): string {
             <span>在做 {{ task.downloading_count }} / {{ task.active_count }}</span>
             <span>{{ period.current }} {{ taskPeriodShort(task) }}</span>
             <span>上次 {{ lastRunText(task) }}</span>
+            <span
+              v-if="guardReason(task)"
+              class="brush-guard brush-row-full"
+              data-testid="brush-guard-card"
+              >{{ guardReason(task) }}：到「全局设置 → 分享率保护」恢复</span
+            >
             <span v-if="brushPausedReason(task)" class="brush-warn brush-row-full">{{
               brushPausedReason(task)
             }}</span>
@@ -2054,6 +2079,11 @@ function progressText(t: BrushTorrent): string {
 
 .brush-warn {
   color: var(--pt-warn);
+}
+
+/* 分享率保护停了加种：比运行时段的「暂停加种」更要紧，用危险色 */
+.brush-guard {
+  color: var(--pt-dang);
 }
 
 .brush-run {

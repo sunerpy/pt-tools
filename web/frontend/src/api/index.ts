@@ -780,6 +780,17 @@ export interface RssTaskStatus {
   auto_start: boolean;
   /** 最早一个在运行的任务的启动时间；没有任务在运行时不给 */
   started_at?: string;
+  /** 分享率保护已触发、RSS 任务每一轮都跳过的站点（只算在运行的 RSS 任务）；没有时不给 */
+  ratio_guard_blocked?: RssGuardBlocked[];
+}
+
+/** 一个 RSS 轮次被分享率保护跳过的站点：jobs 是它在运行的 RSS 任务数，message 写明原因与恢复方式 */
+export interface RssGuardBlocked {
+  site: string;
+  name: string;
+  jobs: number;
+  tripped_at: string;
+  message: string;
 }
 
 export const controlApi = {
@@ -789,6 +800,147 @@ export const controlApi = {
   /** 只切换「自动启动 RSS 任务」，其余全局设置不动 */
   setAutoStart: (enabled: boolean) =>
     api.post<RssTaskStatus>("/api/control/auto-start", { enabled }),
+};
+
+/**
+ * 分享率保护的设置（GET / PUT /api/ratio-guard/settings）。PUT 只改请求里给了的字段，
+ * 不认识的字段回 400；总开关开着而两种信号都关时回 400。
+ */
+export interface RatioGuardSettings {
+  enabled: boolean;
+  /** 计费下载异常：窗口内站点计费下载量比 pt-tools 预计的多出 billable_gib（GiB，1–102400）就触发 */
+  billable_enabled: boolean;
+  billable_gib: number;
+  /** 分享率异常下降：扣掉可解释的计费下载以后分享率比基线低 ratio_drop_pct（%，1–90）且有无法解释的计费下载时触发 */
+  ratio_drop_enabled: boolean;
+  ratio_drop_pct: number;
+  /** 比较的窗口（6–72 小时） */
+  window_hours: number;
+  /** 有下载入口的站点多久刷新一次用户信息并检测（30–360 分钟） */
+  interval_min: number;
+  /** 触发与恢复的通知发到哪些通道；空表示所有启用的通道 */
+  channel_ids: number[];
+}
+
+/** 两种信号：计费下载异常、分享率异常下降 */
+export type RatioGuardSignal = "billable" | "ratio_drop";
+
+/** 一次评估（或触发时）的数据；分享率为 -1 表示下载量为 0（无穷） */
+export interface RatioGuardMetrics {
+  window_hours: number;
+  baseline_at: string;
+  at: string;
+  billed_bytes: number;
+  expected_bytes: number;
+  unexplained_bytes: number;
+  ratio_before: number;
+  ratio_now: number;
+  ratio_adjusted: number;
+  drop_pct: number;
+  threshold_bytes: number;
+  threshold_pct: number;
+  /** 这次有下载器没读到（pt-tools 预计的计费下载可能偏小）；missing 是它们的名字 */
+  ledger_partial: boolean;
+  missing?: string[];
+  /** 有下载器连续 6 小时没读到，按读到的数据照常判断了 */
+  partial_judged?: boolean;
+  paused?: number;
+  pause_pending?: number;
+}
+
+/** 最近一次检测：evaluated 为假时 skip 写明为什么没判断；signal 不为空时触发了 */
+export interface RatioGuardCheck {
+  at: string;
+  evaluated: boolean;
+  skip?: string;
+  signal?: RatioGuardSignal;
+  reason?: string;
+  metrics?: RatioGuardMetrics;
+}
+
+/** 走势里的一个点：站点报的上传、下载（计费）与 pt-tools 记的计费、不计费下载累计 */
+export interface RatioGuardSample {
+  at: string;
+  site_uploaded: number;
+  site_downloaded: number;
+  pt_billable: number;
+  pt_free: number;
+  partial?: boolean;
+}
+
+/** 站点的下载入口：启用的刷流任务、RSS、在等的等免费、在追的订阅 */
+export interface RatioGuardEntrances {
+  brush: number;
+  rss: number;
+  free_watch: number;
+  subscriptions: number;
+}
+
+/** 一个站点的保护状态（已触发的在前） */
+export interface RatioGuardSiteStatus {
+  /** 站点 ID（小写） */
+  site: string;
+  /** 显示名 */
+  name: string;
+  state: "ok" | "tripped";
+  signal?: RatioGuardSignal;
+  signal_label?: string;
+  reason?: string;
+  metrics?: RatioGuardMetrics;
+  tripped_at?: string;
+  resumed_at?: string;
+  resumed_by?: string;
+  /** 站点设置里关掉了保护 */
+  disabled: boolean;
+  /** 有下载入口：按间隔刷新用户信息并检测 */
+  active: boolean;
+  entrances: RatioGuardEntrances;
+  /** 保护暂停并确认暂停的种子数；pause_pending 是还没暂停成的，resume_pending 是恢复时还没开始成的 */
+  paused: number;
+  pause_pending: number;
+  resume_pending: number;
+  last_sample_at?: string;
+  last_check?: RatioGuardCheck;
+  /** 72 小时内的样本，每站最多 100 个点 */
+  samples: RatioGuardSample[];
+}
+
+/** GET /api/ratio-guard：设置、已触发的站点数与各站点的状态（列出启用的站点与已触发的站点） */
+export interface RatioGuardStatus {
+  settings: RatioGuardSettings;
+  tripped: number;
+  sites: RatioGuardSiteStatus[];
+}
+
+/** 恢复的结果：resumed 是开始成的种子，pending 是还没开始成的（之后自动重试），kept 是选了不恢复、保持暂停的 */
+export interface RatioGuardResumeResult {
+  site: string;
+  resume_torrents: boolean;
+  resumed: number;
+  pending: number;
+  gone: number;
+  kept: number;
+  message: string;
+}
+
+/** 分享率保护（都只认网页登录）。保护没装时状态与恢复回 503，设置照常可用 */
+export const ratioGuardApi = {
+  status: (signal?: AbortSignal) => api.get<RatioGuardStatus>("/api/ratio-guard", { signal }),
+  settings: () => api.get<RatioGuardSettings>("/api/ratio-guard/settings"),
+  /** 只发改了的字段；回的是保存以后的完整设置 */
+  saveSettings: (patch: Partial<RatioGuardSettings>) =>
+    api.put<RatioGuardSettings>("/api/ratio-guard/settings", patch),
+  /** 手动恢复一个已触发的站点；resumeTorrents 为真时同时开始保护暂停的种子。站点没触发时回 409 */
+  resume: (site: string, resumeTorrents: boolean) =>
+    api.post<RatioGuardResumeResult>(`/api/ratio-guard/${encodeURIComponent(site)}/resume`, {
+      resume_torrents: resumeTorrents,
+    }),
+  /** 对单个站点关掉（disabled=true）或重新打开保护；site 是站点设置里的名字 */
+  setSiteDisabled: (site: string, disabled: boolean) =>
+    api.put<{ site: string; disabled: boolean }>(
+      `/api/ratio-guard/${encodeURIComponent(site)}/disabled`,
+      { disabled },
+    ),
 };
 
 export const passwordApi = {
@@ -6719,7 +6871,9 @@ export type HomeTodoKind =
   | "server_removed"
   | "library_missing"
   | "backup"
-  | "health";
+  | "health"
+  /** 分享率保护已触发：不是 /api/home 给的，首页按 GET /api/ratio-guard 自己补上（utils/ratioGuard.ts 的 withGuardTodo） */
+  | "ratio_guard";
 
 export type HomeTone = "dang" | "warn" | "primary" | "info";
 

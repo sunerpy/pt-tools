@@ -22,6 +22,7 @@ import {
 } from "@/api";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
 import PtIcon from "@/components/PtIcon";
+import RatioGuardResumeDialog from "@/components/settings/RatioGuardResumeDialog.vue";
 import PtBars from "@/components/ui/PtBars.vue";
 import { dailyUploadSeries } from "@/utils/dailySeries";
 import PtDataState from "@/components/ui/PtDataState.vue";
@@ -36,6 +37,20 @@ import { attendanceChallengeText, attendanceView } from "@/utils/attendanceStatu
 import { formatRatio, formatShortDateTime } from "@/utils/format";
 import { isPlaceholderRssUrl, rssBelongsToSite, rssHost } from "@/utils/rss";
 import { useIsMobile } from "@/composables/useIsMobile";
+import {
+  ratioGuardError,
+  ratioGuardSite,
+  ratioGuardStatus,
+  refreshRatioGuardIfStale,
+  setRatioGuardSiteDisabled,
+} from "@/composables/useRatioGuard";
+import {
+  guardErrorText,
+  pausedText,
+  RATIO_GUARD_SETTINGS_PATH,
+  stoppedText,
+  tripReasonText,
+} from "@/utils/ratioGuard";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
@@ -317,6 +332,44 @@ const editingRssConfIDs = computed<number[]>({
 });
 
 onMounted(loadDetail);
+
+/*
+ * 分享率保护（GET /api/ratio-guard 的一份，外壳在轮询）：已触发时左栏顶上一条横条（带「恢复」），
+ * 站点配置里有「关闭分享率保护」开关，改了马上调 PUT /api/ratio-guard/{site}/disabled，不跟「保存配置」走。
+ * 状态里只有启用的站点与已触发的站点；没有这个站点时开关灰着，写明原因。
+ */
+onMounted(() => refreshRatioGuardIfStale());
+
+const guardSite = computed(() => ratioGuardSite(siteName.value));
+const guardTripped = computed(() => guardSite.value?.state === "tripped");
+const guardSwitchBusy = ref(false);
+const guardResumeOpen = ref(false);
+
+/** 开关为什么灰着；能用时为空串 */
+const guardSwitchNote = computed(() => {
+  if (!ratioGuardStatus.value) {
+    return ratioGuardError.value
+      ? `读不到分享率保护的状态（${ratioGuardError.value}），暂时不能修改`
+      : "正在读取分享率保护的状态";
+  }
+  if (!guardSite.value) return "站点没有启用，分享率保护不检测它；启用站点以后再设置";
+  return "";
+});
+
+async function onGuardDisabled(v: string | number | boolean) {
+  const off = v === true;
+  guardSwitchBusy.value = true;
+  try {
+    await setRatioGuardSiteDisabled(siteName.value, off);
+    ElMessage.success(
+      off ? "已关闭这个站点的分享率保护：不再检测，也不会触发" : "已打开这个站点的分享率保护",
+    );
+  } catch (e) {
+    ElMessage.error(`没有保存：${guardErrorText(e, "请求失败")}`);
+  } finally {
+    guardSwitchBusy.value = false;
+  }
+}
 
 /*
  * 只改路由参数（/sites/A → /sites/B）时 Vue Router 复用这个组件，onMounted 不会再跑。
@@ -966,6 +1019,39 @@ function ruleNameOf(id: number): string {
           <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
           <span>{{ form.unavailable_reason || "该站点暂时不可用" }}</span>
         </div>
+        <!-- 分享率保护已触发：同一种横条，写明原因、暂停了几个种子、停了哪些入口，带「恢复」 -->
+        <div
+          v-if="guardTripped && guardSite"
+          class="pt-note pt-note--dang site-bn site-guard-bn"
+          data-card="bn"
+          data-testid="site-guard-bn">
+          <PtIcon name="shield" :size="14" class="pt-note__icon" />
+          <div class="site-guard-bn__body">
+            <p class="site-guard-bn__text">
+              <strong class="pt-note__title">分享率保护已停止新增下载</strong>
+              <span class="site-guard-bn__sep">·</span>
+              {{ tripReasonText(guardSite)
+              }}<template v-if="pausedText(guardSite)">；{{ pausedText(guardSite) }}</template>
+            </p>
+            <p class="site-guard-bn__sub">停止的有：{{ stoppedText(guardSite.entrances) }}</p>
+          </div>
+          <div class="site-guard-bn__acts">
+            <el-button
+              size="small"
+              type="danger"
+              data-testid="site-guard-resume"
+              @click="guardResumeOpen = true"
+              >恢复</el-button
+            >
+            <el-button
+              size="small"
+              link
+              type="primary"
+              @click="router.push(RATIO_GUARD_SETTINGS_PATH)"
+              >各站点状态</el-button
+            >
+          </div>
+        </div>
 
         <PtPanel
           v-show="tab === 'overview'"
@@ -1091,6 +1177,37 @@ function ruleNameOf(id: number): string {
                 <div class="field-tip">
                   上传量达到种子体积的几倍也算 H&amp;R 达标（如 0.9），0
                   是不用；只在站点规则写明可以这样达标时填。只算下完的种子
+                </div>
+              </el-form-item>
+            </div>
+            <div class="pt-strip">
+              <PtIcon name="shield" :size="13" />
+              <span>分享率保护</span>
+              <span class="pt-strip__end">改了马上生效</span>
+            </div>
+            <div class="settings-body">
+              <el-form-item label="关闭分享率保护">
+                <el-switch
+                  :model-value="guardSite?.disabled ?? false"
+                  :loading="guardSwitchBusy"
+                  :disabled="!!guardSwitchNote"
+                  aria-label="关闭这个站点的分享率保护"
+                  data-testid="site-guard-disabled"
+                  @change="onGuardDisabled" />
+                <div v-if="guardSwitchNote" class="field-tip" data-testid="site-guard-note">
+                  {{ guardSwitchNote }}
+                </div>
+                <div class="field-tip">
+                  打开后不再检测这个站点，也不会因为它触发；已经触发的仍要手动恢复。别的客户端在这个站点的下载会被算成解释不了的计费下载，经常这样时可以关掉，或者到<router-link
+                    :to="RATIO_GUARD_SETTINGS_PATH"
+                    >全局设置</router-link
+                  >里调高阈值
+                </div>
+                <div
+                  v-if="ratioGuardStatus && !ratioGuardStatus.settings.enabled"
+                  class="field-tip"
+                  data-testid="site-guard-global-off">
+                  全局设置里的分享率保护现在是关着的，所有站点都不检测
                 </div>
               </el-form-item>
             </div>
@@ -2022,6 +2139,8 @@ function ruleNameOf(id: number): string {
         </el-button>
       </template>
     </el-dialog>
+
+    <RatioGuardResumeDialog v-model="guardResumeOpen" :site="guardSite ?? null" />
   </div>
 </template>
 
@@ -2056,6 +2175,63 @@ function ruleNameOf(id: number): string {
  */
 .site-bn {
   grid-column: 1 / -1;
+}
+
+/* 分享率保护的横条：两行文字在左，「恢复」与去各站点状态的链接在右；手机上按钮落到下面 */
+.site-guard-bn {
+  align-items: flex-start;
+}
+
+.site-guard-bn__body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.site-guard-bn__text,
+.site-guard-bn__sub {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.site-guard-bn__sub {
+  margin-top: 2px;
+  font-size: var(--pt-fz-label);
+  color: var(--pt-t3);
+}
+
+.site-guard-bn__sep {
+  margin: 0 4px;
+  color: var(--pt-t4);
+}
+
+.site-guard-bn__acts {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.site-guard-bn__acts .el-button {
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .site-guard-bn {
+    flex-wrap: wrap;
+  }
+
+  .site-guard-bn__body {
+    flex: 1 1 0;
+  }
+
+  .site-guard-bn__acts {
+    flex: 1 0 100%;
+  }
+
+  .site-guard-bn__acts .el-button--danger {
+    flex: 1;
+    min-height: var(--pt-m-touch);
+  }
 }
 
 /*

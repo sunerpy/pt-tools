@@ -7,8 +7,10 @@ import AppNav from "./components/shell/AppNav.vue";
 import AppRail from "./components/shell/AppRail.vue";
 import AppStatusBar from "./components/shell/AppStatusBar.vue";
 import MobileChrome from "./components/shell/MobileChrome.vue";
+import RatioGuardBanner from "./components/shell/RatioGuardBanner.vue";
 import RssTaskBanner from "./components/shell/RssTaskBanner.vue";
 import { detailTitle } from "./composables/useDetailTitle";
+import { startRatioGuardPolling, stopRatioGuardPolling } from "./composables/useRatioGuard";
 import { activeNavPath, NAV_GROUPS, NAV_ITEMS } from "./config/navigation";
 import { useLogLevelStore } from "./stores/logLevel";
 import { useRuntimeStore } from "./stores/runtime";
@@ -254,6 +256,7 @@ onMounted(() => {
   versionStore.fetchVersionInfo();
   versionStore.checkForUpdates(undefined, true);
   runtimeStore.startPolling();
+  startRatioGuardPolling();
   window.addEventListener("keydown", onKeydown);
   wideMql = window.matchMedia(WIDE_QUERY);
   wideMql.addEventListener("change", onWideChange);
@@ -261,6 +264,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   runtimeStore.stopPolling();
+  stopRatioGuardPolling();
   window.removeEventListener("keydown", onKeydown);
   wideMql?.removeEventListener("change", onWideChange);
   wideMql = null;
@@ -364,6 +368,8 @@ watch(
 
       <div class="pt-shell__content">
         <div class="pt-shell__inner">
+          <!-- 分享率保护停了新增下载，比 RSS 任务没运行更要紧，排在前面 -->
+          <RatioGuardBanner />
           <RssTaskBanner />
           <router-view v-slot="{ Component }">
             <transition name="fade" mode="out-in">
