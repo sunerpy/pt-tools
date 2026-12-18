@@ -350,8 +350,8 @@ func testHDWinGSearch(t *testing.T) {
 	assert.Equal(t, "电影Movie(1080p)", sticky.Category)
 	assert.Equal(t, v2.DiscountNone, sticky.DiscountLevel, "置顶不是优惠")
 	assert.True(t, sticky.DiscountEndTime.IsZero())
-	// 发布时间取 span 的 title；与别的 NexusPHP 站一样按 UTC 记
-	assert.Equal(t, time.Date(2026, 11, 13, 15, 11, 50, 0, time.UTC).Unix(), sticky.UploadedAt)
+	// 发布时间取 span 的 title，按站点时区解析
+	assert.Equal(t, time.Date(2026, 11, 13, 15, 11, 50, 0, v2.CSTLocation).Unix(), sticky.UploadedAt)
 	assert.Equal(t, "/api/site/hdwing/torrent/200101/download", sticky.DownloadURL)
 	assert.Equal(t, hs.URL+"/details.php?id=200101&hit=1", sticky.URL)
 
