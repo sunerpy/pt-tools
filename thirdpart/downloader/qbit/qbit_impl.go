@@ -27,13 +27,16 @@ import (
 
 // QbitClient qBittorrent 客户端实现
 type QbitClient struct {
-	name         string
-	baseURL      string
-	username     string
-	password     string
-	autoStart    bool
-	client       requestDoer
+	name      string
+	baseURL   string
+	username  string
+	password  string
+	autoStart bool
+	client    requestDoer
+	// mu 串行化写操作（加种、暂停、删除、改分类……），请求期间一直持有。会话过期时写操作在锁里重新登录，
+	// 所以登录与健康状态另用 stateMu，不能再拿 mu。两个都要拿时先 mu 后 stateMu。
 	mu           sync.Mutex
+	stateMu      sync.Mutex // 保护下面四个字段
 	healthy      bool
 	lastActivity time.Time
 	loggedIn     bool // 登录成功过：Close 时要退出登录
@@ -148,8 +151,8 @@ func (q *QbitClient) GetName() string {
 
 // IsHealthy 检查下载器是否健康可用
 func (q *QbitClient) IsHealthy() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+	q.stateMu.Lock()
+	defer q.stateMu.Unlock()
 	return q.healthy
 }
 
@@ -162,16 +165,17 @@ var logoutTimeout = 3 * time.Second
 // 推送时每次新建一个客户端并登录，用完不退出的话，一小时推送十几次就会把别的客户端（Sonarr、浏览器、
 // pt-tools 常驻的实例）的会话挤掉。退出登录是网络请求，不在锁里做，失败只记 debug 日志。
 func (q *QbitClient) Close() error {
+	// 先等进行中的写操作做完（拿一下 mu），退出登录时不再持有
 	q.mu.Lock()
-	if q.closed {
-		q.mu.Unlock()
+	q.stateMu.Lock()
+	closed := q.closed
+	loggedIn := q.loggedIn
+	q.closed, q.healthy, q.loggedIn = true, false, false
+	q.stateMu.Unlock()
+	q.mu.Unlock()
+	if closed {
 		return nil
 	}
-	q.closed = true
-	q.healthy = false
-	loggedIn := q.loggedIn
-	q.loggedIn = false
-	q.mu.Unlock()
 
 	if q.client == nil {
 		return nil
@@ -283,21 +287,28 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 
 // setHealthy 记下登录的结果（成功时也记下这次活动的时间）。几个请求同时收到 403 时会同时重新登录，这两个字段要在锁里写。
 func (q *QbitClient) setHealthy(ok bool) {
-	q.mu.Lock()
+	q.stateMu.Lock()
 	q.healthy = ok
 	if ok {
 		q.lastActivity = time.Now()
 	}
-	q.mu.Unlock()
+	q.stateMu.Unlock()
 }
 
 // setLoggedIn 记下登录成功：健康、这次活动的时间，以及 Close 时要退出登录。
 func (q *QbitClient) setLoggedIn() {
-	q.mu.Lock()
+	q.stateMu.Lock()
 	q.healthy = true
 	q.loggedIn = true
 	q.lastActivity = time.Now()
-	q.mu.Unlock()
+	q.stateMu.Unlock()
+}
+
+// touch 记下一次成功的请求的时间。
+func (q *QbitClient) touch() {
+	q.stateMu.Lock()
+	q.lastActivity = time.Now()
+	q.stateMu.Unlock()
 }
 
 func (q *QbitClient) detectVersion(ctx context.Context) error {
@@ -327,9 +338,7 @@ func (q *QbitClient) detectVersion(ctx context.Context) error {
 	}
 
 	if looksLikeHTML(body) {
-		q.mu.Lock()
-		q.healthy = false
-		q.mu.Unlock()
+		q.setHealthy(false)
 		return fmt.Errorf("%w: 版本探测返回 HTML 页面", errWrongServer)
 	}
 
@@ -360,13 +369,10 @@ func (q *QbitClient) detectVersion(ctx context.Context) error {
 	return nil
 }
 
+// isSuccessStatus 报告状态码是不是成功（2xx）。5.2 起不少接口成功回 204，旧版成功只回 200，一律认 2xx 不会把旧版的失败当成功；
+// 也不看探测到的版本：版本探测失败时同样要认 204。
 func (q *QbitClient) isSuccessStatus(code int) bool {
-	q.versionMu.RLock()
-	defer q.versionMu.RUnlock()
-	if q.isV520Plus {
-		return code >= 200 && code < 300
-	}
-	return code == http.StatusOK
+	return code >= 200 && code < 300
 }
 
 func (q *QbitClient) wrapConnectionError(err error) error {
@@ -399,38 +405,59 @@ func (q *QbitClient) wrapStatusCodeError(statusCode int) error {
 	}
 }
 
-// doRequestWithRetry 执行请求并在需要时重试
-func (q *QbitClient) doRequestWithRetry(req *http.Request) (*http.Response, error) {
+// sendWithReauth 发一个请求；回 403（会话过期，或者被 qBittorrent 5.3 起的会话数上限挤掉）时重新登录，再发一次同样的请求。
+// send 每次调用都要新建请求，重发时 body 从头读。重新登录也受 ctx 约束。调用方负责关闭返回的 Body。
+func (q *QbitClient) sendWithReauth(ctx context.Context, send func() (*http.Response, error)) (*http.Response, error) {
 	if q.client == nil {
 		return nil, fmt.Errorf("client is closed")
 	}
-	resp, err := q.client.Do(req)
+	resp, err := send()
 	if err != nil {
 		return nil, err
 	}
-
 	if resp.StatusCode == http.StatusForbidden {
 		resp.Body.Close()
-		// 重新登录也受这次请求的 ctx 约束
-		if authErr := q.AuthenticateWithContext(req.Context()); authErr != nil {
+		if authErr := q.AuthenticateWithContext(ctx); authErr != nil {
 			return nil, fmt.Errorf("re-authentication failed: %w", authErr)
 		}
-		newReq := req.Clone(req.Context())
-		if req.Body != nil {
-			return nil, fmt.Errorf("cannot retry request with non-rewindable body")
-		}
-		resp, err = q.client.Do(newReq)
-		if err != nil {
+		if resp, err = send(); err != nil {
 			return nil, err
 		}
 	}
-
 	if q.isSuccessStatus(resp.StatusCode) {
-		q.mu.Lock()
-		q.lastActivity = time.Now()
-		q.mu.Unlock()
+		q.touch()
 	}
 	return resp, nil
+}
+
+// sendBody 发一个带 body 的请求（表单或 multipart），403 时重新登录后用同样的 body 与 Content-Type 重发一次。
+func (q *QbitClient) sendBody(ctx context.Context, method, endpoint, contentType string, body []byte) (*http.Response, error) {
+	return q.sendWithReauth(ctx, func() (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, q.baseURL+endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", contentType)
+		return q.client.Do(req)
+	})
+}
+
+// formContentType 是表单请求的 Content-Type。
+const formContentType = "application/x-www-form-urlencoded"
+
+// doRequestWithRetry 发一个不带 body 的请求（GET），403 时重新登录后重发一次。
+func (q *QbitClient) doRequestWithRetry(req *http.Request) (*http.Response, error) {
+	first := true
+	return q.sendWithReauth(req.Context(), func() (*http.Response, error) {
+		if first {
+			first = false
+			return q.client.Do(req)
+		}
+		if req.Body != nil {
+			return nil, fmt.Errorf("cannot retry request with non-rewindable body")
+		}
+		return q.client.Do(req.Clone(req.Context()))
+	})
 }
 
 // GetDiskSpace 获取可用磁盘空间
@@ -444,7 +471,7 @@ func (q *QbitClient) GetDiskSpace(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("failed to create disk space request: %w", err)
 	}
 
-	resp, err := q.client.Do(req)
+	resp, err := q.doRequestWithRetry(req)
 	if err != nil {
 		return 0, fmt.Errorf("disk space request failed: %w", err)
 	}
@@ -505,7 +532,6 @@ func (q *QbitClient) AddTorrentWithPath(fileData []byte, category, tags, downloa
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	uploadURL := fmt.Sprintf("%s/api/v2/torrents/add", q.baseURL)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
@@ -550,13 +576,7 @@ func (q *QbitClient) AddTorrentWithPath(fileData []byte, category, tags, downloa
 		return fmt.Errorf("failed to close multipart writer: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), "POST", uploadURL, body)
-	if err != nil {
-		return fmt.Errorf("failed to create upload request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	resp, err := q.client.Do(req)
+	resp, err := q.sendBody(context.Background(), http.MethodPost, "/api/v2/torrents/add", writer.FormDataContentType(), body.Bytes())
 	if err != nil {
 		return fmt.Errorf("upload request failed: %w", err)
 	}
@@ -1014,7 +1034,7 @@ func (q *QbitClient) IncompletePendingSnapshot(ctx context.Context) (downloader.
 		return downloader.PendingSnapshot{}, fmt.Errorf("构建请求失败: %w", err)
 	}
 
-	resp, err := q.client.Do(req)
+	resp, err := q.doRequestWithRetry(req)
 	if err != nil {
 		return downloader.PendingSnapshot{}, fmt.Errorf("请求 torrents/info 失败: %w", err)
 	}
@@ -1173,14 +1193,9 @@ func (q *QbitClient) mapQbitTorrent(qt map[string]any) downloader.Torrent {
 	return t
 }
 
+// postForm 发一个表单 POST，403 时重新登录后重发一次；非 2xx 报错。
 func (q *QbitClient) postForm(endpoint string, data url.Values) error {
-	req, err := http.NewRequestWithContext(context.Background(), "POST", fmt.Sprintf("%s%s", q.baseURL, endpoint), bytes.NewBufferString(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("failed to create request for %s: %w", endpoint, err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := q.client.Do(req)
+	resp, err := q.sendBody(context.Background(), http.MethodPost, endpoint, formContentType, []byte(data.Encode()))
 	if err != nil {
 		return fmt.Errorf("request failed for %s: %w", endpoint, err)
 	}
@@ -1227,13 +1242,7 @@ func (q *QbitClient) callPauseResumeEndpoints(ids []string, modernEndpoint, lega
 	data := url.Values{}
 	data.Set("hashes", hashes)
 
-	req, err := http.NewRequestWithContext(context.Background(), "POST", fmt.Sprintf("%s%s", q.baseURL, modernEndpoint), bytes.NewBufferString(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("failed to create request for %s: %w", modernEndpoint, err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := q.client.Do(req)
+	resp, err := q.sendBody(context.Background(), http.MethodPost, modernEndpoint, formContentType, []byte(data.Encode()))
 	if err != nil {
 		return fmt.Errorf("request failed for %s: %w", modernEndpoint, err)
 	}
@@ -1340,7 +1349,6 @@ func (q *QbitClient) AddTorrentEx(torrentURL string, opt downloader.AddTorrentOp
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	uploadURL := fmt.Sprintf("%s/api/v2/torrents/add", q.baseURL)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
@@ -1358,67 +1366,7 @@ func (q *QbitClient) AddTorrentEx(torrentURL string, opt downloader.AddTorrentOp
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), "POST", uploadURL, body)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	resp, err := q.client.Do(req)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-
-	q.versionMu.RLock()
-	isNew := q.isV520Plus
-	q.versionMu.RUnlock()
-
-	if isNew {
-		switch resp.StatusCode {
-		case http.StatusOK, http.StatusAccepted, http.StatusNoContent:
-			var result struct {
-				SuccessCount    int      `json:"success_count"`
-				PendingCount    int      `json:"pending_count"`
-				FailureCount    int      `json:"failure_count"`
-				AddedTorrentIDs []string `json:"added_torrent_ids"`
-			}
-			if len(bodyBytes) > 0 && json.Unmarshal(bodyBytes, &result) == nil {
-				message := fmt.Sprintf("成功 %d, 待定 %d, 失败 %d", result.SuccessCount, result.PendingCount, result.FailureCount)
-				hash := ""
-				if len(result.AddedTorrentIDs) > 0 {
-					hash = result.AddedTorrentIDs[0]
-				}
-				return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
-			}
-			if string(bodyBytes) == "Fails." {
-				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, downloader.AddRejected("add failed")
-			}
-			return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully"}, nil
-		case http.StatusConflict:
-			return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
-		default:
-			return downloader.AddTorrentResult{Success: false, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}, fmt.Errorf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes))
-		}
-	}
-
-	if !q.isSuccessStatus(resp.StatusCode) {
-		return downloader.AddTorrentResult{
-			Success: false,
-			Message: fmt.Sprintf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes)),
-		}, fmt.Errorf("upload failed with status code: %d", resp.StatusCode)
-	}
-	// 5.2 以前 torrents/add 一律回 200：Ok. 是加进去了，Fails. 是一个都没加（种子无效或已经在下载器里）
-	if strings.TrimSpace(string(bodyBytes)) == "Fails." {
-		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, downloader.AddRejected("add failed")
-	}
-
-	return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully"}, nil
+	return q.postAdd(context.Background(), writer.FormDataContentType(), body.Bytes(), "")
 }
 
 // AddTorrentFileEx 添加种子文件到下载器（新接口）
@@ -1437,7 +1385,6 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
 
-	uploadURL := fmt.Sprintf("%s/api/v2/torrents/add", q.baseURL)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
@@ -1459,13 +1406,12 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 		return downloader.AddTorrentResult{Success: false, Message: closeErr.Error()}, closeErr
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, body)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return q.postAdd(ctx, writer.FormDataContentType(), body.Bytes(), torrentHash)
+}
 
-	resp, err := q.client.Do(req)
+// postAdd 把 multipart 表单发给 torrents/add（403 时重新登录后用同样的 body 重发一次），按 addResult 解释回应。
+func (q *QbitClient) postAdd(ctx context.Context, contentType string, body []byte, fallbackHash string) (downloader.AddTorrentResult, error) {
+	resp, err := q.sendBody(ctx, http.MethodPost, "/api/v2/torrents/add", contentType, body)
 	if err != nil {
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
@@ -1475,55 +1421,44 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 	if err != nil {
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
+	return addResult(resp.StatusCode, bodyBytes, fallbackHash)
+}
 
-	q.versionMu.RLock()
-	isNew := q.isV520Plus
-	q.versionMu.RUnlock()
-
-	if isNew {
-		switch resp.StatusCode {
-		case http.StatusOK, http.StatusAccepted, http.StatusNoContent:
-			var result struct {
-				SuccessCount    int      `json:"success_count"`
-				PendingCount    int      `json:"pending_count"`
-				FailureCount    int      `json:"failure_count"`
-				AddedTorrentIDs []string `json:"added_torrent_ids"`
-			}
-			if len(bodyBytes) > 0 && json.Unmarshal(bodyBytes, &result) == nil {
-				message := fmt.Sprintf("成功 %d, 待定 %d, 失败 %d", result.SuccessCount, result.PendingCount, result.FailureCount)
-				hash := torrentHash
-				if len(result.AddedTorrentIDs) > 0 {
-					hash = result.AddedTorrentIDs[0]
-				}
-				return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
-			}
-			if string(bodyBytes) == "Fails." {
-				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, downloader.AddRejected("add failed")
-			}
-			return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully", Hash: torrentHash}, nil
-		case http.StatusConflict:
-			return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
-		default:
-			return downloader.AddTorrentResult{Success: false, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}, fmt.Errorf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes))
-		}
+// addResult 按状态码与 body 解释 torrents/add 的回应，不看探测到的版本（版本探测失败的 5.2+ 也要认对）：
+//   - 409：种子已经在下载器里（或加不进去），明确没加：Success=false、err=nil，推送据 !Success 写回推送标记
+//   - 其他非 2xx：分不清加没加，报错
+//   - 2xx 且 body 是 Fails.：5.2 以前的回应，一个都没加（种子无效或已经在下载器里），返回 ErrAddRejected
+//   - 2xx 且 body 是 5.2 起的 JSON 结果：按里面的计数，失败数为 0 算成功；202 是还在等（例如磁力链接在取元数据），也算成功
+//   - 其余 2xx（Ok.、空 body）：成功
+//
+// fallbackHash 是 JSON 里没有 added_torrent_ids 时用的 hash：上传种子文件时自己算的，按链接加时为空。
+func addResult(status int, body []byte, fallbackHash string) (downloader.AddTorrentResult, error) {
+	if status == http.StatusConflict {
+		return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
 	}
-
-	if !q.isSuccessStatus(resp.StatusCode) {
-		return downloader.AddTorrentResult{
-			Success: false,
-			Message: fmt.Sprintf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes)),
-		}, fmt.Errorf("upload failed with status code: %d", resp.StatusCode)
+	if status < 200 || status >= 300 {
+		return downloader.AddTorrentResult{Success: false, Message: fmt.Sprintf("HTTP %d", status)},
+			fmt.Errorf("upload failed with status code: %d, response: %s", status, string(body))
 	}
-	// 5.2 以前 torrents/add 一律回 200：Ok. 是加进去了，Fails. 是一个都没加（种子无效或已经在下载器里）
-	if strings.TrimSpace(string(bodyBytes)) == "Fails." {
+	trimmed := bytes.TrimSpace(body)
+	if string(trimmed) == "Fails." {
 		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, downloader.AddRejected("add failed")
 	}
-
-	return downloader.AddTorrentResult{
-		Success: true,
-		Message: "Torrent added successfully",
-		Hash:    torrentHash,
-	}, nil
+	var result struct {
+		SuccessCount    int      `json:"success_count"`
+		PendingCount    int      `json:"pending_count"`
+		FailureCount    int      `json:"failure_count"`
+		AddedTorrentIDs []string `json:"added_torrent_ids"`
+	}
+	if len(trimmed) > 0 && trimmed[0] == '{' && json.Unmarshal(trimmed, &result) == nil {
+		message := fmt.Sprintf("成功 %d, 待定 %d, 失败 %d", result.SuccessCount, result.PendingCount, result.FailureCount)
+		hash := fallbackHash
+		if len(result.AddedTorrentIDs) > 0 {
+			hash = result.AddedTorrentIDs[0]
+		}
+		return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
+	}
+	return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully", Hash: fallbackHash}, nil
 }
 
 // writeAddTorrentOptions 写入添加种子的选项到 multipart writer
