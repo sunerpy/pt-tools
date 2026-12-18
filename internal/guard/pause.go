@@ -324,6 +324,28 @@ func (g *Guard) HeldHashes(ctx context.Context, downloaderID uint) map[string]bo
 	return out
 }
 
+// HeldTripped 是这台下载器里由分享率保护暂停着、站点仍处于已触发状态的种子（暂停表里是 pausing 或 paused 的行），
+// 键是小写哈希，值是站点。外部程序经 qB 兼容入口开始种子属于自动化、不算用户手动开始，要跳过它们（种子保持暂停，
+// 恢复保护时一并开始）。没有站点触发、保护没装时返回空；读不到暂停表时返回错误（调用方不开始，不当成没有）。
+func (g *Guard) HeldTripped(ctx context.Context, downloaderID uint) (map[string]string, error) {
+	out := map[string]string{}
+	if g == nil || downloaderID == 0 || len(g.TrippedSites()) == 0 {
+		return out, nil
+	}
+	var rows []models.RatioGuardPaused
+	if err := g.cfg.DB.WithContext(ctx).Select("site", "info_hash").
+		Where("downloader_id = ? AND state IN ?", downloaderID, []string{models.RatioGuardRowPausing, models.RatioGuardRowPaused}).
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取分享率保护暂停的种子失败: %w", err)
+	}
+	for _, r := range rows {
+		if _, tripped := g.Tripped(r.Site); tripped {
+			out[strings.ToLower(r.InfoHash)] = normSite(r.Site)
+		}
+	}
+	return out, nil
+}
+
 // Reconcile 对账全部站点：已触发的站点补扫没扫过的下载器、再暂停没暂停成的、记下用户手动开了的；
 // 没触发的站点重做没完成的恢复。启动时与监控每一拍调用。
 func (g *Guard) Reconcile(ctx context.Context) {

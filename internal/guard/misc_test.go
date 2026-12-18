@@ -220,3 +220,38 @@ func TestHeldHashes(t *testing.T) {
 	assert.Equal(t, map[string]bool{"eeee": true}, e.g.HeldHashes(ctx, 2))
 	assert.Empty(t, e.g.HeldHashes(ctx, 0))
 }
+
+// HeldTripped 只给站点仍处于已触发状态、这台下载器里保护暂停着的种子（pausing、paused），值是站点；
+// 没有站点触发时不读库；读不到暂停表时报错。
+func TestHeldTripped(t *testing.T) {
+	ctx := context.Background()
+	var nilGuard *Guard
+	held, err := nilGuard.HeldTripped(ctx, 1)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+	e := newEnv(t)
+	for _, r := range []models.RatioGuardPaused{
+		{Site: "hdsky", DownloaderID: 1, InfoHash: "AAAA", State: models.RatioGuardRowPaused},
+		{Site: "hdsky", DownloaderID: 1, InfoHash: "bbbb", State: models.RatioGuardRowPausing},
+		{Site: "hdsky", DownloaderID: 1, InfoHash: "cccc", State: models.RatioGuardRowKept},
+		{Site: "hdtime", DownloaderID: 1, InfoHash: "dddd", State: models.RatioGuardRowPaused},
+		{Site: "hdsky", DownloaderID: 2, InfoHash: "eeee", State: models.RatioGuardRowPaused},
+	} {
+		require.NoError(t, e.db.Create(&r).Error)
+	}
+	held, err = e.g.HeldTripped(ctx, 1)
+	require.NoError(t, err)
+	assert.Empty(t, held, "没有站点触发")
+
+	e.tripBox()
+	held, err = e.g.HeldTripped(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"aaaa": "hdsky", "bbbb": "hdsky"}, held, "hdtime 没触发、kept 的不算")
+	held, err = e.g.HeldTripped(ctx, 0)
+	require.NoError(t, err)
+	assert.Empty(t, held)
+
+	require.NoError(t, e.db.Migrator().DropTable(&models.RatioGuardPaused{}))
+	_, err = e.g.HeldTripped(ctx, 1)
+	assert.Error(t, err)
+}
