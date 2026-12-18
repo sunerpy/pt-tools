@@ -94,6 +94,8 @@ const form = ref({
   push_sources: ["rss", "free_watch"] as ReseedPushSource[],
   push_downloader_ids: [] as number[],
   push_incomplete: "wait" as ReseedPushIncomplete,
+  // 辅种跳过校验（#1033）
+  skip_hash_check: false,
 });
 const loadFailed = ref(false);
 const saving = ref(false);
@@ -167,6 +169,8 @@ const headSub = computed(() => {
     return settings.value?.push_enabled
       ? "推送前辅种已开启；定时辅种要先填写 IYUU token"
       : "填写 IYUU token 后才能辅种";
+  if (settings.value?.skip_hash_check)
+    return "用 IYUU 找出其他站点上数据相同的种子，加进同一台下载器；qBittorrent 上不校验、马上开始做种";
   return "用 IYUU 找出其他站点上数据相同的种子，暂停加入同一台下载器，校验到 100% 才开始做种";
 });
 
@@ -189,6 +193,7 @@ function fill(s: ReseedSettings, resetForm = true) {
     push_sources: [...(s.push_sources ?? ["rss", "free_watch"])],
     push_downloader_ids: [...(s.push_downloader_ids ?? [])],
     push_incomplete: s.push_incomplete === "download" ? "download" : "wait",
+    skip_hash_check: Boolean(s.skip_hash_check),
   };
 }
 
@@ -427,6 +432,7 @@ async function save(clearToken = false) {
       push_sources: form.value.push_sources,
       push_downloader_ids: form.value.push_downloader_ids,
       push_incomplete: form.value.push_incomplete,
+      skip_hash_check: form.value.skip_hash_check,
     });
     if (s) fill(s);
     ElMessage.success("已保存");
@@ -784,7 +790,7 @@ onBeforeUnmount(() => {
               <div class="field-tip">
                 推送新种子以前先在下载器里找同一个种子，或者文件完全一样的种子：同一个种子就不推；文件一样就把新种子加进数据所在的那台下载器辅种，保存路径用那份数据的，校验到
                 100%
-                才开始做种，不再下载。命中时种子不进入口（RSS、等免费、订阅）选的下载器；刷流只查不辅种，别处已有这份数据就不收；网页推送一个种子时先问你。不要
+                才开始做种（开了下面的「辅种跳过校验」时不校验），不再下载。命中时种子不进入口（RSS、等免费、订阅）选的下载器；刷流只查不辅种，别处已有这份数据就不收；网页推送一个种子时先问你。不要
                 IYUU token，和上面的定时辅种各自开关。
               </div>
             </el-form-item>
@@ -826,6 +832,18 @@ onBeforeUnmount(() => {
               <div class="field-tip">
                 等它下完：最长等 {{ settings?.push_wait_hours ?? 24 }}
                 小时（按全局设置的「暂存种子保留时长」），下完了再辅种，到期还没下完就照常下载；暂停、停止的原种子不等。
+              </div>
+            </el-form-item>
+            <h3 class="rs-form-title">加入方式</h3>
+            <el-form-item label="辅种跳过校验">
+              <el-switch v-model="form.skip_hash_check" data-testid="rs-skip-check" />
+              <div class="field-tip">
+                默认关：辅种暂停加入，下载器校验到 100%
+                才开始做种。打开后，原种子每个文件都下完了的辅种加进 qBittorrent
+                时不校验、马上开始做种，省掉整份数据的读盘；定时辅种、推送前辅种和重试都算。只对
+                qBittorrent 生效，Transmission
+                照常校验；转移做种不受影响。数据要是和种子对不上（文件被改过、坏了），qBittorrent
+                要到做种时读到坏块才发现，那时会重新校验并去下载缺的部分，所以只在确定数据完好时打开。
               </div>
             </el-form-item>
             <el-button type="primary" :loading="saving" data-testid="rs-save" @click="save()">

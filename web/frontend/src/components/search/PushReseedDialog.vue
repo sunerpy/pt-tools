@@ -48,7 +48,7 @@ const hint = computed(() => {
   switch (f.kind) {
     case "same_files":
       return f.sourceComplete
-        ? `改为辅种：新种子加进 ${f.downloaderName}，用那份数据，校验到 100% 才开始做种，不再下载${notAdded.value}。照常下载：推送到你选的下载器，再下一份。`
+        ? `改为辅种：新种子加进 ${f.downloaderName}，用那份数据，校验到 100% 才开始做种（开了「辅种跳过校验」、数据在 qBittorrent 里时不校验），不再下载${notAdded.value}。照常下载：推送到你选的下载器，再下一份。`
         : "那个种子下完以后再推一次就能改为辅种。照常下载：推送到你选的下载器，再下一份。";
     case "same_hash":
       return "照常推送会把它再加进你选的下载器，两台下载器各下一份。";

@@ -3235,6 +3235,8 @@ export interface ReseedSettings {
   push_downloader_ids: number[];
   /** 原种子没下完时：wait 等它下完、download 照常下载 */
   push_incomplete: ReseedPushIncomplete;
+  /** 辅种跳过校验（#1033）：qBittorrent 上原种子每个文件都下完的辅种不校验、马上做种；默认关 */
+  skip_hash_check: boolean;
   /** 最多等原种子下完几个小时（只读：按全局设置的暂存种子保留时长，没设置时 24，最多 7 天） */
   push_wait_hours: number;
 }
@@ -3457,6 +3459,8 @@ export interface ReseedSettingsUpdate {
   push_sources?: ReseedPushSource[];
   push_downloader_ids?: number[];
   push_incomplete?: ReseedPushIncomplete;
+  /** 辅种跳过校验（#1033）；不传时保留原来的 */
+  skip_hash_check?: boolean;
 }
 
 export type ReseedSiteMode = "all" | "selected";
