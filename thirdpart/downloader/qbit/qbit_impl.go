@@ -1705,7 +1705,9 @@ func parseQbitTrackers(qTrackers []map[string]any) []downloader.TorrentTracker {
 	return trackers
 }
 
-// GetDiskInfo 获取磁盘信息
+// GetDiskInfo 获取磁盘信息：剩余空间取 sync/maindata 的 server_state.free_space_on_disk；路径是默认保存路径，
+// 取 app/preferences 的 save_path（server_state 里没有默认保存路径，任何版本都没有）。
+// 读不到默认保存路径时 Path 为空、不算失败：自动删种的紧急清理只看剩余空间。
 func (q *QbitClient) GetDiskInfo() (downloader.DiskInfo, error) {
 	var responseData map[string]any
 	if err := q.getJSON("/api/v2/sync/maindata", &responseData); err != nil {
@@ -1721,80 +1723,39 @@ func (q *QbitClient) GetDiskInfo() (downloader.DiskInfo, error) {
 	if freeSpace, ok := serverState["free_space_on_disk"].(float64); ok {
 		diskInfo.FreeSpace = int64(freeSpace)
 	}
-	if savePath, ok := serverState["default_save_path"].(string); ok {
-		diskInfo.Path = savePath
+	paths, err := q.GetClientPaths()
+	switch {
+	case err != nil:
+		sLogger().Debugf("[qBittorrent] %s 读取默认保存路径失败: %v", q.name, err)
+	case len(paths) > 0:
+		diskInfo.Path = paths[0]
 	}
 
 	return diskInfo, nil
 }
 
-// GetSpeedLimit 获取全局速度限制
+// GetSpeedLimit 获取全局速度限制。transfer/downloadLimit、uploadLimit 回的是当前生效的限速（开着备用限速时是备用限速），
+// 0 表示不限；有一个方向限了速就算启用了限速。speedLimitsMode 只是备用限速的开关，不能拿来判断限没限速：
+// 只设了全局限速时它是 0，qB 兼容入口据此把限速报成了 0。
 func (q *QbitClient) GetSpeedLimit() (downloader.SpeedLimit, error) {
-	req, err := http.NewRequestWithContext(context.Background(), "GET", fmt.Sprintf("%s/api/v2/transfer/speedLimitsMode", q.baseURL), nil)
+	dl, err := q.getText("/api/v2/transfer/downloadLimit", "download limit")
 	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to create speed mode request: %w", err)
+		return downloader.SpeedLimit{}, err
 	}
-	resp, err := q.doRequestWithRetry(req)
+	ul, err := q.getText("/api/v2/transfer/uploadLimit", "upload limit")
 	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("speed mode request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if !q.isSuccessStatus(resp.StatusCode) {
-		body, _ := io.ReadAll(resp.Body)
-		return downloader.SpeedLimit{}, fmt.Errorf("speed mode request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to read speed mode response: %w", err)
-	}
-	mode := strings.TrimSpace(string(body))
-
-	reqDl, err := http.NewRequestWithContext(context.Background(), "GET", fmt.Sprintf("%s/api/v2/transfer/downloadLimit", q.baseURL), nil)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to create download limit request: %w", err)
-	}
-	respDl, err := q.doRequestWithRetry(reqDl)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("download limit request failed: %w", err)
-	}
-	defer respDl.Body.Close()
-	if !q.isSuccessStatus(respDl.StatusCode) {
-		dlBody, _ := io.ReadAll(respDl.Body)
-		return downloader.SpeedLimit{}, fmt.Errorf("download limit request failed with status %d: %s", respDl.StatusCode, string(dlBody))
-	}
-	dlBody, err := io.ReadAll(respDl.Body)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to read download limit response: %w", err)
-	}
-
-	reqUl, err := http.NewRequestWithContext(context.Background(), "GET", fmt.Sprintf("%s/api/v2/transfer/uploadLimit", q.baseURL), nil)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to create upload limit request: %w", err)
-	}
-	respUl, err := q.doRequestWithRetry(reqUl)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("upload limit request failed: %w", err)
-	}
-	defer respUl.Body.Close()
-	if !q.isSuccessStatus(respUl.StatusCode) {
-		ulBody, _ := io.ReadAll(respUl.Body)
-		return downloader.SpeedLimit{}, fmt.Errorf("upload limit request failed with status %d: %s", respUl.StatusCode, string(ulBody))
-	}
-	ulBody, err := io.ReadAll(respUl.Body)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to read upload limit response: %w", err)
+		return downloader.SpeedLimit{}, err
 	}
 
 	limit := downloader.SpeedLimit{}
-	_, _ = fmt.Sscanf(strings.TrimSpace(string(dlBody)), "%d", &limit.DownloadLimit)
-	_, _ = fmt.Sscanf(strings.TrimSpace(string(ulBody)), "%d", &limit.UploadLimit)
-	limit.LimitEnabled = mode != "0"
+	_, _ = fmt.Sscanf(dl, "%d", &limit.DownloadLimit)
+	_, _ = fmt.Sscanf(ul, "%d", &limit.UploadLimit)
+	limit.LimitEnabled = limit.DownloadLimit > 0 || limit.UploadLimit > 0
 
 	return limit, nil
 }
 
-// SetSpeedLimit 设置全局速度限制
+// SetSpeedLimit 设置全局速度限制；LimitEnabled 与备用限速开关（speedLimitsMode）不一致时切换备用限速。
 func (q *QbitClient) SetSpeedLimit(limit downloader.SpeedLimit) error {
 	dataDl := url.Values{}
 	dataDl.Set("limit", fmt.Sprintf("%d", limit.DownloadLimit))
@@ -1808,13 +1769,35 @@ func (q *QbitClient) SetSpeedLimit(limit downloader.SpeedLimit) error {
 		return err
 	}
 
-	if current, err := q.GetSpeedLimit(); err == nil && current.LimitEnabled != limit.LimitEnabled {
+	if mode, err := q.getText("/api/v2/transfer/speedLimitsMode", "speed mode"); err == nil && (mode != "0") != limit.LimitEnabled {
 		if err := q.postForm("/api/v2/transfer/toggleSpeedLimitsMode", url.Values{}); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// getText 读一个回纯文本的接口（限速值、备用限速开关），返回去掉首尾空白的内容；what 用在错误信息里。
+func (q *QbitClient) getText(endpoint, what string) (string, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, q.baseURL+endpoint, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to create %s request: %w", what, err)
+	}
+	resp, err := q.doRequestWithRetry(req)
+	if err != nil {
+		return "", fmt.Errorf("%s request failed: %w", what, err)
+	}
+	defer resp.Body.Close()
+	if !q.isSuccessStatus(resp.StatusCode) {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", fmt.Errorf("%s request failed with status %d: %s", what, resp.StatusCode, string(body))
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s response: %w", what, err)
+	}
+	return strings.TrimSpace(string(body)), nil
 }
 
 // GetClientPaths 获取下载器配置的保存路径列表

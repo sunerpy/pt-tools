@@ -83,8 +83,12 @@ func TestQbitClientGetDiskSpaceInvalidResponse(t *testing.T) {
 }
 
 func TestQbitGetDiskInfo_Success(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"server_state":{"free_space_on_disk":2048,"default_save_path":"/dl"}}`))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/app/preferences" {
+			_, _ = w.Write([]byte(`{"save_path":"/dl"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"server_state":{"free_space_on_disk":2048}}`))
 	}))
 	defer srv.Close()
 
@@ -178,7 +182,11 @@ func TestQbitGetClientFreeSpace(t *testing.T) {
 func TestQbitGetDiskInfo(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(`{"server_state":{"free_space_on_disk":5000,"default_save_path":"/dl"}}`))
+			if r.URL.Path == "/api/v2/app/preferences" {
+				_, _ = w.Write([]byte(`{"save_path":"/dl"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"server_state":{"free_space_on_disk":5000}}`))
 		}))
 		defer srv.Close()
 
