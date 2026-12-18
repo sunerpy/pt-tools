@@ -18,7 +18,7 @@ The ratio guard is meant for this: when the site's billed download and pt-tools'
 - **What pt-tools estimates**: pt-tools reads the downloaded bytes of every torrent in every enabled downloader, gives the new download in a period to the site the torrent belongs to, and splits it into billed and free by the torrent's discount at that moment:
   - permanently free, or free and before its end time: not billed;
   - free but expired, or not free: billed by the discount (half for 50 %, all of it once a free period has ended);
-  - discount unknown, or no pt-tools push record (a torrent you added yourself in the downloader, or another program added): billed in full.
+  - discount unknown, or no pt-tools push record (a torrent you added yourself in the downloader, or another program added): billed in full. Torrents pushed by hand from the web UI carry no discount information and are also billed in full; this only makes the guard less likely to trip, never more.
 - Which site a torrent belongs to comes from pt-tools' push and brush records first, then the tracker, then a category or tag equal to a site name; a torrent that matches none of them counts for no site. Cross-seeds and transfers use data already on disk, download almost nothing and need no special case.
 
 ### The two signals
