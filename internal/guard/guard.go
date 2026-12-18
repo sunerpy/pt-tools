@@ -111,8 +111,11 @@ type Config struct {
 	// LockRemoval 拿删除锁（internal.LockRemoval）：暂停与恢复在锁里做，和自动删种、刷流暂停不打架
 	LockRemoval func(ctx context.Context) (func(), error)
 	Notifier    Notifier
-	Now         func() time.Time
-	Logger      *zap.SugaredLogger
+	// OnResumed 在保护开始的种子读回确认已在跑以后调用（一台下载器一次，哈希是小写）。cmd 接到 internal 的免费结束监控：
+	// 保护暂停期间免费结束了的种子马上按到期策略暂停或删除，不等周期巡检（最多 5 分钟的计费下载）。为空时不调
+	OnResumed func(ctx context.Context, downloaderID uint, hashes []string)
+	Now       func() time.Time
+	Logger    *zap.SugaredLogger
 }
 
 // DownloaderError 是一台没读到的下载器。

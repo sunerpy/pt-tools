@@ -10,6 +10,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal"
 	chatopscmds "github.com/sunerpy/pt-tools/internal/chatops/commands"
 	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
@@ -65,4 +66,42 @@ func TestWireRatioGuard(t *testing.T) {
 	var n int64
 	require.NoError(t, tdb.DB.Model(&models.RatioGuardSample{}).Where("site = ?", "hdtime").Count(&n).Error)
 	assert.EqualValues(t, 1, n)
+}
+
+// 保护开始了的种子里 pt-tools 推送过的，按下载器与哈希找到记录重新交给免费结束监控；别的下载器、没推送的不动。
+func TestRatioGuardRescheduleFreeEnd(t *testing.T) {
+	global.InitLogger(zap.NewNop())
+	prevDB := global.GlobalDB
+	t.Cleanup(func() { global.GlobalDB = prevDB })
+	var got []string
+	internal.RegisterTorrentScheduler(func(ti models.TorrentInfo) { got = append(got, ti.TorrentID) })
+	t.Cleanup(func() { internal.RegisterTorrentScheduler(nil) })
+
+	global.GlobalDB = nil
+	ratioGuardRescheduleFreeEnd(context.Background(), 1, []string{"aaaa"}) // 没有数据库时什么也不做
+	assert.Empty(t, got)
+
+	tdb, err := core.OpenTestDB(t)
+	require.NoError(t, err)
+	global.GlobalDB = tdb
+	pushed, notPushed := true, false
+	dl1, dl2 := uint(1), uint(2)
+	for _, r := range []struct {
+		id     string
+		hash   string
+		dl     *uint
+		pushed *bool
+	}{
+		{"1", "AAAA", &dl1, &pushed},
+		{"2", "bbbb", &dl1, &pushed},
+		{"3", "aaaa", &dl2, &pushed},
+		{"4", "cccc", &dl1, &notPushed},
+	} {
+		h := r.hash
+		require.NoError(t, tdb.DB.Create(&models.TorrentInfo{SiteName: "hdsky", TorrentID: r.id, TorrentHash: &h, DownloaderID: r.dl, IsPushed: r.pushed}).Error)
+	}
+	ratioGuardRescheduleFreeEnd(context.Background(), 1, []string{"aaaa", "cccc"})
+	assert.Equal(t, []string{"1"}, got)
+	ratioGuardRescheduleFreeEnd(context.Background(), 1, nil)
+	assert.Equal(t, []string{"1"}, got, "没有哈希时不查")
 }

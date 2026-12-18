@@ -248,8 +248,12 @@ func TestResume(t *testing.T) {
 	e.tripBox()
 	dl.remove("bbbb") // 用户在下载器里删掉了一个
 	e.advance(time.Minute)
+	// 开始成了的种子交给免费结束监控（cmd 接线）：一台下载器一次，下载器里没有了的不算
+	resumed := map[uint][]string{}
+	e.g.cfg.OnResumed = func(_ context.Context, dlID uint, hashes []string) { resumed[dlID] = append(resumed[dlID], hashes...) }
 	res, err := e.g.Resume(t.Context(), "hdsky", ResumeOptions{ResumeTorrents: true, By: Actor{Channel: "telegram", User: "42"}})
 	require.NoError(t, err)
+	assert.Equal(t, map[uint][]string{1: {"aaaa"}}, resumed)
 	assert.Equal(t, 1, res.Resumed)
 	assert.Equal(t, 1, res.Gone)
 	assert.Contains(t, res.Message, "已开始保护暂停的 1 个种子")

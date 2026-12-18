@@ -236,6 +236,9 @@ func (g *Guard) confirm(ctx context.Context, site string, d Downloader, hashes [
 	g.markRows(ctx, site, d.ID, gone, from, models.RatioGuardRowGone, "")
 	if from == models.RatioGuardRowResuming {
 		g.clearSystemPause(ctx, d.ID, append(done, gone...))
+		if len(done) > 0 && g.cfg.OnResumed != nil {
+			g.cfg.OnResumed(ctx, d.ID, done)
+		}
 	}
 }
 

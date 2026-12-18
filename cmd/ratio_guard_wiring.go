@@ -36,6 +36,7 @@ func wireRatioGuard(mgr *scheduler.Manager, store *core.ConfigStore, userInfo *v
 		Resolver:    v2.NewTrackerResolver,
 		LockRemoval: internal.LockRemoval,
 		Notifier:    scheduler.NewRatioGuardNotifier(notifier),
+		OnResumed:   ratioGuardRescheduleFreeEnd,
 		Logger:      global.GetSlogger(),
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -59,6 +60,25 @@ func wireRatioGuard(mgr *scheduler.Manager, store *core.ConfigStore, userInfo *v
 	}
 	global.GetSlogger().Info("分享率保护已初始化")
 	return g
+}
+
+// ratioGuardRescheduleFreeEnd 是 guard.Config.OnResumed：保护开始了的种子里 pt-tools 推送过的，重新交给免费结束监控。
+// 保护暂停期间到了暂停时刻的，监控器当时看它是系统暂停、没有处理；现在马上按到期策略暂停或删除，不等周期巡检。
+// 监控器按记录判断要不要管（没开到期暂停、免费还没结束的照常预约），重复登记没有副作用。
+func ratioGuardRescheduleFreeEnd(ctx context.Context, downloaderID uint, hashes []string) {
+	if global.GlobalDB == nil || global.GlobalDB.DB == nil || len(hashes) == 0 {
+		return
+	}
+	var rows []models.TorrentInfo
+	if err := global.GlobalDB.DB.WithContext(ctx).
+		Where("downloader_id = ? AND LOWER(torrent_hash) IN ? AND is_pushed = ?", downloaderID, hashes, true).
+		Find(&rows).Error; err != nil {
+		global.GetSlogger().Warnf("[分享率保护] 读取恢复了的种子记录失败，免费结束监控由周期巡检补上: %v", err)
+		return
+	}
+	for _, ti := range rows {
+		internal.ScheduleTorrentForMonitoring(ti)
+	}
 }
 
 // ratioGuardRefresh 刷新一个站点的用户信息（经 UserInfoService，共用站点实例与限速器）；保存成功以后 OnSaved 评估。
