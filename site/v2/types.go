@@ -400,7 +400,8 @@ type TorrentItem struct {
 	// DiscountValidity 是站点驱动按原始响应给出的免费有效性（见 Promotion）。为空时按保守规则推导：
 	// 免费但没有结束时间为 unknown（零时间不等于永久），结束时间已过为 not_free。只有站点明确表示长期有效才写 free_permanent。
 	DiscountValidity FreeValidity `json:"discountValidity,omitempty"`
-	// DiscountSource 是优惠来自哪里：base、promotion_rule、mall_single_free，或适配层（adapter）
+	// DiscountSource 是优惠来自哪里：base、promotion_rule、mall_single_free、free_list（结束时间是从免费列表补的，见 free_end_list.go），
+	// 或适配层（adapter）
 	DiscountSource string `json:"discountSource,omitempty"`
 	// DiscountErr 是读取优惠时遇到的问题（例如结束时间无法解析），只写字段名与错误类型，不放原始响应
 	DiscountErr string `json:"discountErr,omitempty"`

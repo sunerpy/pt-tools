@@ -13,6 +13,8 @@ import (
 //     因此必须自定义 SizeRegex。
 //  3. 搜索页副标题是 <br /> 之后的裸文本节点，没有任何包裹元素，
 //     无法用普通 CSS 选择器命中，需要走 SubtitleSelector（html + regex）。
+//  4. 详情页只写「免费」，免费结束时间只在列表免费图标的 onmouseover 提示里（#989），
+//     取详情时到免费列表第一页按 ID 补（DetailFreeEndFromList）。
 var KeepFRDSDefinition = &v2.SiteDefinition{
 	ID:             "keepfrds",
 	Name:           "PT@KEEPFRDS",
@@ -23,8 +25,10 @@ var KeepFRDSDefinition = &v2.SiteDefinition{
 	FaviconURL:     "https://pt.keepfrds.com/static/favicon-64x64.png",
 	AuthMethod:     v2.AuthMethodCookie,
 	TimezoneOffset: "+0800",
-	RateLimit:      0.5,
-	RateBurst:      2,
+	// 详情页只写「免费」，结束时间只在列表免费图标的提示里（#989）：取详情时到免费列表第一页补
+	DetailFreeEndFromList: true,
+	RateLimit:             0.5,
+	RateBurst:             2,
 	UserInfo: &v2.UserInfoConfig{
 		PickLast:     []string{"id"},
 		RequestDelay: 500,

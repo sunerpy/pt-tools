@@ -423,6 +423,11 @@ type SiteDefinition struct {
 	// 照页面脚本补上优惠图标与结束时间再解析（见 promotion_ajax.go）。没写的站点不受影响。
 	PromotionAJAX *PromotionAJAXConfig `json:"promotionAjax,omitempty"`
 
+	// DetailFreeEndFromList：详情页只写「免费」、不写结束时间，结束时间只在种子列表上的站点（PT@KEEPFRDS，#989）。
+	// 写了的站点取详情时，免费、没有结束时间的种子到免费列表第一页按 ID 补结束时间（见 free_end_list.go）；
+	// 补不到仍是结束时间未知。只对 NexusPHP 驱动有效。
+	DetailFreeEndFromList bool `json:"detailFreeEndFromList,omitempty"`
+
 	// BrushList 是核实过的刷流读列表能力：按优惠类型筛选列表的参数、能不能补读第 2 页、两次读列表至少隔多久（见 brush_list.go）。
 	// 没写的站点刷流照旧只读第 1 页。
 	BrushList *BrushListConfig `json:"brushList,omitempty"`
