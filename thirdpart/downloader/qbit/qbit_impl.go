@@ -950,18 +950,22 @@ func (q *QbitClient) GetClientFreeSpace(ctx context.Context) (int64, error) {
 // qbitActiveDLStates 计入"待下载累计"的 qBit 原始 state 字符串。
 // 不能依赖 mapQbitState 的归一化，因为它把 forcedDL/stalledDL/metaDL/checkingDL
 // 都折叠到 TorrentDownloading/TorrentChecking 等粗粒度类别，破坏了准确性。
-// 见 internal/disk_budget.go 与 Issue #299。
+// 见 internal/disk_budget.go 与 Issue #299。没下完的种子在 forcedMetaDL（强制取元数据）、moving（改保存位置时
+// 搬文件）、queuedForChecking（4.1 排队等校验）时也要算；下完的种子 amount_left 是 0，算进来也不多占。
 var qbitActiveDLStates = map[string]struct{}{
 	"downloading":        {},
 	"stalledDL":          {},
 	"queuedDL":           {},
 	"forcedDL":           {},
 	"metaDL":             {},
+	"forcedMetaDL":       {},
 	"allocating":         {},
 	"pausedDL":           {},
 	"stoppedDL":          {},
 	"checkingDL":         {},
 	"checkingResumeData": {},
+	"queuedForChecking":  {},
+	"moving":             {},
 }
 
 // GetIncompletePendingBytes 调用 qBit /api/v2/torrents/info 拉取所有种子，
@@ -1210,7 +1214,8 @@ func (q *QbitClient) callPauseResumeEndpoints(ids []string, modernEndpoint, lega
 
 // mapQbitState 将 qBittorrent 状态映射到通用状态。没下完的种子不能落到 TorrentUnknown（「保护下载中的种子」认不出）：
 // forcedMetaDL 是强制取元数据，allocating（4.1 及以前）是在分配磁盘，都算下载中；moving 是改保存位置时在搬文件，
-// 和校验一样是暂时的、文件不能动的状态，归为 TorrentChecking（保护下载中照样挡着，整理、辅种也等它搬完）。
+// 和校验一样是暂时的、文件不能动的状态，归为 TorrentChecking（保护下载中照样挡着，整理、辅种也等它搬完）；
+// queuedForChecking（4.1 及以前）是排队等校验，同样归为 TorrentChecking。
 func (q *QbitClient) mapQbitState(state string) downloader.TorrentState {
 	switch state {
 	case "downloading", "forcedDL", "metaDL", "forcedMetaDL", "stalledDL", "allocating":
@@ -1223,7 +1228,7 @@ func (q *QbitClient) mapQbitState(state string) downloader.TorrentState {
 		return downloader.TorrentStopped
 	case "queuedDL", "queuedUP":
 		return downloader.TorrentQueued
-	case "checkingDL", "checkingUP", "checkingResumeData", "moving":
+	case "checkingDL", "checkingUP", "checkingResumeData", "queuedForChecking", "moving":
 		return downloader.TorrentChecking
 	case "error", "missingFiles":
 		return downloader.TorrentError

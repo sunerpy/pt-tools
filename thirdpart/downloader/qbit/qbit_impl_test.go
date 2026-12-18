@@ -1276,6 +1276,32 @@ func TestQbitMapQbitState_TransientDownloadStates(t *testing.T) {
 	assert.Equal(t, downloader.TorrentUnknown, c.mapQbitState("unknown"))
 }
 
+// 4.1 有 queuedForChecking（排队等校验，4.2 起去掉了），和校验一样归为 TorrentChecking，不落到 TorrentUnknown。
+func TestQbitMapQbitState_QueuedForChecking(t *testing.T) {
+	c := coverageTestClient("http://x", false)
+	assert.Equal(t, downloader.TorrentChecking, c.mapQbitState("queuedForChecking"))
+}
+
+// 待下载字节要算上所有没下完的状态：强制取元数据（forcedMetaDL，同 metaDL）、改保存位置时在搬文件的（moving）、
+// 4.1 排队等校验的（queuedForChecking）。下完的种子 amount_left 是 0，算进来也不多占。
+func TestQbitIncompletePendingSnapshot_TransientStates(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"hash":"A1","state":"forcedMetaDL","amount_left":100},
+			{"hash":"A2","state":"moving","amount_left":200},
+			{"hash":"A3","state":"queuedForChecking","amount_left":300},
+			{"hash":"A4","state":"moving","amount_left":0},
+			{"hash":"A5","state":"uploading","amount_left":999}
+		]`))
+	}))
+	defer srv.Close()
+
+	snap, err := coverageTestClient(srv.URL, false).IncompletePendingSnapshot(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(600), snap.Bytes)
+	assert.Len(t, snap.Hashes, 5)
+}
+
 func TestQbitGetTorrentsByAndGetTorrent(t *testing.T) {
 	body := []map[string]any{
 		{"hash": "h1", "name": "a", "progress": float64(1.0), "state": "uploading"},
