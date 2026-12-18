@@ -17,11 +17,26 @@ import (
 
 // 台账（B2）：每台启用的下载器里每个种子的累计下载字节（downloader.Torrent.TotalDownloaded）记一个标记，
 // 增量 = 现在的 − 上次的；第一次见到、增量为负（重新加入、下载器重置）记 0 并重设标记，不把以前的下载算进窗口。
+// 例外：这台下载器上次读以后才加进来的种子（下载器报的加入时间不早于上次读，见 addedSince），它的下载全发生在
+// 上次读以后，第一次见到时按全部累计值算；重新加入（增量为负、加入时间在上次见到以后）按新的累计值算。
+// 不然两次检测之间推送、下了一大段的付费种会被当成无法解释的计费下载。下载器第一次读（还没有标记）时一律记 0。
 // 增量按单站归属记给一个站点，按此刻的优惠分成计费与不计费两份，加进这个站点的累计值。
 // 一个事务里推进标记、累加累计值、写样本：事务失败就整体不生效，下次重算同一段增量（可重放，不重复计也不丢）。
 
 // ledgerMinInterval 是两次读下载器的最短间隔：批量同步时各站点的样本共用一次读到的累计值。
 const ledgerMinInterval = 60 * time.Second
+
+// addedSkew 是比较下载器报的加入时间与 pt-tools 记的读取时间时容许的时钟差：只用于上次没读到的种子
+// （读到过的有标记），放宽只会让少数上次读以前加入、又没读到的种子多算，不会漏算。
+const addedSkew = 10 * time.Minute
+
+// addedSince 判断种子是不是在 since 以后才加进下载器的（since 为零或下载器没报加入时间时不算）。
+func addedSince(t downloader.Torrent, since time.Time) bool {
+	if since.IsZero() || t.DateAdded <= 0 {
+		return false
+	}
+	return !time.Unix(t.DateAdded, 0).Before(since.Add(-addedSkew))
+}
 
 // errAllDownloaders 是连下载器列表都没读到。
 var errAllDownloaders = errors.New("读取下载器列表失败")
@@ -132,8 +147,13 @@ func (g *Guard) readLedger(ctx context.Context, now time.Time) (ledgerUpdate, []
 		return upd, missing, fmt.Errorf("读取台账失败: %w", merr)
 	}
 	markBy := make(map[string]models.RatioGuardTorrentMark, len(marks))
+	// lastRead 是每台下载器上一次读到的时间（它的标记里最晚的 seen_at）；没有标记的下载器是第一次读
+	lastRead := make(map[uint]time.Time, len(ids))
 	for _, m := range marks {
 		markBy[markKey(m.DownloaderID, m.InfoHash)] = m
+		if m.SeenAt.After(lastRead[m.DownloaderID]) {
+			lastRead[m.DownloaderID] = m.SeenAt
+		}
 	}
 	// 第一次见到的与有增量的才要归属（归属变了从这次的增量起记到新站点，以前的不挪）
 	type pending struct {
@@ -151,6 +171,12 @@ func (g *Guard) readLedger(ctx context.Context, now time.Time) (ledgerUpdate, []
 		if ok {
 			delta = s.t.TotalDownloaded - prev.LastDownloaded
 		}
+		switch {
+		case !ok && addedSince(s.t, lastRead[s.dlID]):
+			delta = s.t.TotalDownloaded // 上次读以后才加进来：下载全在上次读以后
+		case ok && delta < 0 && addedSince(s.t, prev.SeenAt):
+			delta = s.t.TotalDownloaded // 上次见到以后重新加入：从新的累计值算
+		}
 		if !ok || delta > 0 {
 			need = append(need, pending{idx: i, delta: max(delta, 0)})
 			if !hashSeen[s.hash] {
@@ -158,6 +184,11 @@ func (g *Guard) readLedger(ctx context.Context, now time.Time) (ledgerUpdate, []
 				hashes = append(hashes, s.hash)
 			}
 		}
+	}
+	// 每台读到的下载器另记一行 info_hash 为空的标记，只为留下这次读的时间：下载器里一个种子都没有时也知道读过，
+	// 下次新加进来的种子才能按 addedSince 算（不然空下载器上第一次推送的付费种会漏算）
+	for _, id := range ids {
+		upd.marks = append(upd.marks, models.RatioGuardTorrentMark{DownloaderID: id, InfoHash: "", SeenAt: now})
 	}
 	if len(need) == 0 {
 		return upd, missing, nil
