@@ -1260,10 +1260,12 @@ func (q *QbitClient) callPauseResumeEndpoints(ids []string, modernEndpoint, lega
 	return nil
 }
 
-// mapQbitState 将 qBittorrent 状态映射到通用状态
+// mapQbitState 将 qBittorrent 状态映射到通用状态。没下完的种子不能落到 TorrentUnknown（「保护下载中的种子」认不出）：
+// forcedMetaDL 是强制取元数据，allocating（4.1 及以前）是在分配磁盘，都算下载中；moving 是改保存位置时在搬文件，
+// 和校验一样是暂时的、文件不能动的状态，归为 TorrentChecking（保护下载中照样挡着，整理、辅种也等它搬完）。
 func (q *QbitClient) mapQbitState(state string) downloader.TorrentState {
 	switch state {
-	case "downloading", "forcedDL", "metaDL", "stalledDL":
+	case "downloading", "forcedDL", "metaDL", "forcedMetaDL", "stalledDL", "allocating":
 		return downloader.TorrentDownloading
 	case "uploading", "forcedUP", "stalledUP":
 		return downloader.TorrentSeeding
@@ -1273,7 +1275,7 @@ func (q *QbitClient) mapQbitState(state string) downloader.TorrentState {
 		return downloader.TorrentStopped
 	case "queuedDL", "queuedUP":
 		return downloader.TorrentQueued
-	case "checkingDL", "checkingUP", "checkingResumeData":
+	case "checkingDL", "checkingUP", "checkingResumeData", "moving":
 		return downloader.TorrentChecking
 	case "error", "missingFiles":
 		return downloader.TorrentError

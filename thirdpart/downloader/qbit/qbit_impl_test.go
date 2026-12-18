@@ -1300,6 +1300,18 @@ func TestQbitMapQbitState(t *testing.T) {
 	}
 }
 
+// 没下完的种子不能落到 TorrentUnknown：那样「保护下载中的种子」认不出它。
+// forcedMetaDL（强制取元数据）、allocating（4.1 及以前分配磁盘）是在下载；moving（改保存位置时在搬文件）
+// 和校验一样是暂时的、文件不能动的状态，归为 TorrentChecking：保护下载中照样挡着，整理、辅种也等它搬完。
+func TestQbitMapQbitState_TransientDownloadStates(t *testing.T) {
+	c := coverageTestClient("http://x", false)
+	assert.Equal(t, downloader.TorrentDownloading, c.mapQbitState("forcedMetaDL"))
+	assert.Equal(t, downloader.TorrentDownloading, c.mapQbitState("allocating"))
+	assert.Equal(t, downloader.TorrentChecking, c.mapQbitState("moving"))
+	assert.Equal(t, downloader.TorrentChecking, c.mapQbitState("checkingUP"))
+	assert.Equal(t, downloader.TorrentUnknown, c.mapQbitState("unknown"))
+}
+
 func TestQbitGetTorrentsByAndGetTorrent(t *testing.T) {
 	body := []map[string]any{
 		{"hash": "h1", "name": "a", "progress": float64(1.0), "state": "uploading"},

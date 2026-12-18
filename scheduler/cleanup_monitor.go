@@ -1113,7 +1113,8 @@ func (c *CleanupMonitor) withoutLinked(candidates []downloader.Torrent, dlName s
 func (c *CleanupMonitor) calcPriority(t downloader.Torrent) float64 {
 	var score float64
 
-	if t.State == downloader.TorrentPaused {
+	// 停着的优先删：qBittorrent 4.x 叫暂停，5.x 与 Transmission 叫停止
+	if t.State == downloader.TorrentPaused || t.State == downloader.TorrentStopped {
 		score += 50
 	}
 
