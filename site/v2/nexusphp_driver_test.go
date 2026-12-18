@@ -195,6 +195,68 @@ func TestNexusPHPDriver_ParseSearch(t *testing.T) {
 	assert.Equal(t, "Test Movie 2024", items[0].Title)
 }
 
+func TestNexusPHPDriver_ParseSearch_UploadTimeZone(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		offset string
+		span   string
+		want   time.Time
+	}{
+		{
+			name:   "PTerClub local title",
+			offset: "+0800",
+			span:   `<span title="2026-12-05 19:16:00">1 minute ago</span>`,
+			want:   time.Date(2026, 12, 5, 11, 16, 0, 0, time.UTC),
+		},
+		{
+			name:   "explicit offset",
+			offset: "+0800",
+			span:   `<span title="2026-12-05T19:16:00-05:00">1 minute ago</span>`,
+			want:   time.Date(2026, 12, 6, 0, 16, 0, 0, time.UTC),
+		},
+		{
+			name:   "text fallback with site offset",
+			offset: "+0530",
+			span:   `<span title="unknown">2026-12-05 19:16</span>`,
+			want:   time.Date(2026, 12, 5, 13, 46, 0, 0, time.UTC),
+		},
+		{
+			name: "default to Beijing time",
+			span: `<span>2026-12-05 19:16</span>`,
+			want: time.Date(2026, 12, 5, 11, 16, 0, 0, time.UTC),
+		},
+		{
+			name:   "site explicitly uses UTC",
+			offset: "+0000",
+			span:   `<span>2026-12-05 19:16</span>`,
+			want:   time.Date(2026, 12, 5, 19, 16, 0, 0, time.UTC),
+		},
+		{
+			name:   "invalid site offset",
+			offset: "invalid",
+			span:   `<span>2026-12-05 19:16</span>`,
+			want:   time.Date(2026, 12, 5, 11, 16, 0, 0, time.UTC),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := NewNexusPHPDriver(NexusPHPDriverConfig{BaseURL: "https://example.org"})
+			if tt.offset != "" {
+				driver.SetSiteDefinition(&SiteDefinition{TimezoneOffset: tt.offset})
+			}
+			html := `<table class="torrents"><tbody><tr><td>Header</td></tr>
+				<tr><td></td><td><a href="details.php?id=123">Test movie</a></td><td></td>
+				<td>` + tt.span + `</td><td>1 GB</td><td>1</td><td>0</td><td>0</td></tr>
+				</tbody></table>`
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+			require.NoError(t, err)
+			items, err := driver.ParseSearch(NexusPHPResponse{Document: doc})
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			assert.Equal(t, tt.want.Unix(), items[0].UploadedAt)
+		})
+	}
+}
+
 func TestNexusPHPDriver_ParseSearch_SubtitleExtraction(t *testing.T) {
 	tests := []struct {
 		name      string
