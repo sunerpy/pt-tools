@@ -115,7 +115,8 @@ func guardSiteLabel(st guard.SiteStatus) string {
 	return fmt.Sprintf("%s（%s）", st.Name, st.Site)
 }
 
-// guardStatusText 是 /guard 的回复：总开关与阈值，已触发的站点逐个写原因与暂停的种子数，其余站点只写个数。
+// guardStatusText 是 /guard 的回复：总开关与阈值，已触发的站点逐个写原因与暂停的种子数，有下载器没读到、
+// 这次没判断的站点写明没读到哪些，其余站点只写个数。
 func guardStatusText(lang string, view guard.StatusView) string {
 	var b strings.Builder
 	s := view.Settings
@@ -142,6 +143,22 @@ func guardStatusText(lang string, view guard.StatusView) string {
 	ok := 0
 	for _, st := range view.Sites {
 		if st.State != models.RatioGuardTripped {
+			if c := st.LastCheck; c != nil && c.Skip == guard.SkipLedgerPartial {
+				// 台账不完整、这次没判断的站点单独列出（不算在「正常」里），写明没读到的下载器
+				var missing []string
+				if c.Metrics != nil {
+					missing = c.Metrics.Missing
+				}
+				if strings.EqualFold(lang, "en") {
+					fmt.Fprintf(&b, "\n· %s: check skipped, downloaders not read (%s)", st.Site, strings.Join(missing, ", "))
+					continue
+				}
+				fmt.Fprintf(&b, "\n· %s：%s", guardSiteLabel(st), guard.SkipLedgerPartial)
+				if len(missing) > 0 {
+					fmt.Fprintf(&b, "（没读到：%s）", strings.Join(missing, "、"))
+				}
+				continue
+			}
 			ok++
 			continue
 		}

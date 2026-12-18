@@ -327,6 +327,7 @@ func TestLoad_RestoresTripped(t *testing.T) {
 
 // 意图表：暂停时下载器连不上 → 行保持 pausing（或下载器整个没扫），通知写明；进程退出再启动后对账补上；
 // 暂停接口回成功但种子还在下载 → 保持 pausing，对账再暂停。
+// tr 一直连不上：台账连续不完整超过 6 小时以后才按读到的数据判断、触发。
 func TestPause_ReconcileAfterRestart(t *testing.T) {
 	e := newEnv(t)
 	qb, tr := e.dl(1), e.dl(2)
@@ -335,7 +336,9 @@ func TestPause_ReconcileAfterRestart(t *testing.T) {
 	qb.pauseIgnored = true
 	e.save("hdsky", 50*tib, 10*tib)
 	e.setDown(2, true)
-	e.advance(24 * time.Hour)
+	e.advance(17 * time.Hour)
+	e.save("hdsky", 50*tib, 10*tib+100*gib)
+	e.advance(7 * time.Hour)
 	e.save("hdsky", 50*tib, 10*tib+1434*gib)
 
 	assert.Equal(t, map[string]string{"aaaa": models.RatioGuardRowPausing}, e.pausedRows("hdsky"), "读回仍在下载：保持 pausing；tr 没扫")

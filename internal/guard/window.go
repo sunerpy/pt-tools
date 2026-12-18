@@ -18,9 +18,16 @@ import (
 //     后者比前者低阈值以上，且无法解释的计费 > 0。只看下降速度，不看分享率低于某个值（分享率低时正要刷流刷回来）。
 //
 // 排除：增量为负（站点改数、魔力兑换）、站点下载量为 0、基线分享率是无穷（基线下载量为 0，只排除分享率信号）。
+// 台账不完整（这次有启用的下载器没读到）时不判断；同一站点连续不完整超过 6 小时，按读到的数据照常判断。
 
 // MinBaselineAge 是没有窗口长度以前的样本时，最早的样本至少要有多久。
 const MinBaselineAge = 6 * time.Hour
+
+// LedgerPartialGrace 是台账连续不完整（有启用的下载器没读到）多久以后按读到的数据照常判断；不超过它时这次不判断。
+const LedgerPartialGrace = 6 * time.Hour
+
+// SkipLedgerPartial 是台账不完整、这次不判断时写进状态的原因（站点状态接口与 ChatOps /guard 显示）。
+const SkipLedgerPartial = "有下载器没读到，这次不判断"
 
 // Thresholds 是评估用的阈值。
 type Thresholds struct {
@@ -52,6 +59,8 @@ type Metrics struct {
 	// LedgerPartial 表示这次有下载器没读到（Δ预计可能偏小），Missing 是它们的名字
 	LedgerPartial bool     `json:"ledger_partial"`
 	Missing       []string `json:"missing,omitempty"`
+	// PartialJudged 表示这次虽然有下载器没读到，但已经连续不完整超过 LedgerPartialGrace，按读到的数据照常判断了
+	PartialJudged bool `json:"partial_judged,omitempty"`
 	// Paused、PausePending 是触发时暂停成的与还没暂停成的种子数（只在触发的数据里有）
 	Paused       int `json:"paused,omitempty"`
 	PausePending int `json:"pause_pending,omitempty"`
@@ -118,6 +127,15 @@ func Evaluate(history []models.RatioGuardSample, cur models.RatioGuardSample, fl
 		v.Skip = "站点数据回退（站点改数或魔力兑换），这次不判断"
 		return v
 	}
+	if cur.LedgerPartial {
+		// 有下载器没读到：它那份下载量留到下次才记，Δ预计可能偏小，这次不判断；连续不完整超过 LedgerPartialGrace
+		// 才按读到的数据判断（下载器长期连不上时不能一直不判断），触发时通知写明
+		if partialStreak(history, cur) <= LedgerPartialGrace {
+			v.Skip = SkipLedgerPartial
+			return v
+		}
+		m.PartialJudged = true
+	}
 	v.Evaluated = true
 	if m.RatioBefore > 0 && m.RatioAdjusted >= 0 {
 		m.DropPct = (m.RatioBefore - m.RatioAdjusted) / m.RatioBefore * 100
@@ -139,6 +157,26 @@ func Evaluate(history []models.RatioGuardSample, cur models.RatioGuardSample, fl
 			window, m.RatioBefore, m.RatioAdjusted, m.DropPct, th.RatioDropPct, utils.FormatBytes(m.UnexplainedBytes))
 	}
 	return v
+}
+
+// partialStreak 是到 cur 为止台账连续不完整的时长：从 cur 往前数连续的不完整样本（history 按时间从早到晚），
+// 取最早那一个到 cur 的时间；cur 本身完整时为 0。完整的样本出现以后重新计时。
+func partialStreak(history []models.RatioGuardSample, cur models.RatioGuardSample) time.Duration {
+	if !cur.LedgerPartial {
+		return 0
+	}
+	since := cur.At
+	for i := len(history) - 1; i >= 0; i-- {
+		s := history[i]
+		if s.At.After(cur.At) {
+			continue
+		}
+		if !s.LedgerPartial {
+			break
+		}
+		since = s.At
+	}
+	return cur.At.Sub(since)
 }
 
 // SignalLabel 是信号的中文名。

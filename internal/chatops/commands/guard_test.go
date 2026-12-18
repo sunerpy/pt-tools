@@ -65,6 +65,9 @@ func TestGuardHandler_Status(t *testing.T) {
 			{Site: "hdtime", Name: "HDTime", State: models.RatioGuardOK},
 			{Site: "mteam", Name: "M-Team - TP", State: models.RatioGuardTripped, SignalLabel: "分享率异常下降", Reason: "分享率从 2.00 降到 1.50", TrippedAt: &at},
 			{Site: "ourbits", Name: "OurBits", State: models.RatioGuardOK},
+			{Site: "pter", Name: "PTer", State: models.RatioGuardOK, LastCheck: &guard.Check{
+				At: at, Skip: guard.SkipLedgerPartial, Metrics: &guard.Metrics{LedgerPartial: true, Missing: []string{"tr", "qb2"}},
+			}},
 		},
 	}}
 	setupGuard(t, fg)
@@ -75,10 +78,13 @@ func TestGuardHandler_Status(t *testing.T) {
 		assert.Contains(t, reply.Text, want)
 	}
 	assert.NotContains(t, reply.Text, "HDSky（hdsky）", "名字与 ID 只差大小写时不重复写 ID")
+	assert.Contains(t, reply.Text, "PTer：有下载器没读到，这次不判断（没读到：tr、qb2）", "台账不完整、这次没判断的站点单独列出，不算在正常里")
 	reply, err = handler(t, "guard")(context.Background(), []string{"status"}, chatops.Source{ReplyLang: "en"})
 	require.NoError(t, err)
 	assert.Contains(t, reply.Text, "Ratio guard: on")
 	assert.Contains(t, reply.Text, "hdsky: tripped")
+	assert.Contains(t, reply.Text, "pter: check skipped, downloaders not read (tr, qb2)")
+	assert.Contains(t, reply.Text, "2 other site(s) ok")
 
 	fg.err = errors.New("数据库锁住了")
 	reply, err = handler(t, "guard")(context.Background(), nil, src)

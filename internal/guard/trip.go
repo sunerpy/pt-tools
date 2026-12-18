@@ -158,6 +158,7 @@ func (g *Guard) trip(ctx context.Context, site string, v Verdict, set core.Ratio
 		"site": site, "signal": v.Signal, "reason": v.Reason, "billed_bytes": v.Metrics.BilledBytes,
 		"expected_bytes": v.Metrics.ExpectedBytes, "unexplained_bytes": v.Metrics.UnexplainedBytes,
 		"ratio_before": v.Metrics.RatioBefore, "ratio_now": v.Metrics.RatioNow, "window_hours": v.Metrics.WindowHours,
+		"partial_judged": v.Metrics.PartialJudged, "missing_downloaders": v.Metrics.Missing,
 	})
 
 	out := g.pauseSite(ctx, site)

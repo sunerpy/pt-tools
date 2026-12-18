@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,8 +53,12 @@ func trippedNotice(site string, info TripInfo, m Metrics, ent Entrances, out pau
 	if len(out.unreachable) > 0 {
 		fmt.Fprintf(&b, "\n· 没读到 %s：里面的种子之后补扫暂停", strings.Join(out.unreachable, "、"))
 	}
-	if len(m.Missing) > 0 {
-		fmt.Fprintf(&b, "\n· 有下载器没读到（%s），pt-tools 预计的计费下载可能偏小", strings.Join(m.Missing, "、"))
+	if m.PartialJudged {
+		fmt.Fprintf(&b, "\n· 有下载器连续 %d 小时没读到，按读到的数据判断", int(LedgerPartialGrace/time.Hour))
+		if len(m.Missing) > 0 {
+			fmt.Fprintf(&b, "（没读到：%s）", strings.Join(m.Missing, "、"))
+		}
+		b.WriteString("；pt-tools 预计的计费下载可能偏小")
 	}
 	hint := fmt.Sprintf("确认原因后到「全局设置 → 分享率保护」恢复，或发送 /guard resume %s", site)
 	fmt.Fprintf(&b, "\n%s。", hint)
@@ -69,7 +74,7 @@ func trippedNotice(site string, info TripInfo, m Metrics, ent Entrances, out pau
 		"unexplained": utils.FormatBytes(m.UnexplainedBytes), "unexplained_bytes": m.UnexplainedBytes,
 		"threshold": threshold, "ratio_before": m.RatioBefore, "ratio_now": m.RatioNow, "ratio_adjusted": m.RatioAdjusted,
 		"drop_pct": m.DropPct, "stopped_entrances": ent.stoppedText(), "paused": m.Paused, "pause_pending": m.PausePending,
-		"missing_downloaders": strings.Join(append(append([]string{}, m.Missing...), out.unreachable...), "、"),
+		"missing_downloaders": strings.Join(uniqueNames(m.Missing, out.unreachable), "、"),
 		"tripped_at":          info.TrippedAt.Local().Format("2006-01-02 15:04:05"), "resume_hint": hint,
 	}
 	return Notice{
@@ -78,6 +83,19 @@ func trippedNotice(site string, info TripInfo, m Metrics, ent Entrances, out pau
 		Event:      notify.NewEvent(notify.EventRatioGuardTripped, info.TrippedAt, fields),
 		ChannelIDs: set.ChannelIDs,
 	}
+}
+
+// uniqueNames 合并几份名字，去掉重复的（台账没读到与暂停时没读到的常是同一台下载器），保持先后顺序。
+func uniqueNames(lists ...[]string) []string {
+	var out []string
+	for _, l := range lists {
+		for _, n := range l {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 // resumedNotice 是恢复的通知。

@@ -131,19 +131,21 @@ func TestPause_LockAndListFailures(t *testing.T) {
 	assert.Empty(t, upd.marks)
 	assert.Equal(t, []string{"全部下载器"}, missing)
 
-	// 下载器列不出种子：扫描留到对账；台账这台不推进
+	// 下载器列不出种子：扫描留到对账；台账这台不推进（连续不完整超过 6 小时以后才按读到的数据判断、触发）
 	e2 := newEnv(t)
 	broken := e2.dl(1)
 	broken.put(downloader.Torrent{InfoHash: "bbbb", Tracker: tracker("hdsky")})
 	e2.save("hdsky", 50*tib, 10*tib)
 	broken.listErr = errors.New("401")
-	e2.advance(24 * time.Hour)
+	e2.advance(17 * time.Hour)
+	e2.save("hdsky", 50*tib, 10*tib+100*gib)
+	e2.advance(7 * time.Hour)
 	e2.save("hdsky", 50*tib, 10*tib+1434*gib)
 	assert.Empty(t, e2.pausedRows("hdsky"))
 	notes := e2.notifier.all()
 	require.Len(t, notes, 1)
 	assert.Contains(t, notes[0].Text, "没读到 qb")
-	assert.Contains(t, notes[0].Text, "有下载器没读到（qb）")
+	assert.Contains(t, notes[0].Text, "有下载器连续 6 小时没读到，按读到的数据判断（没读到：qb）")
 	assert.Equal(t, "[]", e2.state("hdsky").PauseScanned)
 
 	// 对账时下载器连不上：暂停表的行保持原样，写明原因
