@@ -491,6 +491,35 @@ describe("checkCookieHealth: IPTorrents 的 uid 与 pass", () => {
 });
 
 /*
+ * TTG 不是 NexusPHP（站点自己的程序）：登录 Cookie 的名字没有核实，先按 uid 与 pass 认；
+ * 认不出时整组交给 pt-tools 先验证再保存，不当成没登录。
+ */
+describe("checkCookieHealth: TTG 的登录 Cookie", () => {
+  const TTG = KNOWN_SITES.find((site) => site.id === "ttg") as KnownSite;
+
+  it("uid 和 pass 都在就算登录着，可以直接同步", async () => {
+    jar["totheglory.im"] = [cookie("uid", "12345", 60), cookie("pass", "f".repeat(32), 60)];
+
+    const health = await checkCookieHealth(TTG);
+
+    expect(TTG.schema).toBe("TTG");
+    expect(health.status).toBe("valid");
+    expect(health.format).toBe("declared");
+    expect(health.cookieString).toContain("uid=12345");
+  });
+
+  it("名字对不上时交给 pt-tools 先验证再保存", async () => {
+    jar["totheglory.im"] = [cookie("ttg_session", "f".repeat(40), 30), cookie("_ga", "GA1.2.3")];
+
+    const health = await checkCookieHealth(TTG);
+
+    expect(health.status).toBe("unverified");
+    expect(health.format).toBeNull();
+    expect(health.cookieString).toContain("ttg_session=");
+  });
+});
+
+/*
  * 葡萄（pt.sjtu.edu.cn）是很老的 NexusPHP：issue #931 采集到的 Cookie 是 bgPicName、c_expiresintv、c_secure_login、
  * c_secure_pass、c_secure_ssl、c_secure_uid，没有 c_secure_tracker_ssl。
  */
