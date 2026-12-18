@@ -67,12 +67,14 @@ type RatioGuardSample struct {
 // （qB 的 downloaded、Transmission 的 downloadedEver）。Site 是单站归属的结果（不归属任何站点时为空）。
 // 7 天没再见到的种子删除。
 type RatioGuardTorrentMark struct {
-	ID             uint      `gorm:"primaryKey" json:"id"`
-	DownloaderID   uint      `gorm:"not null;uniqueIndex:idx_ratio_guard_mark,priority:1" json:"downloader_id"`
-	InfoHash       string    `gorm:"size:64;not null;uniqueIndex:idx_ratio_guard_mark,priority:2" json:"info_hash"`
-	Site           string    `gorm:"size:64;not null;default:'';index" json:"site"`
-	LastDownloaded int64     `gorm:"not null;default:0" json:"last_downloaded"`
-	SeenAt         time.Time `gorm:"not null;index" json:"seen_at"`
+	ID             uint   `gorm:"primaryKey" json:"id"`
+	DownloaderID   uint   `gorm:"not null;uniqueIndex:idx_ratio_guard_mark,priority:1" json:"downloader_id"`
+	InfoHash       string `gorm:"size:64;not null;uniqueIndex:idx_ratio_guard_mark,priority:2" json:"info_hash"`
+	Site           string `gorm:"size:64;not null;default:'';index" json:"site"`
+	LastDownloaded int64  `gorm:"not null;default:0" json:"last_downloaded"`
+	// AddedOn 是下载器报的加入时间（Unix 秒，0 是没报）：变了说明种子删掉后重新加入过，按新的累计值算
+	AddedOn int64     `gorm:"not null;default:0" json:"added_on"`
+	SeenAt  time.Time `gorm:"not null;index" json:"seen_at"`
 }
 
 // RatioGuardCum 是按站点的累计值：pt-tools 读到的下载字节里按优惠算计费的与不计费的。只增不减，一直保留。
