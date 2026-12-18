@@ -1187,11 +1187,18 @@ func (m *FreeEndMonitor) archiveOldTorrents() {
 	// 2. 被系统暂停的任务
 	// 3. 被跳过且未下载的任务
 	// 4. 已推送但无法追踪的任务（downloader_task_id 为空）
-	// 以上都需要超过保留期
-	err := m.db.Where(
+	// 以上都需要超过保留期。分享率保护暂停着的（暂停表里是 pausing、paused、resuming）不归档：那是没下完、恢复保护时
+	// 要接着下的种子，归档以后免费结束监控与「暂停任务」页都看不到它了
+	q := m.db.Where(
 		"(is_completed = ? OR is_paused_by_system = ? OR (is_skipped = ? AND is_downloaded = ?) OR (is_pushed = ? AND downloader_task_id = '')) AND created_at < ?",
 		true, true, true, false, true, cutoff,
-	).Find(&torrentsToArchive).Error
+	)
+	if m.db.Migrator().HasTable(&models.RatioGuardPaused{}) {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM ratio_guard_paused AS p WHERE p.downloader_id = torrent_infos.downloader_id "+
+			"AND p.info_hash = LOWER(torrent_infos.torrent_hash) AND p.state IN ?)",
+			[]string{models.RatioGuardRowPausing, models.RatioGuardRowPaused, models.RatioGuardRowResuming})
+	}
+	err := q.Find(&torrentsToArchive).Error
 	if err != nil {
 		global.GetSlogger().Errorf("查询待归档种子失败: %v", err)
 		return
