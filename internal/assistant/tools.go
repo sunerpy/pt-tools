@@ -115,6 +115,15 @@ func modelSchema(in any, write bool) (shared.FunctionParameters, error) {
 	if err := json.Unmarshal(raw, &schema); err != nil || schema == nil {
 		return nil, errors.New("不是 JSON 对象")
 	}
+	// LM Studio 等严格校验 OpenAI tool schema 的服务要求每个工具的 parameters
+	// 都带 type:"object" 和 properties（无参工具也要有空的 properties:{}）。
+	// MCP 无参工具的 InputSchema 常是 {} 或 {"type":"object"}，在这些服务上会返回 HTTP 400。
+	if _, ok := schema["type"]; !ok {
+		schema["type"] = "object"
+	}
+	if _, ok := schema["properties"]; !ok {
+		schema["properties"] = map[string]any{}
+	}
 	if write {
 		if props, ok := schema["properties"].(map[string]any); ok {
 			delete(props, "confirm")
