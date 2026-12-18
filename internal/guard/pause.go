@@ -300,6 +300,27 @@ func (g *Guard) recordHeldStart(ctx context.Context, site string, ref TorrentRef
 	}).Create(&row).Error
 }
 
+// HeldHashes 是这台下载器里由分享率保护暂停着的种子（暂停表里是 pausing 或 paused 的行），键是小写哈希。
+// 刷流的「没有活动」删种规则不按它们判：没活动是因为保护把它们停了，恢复保护时要一并开始（同刷流自己暂停的，#932 P3）。
+// 保护没装或读不到时返回空。
+func (g *Guard) HeldHashes(ctx context.Context, downloaderID uint) map[string]bool {
+	out := map[string]bool{}
+	if g == nil || downloaderID == 0 {
+		return out
+	}
+	var hashes []string
+	if err := g.cfg.DB.WithContext(ctx).Model(&models.RatioGuardPaused{}).
+		Where("downloader_id = ? AND state IN ?", downloaderID, []string{models.RatioGuardRowPausing, models.RatioGuardRowPaused}).
+		Pluck("info_hash", &hashes).Error; err != nil {
+		g.cfg.Logger.Warnf("[分享率保护] 读取下载器 %d 的保护暂停种子失败: %v", downloaderID, err)
+		return out
+	}
+	for _, h := range hashes {
+		out[strings.ToLower(h)] = true
+	}
+	return out
+}
+
 // Reconcile 对账全部站点：已触发的站点补扫没扫过的下载器、再暂停没暂停成的、记下用户手动开了的；
 // 没触发的站点重做没完成的恢复。启动时与监控每一拍调用。
 func (g *Guard) Reconcile(ctx context.Context) {

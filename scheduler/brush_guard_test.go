@@ -176,3 +176,37 @@ func TestBrushMonitor_GuardHandBackWithoutResume(t *testing.T) {
 	assert.Equal(t, models.RatioGuardRowPaused, row.State, "恢复保护时一并开始")
 	assert.EqualValues(t, 1, row.DownloaderID)
 }
+
+// 保护暂停着的刷流种子（触发时在下载、被保护暂停，刷流记录里没有暂停时间）不按「没有活动」删：没活动是因为保护
+// 把它停了，恢复保护时要一并开始。没被保护暂停、同样停着的照常按规则删。
+func TestBrushMonitor_GuardHeldNotRemovedAsInactive(t *testing.T) {
+	r := newBrushRig(t)
+	task := r.task(t, func(bt *models.BrushTask) {
+		bt.RemoveInactiveH = 1
+		bt.RemoveFreeExpiredIncomplete = false
+	})
+	repo := models.NewBrushRepository(r.db.DB)
+	tag := models.BrushTaskTag(task.ID)
+	idle := r.clock.Now().Add(-3 * time.Hour).Unix()
+	for _, h := range []string{"held", "idle"} {
+		require.NoError(t, repo.RecordAdded(&models.BrushTorrent{
+			TaskID: task.ID, InfoHash: h, SiteName: "hdsky", TorrentID: h, Title: h,
+			AddedAt: r.clock.Now().Add(-4 * time.Hour), State: models.BrushTorrentActive, DownloaderID: 1,
+		}, "2026-10-06"))
+		r.dl.torrents = append(r.dl.torrents, downloader.Torrent{
+			ID: "id-" + h, InfoHash: h, Tags: tag, State: downloader.TorrentStopped, Progress: 0.4, LastActivity: idle,
+		})
+	}
+	installGuard(t, r.db.DB, "hdsky")
+	require.NoError(t, r.db.DB.Create(&models.RatioGuardPaused{
+		Site: "hdsky", DownloaderID: 1, InfoHash: "held", State: models.RatioGuardRowPaused,
+	}).Error)
+
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id-idle"}, r.dl.removedSingle, "只删没被保护暂停的；保护暂停着的留着等恢复")
+	assert.Equal(t, 1, res.Removed, res.Summary())
+	var held models.BrushTorrent
+	require.NoError(t, r.db.DB.Where("info_hash = ?", "held").First(&held).Error)
+	assert.Equal(t, models.BrushTorrentActive, held.State)
+}

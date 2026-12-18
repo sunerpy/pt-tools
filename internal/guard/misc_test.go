@@ -200,3 +200,23 @@ func TestActiveSites_FreeWatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"mteam"}, sites)
 }
+
+// HeldHashes 只给这台下载器里保护暂停着的种子（pausing、paused），哈希转小写；没装保护或下载器编号为 0 时为空。
+func TestHeldHashes(t *testing.T) {
+	ctx := context.Background()
+	var nilGuard *Guard
+	assert.Empty(t, nilGuard.HeldHashes(ctx, 1))
+	e := newEnv(t)
+	for _, r := range []models.RatioGuardPaused{
+		{Site: "hdsky", DownloaderID: 1, InfoHash: "AAAA", State: models.RatioGuardRowPaused},
+		{Site: "hdsky", DownloaderID: 1, InfoHash: "bbbb", State: models.RatioGuardRowPausing},
+		{Site: "hdsky", DownloaderID: 1, InfoHash: "cccc", State: models.RatioGuardRowUserResumed},
+		{Site: "hdsky", DownloaderID: 1, InfoHash: "dddd", State: models.RatioGuardRowResumed},
+		{Site: "hdsky", DownloaderID: 2, InfoHash: "eeee", State: models.RatioGuardRowPaused},
+	} {
+		require.NoError(t, e.db.Create(&r).Error)
+	}
+	assert.Equal(t, map[string]bool{"aaaa": true, "bbbb": true}, e.g.HeldHashes(ctx, 1))
+	assert.Equal(t, map[string]bool{"eeee": true}, e.g.HeldHashes(ctx, 2))
+	assert.Empty(t, e.g.HeldHashes(ctx, 0))
+}

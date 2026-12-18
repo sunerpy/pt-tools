@@ -644,7 +644,7 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 			active = append(active, groups[id]...)
 			continue
 		}
-		active = append(active, m.sampleAndRemove(ctx, task, l.dl, groups[id], l.byHash, protectTags, tagErr == nil, off, res)...)
+		active = append(active, m.sampleAndRemove(ctx, task, id, l.dl, groups[id], l.byHash, protectTags, tagErr == nil, off, res)...)
 	}
 	if !task.Enabled {
 		res.stop(brushStopDisabled)
@@ -670,8 +670,8 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 // sampleAndRemove 给一个下载器里的刷流种子采样并按规则删除；返回删完之后仍在做的种子（含这轮没法判断的）。
 // 带保留标签（pt-tools-keep）或保护标签的种子交还给用户（终态，刷流不再管它，也不会再加回来），不删。
 // canRemove 为假（读不出保护标签）时只采样、不删，也不暂停。off 是不加种的时段里没下完的种子怎么办（#932）：
-// 删除、暂停，或者恢复刷流暂停过的；交还给用户之前，刷流暂停过的先恢复。
-func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTask, dl downloader.Downloader, rows []models.BrushTorrent, byHash map[string]downloader.Torrent, protectTags []string, canRemove bool, off brushOffHours, res *BrushRunResult) []models.BrushTorrent {
+// 删除、暂停，或者恢复刷流暂停过的；交还给用户之前，刷流暂停过的先恢复。dlID 是这个下载器的设置编号。
+func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTask, dlID uint, dl downloader.Downloader, rows []models.BrushTorrent, byHash map[string]downloader.Torrent, protectTags []string, canRemove bool, off brushOffHours, res *BrushRunResult) []models.BrushTorrent {
 	taskTag := models.BrushTaskTag(task.ID)
 	kept := make([]models.BrushTorrent, 0, len(rows))
 	all := make([]downloader.Torrent, 0, len(byHash))
@@ -688,6 +688,9 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 	if brushNeedsSeeds(*task) {
 		swarm = &swarmReader{ctx: ctx, dl: dl}
 	}
+	// 分享率保护暂停着的种子（D4：触发时这个站点在下载的都暂停）不按「没有活动」删：没活动是因为保护把它们停了，
+	// 恢复保护时要一并开始（同刷流自己暂停的，#932 P3）。别的删种规则照常
+	held := guard.Default().HeldHashes(ctx, dlID)
 	for i := range rows {
 		bt := rows[i]
 		now := m.cfg.Clock.Now()
@@ -730,7 +733,11 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 				res.addError(err.Error())
 			}
 		}
-		remove, reason := brushRemoval(*task, bt, t, samples, hrRatio, off.remove, now)
+		rules := *task
+		if held[strings.ToLower(bt.InfoHash)] {
+			rules.RemoveInactiveH = 0
+		}
+		remove, reason := brushRemoval(rules, bt, t, samples, hrRatio, off.remove, now)
 		if !remove || !canRemove {
 			m.pauseOrResume(ctx, task, dl, &bt, t, off, canRemove, protectTags, res)
 			kept = append(kept, withProgress(bt, t))
