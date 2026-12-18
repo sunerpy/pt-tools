@@ -19,6 +19,8 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/apitoken"
+	"github.com/sunerpy/pt-tools/internal/app"
 	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -169,4 +171,50 @@ func TestAppPush_RatioGuard(t *testing.T) {
 	assert.False(t, res.Success)
 	assert.Equal(t, internal.GuardBlockedMessage("hdsky"), res.Message)
 	assert.Zero(t, adds.Load())
+}
+
+// App 推送被分享率保护拦下时审计记 denied:ratio_guard（和 qB 兼容入口一致），不是 error:push_failed；
+// 别的原因推送失败仍记 error:push_failed。
+func TestAppPush_RatioGuardAudit(t *testing.T) {
+	srv, _ := setupAppSearch(t)
+	dl := &fakeDownloader{addResult: downloader.AddTorrentResult{Success: true, Hash: "abc"}, freSpace: 1 << 50}
+	t.Cleanup(internal.SwapPushDownloaderFactory(func(models.DownloaderSetting) (downloader.Downloader, error) { return dl, nil }))
+	internal.GetDiskBudget().Reset()
+	t.Cleanup(func() { internal.GetDiskBudget().Reset() })
+	db := global.GlobalDB.DB
+	require.NoError(t, db.Create(&models.DownloaderSetting{Name: "qb", Type: "qbittorrent", URL: "http://127.0.0.1:1", Enabled: true, IsDefault: true}).Error)
+	require.NoError(t, db.AutoMigrate(&models.APIToken{}))
+	tokens := apitoken.New(db)
+	audit := &fakeAppAudit{}
+	srv.SetAPITokens(tokens, audit)
+	_, plain, err := tokens.Create(context.Background(), apitoken.CreateInput{Name: "push", Scopes: []string{apitoken.ScopeAppWrite}}, "admin")
+	require.NoError(t, err)
+	h := srv.appHandler(appRoute{http.MethodPost, "/push", apitoken.ScopeAppWrite, srv.appPush})
+	push := func(id string) (AppPushResult, app.AuditEntry) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, appPrefix+"/push", strings.NewReader(`{"site":"hdsky","torrent_id":"`+id+`"}`))
+		req.Header.Set("Authorization", "Bearer "+plain)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var res AppPushResult
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+		all := audit.all()
+		require.NotEmpty(t, all)
+		return res, all[len(all)-1]
+	}
+
+	tripGuardForEntrances(t, db, "hdsky")
+	res, a := push("2")
+	assert.False(t, res.Success)
+	assert.Equal(t, internal.GuardBlockedMessage("hdsky"), res.Message)
+	assert.Equal(t, "POST /api/app/v1/push", a.Command)
+	assert.Equal(t, "denied:ratio_guard", a.Result)
+
+	// 换下保护（测试结束由 tripGuardForEntrances 换回），下载器拒绝加入：仍是 error:push_failed
+	_ = guard.SwapDefault(nil)
+	dl.addResult = downloader.AddTorrentResult{Success: false, Message: "下载器拒绝了这个种子"}
+	res, a = push("3")
+	assert.False(t, res.Success)
+	assert.Equal(t, "error:push_failed", a.Result)
 }
