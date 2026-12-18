@@ -36,6 +36,8 @@ type QbitClient struct {
 	mu           sync.Mutex
 	healthy      bool
 	lastActivity time.Time
+	loggedIn     bool // 登录成功过：Close 时要退出登录
+	closed       bool // Close 过：再 Close 不再退出登录
 	appVersion   string
 	isV520Plus   bool
 	versionMu    sync.RWMutex
@@ -151,15 +153,57 @@ func (q *QbitClient) IsHealthy() bool {
 	return q.healthy
 }
 
-// Close 关闭下载器连接
+// logoutTimeout 是 Close 时退出登录最多等多久；下载器不回也不能让 Close 一直卡着。
+var logoutTimeout = 3 * time.Second
+
+// Close 关闭下载器连接：登录过的先尽力退出登录，再关掉连接。重复调用只做一次。
+//
+// qBittorrent 5.3 起 WebUI 的会话数默认最多 15 个（WebUI\SessionsCountLimit），满了删掉最久没活动的。
+// 推送时每次新建一个客户端并登录，用完不退出的话，一小时推送十几次就会把别的客户端（Sonarr、浏览器、
+// pt-tools 常驻的实例）的会话挤掉。退出登录是网络请求，不在锁里做，失败只记 debug 日志。
 func (q *QbitClient) Close() error {
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	if q.closed {
+		q.mu.Unlock()
+		return nil
+	}
+	q.closed = true
 	q.healthy = false
+	loggedIn := q.loggedIn
+	q.loggedIn = false
+	q.mu.Unlock()
+
+	if q.client == nil {
+		return nil
+	}
+	if loggedIn {
+		q.logout()
+	}
 	if closer, ok := q.client.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
 	return nil
+}
+
+// logout 尽力退出这次登录的会话（auth/logout，5.x 只认 POST），最多等 logoutTimeout；出错只记 debug 日志。
+func (q *QbitClient) logout() {
+	ctx, cancel := context.WithTimeout(context.Background(), logoutTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.baseURL+"/api/v2/auth/logout", nil)
+	if err != nil {
+		sLogger().Debugf("[qBittorrent] %s 退出登录失败: %v", q.name, err)
+		return
+	}
+	resp, err := q.client.Do(req)
+	if err != nil {
+		sLogger().Debugf("[qBittorrent] %s 退出登录失败: %v", q.name, err)
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		sLogger().Debugf("[qBittorrent] %s 退出登录失败: HTTP %d", q.name, resp.StatusCode)
+	}
 }
 
 // Authenticate 认证连接到 qBittorrent
@@ -178,8 +222,9 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("创建登录请求失败: %w", err)
 	}
+	// 不带 Referer、Origin：qBittorrent 只在请求带了它们时才拿来和 Host 比，都不带就放行；
+	// 反向代理改写了 Host 时，带上 baseURL 做 Referer 反而让登录回 401
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Referer", q.baseURL)
 
 	resp, err := q.client.Do(req)
 	if err != nil {
@@ -198,7 +243,7 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 	}
 
 	if resp.StatusCode == http.StatusNoContent {
-		q.setHealthy(true)
+		q.setLoggedIn()
 		sLogger().Info("Successfully logged in to qBittorrent (204 No Content)")
 		if detectErr := q.detectVersion(ctx); detectErr != nil {
 			if errors.Is(detectErr, errWrongServer) {
@@ -225,7 +270,7 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 		return fmt.Errorf("疑似检测到非 qBittorrent 响应：登录返回了 HTML 页面，请检查下载器 WebUI 地址是否正确（例如错误指向了 pt-tools 自身或反向代理的登录页）")
 	}
 
-	q.setHealthy(true)
+	q.setLoggedIn()
 	sLogger().Info("Successfully logged in to qBittorrent")
 	if detectErr := q.detectVersion(ctx); detectErr != nil {
 		if errors.Is(detectErr, errWrongServer) {
@@ -243,6 +288,15 @@ func (q *QbitClient) setHealthy(ok bool) {
 	if ok {
 		q.lastActivity = time.Now()
 	}
+	q.mu.Unlock()
+}
+
+// setLoggedIn 记下登录成功：健康、这次活动的时间，以及 Close 时要退出登录。
+func (q *QbitClient) setLoggedIn() {
+	q.mu.Lock()
+	q.healthy = true
+	q.loggedIn = true
+	q.lastActivity = time.Now()
 	q.mu.Unlock()
 }
 
@@ -338,7 +392,8 @@ func (q *QbitClient) wrapStatusCodeError(statusCode int) error {
 	case http.StatusNotFound:
 		return fmt.Errorf("API 路径不存在(404)，请检查: 1) URL 是否正确 2) qBittorrent 版本是否过旧")
 	case http.StatusUnauthorized:
-		return fmt.Errorf("认证失败(401)，用户名或密码错误")
+		return fmt.Errorf("认证失败(401)，可能原因: 1) 用户名或密码错误 2) qBittorrent 的 CSRF 或 Host 头校验没通过，" +
+			"例如 Docker 映射的端口与 WebUI 端口不一致、反向代理改写了 Host（可以改用与 WebUI 一致的地址，或在 qBittorrent 的 WebUI 设置里关掉 Host header validation）")
 	default:
 		return fmt.Errorf("登录失败，HTTP 状态码: %d", statusCode)
 	}
