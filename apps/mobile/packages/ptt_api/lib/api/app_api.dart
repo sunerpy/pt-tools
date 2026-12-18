@@ -1453,6 +1453,51 @@ class AppApi {
     return null;
   }
 
+  /// 分享率保护：各站点的状态（已触发的在前）；`/meta` 的 features 含 ratio_guard 时才有
+  ///
+  /// Note: This method returns the HTTP [Response].
+  Future<Response> getRatioGuardWithHttpInfo({ Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/guard';
+
+    // ignore: prefer_final_locals
+    Object? postBody;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>[];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'GET',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 分享率保护：各站点的状态（已触发的在前）；`/meta` 的 features 含 ratio_guard 时才有
+  Future<AppGuardStatus?> getRatioGuard({ Future<void>? abortTrigger, }) async {
+    final response = await getRatioGuardWithHttpInfo(abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppGuardStatus',) as AppGuardStatus;
+
+    }
+    return null;
+  }
+
   /// Performs an HTTP 'GET /stats/aggregated' operation and returns the [Response].
   Future<Response> getStatsAggregatedWithHttpInfo({ Future<void>? abortTrigger, }) async {
     // ignore: prefer_const_declarations
@@ -3589,6 +3634,64 @@ class AppApi {
     // FormatException when trying to decode an empty string.
     if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
       return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppOK',) as AppOK;
+
+    }
+    return null;
+  }
+
+  /// 手动恢复一个已触发的站点（可选同时开始保护暂停的种子）；没触发回 409
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [String] site (required):
+  ///
+  /// * [AppGuardResume] appGuardResume:
+  Future<Response> resumeRatioGuardWithHttpInfo(String site, { AppGuardResume? appGuardResume, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/guard/{site}/resume'
+      .replaceAll('{site}', site);
+
+    // ignore: prefer_final_locals
+    Object? postBody = appGuardResume;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 手动恢复一个已触发的站点（可选同时开始保护暂停的种子）；没触发回 409
+  ///
+  /// Parameters:
+  ///
+  /// * [String] site (required):
+  ///
+  /// * [AppGuardResume] appGuardResume:
+  Future<AppGuardResumeResult?> resumeRatioGuard(String site, { AppGuardResume? appGuardResume, Future<void>? abortTrigger, }) async {
+    final response = await resumeRatioGuardWithHttpInfo(site, appGuardResume: appGuardResume, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppGuardResumeResult',) as AppGuardResumeResult;
 
     }
     return null;

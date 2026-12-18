@@ -326,6 +326,58 @@ class SZh extends S {
       '只算状态是做种的种子。辅种和原种子共用一份数据，这里各算一次（站点上报的做种体积也是这样算的），所以合计比硬盘上实际占用的多。';
 
   @override
+  String get guardTitle => '分享率保护已触发';
+
+  @override
+  String get guardIntro => '下面的站点已停止新增下载，在下载的种子已暂停。确认计费下载增加的原因后再恢复。';
+
+  @override
+  String get guardSignalBillable => '计费下载异常';
+
+  @override
+  String get guardSignalRatioDrop => '分享率异常下降';
+
+  @override
+  String guardTrippedAt(String signal, String time) {
+    return '$signal · $time 触发';
+  }
+
+  @override
+  String guardPaused(int count) {
+    return '保护暂停的种子：$count 个';
+  }
+
+  @override
+  String get guardResume => '恢复';
+
+  @override
+  String guardResumeTitle(String site) {
+    return '恢复 $site 的分享率保护？';
+  }
+
+  @override
+  String guardResumeBody(String site) {
+    return '恢复以后，$site 的刷流、RSS、等免费、订阅和手动推送可以重新新增下载，检测从恢复时重新计算。请先确认计费下载增加的原因。';
+  }
+
+  @override
+  String guardResumeTorrents(int count) {
+    return '同时开始保护暂停的 $count 个种子';
+  }
+
+  @override
+  String get guardResumeKeepNote => '不勾选时这些种子保持暂停，保护不再管它们。';
+
+  @override
+  String get guardReadOnly => '这台设备只读，不能恢复。请在网页的「全局设置 → 分享率保护」里恢复。';
+
+  @override
+  String get guardFailed => '读取分享率保护的状态失败';
+
+  @override
+  String get guardResumed => '已恢复';
+
+  @override
   String updatedAt(String time) {
     return '站点数据更新于 $time';
   }

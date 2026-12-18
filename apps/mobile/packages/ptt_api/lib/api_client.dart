@@ -301,6 +301,18 @@ class ApiClient {
           return AppFreeWatchPage.fromJson(value);
         case 'AppFromTorrent':
           return AppFromTorrent.fromJson(value);
+        case 'AppGuardCheck':
+          return AppGuardCheck.fromJson(value);
+        case 'AppGuardMetrics':
+          return AppGuardMetrics.fromJson(value);
+        case 'AppGuardResume':
+          return AppGuardResume.fromJson(value);
+        case 'AppGuardResumeResult':
+          return AppGuardResumeResult.fromJson(value);
+        case 'AppGuardSite':
+          return AppGuardSite.fromJson(value);
+        case 'AppGuardStatus':
+          return AppGuardStatus.fromJson(value);
         case 'AppLibraryRef':
           return AppLibraryRef.fromJson(value);
         case 'AppMediaHistory':

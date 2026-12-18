@@ -9,8 +9,8 @@ import '../providers.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 
-/// 概览：已启用站点的合计（上传、计费下载、分享率、魔力、做种、站内信）、今天的增量、下载器的速度，
-/// 以及每台下载器正在做种的个数与体积（主机有这个接口时）。
+/// 概览：分享率保护已触发的站点（有的时候放在最上面，可以恢复）、已启用站点的合计（上传、计费下载、分享率、魔力、做种、站内信）、
+/// 今天的增量、下载器的速度，以及每台下载器正在做种的个数与体积（主机有这个接口时）。
 ///
 /// 站点报的下载量是计费口径（按免费、折扣折算以后计入分享率），不是实际传输量；App API 没有实际传输量。
 class OverviewPage extends ConsumerWidget {
@@ -49,6 +49,7 @@ class OverviewPage extends ConsumerWidget {
         onRefresh: () async {
           ref.invalidate(downloadersProvider);
           ref.invalidate(downloaderSeedingProvider);
+          ref.invalidate(ratioGuardProvider);
           try {
             ref.invalidate(overviewProvider);
             await ref.read(overviewProvider.future);
@@ -75,6 +76,7 @@ class OverviewPage extends ConsumerWidget {
                     ),
                   ),
                 ),
+              const _RatioGuard(),
               _Totals(o.totals),
               const SizedBox(height: 16),
               _Today(o.today),
@@ -436,6 +438,289 @@ class _DownloaderSeeding extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 分享率保护已触发的站点：站点、信号、触发时间、原因与保护暂停的种子数，能写的设备可以恢复（先确认，可选同时开始暂停的种子）。
+/// 没有站点触发、主机的版本没有这个功能时不占位置；读取失败时写一句，能重试。
+class _RatioGuard extends ConsumerWidget {
+  const _RatioGuard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = S.of(context);
+    final t = Theme.of(context);
+    final value = ref.watch(ratioGuardProvider);
+    if (value.hasError && !value.hasValue) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+            child: Row(
+              children: [
+                Expanded(child: Text(s.guardFailed)),
+                TextButton(
+                  onPressed: () => ref.invalidate(ratioGuardProvider),
+                  child: Text(s.retry),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final tripped = [
+      for (final x in value.value?.sites ?? const <AppGuardSite>[])
+        if (x.state == AppGuardSiteStateEnum.tripped) x,
+    ];
+    if (tripped.isEmpty) return const SizedBox.shrink();
+    final canWrite = ref.watch(canWriteProvider);
+    final danger = context.pt.danger;
+    final dark = t.brightness == Brightness.dark;
+    final surface = t.colorScheme.surface;
+    final muted = t.textTheme.bodySmall?.copyWith(
+      color: t.colorScheme.onSurfaceVariant,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: DecoratedBox(
+        key: const ValueKey('ratio-guard-card'),
+        decoration: BoxDecoration(
+          color: tint(danger, surface, dark ? 0.08 : 0.05),
+          border: Border.all(color: tint(danger, surface, dark ? 0.28 : 0.22)),
+          borderRadius: BorderRadius.circular(cardRadius),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: tint(danger, surface, dark ? 0.2 : 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: PtIcon(
+                      PtGlyph.shield,
+                      size: 15,
+                      weight: 2,
+                      color: danger,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(s.guardTitle, style: t.textTheme.titleMedium),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(s.guardIntro, style: muted),
+              for (final site in tripped)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: _GuardSiteTile(site: site, canWrite: canWrite),
+                ),
+              if (!canWrite) ...[
+                const SizedBox(height: 10),
+                Text(s.guardReadOnly, style: muted),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 信号的名字：认得的用本地化的，别的用主机给的中文名。
+String _guardSignal(S s, AppGuardSite site) => switch (site.signal) {
+  AppGuardSiteSignalEnum.billable => s.guardSignalBillable,
+  AppGuardSiteSignalEnum.ratioDrop => s.guardSignalRatioDrop,
+  _ => site.signalLabel ?? '',
+};
+
+class _GuardSiteTile extends ConsumerStatefulWidget {
+  const _GuardSiteTile({required this.site, required this.canWrite});
+  final AppGuardSite site;
+  final bool canWrite;
+
+  @override
+  ConsumerState<_GuardSiteTile> createState() => _GuardSiteTileState();
+}
+
+class _GuardSiteTileState extends ConsumerState<_GuardSiteTile> {
+  bool _busy = false;
+
+  /// 保护暂停着的与还在暂停中的种子：恢复时一起处理。
+  int get _held => widget.site.paused + widget.site.pausePending;
+
+  Future<void> _resume() async {
+    final s = S.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final site = widget.site;
+    final resumeTorrents = await showDialog<bool>(
+      context: context,
+      builder: (_) => _GuardResumeDialog(name: site.name, held: _held),
+    );
+    if (resumeTorrents == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final r = await ref
+          .read(apiProvider)!
+          .resumeRatioGuard(
+            site.site,
+            appGuardResume: AppGuardResume(resumeTorrents: resumeTorrents),
+          );
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            r != null && r.message.isNotEmpty ? r.message : s.guardResumed,
+          ),
+        ),
+      );
+    } on Object catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(s.errorPrefix(describeError(e, s)))),
+      );
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    // 恢复了的站点从卡片上去掉；没触发（409，可能已在别处恢复）时同样重新读
+    ref.invalidate(ratioGuardProvider);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final t = Theme.of(context);
+    final site = widget.site;
+    final muted = t.textTheme.bodySmall?.copyWith(
+      color: t.colorScheme.onSurfaceVariant,
+    );
+    final at = site.trippedAt;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SiteIcon(site.site, size: 24),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                site.name,
+                style: t.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Text(
+                at != null && at > 0
+                    ? s.guardTrippedAt(_guardSignal(s, site), formatTime(at))
+                    : _guardSignal(s, site),
+                style: t.textTheme.bodySmall?.copyWith(
+                  color: context.pt.danger,
+                ),
+              ),
+              if (site.reason != null && site.reason!.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    site.reason!,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: muted,
+                  ),
+                ),
+              if (_held > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(s.guardPaused(_held), style: muted),
+                ),
+              if (widget.canWrite)
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: FilledButton.tonal(
+                      key: ValueKey('guard-resume-${site.site}'),
+                      onPressed: _busy ? null : _resume,
+                      child: _busy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Text(s.guardResume),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 恢复前的确认：返回是否同时开始保护暂停的种子，取消时返回 null。没有暂停的种子时不显示这个选项（按 true 发）。
+class _GuardResumeDialog extends StatefulWidget {
+  const _GuardResumeDialog({required this.name, required this.held});
+  final String name;
+  final int held;
+
+  @override
+  State<_GuardResumeDialog> createState() => _GuardResumeDialogState();
+}
+
+class _GuardResumeDialogState extends State<_GuardResumeDialog> {
+  bool _resumeTorrents = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = S.of(context);
+    final muted = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    return AlertDialog(
+      title: Text(s.guardResumeTitle(widget.name)),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(s.guardResumeBody(widget.name)),
+            if (widget.held > 0) ...[
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                key: const ValueKey('guard-resume-torrents'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _resumeTorrents,
+                onChanged: (v) => setState(() => _resumeTorrents = v ?? true),
+                title: Text(s.guardResumeTorrents(widget.held)),
+                subtitle: Text(s.guardResumeKeepNote, style: muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(s.cancel),
+        ),
+        FilledButton(
+          key: const ValueKey('guard-resume-confirm'),
+          onPressed: () => Navigator.pop(context, _resumeTorrents),
+          child: Text(s.guardResume),
+        ),
+      ],
     );
   }
 }

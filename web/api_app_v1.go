@@ -73,6 +73,9 @@ func (s *Server) appRoutes() []appRoute {
 		{http.MethodPost, "/free-watches/batch", w, s.appFreeWatchBatch},
 		{http.MethodPost, "/free-watches/{id}/cancel", w, s.appFreeWatchCancel},
 		{http.MethodPost, "/sites/{site}/attend", w, s.appAttend},
+		// 分享率保护：各站点的状态；手动恢复一个已触发的站点（没触发回 409）
+		{http.MethodGet, "/guard", r, s.appGuard},
+		{http.MethodPost, "/guard/{site}/resume", w, s.appGuardResume},
 		{http.MethodGet, "/brush/tasks", r, s.appBrushTasks},
 		{http.MethodGet, "/brush/stats", r, s.appBrushStats},
 		{http.MethodGet, "/mobile/options", r, s.appMobileOptions},
@@ -370,7 +373,7 @@ type AppPrincipalV struct {
 }
 
 // appFeatures 是这个版本的 App API 提供的功能组。
-var appFeatures = []string{"overview", "sites", "torrents", "downloaders", "tasks", "search", "push", "attendance", "brush", "media", "subscriptions", "updates", "assistant", "templates", "mobile_editors", "brush_manage", "stats_export", "brush_stats", "subscription_assist", "downloader_seeding", "downloader_labels", "torrent_purge", "media_library", "free_watch"}
+var appFeatures = []string{"overview", "sites", "torrents", "downloaders", "tasks", "search", "push", "attendance", "brush", "media", "subscriptions", "updates", "assistant", "templates", "mobile_editors", "brush_manage", "stats_export", "brush_stats", "subscription_assist", "downloader_seeding", "downloader_labels", "torrent_purge", "media_library", "free_watch", "ratio_guard"}
 
 func (s *Server) appMeta(w http.ResponseWriter, r *http.Request) {
 	p := middleware.PrincipalFrom(r.Context())
