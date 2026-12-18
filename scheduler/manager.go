@@ -51,6 +51,7 @@ type Manager struct {
 	backupJob            *BackupJob
 	brushMonitor         *BrushMonitor
 	deadTorrentMonitor   *DeadTorrentMonitor
+	ratioGuardMonitor    *RatioGuardMonitor
 	transferWorker       *TransferWorker
 	freeWatchWorker      *FreeWatchWorker
 	reseedWorker         *ReseedWorker
@@ -592,6 +593,10 @@ func (m *Manager) StopAll() {
 		stops = append(stops, m.deadTorrentMonitor.Stop)
 		m.deadTorrentMonitor = nil
 	}
+	if m.ratioGuardMonitor != nil {
+		stops = append(stops, m.ratioGuardMonitor.Stop)
+		m.ratioGuardMonitor = nil
+	}
 	if m.reseedWorker != nil {
 		stops = append(stops, m.reseedWorker.Stop)
 		m.reseedWorker = nil
@@ -801,6 +806,23 @@ func (m *Manager) GetDeadTorrentMonitor() *DeadTorrentMonitor {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.deadTorrentMonitor
+}
+
+// SetRatioGuardMonitor 登记分享率保护的后台（按间隔刷新、对账、清理）；替换旧实例时先停掉旧的。
+func (m *Manager) SetRatioGuardMonitor(mon *RatioGuardMonitor) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ratioGuardMonitor != nil && m.ratioGuardMonitor != mon {
+		m.ratioGuardMonitor.Stop()
+	}
+	m.ratioGuardMonitor = mon
+}
+
+// GetRatioGuardMonitor 返回分享率保护的后台（未接线时为 nil）。
+func (m *Manager) GetRatioGuardMonitor() *RatioGuardMonitor {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ratioGuardMonitor
 }
 
 // SetTransferWorker 登记转移做种后台；替换旧实例时先停掉旧的。
