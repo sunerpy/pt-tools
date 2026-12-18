@@ -296,3 +296,22 @@ func TestLedger_EmptyDownloaderRemembersRead(t *testing.T) {
 	e.save("hdsky", 1000*gib, 560*gib)
 	assert.Equal(t, 60*gib, e.cum("hdsky").PTBillableCum)
 }
+
+// 重新加入、新累计值比旧标记大（QA X1 的 Q）：加入时间变了就按新的累计值算，不只算差值。
+func TestLedger_ReaddedLargerTotal(t *testing.T) {
+	e := newEnv(t)
+	dl := e.dl(1)
+	e.info(models.TorrentInfo{SiteName: "hdsky", TorrentID: "9", TorrentHash: ptr("qqqq"), FreeLevel: "NONE", FreeValidity: "not_free"})
+	dl.put(downloader.Torrent{InfoHash: "zzzz", Tracker: tracker("hdsky")}) // 让下载器先有读取记录
+	e.save("hdsky", 1000*gib, 500*gib)
+	e.advance(10 * time.Minute)
+	dl.put(downloader.Torrent{InfoHash: "qqqq", Tracker: tracker("hdsky"), TotalDownloaded: 10 * gib, DateAdded: e.clock().Add(-time.Minute).Unix()})
+	e.save("hdsky", 1000*gib, 510*gib)
+	require.Equal(t, 10*gib, e.cum("hdsky").PTBillableCum)
+	// 删掉连数据重新加入，重下到 30 GiB
+	e.advance(30 * time.Minute)
+	dl.setDownloaded("qqqq", 30*gib)
+	dl.torrents["qqqq"].DateAdded = e.clock().Add(-20 * time.Minute).Unix()
+	e.save("hdsky", 1000*gib, 540*gib)
+	assert.Equal(t, 40*gib, e.cum("hdsky").PTBillableCum, "重新加入以后下的 30 GiB 全算")
+}

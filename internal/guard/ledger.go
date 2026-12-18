@@ -18,7 +18,8 @@ import (
 // 台账（B2）：每台启用的下载器里每个种子的累计下载字节（downloader.Torrent.TotalDownloaded）记一个标记，
 // 增量 = 现在的 − 上次的；第一次见到、增量为负（重新加入、下载器重置）记 0 并重设标记，不把以前的下载算进窗口。
 // 例外：这台下载器上次读以后才加进来的种子（下载器报的加入时间不早于上次读，见 addedSince），它的下载全发生在
-// 上次读以后，第一次见到时按全部累计值算；重新加入（增量为负、加入时间在上次见到以后）按新的累计值算。
+// 上次读以后，第一次见到时按全部累计值算；重新加入（标记记下的加入时间变新了，或者旧标记没记加入时间、
+// 增量为负且加入时间在上次见到以后）按新的累计值算。
 // 不然两次检测之间推送、下了一大段的付费种会被当成无法解释的计费下载。下载器第一次读（还没有标记）时一律记 0。
 // 增量按单站归属记给一个站点，按此刻的优惠分成计费与不计费两份，加进这个站点的累计值。
 // 一个事务里推进标记、累加累计值、写样本：事务失败就整体不生效，下次重算同一段增量（可重放，不重复计也不丢）。
@@ -165,7 +166,7 @@ func (g *Guard) readLedger(ctx context.Context, now time.Time) (ledgerUpdate, []
 	hashSeen := map[string]bool{}
 	for i, s := range all {
 		prev, ok := markBy[markKey(s.dlID, s.hash)]
-		mark := models.RatioGuardTorrentMark{DownloaderID: s.dlID, InfoHash: s.hash, Site: prev.Site, LastDownloaded: s.t.TotalDownloaded, SeenAt: now}
+		mark := models.RatioGuardTorrentMark{DownloaderID: s.dlID, InfoHash: s.hash, Site: prev.Site, LastDownloaded: s.t.TotalDownloaded, AddedOn: max(s.t.DateAdded, 0), SeenAt: now}
 		upd.marks = append(upd.marks, mark)
 		delta := int64(0)
 		if ok {
@@ -174,8 +175,10 @@ func (g *Guard) readLedger(ctx context.Context, now time.Time) (ledgerUpdate, []
 		switch {
 		case !ok && addedSince(s.t, lastRead[s.dlID]):
 			delta = s.t.TotalDownloaded // 上次读以后才加进来：下载全在上次读以后
-		case ok && delta < 0 && addedSince(s.t, prev.SeenAt):
-			delta = s.t.TotalDownloaded // 上次见到以后重新加入：从新的累计值算
+		case ok && prev.AddedOn > 0 && s.t.DateAdded > prev.AddedOn:
+			delta = s.t.TotalDownloaded // 加入时间变新了：删掉后重新加入，下载器的累计值从头算
+		case ok && prev.AddedOn == 0 && delta < 0 && addedSince(s.t, prev.SeenAt):
+			delta = s.t.TotalDownloaded // 旧标记没记加入时间：上次见到以后重新加入，从新的累计值算
 		}
 		if !ok || delta > 0 {
 			need = append(need, pending{idx: i, delta: max(delta, 0)})
@@ -222,7 +225,7 @@ func applyLedger(tx *gorm.DB, upd ledgerUpdate, now time.Time) error {
 	if len(upd.marks) > 0 {
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "downloader_id"}, {Name: "info_hash"}},
-			DoUpdates: clause.AssignmentColumns([]string{"site", "last_downloaded", "seen_at"}),
+			DoUpdates: clause.AssignmentColumns([]string{"site", "last_downloaded", "added_on", "seen_at"}),
 		}).CreateInBatches(upd.marks, 200).Error; err != nil {
 			return fmt.Errorf("更新台账失败: %w", err)
 		}
