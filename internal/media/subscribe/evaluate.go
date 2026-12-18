@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/internal/notify"
@@ -410,6 +411,8 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 	var ok []scored
 	var rejects []string
 	byKeywords, blocked := false, 0
+	// guarded 是分享率保护已触发的站点里对得上、本来能选的候选数（按站点）：这一轮不用，可以改选别的站点的
+	guarded := map[string]int{}
 	for _, c := range cands {
 		// 订阅已经下载过的种子不再推；推送时设成不下载的集现在又缺了的例外，再推一次补上
 		var repush *models.MediaSubscriptionTorrent
@@ -453,10 +456,26 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 			step(ctx, stepReject, "%s：%s", c.Item.Title, v.Reject)
 			continue
 		}
+		if _, tripped := guard.Default().Tripped(c.Site); tripped {
+			guarded[strings.ToLower(c.Site)]++
+			continue
+		}
 		ok = append(ok, scored{c: c, v: v, sp: sp, note: mo.note, titleOverSubtitle: mt.mapper.titleOverSubtitle(c.Meta, c.Item.Title, c.Item.Subtitle, sp), repush: repush})
+	}
+	guardedN := 0
+	for _, site := range slices.Sorted(maps.Keys(guarded)) {
+		guardedN += guarded[site]
+		step(ctx, stepWait, "站点 %s 的分享率保护已触发：这个站点对得上的 %d 个这一轮不用，恢复保护以后照常选", guard.DisplayName(site), guarded[site])
 	}
 	if len(ok) == 0 {
 		switch {
+		case guardedN > 0:
+			markRun(ctx, func(rl *runLog) { rl.waiting = true })
+			names := make([]string, 0, len(guarded))
+			for _, site := range slices.Sorted(maps.Keys(guarded)) {
+				names = append(names, guard.DisplayName(site))
+			}
+			return fmt.Sprintf("对得上的 %d 个都在分享率保护已触发的站点（%s），这一轮不下载；恢复保护以后照常下载", guardedN, strings.Join(names, "、"))
 		case blocked > 0 && blocked == len(rejects):
 			return fmt.Sprintf("找到 %d 个，都已拉黑：%s", blocked, strings.Join(rejects[:min(len(rejects), 3)], "；"))
 		case len(rejects) > 0:
@@ -805,8 +824,8 @@ func (s *Service) pushOne(ctx context.Context, sub *models.MediaSubscription, o 
 		// 改为辅种（#933）也算推送了：种子记下了，这几集在辅种
 		step(ctx, stepPush, "%s", msg)
 		markRun(ctx, func(rl *runLog) { rl.pushed = append(rl.pushed, o.c.Item.Title) })
-	case strings.HasPrefix(msg, reseedWaitPrefix):
-		// 在等原种子下完：这次算等待，没有推送
+	case strings.HasPrefix(msg, reseedWaitPrefix), strings.HasPrefix(msg, guardHeldPrefix):
+		// 在等原种子下完、站点的分享率保护已触发：这次算等待，没有推送，不算失败
 		step(ctx, stepWait, "%s", msg)
 		markRun(ctx, func(rl *runLog) { rl.waiting = true })
 	case strings.HasPrefix(msg, noWantedPrefix):
@@ -836,6 +855,10 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		if st := ptinternal.PushReseedStateOf(ctx, key); st.Pending() {
 			return fmt.Sprintf("%s%s：%s", reseedWaitPrefix, o.c.Item.Title, cmp.Or(st.Message, "在等辅种的结果"))
 		}
+	}
+	// 挑候选以后站点的分享率保护触发了：不下种子文件、不推送，接着看别的站点的候选
+	if _, tripped := guard.Default().Tripped(o.c.Site); tripped {
+		return fmt.Sprintf("%s%s：%s", guardHeldPrefix, o.c.Item.Title, guard.BlockedMessage(o.c.Site))
 	}
 	data, err := fetchTorrent(ctx, site, o.c.Item)
 	markRun(ctx, func(rl *runLog) { rl.fetched(o.c.Site, err == nil) })
@@ -904,6 +927,8 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		return fmt.Sprintf("推送 %s 失败：%v", o.c.Item.Title, err)
 	}
 	switch {
+	case res != nil && res.Status == ptinternal.PushStatusBlockedByGuard:
+		return fmt.Sprintf("%s%s：%s", guardHeldPrefix, o.c.Item.Title, res.Message)
 	case res != nil && res.Status == ptinternal.PushStatusReseedWaiting:
 		return fmt.Sprintf("%s%s：%s", reseedWaitPrefix, o.c.Item.Title, res.Message)
 	case res != nil && res.Status == ptinternal.PushStatusReseedQueued && res.Reseed != nil:
@@ -1040,6 +1065,9 @@ const (
 	reseedQueuedPrefix = "改为辅种 "
 	reseedWaitPrefix   = "等辅种 "
 )
+
+// guardHeldPrefix 是站点的分享率保护已触发、没有推送时结果说明的开头：算等待，不算失败。
+const guardHeldPrefix = "没有推送 "
 
 // reseedCheckFor 是这次推送要不要查推送前辅种：再推的不查。
 func reseedCheckFor(o scored) ptinternal.ReseedCheckMode {

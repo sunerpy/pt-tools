@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
@@ -496,6 +497,11 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		s.later(ctx, w, cmp.Or(st.Message, "在等辅种的结果"), r)
 		return false
 	}
+	// 站点的分享率保护已触发：不读站点、不推送，照常等（不算失败、不推迟到失败退避），恢复保护以后的检查照常推送
+	if _, tripped := guard.Default().Tripped(w.SiteName); tripped {
+		s.later(ctx, w, guard.BlockedMessage(w.SiteName), r)
+		return false
+	}
 	var site v2.Site
 	if s.cfg.Site != nil {
 		site = s.cfg.Site(w.SiteName)
@@ -580,6 +586,9 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		s.failed(ctx, w, pushFailedText+err.Error(), r)
 	case res == nil:
 		s.failed(ctx, w, pushNoResultText, r)
+	case res.Status == ptinternal.PushStatusBlockedByGuard:
+		// 读完优惠、下完种子文件以后站点的分享率保护触发了：照常等，不算失败
+		s.later(ctx, w, "免费了，但"+res.Message, r)
 	case res.Status == ptinternal.PushStatusReseedQueued || res.Status == ptinternal.PushStatusReseedWaiting:
 		// 推送前辅种（#933）：记下哈希，之后按辅种的结果结束；这期间不再读站点
 		s.later(ctx, w, res.Message, r)

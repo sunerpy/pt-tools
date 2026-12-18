@@ -49,6 +49,8 @@ type fakeBrushSite struct {
 	sectionErr   map[string]error
 	// onSearch 在每次搜索时调用（测试用来推进时钟）
 	onSearch func()
+	// onDownload 在每次下载种子文件时调用（测试用来在一轮中途改状态）
+	onDownload func(id string)
 }
 
 func (s *fakeBrushSite) ID() string                                       { return "hdsky" }
@@ -81,6 +83,9 @@ func (s *fakeBrushSite) Download(_ context.Context, id string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.downloads = append(s.downloads, id)
+	if s.onDownload != nil {
+		s.onDownload(id)
+	}
 	data, ok := s.files[id]
 	if !ok {
 		return nil, fmt.Errorf("no file %s", id)

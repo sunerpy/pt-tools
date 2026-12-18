@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/internal/sitelogin"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -128,6 +129,10 @@ const brushRejectHRNoSize = "H&R 做种时长未知，体积也未知，没法�
 // brushStopDisabled 是任务关闭时的停止原因：关闭的任务「立即运行」只采样、删种，不读列表、不加种。网页按它给黄色
 // 提示（与前端 DISABLED_STOP_REASON 一致）。
 const brushStopDisabled = "任务已关闭，不加种"
+
+// brushStopRatioGuard 是站点的分享率保护已触发时这一轮的停止原因：不加种、不换种（采样与删种照常，任务开关不动）。
+// 怎么恢复写在运行记录的上一步里（guard.BlockedMessage）。网页按它显示原因（与前端的常量一致）。
+const brushStopRatioGuard = "分享率保护已停止加种"
 
 // brushRejectDiscount 是优惠类型不在任务允许范围时的拒收原因，优惠类型写中文名（与前端 BRUSH_DISCOUNTS 一致）。
 func brushRejectDiscount(d v2.DiscountLevel) string {
@@ -645,6 +650,11 @@ func (m *BrushMonitor) run(ctx context.Context, task *models.BrushTask, res *Bru
 		res.stop(brushStopDisabled)
 		return nil
 	}
+	// 分享率保护（internal/guard）：站点已触发时采样与删种照常做完，不读列表、不加种、不换种；不改任务开关
+	// （关掉任务会让不加种的时段的处理把刷流暂停的种子恢复）
+	if m.guardStopped(task, res) {
+		return nil
+	}
 	// 运行时段与停刷日期（#932）：采样与删种照常做完，不加种的时段里不读列表、不推送
 	if ok, why, _ := BrushAddGate(*task, m.cfg.Clock.Now(), m.cfg.Location); !ok {
 		res.stop(why)
@@ -688,13 +698,13 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 			continue
 		case !hasTag(t, taskTag):
 			// 用户摘掉了任务标签：不再归这个任务管，删种规则也不再作用于它
-			if !m.handBack(dl, &bt, t, "种子不再带任务标签，交还给用户", now, res) {
+			if !m.handBack(ctx, task, dl, &bt, t, "种子不再带任务标签，交还给用户", false, now, res) {
 				kept = append(kept, withProgress(bt, t))
 			}
 			continue
 		}
 		if why := tagProtection(t, protectTags); why != "" {
-			if !m.handBack(dl, &bt, t, "种子"+why+"，交还给用户", now, res) {
+			if !m.handBack(ctx, task, dl, &bt, t, "种子"+why+"，交还给用户", false, now, res) {
 				kept = append(kept, withProgress(bt, t))
 			}
 			continue
@@ -722,7 +732,7 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 		}
 		remove, reason := brushRemoval(*task, bt, t, samples, hrRatio, off.remove, now)
 		if !remove || !canRemove {
-			m.pauseOrResume(task, dl, &bt, t, off, canRemove, protectTags, res)
+			m.pauseOrResume(ctx, task, dl, &bt, t, off, canRemove, protectTags, res)
 			kept = append(kept, withProgress(bt, t))
 			continue
 		}
@@ -743,9 +753,35 @@ func (m *BrushMonitor) sampleAndRemove(ctx context.Context, task *models.BrushTa
 
 // handBack 把种子交还给用户（记成 gone）：刷流暂停过、现在不是明确在跑的先恢复下载（#932 P3，见 BrushRunning）。
 // 恢复不了时这一轮不交还，返回 false，下一轮再试：交还以后刷流不再管它，停着的就一直停着了。
-func (m *BrushMonitor) handBack(dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, why string, now time.Time, res *BrushRunResult) bool {
+//
+// 恢复下载是新的下载，要过分享率保护（internal/guard）。站点已触发时不恢复：锁外（locked 为假）在保护的读锁里查，
+// 被拦下的种子记进保护暂停表以后照常交还，恢复保护时由保护开始它；调用方持有删除锁时（locked）不能取保护的读锁
+// （推送入口持着读锁时会等删除锁），只做不取锁的判断，已触发就这一轮不交还，下一轮在锁外再处理。没触发时在删除锁里
+// 恢复也不会漏：触发以后的暂停扫描要等这把删除锁，会看到它在下载。
+func (m *BrushMonitor) handBack(ctx context.Context, task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent,
+	why string, locked bool, now time.Time, res *BrushRunResult,
+) bool {
 	if bt.PausedAt != nil && !BrushRunning(t) {
-		if err := dl.ResumeTorrent(t.ID); err != nil {
+		site := cmp.Or(bt.SiteName, task.SiteName)
+		release := func() {}
+		if locked {
+			if _, tripped := guard.Default().Tripped(site); tripped {
+				res.step(brushStepSkip, "%s：站点的分享率保护已触发，没有恢复下载，下一轮再交还给用户", bt.Title)
+				return false
+			}
+		} else {
+			ref := guard.TorrentRef{DownloaderID: cmp.Or(bt.DownloaderID, task.DownloaderID), InfoHash: t.InfoHash, Name: bt.Title}
+			rel, err := guard.Default().HoldStart(ctx, site, ref)
+			if err != nil {
+				res.step(brushStepSkip, "%s：站点的分享率保护已触发，没有恢复下载（恢复保护时一并开始）", bt.Title)
+				m.endGone(bt, why, now, res)
+				return true
+			}
+			release = rel
+		}
+		err := dl.ResumeTorrent(t.ID)
+		release()
+		if err != nil {
 			res.addError(fmt.Sprintf("%s 交还给用户前恢复下载失败，下一轮再试: %v", bt.Title, err))
 			return false
 		}
@@ -761,13 +797,25 @@ func (m *BrushMonitor) handBack(dl downloader.Downloader, bt *models.BrushTorren
 // 下载，点「保留」交还给自己）。恢复只动刷流暂停过的（PausedAt 不为空）：不是明确在跑的都恢复一次（停着的，也包括校验、
 // 出错、移动这些盖住了暂停的状态，见 BrushRunning），已经在下载、做种或排队的（手动恢复了）只清掉记录；用户自己暂停的
 // 从不恢复。canPause 为假（读不出保护标签，分不清哪些是用户要保护的）时不暂停。
-func (m *BrushMonitor) pauseOrResume(task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent, off brushOffHours, canPause bool, protectTags []string, res *BrushRunResult) {
+//
+// 恢复下载是新的下载：在分享率保护的读锁里查站点状态（HoldStart，不传种子：恢复由刷流自己管），已触发时不恢复、
+// 暂停记录留着，保护恢复以后的下一轮再恢复。
+func (m *BrushMonitor) pauseOrResume(ctx context.Context, task *models.BrushTask, dl downloader.Downloader, bt *models.BrushTorrent, t downloader.Torrent,
+	off brushOffHours, canPause bool, protectTags []string, res *BrushRunResult,
+) {
 	switch {
 	case off.pause && canPause && brushPausable(t):
 		m.pauseLocked(task, dl, bt, t, protectTags, res)
 	case off.resume && bt.PausedAt != nil:
 		if !BrushRunning(t) {
-			if err := dl.ResumeTorrent(t.ID); err != nil {
+			release, gerr := guard.Default().HoldStart(ctx, cmp.Or(bt.SiteName, task.SiteName), guard.TorrentRef{})
+			if gerr != nil {
+				res.step(brushStepSkip, "%s：站点的分享率保护已触发，暂不恢复下载（恢复保护以后的下一轮再恢复）", bt.Title)
+				return
+			}
+			err := dl.ResumeTorrent(t.ID)
+			release()
+			if err != nil {
 				res.addError(fmt.Sprintf("恢复 %s 失败，下一轮再试: %v", bt.Title, err))
 				return
 			}
@@ -885,10 +933,10 @@ func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downlo
 		m.endGone(bt, "下载器里已经没有这个种子", now, res)
 		return false, false
 	case !hasTag(fresh, models.BrushTaskTag(task.ID)):
-		return false, !m.handBack(dl, bt, fresh, "种子不再带任务标签，交还给用户", now, res)
+		return false, !m.handBack(context.Background(), task, dl, bt, fresh, "种子不再带任务标签，交还给用户", true, now, res)
 	}
 	if why := tagProtection(fresh, protectTags); why != "" {
-		return false, !m.handBack(dl, bt, fresh, "种子"+why+"，交还给用户", now, res)
+		return false, !m.handBack(context.Background(), task, dl, bt, fresh, "种子"+why+"，交还给用户", true, now, res)
 	}
 	// 建辅种任务也拿删除锁、确认原种子还在才建：这里读到以后才建的任务会看到原种子已经删了。
 	// 看种子所在的下载器（任务换了下载器以后，旧下载器里的种子照样在这里删）
@@ -1093,6 +1141,10 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			res.stop(why)
 			return nil
 		}
+		// 读列表、下种子文件的这段时间里站点的分享率保护触发了：剩下的不再推送
+		if m.guardStopped(task, res) {
+			return nil
+		}
 		// 只差任务总体积、开了择优刷流时先看能不能换出位置（换不了的不下种子文件），推送以前再删
 		var victims []brushSmartPick
 		if stop, totalOnly := brushLimit(task, downloading, totalSize, todayAdded, it.SizeBytes); stop != "" {
@@ -1146,6 +1198,10 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			}
 		}
 		if len(victims) > 0 {
+			// 择优刷流先删旧种、再推新种：下种子文件期间保护触发了时不删，删了也推不进去
+			if m.guardStopped(task, res) {
+				return nil
+			}
 			freed, ok := smart.replace(victims, it.Title, res)
 			totalSize -= freed
 			if !ok {
@@ -1205,6 +1261,10 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 		}
 		if !pushRes.Success {
 			switch {
+			case pushRes.Status == ptinternal.PushStatusBlockedByGuard:
+				// 推送时站点的分享率保护已触发（上面的检查之后才触发）：后面的种子同样会被拦，停在这里
+				m.guardStop(task, res)
+				return nil
 			case pushRes.Status.IsFreeRejection():
 				// 这个种子的免费资格不够（快到期、结束时间未知）：跳过它，后面的种子不受影响
 				res.addSkip(it.Title, pushRes.Message)
@@ -1259,6 +1319,22 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 		m.cfg.Logger.Infof("[刷流] %s 加入 %s（%s，%.2f GB）", task.Name, it.Title, it.DiscountLevel, float64(size)/gib)
 	}
 	return nil
+}
+
+// guardStopped 报告任务站点的分享率保护是不是已触发（不取锁的快速判断），已触发时记下这一轮的停止原因。
+// 真正加入下载器时推送入口还会在保护的读锁里再查一次。
+func (m *BrushMonitor) guardStopped(task *models.BrushTask, res *BrushRunResult) bool {
+	if _, tripped := guard.Default().Tripped(task.SiteName); !tripped {
+		return false
+	}
+	m.guardStop(task, res)
+	return true
+}
+
+// guardStop 记下这一轮因为分享率保护停止加种：运行记录里先写怎么恢复，再写停止原因。
+func (m *BrushMonitor) guardStop(task *models.BrushTask, res *BrushRunResult) {
+	res.step(brushStepInfo, "%s", guard.BlockedMessage(task.SiteName))
+	res.stop(brushStopRatioGuard)
 }
 
 // lockSite 拿到站点的加种锁，返回释放函数。

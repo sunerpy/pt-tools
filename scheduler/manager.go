@@ -696,6 +696,10 @@ func executeTaskUnified(ctx context.Context, cfg models.RSSConfig, siteImpl inte
 }
 
 func processRSSUnified(ctx context.Context, cfg models.RSSConfig, ptSite internal.UnifiedPTSite) error {
+	// 站点的分享率保护已触发：这一轮整个跳过（不读 RSS、不推暂存的种子，暂存文件留着），RSS 任务状态里写明（见 RSSStatus）
+	if rssGuardSkipped(ptSite.SiteGroup(), cfg) {
+		return nil
+	}
 	// 取详情与推送共用这一轮的开始时间：推送只认这一轮读到的免费资格
 	ctx = internal.WithRSSAttempt(ctx, time.Now())
 	if err := internal.FetchAndDownloadFreeRSSUnified(ctx, ptSite, cfg); err != nil {
