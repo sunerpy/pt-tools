@@ -1,6 +1,6 @@
 # Supported sites
 
-**76** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space and PigGo.
+**77** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
 
 ### NexusPHP sites (69)
 
@@ -100,7 +100,7 @@
 > - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
 > - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
 
-### Other platforms (7)
+### Other platforms (8)
 
 | Site           | Platform                             | Sign-in                            | Features                                            | Status | Notes                                                                                                                |
 | -------------- | ------------------------------------ | ---------------------------------- | --------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -111,6 +111,7 @@
 | **IPTorrents** | IPTorrents (the site's own software) | Cookie (`uid`, `pass`)             | RSS, search, user info, class requirements          | ✅     | English site at iptorrents.com; site-wide H&R; no daily sign-in; see the note below                                  |
 | **Star-space** | FireFly (the site's own software)    | Cookie (`ffid`, `ff1`, `ff2`)      | RSS, search, user info, class requirements          | ✅     | Film, TV and music site at star-space.net; no daily sign-in, no H&R; see the note below                              |
 | **PigGo**      | PigGo (the site's own software)      | API key (access token)             | Search, user info                                   | ✅     | 猪猪 (piggo.me); moved to new software in 2026-11; see the note below                                                |
+| **TTG**        | TTG (the site's own software)        | Cookie                             | RSS, search, user info, sign-in, class requirements | ✅     | General tracker at totheglory.im; some torrents carry H&R; see the note below                                        |
 
 > [!NOTE]
 > IPTorrents (supported in 2026-11 from the site's pages; not yet run against the live site):
@@ -145,6 +146,18 @@
 > - **Sign-in and keeping the account**: sign-in exists only on the website's 签到/万年历 page; the lab API has no sign-in, so pt-tools does not sign in automatically. The user info from the lab API includes the last access time, and the login check uses it. Whether reading the API with a token counts as a visit to the site is unknown.
 > - **RSS**: after upgrading, the old feed address (`torrentrss.php`) no longer works, and every fetch of it fails. Create a new feed on the website's 订阅管理 page and replace the old address under RSS subscriptions (RSS 订阅) in the site's details in pt-tools. pt-tools takes the torrent ID from each item's link and reads the details through the API; the new feed format has not been checked.
 > - **Limits**: the API allows 20 download links and 30 searches a minute. The site definition limits pt-tools to 18 requests a minute, but one user info fetch sends several requests (the user info plus some pages of the seeding list), one download first gets a download link and then downloads the torrent file, and RSS details have a rate limit of their own, so PigGo may receive more than 18 requests a minute. The site is changing its tracker and the new tracker's domain has not been confirmed, so the downloader assistant and the site seeding capacity may not recognise torrents that use the new tracker. The seeding size adds up the sizes in the seeding list under 我的种子; with more than 1000 torrents seeding, only the count is recorded.
+
+> [!NOTE]
+> TTG (totheglory.im, also called 听听歌 and 套套哥 on the site; supported in 2026-12 from the pages a user collected; pt-tools has not yet run against the live site):
+>
+> - **Platform and cookie**: the site runs its own software (PT-depiler files it under the TBSource family), not NexusPHP. Sign in at totheglory.im and sync the cookie with the browser extension, or copy the whole cookie. Keep the site's interface in Chinese: pt-tools reads the user details page by its Chinese field names. Times on the pages follow the time zone (时区) set in the control panel: pt-tools compares the 当前时间 (current time) in the page header with the current Beijing time to work out the account's time zone and converts the times; when the difference is not a whole number of half hours (for example because the server clock is off), free end times count as unknown. Keeping the default GMT+8 is recommended.
+> - **Search**: pt-tools searches the 影视&音乐 (media) section (`browse.php?c=M`) by default, or the 游戏&软件 (games and software) section when the category is `G`; an IMDb ID (tt1234567) is sent the way the site writes it, `IMDB1234567`. The site puts its freeleech filter inside the keyword and its syntax has not been checked, so when only free torrents are wanted pt-tools searches as usual and keeps the free results.
+> - **Promotions**: the free, 50% and 30% icons are recognised. The icon for 200%上传 (double upload) in the site's filters was not collected, so such torrents count as having no promotion. On the list the icon after the torrent name counts; on the details page, the promotion icon the site adds at the end of the description. The free end time comes from Freeleech将持续到… on the list or 到期时间为… in that sentence on the details page, to the minute; free torrents without an end time count as free with an unknown end time, and pushes that require free hold them back.
+> - **H&R**: only torrents marked with the Hit and Run icon carry H&R; it is not site-wide. The rules page was not collected, so no seeding time is built in; enter it in the site's settings. Unmet H&R in user info is the number of rows in HR记录 (H&R records) on the user details page; the table was empty in the sample, and whether torrents that passed stay in it has not been checked.
+> - **Sign-in**: the 签到 (sign in) link in the page header is submitted to `signed.php` by the page's script; pt-tools submits the same parameters from the page, opens the control panel again and counts the sign-in only when the sign-in spot in the header says something like 已签到 (signed in); an empty spot or any other message counts as a failed sign-in. Neither the signed-in header nor the site's reply was collected; the reply (up to 60 characters) goes into the sign-in record. The last access in user info comes from 上次访问 (last visit) on the user details page.
+> - **Downloads**: to download by torrent ID, pt-tools opens the torrent page `/t/{id}/` and downloads the link in the 下载种子文件 (download torrent file) row with the cookie; it does not use the address in the 种子链接 (torrent link) row, which carries your personal passkey.
+> - **RSS**: generate the feed on the site's RSS订阅 (RSS) page (rsstools.php). The format of the feed's items has not been checked: pt-tools uses an item's guid when it is a torrent ID; otherwise it takes the torrent ID from a torrent page `/t/{id}/`, a `details.php?id=` link or a download link `/dl/{id}/…` in the guid, the link or the enclosure.
+> - **Limits**: the class requirements follow PT-depiler's definition and have not been checked against the site's class page; bonus per hour comes from 总计 (total) on the bonus page, which was not collected; the tracker's domain has not been confirmed, so it is not registered separately.
 
 > [!NOTE]
 > HDDolby (高清杜比) has moved to `www.uhddolby.com` and is now called UHDDolby. Its API key is the RSSKEY from the RSS page; see [Getting the UHDDolby RSS key](guide/get-cookie-apikey.md#getting-the-uhddolby-rss-key). Torrents already in your downloader still announce to `t.hddolby.com`: in the [downloader assistant](guide/downloader-assistant.md#replacing-trackers), replace `https://t.hddolby.com` with `https://www.uhddolby.com`, preview first and then apply. The site's staff warn against Transmission's own batch replace, which breaks the tracker addresses.
