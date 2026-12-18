@@ -107,6 +107,8 @@ var webCmd = &cobra.Command{
 				Repo:     userInfoRepo,
 				CacheTTL: 5 * time.Minute,
 				Logger:   global.GetLogger(),
+				// 分享率保护按每次保存的用户信息写样本、评估（保护在下面 wireRatioGuard 装上以前什么也不做）
+				OnSaved: ratioGuardOnSaved,
 			})
 			web.InitUserInfoService(userInfoService)
 			global.GetSlogger().Info("UserInfoService 初始化成功")
@@ -244,6 +246,8 @@ var webCmd = &cobra.Command{
 		}
 
 		monitorNotifier := wireLoginReminderMonitor(mgr, store, siteRegistry, bs, userInfoService)
+		// 分享率保护要在刷流、RSS、等免费等入口开始加种以前装上（RSS 任务的自动启动在后面才派发）
+		ratioGuard := wireRatioGuard(mgr, store, userInfoService, monitorNotifier)
 		wireBrushMonitor(mgr, userInfoService)
 		wireTransferWorker(mgr, userInfoService)
 		wireReseedWorker(mgr, userInfoService, store, monitorNotifier)
@@ -252,6 +256,7 @@ var webCmd = &cobra.Command{
 		wireFreeWatchWorker(mgr, store, monitorNotifier)
 
 		srv := web.NewServer(store, mgr)
+		srv.SetRatioGuard(ratioGuard)
 		mediaSvc := newMediaService(store)
 		srv.SetMediaService(mediaSvc)
 		organizer := newOrganizeService(store, mgr, mediaSvc, monitorNotifier, userInfoService)
