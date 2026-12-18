@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,10 +66,11 @@ func guardHandler(ctx context.Context, args []string, src chatops.Source) (chato
 	if !src.IsAdmin {
 		return errReply(src.ReplyLang, "需管理员权限", "admin only"), nil
 	}
-	if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
-		return errReply(src.ReplyLang, "用法：/guard resume 站点（站点名见 /guard）", "usage: /guard resume <site>"), nil
+	arg := strings.TrimSpace(strings.Join(args[1:], " "))
+	if arg == "" {
+		return errReply(src.ReplyLang, "用法：/guard resume 站点（站点 ID 或名称，见 /guard）", "usage: /guard resume <site>"), nil
 	}
-	site := strings.TrimSpace(args[1])
+	site := resolveGuardSite(ctx, svc, arg)
 	res, err := svc.Resume(ctx, site, guard.ResumeOptions{
 		ResumeTorrents: true, By: guard.Actor{Channel: src.ChannelType, User: src.ChannelUserID},
 	})
@@ -82,6 +84,35 @@ func guardHandler(ctx context.Context, args []string, src chatops.Source) (chato
 		return okReply(fmt.Sprintf("%s resumed: %d torrent(s) started, %d pending, %d gone", res.Site, res.Resumed, res.Pending, res.Gone)), nil
 	}
 	return okReply(res.Message), nil
+}
+
+// resolveGuardSite 把 /guard resume 后面的参数认成站点 ID：可以是站点 ID，也可以是 /guard 里显示的站点名
+// （不分大小写，名字里可以有空格，例如「M-Team - TP」）。保护按站点 ID 记状态，显示名与 ID 不同的站点只给名字会认不出。
+// 读不到状态或认不出时原样返回，由 Resume 判断。
+func resolveGuardSite(ctx context.Context, svc GuardService, arg string) string {
+	view, err := svc.Status(ctx)
+	if err != nil {
+		return arg
+	}
+	for _, st := range view.Sites {
+		if strings.EqualFold(st.Site, arg) {
+			return st.Site
+		}
+	}
+	for _, st := range view.Sites {
+		if st.Name != "" && strings.EqualFold(st.Name, arg) {
+			return st.Site
+		}
+	}
+	return arg
+}
+
+// guardSiteLabel 是状态里站点的写法：显示名与 ID 只差大小写时只写名字，否则名字后面括上 ID（/guard resume 用 ID）。
+func guardSiteLabel(st guard.SiteStatus) string {
+	if st.Name == "" || strings.EqualFold(st.Name, st.Site) {
+		return cmp.Or(st.Name, st.Site)
+	}
+	return fmt.Sprintf("%s（%s）", st.Name, st.Site)
 }
 
 // guardStatusText 是 /guard 的回复：总开关与阈值，已触发的站点逐个写原因与暂停的种子数，其余站点只写个数。
@@ -122,13 +153,13 @@ func guardStatusText(lang string, view guard.StatusView) string {
 			fmt.Fprintf(&b, "\n· %s: tripped at %s (%s), %d torrent(s) paused", st.Site, when, st.Signal, st.Paused)
 			continue
 		}
-		fmt.Fprintf(&b, "\n· %s：%s 触发（%s）：%s；暂停了 %d 个种子", st.Name, when, st.SignalLabel, truncate(st.Reason, 120), st.Paused)
+		fmt.Fprintf(&b, "\n· %s：%s 触发（%s）：%s；暂停了 %d 个种子", guardSiteLabel(st), when, st.SignalLabel, truncate(st.Reason, 120), st.Paused)
 		if st.PausePending > 0 {
 			fmt.Fprintf(&b, "，%d 个还没暂停成", st.PausePending)
 		}
 	}
 	if view.Tripped > 0 {
-		b.WriteString(tr(lang, "\n确认原因后发送 /guard resume 站点 恢复", "\nSend /guard resume <site> after checking the cause"))
+		b.WriteString(tr(lang, "\n确认原因后发送 /guard resume 站点 恢复（站点写 ID 或名称）", "\nSend /guard resume <site> after checking the cause"))
 	}
 	fmt.Fprint(&b, tr(lang, fmt.Sprintf("\n其余 %d 个站点正常", ok), fmt.Sprintf("\n%d other site(s) ok", ok)))
 	return b.String()

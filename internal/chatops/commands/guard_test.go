@@ -63,16 +63,18 @@ func TestGuardHandler_Status(t *testing.T) {
 		Sites: []guard.SiteStatus{
 			{Site: "hdsky", Name: "HDSky", State: models.RatioGuardTripped, SignalLabel: "计费下载异常", Reason: "24 小时内站点计费下载增加 1.40 TiB", TrippedAt: &at, Paused: 3, PausePending: 1},
 			{Site: "hdtime", Name: "HDTime", State: models.RatioGuardOK},
-			{Site: "mteam", Name: "M-Team", State: models.RatioGuardOK},
+			{Site: "mteam", Name: "M-Team - TP", State: models.RatioGuardTripped, SignalLabel: "分享率异常下降", Reason: "分享率从 2.00 降到 1.50", TrippedAt: &at},
+			{Site: "ourbits", Name: "OurBits", State: models.RatioGuardOK},
 		},
 	}}
 	setupGuard(t, fg)
 	reply, err = handler(t, "guard")(context.Background(), nil, src)
 	require.NoError(t, err)
 	assert.False(t, reply.Failed)
-	for _, want := range []string{"分享率保护：开启", "窗口 24 小时", "计费下载超出预计 50 GiB", "分享率下降 15%", "HDSky：12-18 10:00 触发（计费下载异常）", "暂停了 3 个种子，1 个还没暂停成", "/guard resume", "其余 2 个站点正常"} {
+	for _, want := range []string{"分享率保护：开启", "窗口 24 小时", "计费下载超出预计 50 GiB", "分享率下降 15%", "HDSky：12-18 10:00 触发（计费下载异常）", "暂停了 3 个种子，1 个还没暂停成", "M-Team - TP（mteam）：12-18 10:00 触发（分享率异常下降）", "/guard resume", "其余 2 个站点正常"} {
 		assert.Contains(t, reply.Text, want)
 	}
+	assert.NotContains(t, reply.Text, "HDSky（hdsky）", "名字与 ID 只差大小写时不重复写 ID")
 	reply, err = handler(t, "guard")(context.Background(), []string{"status"}, chatops.Source{ReplyLang: "en"})
 	require.NoError(t, err)
 	assert.Contains(t, reply.Text, "Ratio guard: on")
@@ -119,6 +121,28 @@ func TestGuardHandler_Resume(t *testing.T) {
 	reply, err = h(context.Background(), []string{"resume", "x"}, admin)
 	require.NoError(t, err)
 	assert.Contains(t, reply.Text, "恢复失败")
+
+	// 显示名与 ID 不同的站点：按 /guard 里显示的名字（不分大小写、可以带空格）认成 ID 再恢复
+	fg.resumeErr = nil
+	fg.view = guard.StatusView{Sites: []guard.SiteStatus{
+		{Site: "hdsky", Name: "HDSky", State: models.RatioGuardOK},
+		{Site: "mteam", Name: "M-Team - TP", State: models.RatioGuardTripped},
+	}}
+	reply, err = h(context.Background(), []string{"resume", "m-team", "-", "tp"}, admin)
+	require.NoError(t, err)
+	assert.False(t, reply.Failed)
+	assert.Equal(t, "mteam", fg.gotSite, "按显示名认成站点 ID")
+	_, err = h(context.Background(), []string{"resume", "MTEAM"}, admin)
+	require.NoError(t, err)
+	assert.Equal(t, "mteam", fg.gotSite, "站点 ID 不分大小写")
+	_, err = h(context.Background(), []string{"resume", "unknown"}, admin)
+	require.NoError(t, err)
+	assert.Equal(t, "unknown", fg.gotSite, "认不出时原样交给 Resume")
+	fg.err = errors.New("读不到状态")
+	_, err = h(context.Background(), []string{"resume", "M-Team"}, admin)
+	require.NoError(t, err)
+	assert.Equal(t, "M-Team", fg.gotSite, "读不到状态时原样交给 Resume")
+	fg.err = nil
 
 	reply, err = h(context.Background(), []string{"nope"}, admin)
 	require.NoError(t, err)
