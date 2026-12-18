@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -364,7 +365,7 @@ func testHhanclubSearch(t *testing.T) {
 	// 促销结束时间必须取「剩余时间」内的 span[title]，而不是 torrent-info-text-added 的发布时间
 	require.False(t, free.DiscountEndTime.IsZero(), "discount end time should be parsed")
 	assert.Equal(t, "2026-07-27 22:05:11", free.DiscountEndTime.Format("2006-01-02 15:04:05"))
-	assert.Equal(t, int64(1785161111), free.UploadedAt)
+	assert.Equal(t, time.Date(2026, 7, 27, 14, 5, 11, 0, v2.CSTLocation).Unix(), free.UploadedAt)
 	// 分类图标 alt 恒为「类型」，未配置 Category，避免写入无意义取值
 	assert.Empty(t, free.Category)
 
