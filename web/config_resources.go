@@ -87,7 +87,9 @@ func (s *Server) configResources() []*configResource {
 				"id", "created_at", "updated_at", "attendance_window_start", "attendance_window_end", "attendance_ai_enabled",
 				"attendance_vision_model", "attendance_notify_enabled", "attendance_notify_channel_ids", "daily_report_enabled",
 				"daily_report_time", "daily_report_channel_ids", "daily_report_scope", "dead_torrent_scan_enabled", "dead_torrent_scan_interval_h",
-				"dead_torrent_scan_channel_ids", "task_record_retention_days",
+				"dead_torrent_scan_channel_ids", "task_record_retention_days", "ratio_guard_enabled", "ratio_guard_billable_enabled",
+				"ratio_guard_billable_gib", "ratio_guard_ratio_drop_enabled", "ratio_guard_ratio_drop_pct", "ratio_guard_window_h",
+				"ratio_guard_interval_min", "ratio_guard_channel_ids",
 			},
 			Hints: map[string]string{
 				"default_filter_mode":      "auto_free（免费的自动下、命中规则的也下）、filter_only（只下命中规则的）、free_only（只下来得及下完的免费种子）",
@@ -140,6 +142,27 @@ func (s *Server) configResources() []*configResource {
 			Desc:   "定时扫描下载器里 tracker 报错（被删、未注册）的种子，发到通知通道（只通知，不删）。",
 			Fields: jsonFields[core.DeadTorrentScanSettings](), Ops: []string{configOpSet},
 			Hints: map[string]string{"interval_hours": "6–168", "channel_ids": "开启时至少一个通知通道"},
+		},
+		{
+			Name: "ratio_guard", Title: "分享率保护", Kind: configObject, Path: "/api/ratio-guard/settings", SetMethod: http.MethodPut,
+			Desc: "站点的计费下载量比 pt-tools 预计的多出阈值（计费下载异常），或扣掉可解释的下载以后分享率异常下降时，" +
+				"停止这个站点的刷流、RSS、等免费、订阅与手动推送等全部新增下载，暂停它在下载器里还在下载的种子并通知；" +
+				"触发以后只能手动恢复（网页、App 或 ChatOps 的 /guard resume），这里改不了已触发的状态。单个站点关掉保护在 sites 的 ratio_guard_disabled。",
+			Fields: jsonFields[core.RatioGuardSettings](), Ops: []string{configOpSet},
+			Hints: map[string]string{
+				"enabled":            "总开关，默认开；关着时不检测、不触发，已经触发的站点照样要手动恢复",
+				"billable_enabled":   "看「计费下载异常」：窗口内站点计费下载量比 pt-tools 预计的多出 billable_gib",
+				"billable_gib":       "计费下载异常的阈值（GiB，1–102400），默认 50",
+				"ratio_drop_enabled": "看「分享率异常下降」：扣掉可解释部分后分享率比窗口开始时低 ratio_drop_pct，且有无法解释的计费下载；只看下降速度，不看分享率本身低不低",
+				"ratio_drop_pct":     "分享率下降的阈值（%，1–90），默认 15",
+				"window_hours":       "比较的窗口（6–72 小时），默认 24",
+				"interval_min":       "有下载入口的站点多久刷新一次用户信息并检测（30–360 分钟），默认 60；走站点自己的限速",
+				"channel_ids":        "触发与恢复的通知发到哪些通道（notify_channels 的 id），空是所有启用的通道；通知不受静默时段限制",
+			},
+			Impact: []string{
+				"开着时有下载入口的站点按 interval_min 多刷新一次用户信息（每次几个页面的请求）",
+				"阈值调小更容易触发：触发以后这个站点停止新增下载、暂停在下载的种子，直到手动恢复；pt-tools 之外的下载（别的客户端）也会算进无法解释的计费",
+			},
 		},
 		{
 			Name: "log_level", Title: "日志级别", Kind: configObject, Path: "/api/log-level", SetMethod: http.MethodPut,
@@ -480,16 +503,17 @@ func configString(field string, v any) (string, error) {
 func (s *Server) configSitesResource() *configResource {
 	return &configResource{
 		Name: "sites", Title: "站点", Kind: configList, IDField: "name", NameField: "display_name",
-		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到。" +
+		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到、单站关掉分享率保护。" +
 			"站点本身来自内置的站点定义（不能新增、删除）；认证方式与地址在网页上改。",
-		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled"},
+		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled", "ratio_guard_disabled"},
 		Secrets: map[string]string{"cookie": "has_cookie", "api_key": "", "passkey": ""},
 		Ops:     []string{configOpUpdate},
 		Hints: map[string]string{
 			"enabled":             "启用时要有认证方式要的凭据（auth_method：cookie、api_key、cookie_and_api_key、passkey）",
 			"seeding_capacity_gb": "0 不限", "hr_seed_time_h": "站点定义里没有 H&R 做种时长时按它（小时），0 是没填",
-			"hr_upload_ratio":    "种子下完以后上传量达到体积的几倍也算 H&R 达标（0.1 到 10），0 是不用；只在站点规则写明可以这样达标时填，填错会让 H&R 种子提前被删",
-			"attendance_enabled": "每天自动签到；不支持签到的站点开不了",
+			"hr_upload_ratio":      "种子下完以后上传量达到体积的几倍也算 H&R 达标（0.1 到 10），0 是不用；只在站点规则写明可以这样达标时填，填错会让 H&R 种子提前被删",
+			"attendance_enabled":   "每天自动签到；不支持签到的站点开不了",
+			"ratio_guard_disabled": "true 是对这个站点关掉分享率保护（不检测、不触发；已经触发的照样要手动恢复），默认 false",
 		},
 		Impact: []string{"改了凭据或启用状态以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
 		load:   s.configSitesLoad,
@@ -531,7 +555,7 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 			"has_cookie": strings.TrimSpace(row.CookieEncrypted) != "" || strings.TrimSpace(row.Cookie) != "",
 			"api_key":    row.APIKey, "passkey": row.Passkey, "upload_limit_kbs": row.UploadLimitKBs,
 			"download_limit_kbs": row.DownloadLimitKBs, "seeding_capacity_gb": row.SeedingCapacityGB,
-			"hr_seed_time_h": row.HRSeedTimeH, "hr_upload_ratio": row.HRUploadRatio, "attendance_enabled": row.AttendanceEnabled, "rss_count": rssBy[row.ID],
+			"hr_seed_time_h": row.HRSeedTimeH, "hr_upload_ratio": row.HRUploadRatio, "attendance_enabled": row.AttendanceEnabled, "ratio_guard_disabled": row.RatioGuardDisabled, "rss_count": rssBy[row.ID],
 			"unavailable": unavailable, "is_builtin": row.IsBuiltin,
 		}))
 	}
@@ -603,6 +627,15 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 		}
 		if err := s.store.SetSiteAttendanceEnabled(id, on); err != nil {
 			return "", err
+		}
+	}
+	if v, ok := changed["ratio_guard_disabled"]; ok {
+		off, err := configBool("ratio_guard_disabled", v)
+		if err != nil {
+			return "", err
+		}
+		if err := s.store.SetSiteRatioGuardDisabled(id, off); err != nil {
+			return "", configBad("%v", err)
 		}
 	}
 	if refresh {

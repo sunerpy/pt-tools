@@ -33,6 +33,7 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/apitoken"
 	"github.com/sunerpy/pt-tools/internal/assistant"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/internal/health"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/recognize"
@@ -74,7 +75,9 @@ type Server struct {
 	remote *remote.Host
 	// assistant 是内置 AI 助手（M19）；为空时接口回 503
 	assistant *assistant.Service
-	qaHook    func(*http.ServeMux) // qa-build-only test hook installer
+	// ratioGuard 是分享率保护（1.5.0）；为空时状态与恢复接口回 503
+	ratioGuard *guard.Guard
+	qaHook     func(*http.ServeMux) // qa-build-only test hook installer
 
 	// nasCollector 是「NAS 监控」的采集器（首页 NAS 概览）；为空时接口回 503、首页的 nas 块写原因。
 	// nasPending 暂存测试连接登录产生的新长期凭据，nasTests 让同一个来源 10 秒只测一次，nasMu 让来源与设置的保存一次只做一个（见 api_nas.go）
@@ -265,6 +268,7 @@ func (s *Server) buildHandler() http.Handler {
 	s.registerMediaItemRoutes(mux)
 	s.registerHomeRoutes(mux)
 	s.registerNASRoutes(mux)
+	s.registerRatioGuardRoutes(mux)
 	s.registerFreeWatchRoutes(mux)
 	s.registerFreeWatchSearchRoutes(mux)
 	s.registerExtensionActionRoutes(mux)
