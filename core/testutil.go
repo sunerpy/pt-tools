@@ -85,6 +85,12 @@ func NewTempDBDir(dir string) (*models.TorrentDB, error) {
 		&models.BrushTorrentSample{},
 		&models.BrushDailyStat{},
 		&models.BrushRun{},
+		// 分享率保护：推送、刷流等入口经 internal/guard 查状态，测试里装上保护时要用这几张表
+		&models.RatioGuardState{},
+		&models.RatioGuardSample{},
+		&models.RatioGuardTorrentMark{},
+		&models.RatioGuardCum{},
+		&models.RatioGuardPaused{},
 	); err != nil {
 		return nil, err
 	}
