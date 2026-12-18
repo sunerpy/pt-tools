@@ -1473,14 +1473,14 @@ func TestReseedJobSkipCheckGrace(t *testing.T) {
 		e.now = e.now.Add(3 * time.Minute)
 		e.svc.RunOnce(ctx)
 		assert.Equal(t, []string{h}, e.dst.recheck)
-		assert.Equal(t, "没能按跳过校验加入，改为照常校验", e.job(j.ID).Message)
+		assert.Equal(t, "下载器没有按跳过校验加入，改为照常校验", e.job(j.ID).Message)
 		e.svc.RunOnce(ctx)
-		assert.Contains(t, e.job(j.ID).Message, "没能按跳过校验加入，正在校验")
+		assert.Contains(t, e.job(j.ID).Message, "下载器没有按跳过校验加入，正在校验")
 		e.dst.finishCheck(h)
 		e.svc.RunOnce(ctx)
 		got := e.job(j.ID)
 		assert.Equal(t, models.TransferVerified, got.State)
-		assert.Equal(t, "没能按跳过校验加入，校验完成", got.Message)
+		assert.Equal(t, "下载器没有按跳过校验加入，校验完成", got.Message)
 	})
 
 	t.Run("加进去就出错（缺文件等）：不算按完整数据加入，照常校验", func(t *testing.T) {

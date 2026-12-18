@@ -714,7 +714,7 @@ func (s *Service) check(ctx context.Context, j *models.TorrentTransferJob) error
 }
 
 // skipFallback 是跳过校验没成、改为照常校验时写在任务说明前面的话
-const skipFallback = "没能按跳过校验加入"
+const skipFallback = "下载器没有按跳过校验加入"
 
 // skipsCheck 报告这个任务加入目标时要不要跳过校验：只有辅种任务、建任务时定下了跳过的才跳过（见 TorrentTransferJob.SkipCheck）
 func skipsCheck(j *models.TorrentTransferJob) bool {
