@@ -34,13 +34,15 @@ type QbitClient struct {
 	autoStart bool
 	client    requestDoer
 	// mu 串行化写操作（加种、暂停、删除、改分类……），请求期间一直持有。会话过期时写操作在锁里重新登录，
-	// 所以登录与健康状态另用 stateMu，不能再拿 mu。两个都要拿时先 mu 后 stateMu。
+	// 所以登录与健康状态另用 stateMu，不能再拿 mu。加锁顺序：mu → reauthMu → stateMu。
 	mu           sync.Mutex
-	stateMu      sync.Mutex // 保护下面四个字段
+	reauthMu     sync.Mutex // 串行化收到 403 以后的重新登录，见 reauthAfter
+	stateMu      sync.Mutex // 保护下面五个字段
 	healthy      bool
 	lastActivity time.Time
-	loggedIn     bool // 登录成功过：Close 时要退出登录
-	closed       bool // Close 过：再 Close 不再退出登录
+	loggedIn     bool   // 登录成功过：Close 时要退出登录
+	closed       bool   // Close 过：再 Close 不再退出登录
+	loginGen     uint64 // 登录成功的次数
 	appVersion   string
 	isV520Plus   bool
 	versionMu    sync.RWMutex
@@ -300,8 +302,28 @@ func (q *QbitClient) setLoggedIn() {
 	q.stateMu.Lock()
 	q.healthy = true
 	q.loggedIn = true
+	q.loginGen++
 	q.lastActivity = time.Now()
 	q.stateMu.Unlock()
+}
+
+// loginGeneration 返回登录成功过几次。
+func (q *QbitClient) loginGeneration() uint64 {
+	q.stateMu.Lock()
+	defer q.stateMu.Unlock()
+	return q.loginGen
+}
+
+// reauthAfter 在请求收到 403 以后重新登录；sentGen 是发这个请求之前的登录次数。qBittorrent 每登录一次就多一个会话
+// （5.3 起默认最多 15 个），几个请求同时收到 403 时只让第一个去登录：后面的发现自己发出以后已经有人重新登录过，
+// 直接用新会话重发。不然每个请求各登录一次，多出来的会话用不上、Close 也退不掉，反过来去挤别的客户端。
+func (q *QbitClient) reauthAfter(ctx context.Context, sentGen uint64) error {
+	q.reauthMu.Lock()
+	defer q.reauthMu.Unlock()
+	if q.loginGeneration() != sentGen {
+		return nil
+	}
+	return q.AuthenticateWithContext(ctx)
 }
 
 // touch 记下一次成功的请求的时间。
@@ -406,18 +428,20 @@ func (q *QbitClient) wrapStatusCodeError(statusCode int) error {
 }
 
 // sendWithReauth 发一个请求；回 403（会话过期，或者被 qBittorrent 5.3 起的会话数上限挤掉）时重新登录，再发一次同样的请求。
-// send 每次调用都要新建请求，重发时 body 从头读。重新登录也受 ctx 约束。调用方负责关闭返回的 Body。
+// 同时收到 403 的几个请求只重新登录一次（见 reauthAfter）。send 每次调用都要新建请求，重发时 body 从头读。
+// 重新登录也受 ctx 约束。调用方负责关闭返回的 Body。
 func (q *QbitClient) sendWithReauth(ctx context.Context, send func() (*http.Response, error)) (*http.Response, error) {
 	if q.client == nil {
 		return nil, fmt.Errorf("client is closed")
 	}
+	gen := q.loginGeneration()
 	resp, err := send()
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusForbidden {
 		resp.Body.Close()
-		if authErr := q.AuthenticateWithContext(ctx); authErr != nil {
+		if authErr := q.reauthAfter(ctx, gen); authErr != nil {
 			return nil, fmt.Errorf("re-authentication failed: %w", authErr)
 		}
 		if resp, err = send(); err != nil {

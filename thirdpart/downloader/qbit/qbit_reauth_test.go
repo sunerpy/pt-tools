@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -288,4 +290,96 @@ func TestAddTorrent_ResultIndependentOfVersion(t *testing.T) {
 			})
 		}
 	}
+}
+
+// cloningJarDoer 带 Cookie jar，发请求前先复制一份请求：和生产的 requests 会话一样不改调用方的请求
+// （http.Client 会把 jar 里的 Cookie 加进传进来的那个请求，重发 Clone 出来的请求时会多带一个旧 SID）。
+type cloningJarDoer struct{ client *http.Client }
+
+func (d *cloningJarDoer) Do(req *http.Request) (*http.Response, error) {
+	return d.client.Do(req.Clone(req.Context()))
+}
+
+// qBittorrent 每登录一次就多一个会话（5.3 起默认最多 15 个，满了删掉最久没活动的）。会话被挤掉以后几个请求
+// 同时收到 403 时只重新登录一次，其余的用新会话重发；不然每个请求各登录一次，多出来的会话用不上、也不会退出，
+// 反过来又去挤别的客户端。
+func TestReauth_ConcurrentForbiddenLogsInOnce(t *testing.T) {
+	const n = 4
+	var (
+		mu      sync.Mutex
+		logins  int
+		evicted = map[string]bool{}
+		stale   int
+	)
+	allStale := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			mu.Lock()
+			logins++
+			sid := fmt.Sprintf("sid-%d", logins)
+			mu.Unlock()
+			http.SetCookie(w, &http.Cookie{Name: "SID", Value: sid, Path: "/"})
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v5.3.1"))
+		case "/api/v2/torrents/info":
+			sid := ""
+			if c, err := r.Cookie("SID"); err == nil {
+				sid = c.Value
+			}
+			mu.Lock()
+			gone := evicted[sid]
+			if gone {
+				stale++
+				if stale == n {
+					close(allStale)
+				}
+			}
+			mu.Unlock()
+			if gone {
+				// 等 n 个请求都带着被挤掉的会话到了再一起回 403，保证它们是同时收到的
+				select {
+				case <-allStale:
+				case <-time.After(5 * time.Second):
+				}
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte("[]"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	c := newVersionTestClient(srv.URL)
+	c.client = &cloningJarDoer{client: &http.Client{Jar: jar}}
+	require.NoError(t, c.Authenticate())
+	mu.Lock()
+	evicted["sid-1"] = true // 这个会话被别的客户端挤掉了
+	mu.Unlock()
+
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.GetAllTorrents()
+			errs <- err
+		}()
+	}
+	require.NoError(t, runWithin(t, 10*time.Second, func() error { wg.Wait(); return nil }))
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, n, stale, "几个请求都带着被挤掉的会话收到了 403")
+	assert.Equal(t, 2, logins, "最初登录一次，同时收到 403 以后只重新登录一次")
 }
