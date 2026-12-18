@@ -37,6 +37,7 @@ import {
   EPISODE_STATES,
   RULE_MODES,
   episodeState,
+  forecastText,
   isFollow,
   keywordLines,
   lockText,
@@ -472,6 +473,13 @@ watch(
         <div v-if="followLine.length" class="sdd__sub" data-testid="sub-detail-follow">
           <span v-for="t in followLine" :key="t">{{ t }}</span>
         </div>
+        <div
+          v-for="f in detail.forecast ?? []"
+          :key="f.day_index"
+          class="sdd__sub"
+          :data-testid="`sub-detail-forecast-${f.day_index}`">
+          {{ forecastText(f) }}
+        </div>
         <div v-if="keywordLine.length" class="sdd__sub" data-testid="sub-detail-keywords">
           <span v-for="t in keywordLine" :key="t">{{ t }}</span>
         </div>
@@ -704,6 +712,12 @@ watch(
               <span>{{ formatShortDateTime(t.created_at) }}</span>
             </div>
             <div v-if="t.message" class="sdd__sub">{{ t.message }}</div>
+            <div
+              v-if="t.status === 'downloading' && t.slow_note"
+              class="sdd__sub sdd__slow"
+              :data-testid="`sub-torrent-slow-${t.id}`">
+              {{ t.slow_note }}
+            </div>
             <ul
               v-if="t.files?.length"
               class="sdd__files"
@@ -720,6 +734,9 @@ watch(
                   size="sm"
                   >{{ fileScrape(f)?.label }}</PtStatusPill
                 >
+                <span v-if="f.probe" class="sdd__muted" :data-testid="`sub-file-probe-${f.id}`">{{
+                  f.probe
+                }}</span>
                 <span v-if="f.retrying" class="sdd__muted">正在自动重试</span>
                 <span v-else-if="f.next_retry_at && f.status === 'failed'" class="sdd__muted"
                   >{{ formatShortDateTime(f.next_retry_at) }} 自动重试</span
@@ -815,6 +832,11 @@ watch(
 
 .sdd__muted {
   color: var(--pt-t3);
+}
+
+/* 下载停了、很慢：用提醒色，和别的说明分开 */
+.sdd__slow {
+  color: var(--pt-warn);
 }
 
 .sdd__section {

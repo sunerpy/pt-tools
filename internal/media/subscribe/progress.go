@@ -167,6 +167,7 @@ func (s *Service) refresh(ctx context.Context) {
 		s.refreshTorrent(ctx, &rows[i], set)
 	}
 	s.dropVanished(ctx, rows)
+	s.watchSlow(ctx, rows)
 	var subs []models.MediaSubscription
 	if err = s.cfg.DB.WithContext(ctx).Where("status = ?", models.MediaSubActive).Find(&subs).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 读取订阅失败: %v", err)

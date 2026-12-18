@@ -108,6 +108,9 @@ export function defaultBrushConfig(): BrushTaskForm {
     remove_inactive_h: 0,
     remove_free_expired_incomplete: true,
     remove_with_data: true,
+    smart_replace: false,
+    smart_min_keep_h: 24,
+    smart_max_mb_per_gb_h: 50,
     run_windows: [],
     run_window_mode: "inside",
     low_yield_rules: [],
@@ -453,6 +456,7 @@ export function limitSummary(c: BrushTaskConfig): string {
   const parts = [`同时下载 ${c.max_downloading} 个`];
   if (c.max_total_size_gb > 0) parts.push(`任务总体积 ${c.max_total_size_gb} GB`);
   if (c.max_daily_download_gb > 0) parts.push(`每天加入 ${c.max_daily_download_gb} GB`);
+  if (c.smart_replace && c.max_total_size_gb > 0) parts.push("择优刷流");
   return parts.join(" · ");
 }
 

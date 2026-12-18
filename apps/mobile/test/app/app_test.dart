@@ -15,6 +15,7 @@ import 'package:pt_tools_app/src/app/providers.dart';
 import 'package:pt_tools_app/src/app/sorting.dart';
 import 'package:pt_tools_app/src/app/storage.dart';
 import 'package:pt_tools_app/src/app/theme.dart';
+import 'package:pt_tools_app/src/app/voice.dart';
 import 'package:pt_tools_app/src/app/widgets/common.dart';
 import 'package:pt_tools_app/src/remote/bytes.dart';
 import 'package:pt_tools_app/src/remote/host_record.dart';
@@ -580,6 +581,11 @@ class _World {
   /// AI 助手启用没有
   bool assistantEnabled = true;
 
+  /// 主机配了语音输入没有；识别回的文字，transcribeReply 设了时回它（模拟出错）
+  bool voice = false;
+  String transcript = '暂停所有下载';
+  ApiReply? transcribeReply;
+
   /// 确认过了没有
   bool approved = false;
 
@@ -811,7 +817,10 @@ class _World {
         'model': assistantEnabled ? 'deepseek-flash' : '',
         'can_confirm': assistantEnabled && scopes.contains('app:write'),
         'chatops': false,
+        if (voice) 'voice': true,
       },
+      '/api/app/v1/assistant/transcribe' =>
+        transcribeReply ?? {'text': transcript},
       '/api/app/v1/assistant/conversations' => [
         {
           'id': 7,
@@ -985,6 +994,7 @@ Future<_World> _pumpApp(
   AppearanceStore? appearance,
   SortStore? sorts,
   UrlOpener? openUrl,
+  VoiceRecorder Function()? recorder,
 }) async {
   tester.platformDispatcher.localesTestValue = const [Locale('zh')];
   addTearDown(tester.platformDispatcher.clearLocalesTestValue);
@@ -1039,6 +1049,7 @@ Future<_World> _pumpApp(
         sortStoreProvider.overrideWithValue(sortStore),
         initialSortsProvider.overrideWithValue(initialSorts),
         if (openUrl != null) urlOpenerProvider.overrideWithValue(openUrl),
+        if (recorder != null) voiceRecorderFactory.overrideWithValue(recorder),
       ],
       child: const PtToolsApp(),
     ),
@@ -2202,6 +2213,140 @@ void main() {
     expect(polls.last, contains('after=100'), reason: '从重读到的 last_seq 接着读');
   });
 
+  Future<void> openAssistant(WidgetTester tester) async {
+    await _settle(tester);
+    await tester.tap(find.text('更多'));
+    await _settle(tester);
+    await tester.tap(find.byKey(const Key('more-assistant')));
+    await _settle(tester);
+  }
+
+  testWidgets('AI 助手：主机没配语音输入时没有话筒', (tester) async {
+    final rec = _FakeRecorder();
+    await _pumpApp(tester, recorder: () => rec);
+    await openAssistant(tester);
+    expect(find.byKey(const Key('assistant-input')), findsOneWidget);
+    expect(find.byKey(const Key('assistant-mic')), findsNothing);
+  });
+
+  testWidgets('AI 助手：点话筒开始录、再点停下，录音交给主机识别，文字接在输入框里，不自动发', (tester) async {
+    final rec = _FakeRecorder();
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    await openAssistant(tester);
+    await tester.enterText(find.byKey(const Key('assistant-input')), '帮我');
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.started, 1);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('assistant-mic')))
+          .isSelected,
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.stopped, 1);
+    final host = w.hosts.last;
+    final req = host.requests.lastWhere(
+      (r) => r['path'] == '/api/app/v1/assistant/transcribe',
+    );
+    expect(req['method'], 'POST');
+    expect(
+      (req['headers'] as Map)['Content-Type'] ??
+          (req['headers'] as Map)['content-type'],
+      startsWith('audio/wav'),
+    );
+    expect(host.bodies[req['id']]!.toBytes(), rec.wav, reason: '发的就是录到的 WAV');
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('assistant-input')))
+          .controller!
+          .text,
+      '帮我 暂停所有下载',
+    );
+    expect(
+      w.requests.where((r) => r.contains('/messages')),
+      isEmpty,
+      reason: '识别完不自动发',
+    );
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('assistant-mic')))
+          .isSelected,
+      isFalse,
+    );
+  });
+
+  testWidgets('AI 助手：没有麦克风权限时不录，写明去系统设置里允许', (tester) async {
+    final rec = _FakeRecorder(permitted: false);
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    await openAssistant(tester);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.started, 0);
+    expect(find.textContaining('没有麦克风权限'), findsOneWidget);
+  });
+
+  testWidgets('AI 助手：识别出错写明原因，没听到说话也提示，话筒回到可用', (tester) async {
+    final rec = _FakeRecorder();
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    w.transcribeReply = const ApiReply(502, {
+      'error': 'upstream',
+      'message': '连不上 Voltip',
+    });
+    await openAssistant(tester);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(find.textContaining('正在录音 0:00'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(find.textContaining('连不上 Voltip'), findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('assistant-mic')))
+          .onPressed,
+      isNotNull,
+    );
+
+    ScaffoldMessenger.of(tester.element(find.byType(AssistantPage)))
+        .clearSnackBars();
+    await _settle(tester);
+    w.transcribeReply = null;
+    w.transcript = '  ';
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.started, 2);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.stopped, 2);
+    expect(find.text('没有听到说话'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('assistant-input')))
+          .controller!
+          .text,
+      isEmpty,
+    );
+  });
+
+  testWidgets('AI 助手：录着音离开页面时丢掉录音、关掉录音机', (tester) async {
+    final rec = _FakeRecorder();
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    await openAssistant(tester);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    GoRouter.of(tester.element(find.byType(AssistantPage))).go('/more');
+    await _settle(tester);
+    expect(rec.cancelled, 1);
+    expect(rec.disposed, isTrue);
+    expect(w.requests.where((r) => r.contains('/transcribe')), isEmpty);
+  });
+
   testWidgets('AI 助手：离开页面时取消进行中的长轮询（主机收到 CANCEL）', (tester) async {
     final w = await _pumpApp(tester);
     w.holdEvents = Completer<void>();
@@ -2545,4 +2690,34 @@ void main() {
     expect(find.byKey(const Key('pair-error')), findsOneWidget);
     expect(find.textContaining('链接不对'), findsOneWidget);
   });
+}
+
+/// 假录音机：记下开始、停下、取消几次；停下时回固定的一段 WAV。
+class _FakeRecorder implements VoiceRecorder {
+  _FakeRecorder({this.permitted = true});
+  final bool permitted;
+  final wav = wavFromPcm16(
+    Uint8List.fromList(List.filled(640, 7)),
+    voiceSampleRate,
+  );
+  int started = 0, stopped = 0, cancelled = 0;
+  bool disposed = false;
+
+  @override
+  Future<bool> hasPermission() async => permitted;
+
+  @override
+  Future<void> start() async => started++;
+
+  @override
+  Future<Uint8List> stop() async {
+    stopped++;
+    return wav;
+  }
+
+  @override
+  Future<void> cancel() async => cancelled++;
+
+  @override
+  Future<void> dispose() async => disposed = true;
 }

@@ -536,6 +536,40 @@ describe("刷流任务页", () => {
     expect(body.discounts).toBe("FREE,2XFREE");
     expect(body.name).toBe("hdsky 刷流");
     expect(body).not.toHaveProperty("id");
+    expect(body.smart_replace, "择优刷流默认关").toBe(false);
+  });
+
+  it("择优刷流：没设任务总体积时不能勾；勾上以后多两个数，随任务保存", async () => {
+    await mountPage([]);
+    api.create.mockResolvedValue(task({ id: 9, enabled: false }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    button("新建任务").click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=brush-smart]")).not.toBeNull(),
+    );
+    const box = () => document.querySelector<HTMLElement>("[data-testid=brush-smart]")!;
+    expect(box().classList.contains("is-disabled")).toBe(true);
+    expect(document.body.textContent).toContain("要先设上面的「任务总体积」");
+    const total = [...document.querySelectorAll<HTMLElement>(".el-form-item")].find((el) =>
+      (el.textContent ?? "").includes("任务总体积（GB）"),
+    )!;
+    const input = total.querySelector<HTMLInputElement>("input")!;
+    input.value = "500";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new Event("change"));
+    await flush();
+    expect(box().classList.contains("is-disabled")).toBe(false);
+    box().querySelector<HTMLInputElement>("input")!.click();
+    await flush();
+    expect(document.querySelector("[data-testid=brush-smart-fields]")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    const body = api.create.mock.calls[0][0];
+    expect(body.max_total_size_gb).toBe(500);
+    expect(body.smart_replace).toBe(true);
+    expect(body.smart_min_keep_h).toBe(24);
+    expect(body.smart_max_mb_per_gb_h).toBe(50);
   });
 
   it("新建成功的提示按「保存后开启」区分：勾了写已开启，没勾写怎么打开", async () => {

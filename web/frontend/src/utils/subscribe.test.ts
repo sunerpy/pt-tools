@@ -4,7 +4,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DOLBY_VISION_OPTIONS,
   episodeState,
+  forecastText,
   keywordLines,
   prefOptions,
   profileSummary,
@@ -81,6 +83,22 @@ describe("订阅的文字", () => {
         exclude_hr: true,
       }),
     ).toBe("2160p > 1080p · UHD BluRay · Remux优先 · HDR不要 · 免费必须有 · 0–60 GB · 不要 H&R");
+    expect(DOLBY_VISION_OPTIONS.map((o) => o.value)).toEqual(["", "no_p5", "avoid"]);
+    const dv = {
+      resolutions: ["2160p"],
+      sources: [],
+      codecs: [],
+      remux: "",
+      hdr: "",
+      chinese_subs: "",
+      free: "",
+      min_size_gb: 0,
+      max_size_gb: 0,
+      exclude_hr: false,
+    };
+    expect(profileSummary({ ...dv, dolby_vision: "no_p5" })).toBe("2160p · 不要 P5 杜比视界");
+    expect(profileSummary({ ...dv, dolby_vision: "avoid" })).toBe("2160p · 不要杜比视界");
+    expect(profileSummary({ ...dv, dolby_vision: "" })).toBe("2160p");
     expect(
       profileSummary({
         resolutions: [],
@@ -165,5 +183,23 @@ describe("集号规则的说法", () => {
       "集号偏移 -170（跨季接着编号）",
     );
     expect(ruleText({ mode: "tmdb", offset: 0, cross_season: true })).toBe("按 TMDB 的集号");
+  });
+});
+
+describe("发布时间预测", () => {
+  it("写明窗口、样本数与窗口里多久搜一次", () => {
+    const f = { day_index: 0, from_minutes: 40, to_minutes: 70, samples: 4, probe_minutes: 10 };
+    expect(forecastText(f)).toBe(
+      "前几集一般在播出后 40 分钟到 1 小时 10 分钟出现（4 集），那段时间每 10 分钟搜一次",
+    );
+    expect(forecastText({ ...f, day_index: 1, from_minutes: 120, to_minutes: 180 })).toBe(
+      "当天第 2 集一般在播出后 2 小时到 3 小时出现（4 集），那段时间每 10 分钟搜一次",
+    );
+    expect(forecastText({ ...f, from_minutes: -20, to_minutes: 40 })).toContain(
+      "播出前 20 分钟到播出后 40 分钟",
+    );
+    expect(forecastText({ ...f, from_minutes: -120, to_minutes: -90 })).toContain(
+      "播出前 2 小时到 1 小时 30 分钟",
+    );
   });
 });

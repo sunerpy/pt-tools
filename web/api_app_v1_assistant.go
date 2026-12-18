@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -111,9 +112,33 @@ func (s *Server) appAssistantStatus(w http.ResponseWriter, r *http.Request) {
 		appAssistantError(w, err)
 		return
 	}
-	// 语音输入只在网页对话页：识别接口只认网页登录，App 用不了
-	got.Voice = false
 	appJSON(w, got)
+}
+
+// appAssistantTranscribe 把一段录音（请求体是 16 kHz 单声道 WAV，最多 assistant.MaxVoiceBytes）交给 Voltip 识别，回 {"text": "…"}；
+// ?language= 不为空时用它。Voltip 的地址与访问令牌只在服务端，App 看不到。经远程中继时一次请求最多 16 MB（约 8 分钟），
+// App 最长录 5 分钟。
+func (s *Server) appAssistantTranscribe(w http.ResponseWriter, r *http.Request) {
+	svc, _, ok := s.appAssistant(w, r)
+	if !ok {
+		return
+	}
+	wav, err := io.ReadAll(http.MaxBytesReader(w, r.Body, assistant.MaxVoiceBytes))
+	if err != nil {
+		appError(w, http.StatusRequestEntityTooLarge, "too_large", "录音太长：最多约 10 分钟")
+		return
+	}
+	text, err := svc.Transcribe(r.Context(), wav, r.URL.Query().Get("language"))
+	switch {
+	case errors.Is(err, assistant.ErrVoiceDisabled):
+		appError(w, http.StatusConflict, "voice_disabled", err.Error())
+	case errors.Is(err, assistant.ErrInvalid):
+		appError(w, http.StatusBadRequest, "invalid_argument", err.Error())
+	case err != nil:
+		appError(w, http.StatusBadGateway, "upstream", appRedact(err.Error()))
+	default:
+		appJSON(w, map[string]string{"text": text})
+	}
 }
 
 func (s *Server) appAssistantConversations(w http.ResponseWriter, r *http.Request) {

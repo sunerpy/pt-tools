@@ -252,6 +252,7 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 	var lg *ledger
 	if sub.MediaType == models.MediaKindTV && sub.ScheduleKind == models.MediaScheduleAirtime {
 		lg, _ = s.ledgerRows(ctx, sub)
+		lg = s.withForecast(ctx, sub, lg)
 	}
 	next := s.nextSearch(sub, set, lg, now)
 	s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).
@@ -263,7 +264,7 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 	upd := map[string]any{"message": truncate(msg, 1024), "updated_at": s.cfg.Now()}
 	if sub.MediaType == models.MediaKindTV && sub.ScheduleKind == models.MediaScheduleAirtime {
 		if lg, err := s.ledgerRows(bctx, sub); err == nil {
-			next = s.nextSearch(sub, set, lg, now)
+			next = s.nextSearch(sub, set, s.withForecast(bctx, sub, lg), now)
 			upd["next_search_at"] = next
 		}
 	}
@@ -340,6 +341,11 @@ func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set
 		}
 		step(ctx, stepSearch, "搜索「%s」：%d 个结果", kw, len(res.Items))
 		for _, e := range res.Errors {
+			// 站点要求的搜索间隔还没到、这次等不了（见 v2.ErrSearchThrottled）：没有发请求，不算站点出错
+			if e.Throttled {
+				step(ctx, stepInfo, "%s 这次没搜「%s」：%s", e.Site, kw, e.Error)
+				continue
+			}
 			errs = append(errs, fmt.Sprintf("%s：%s", e.Site, e.Error))
 			step(ctx, stepFail, "%s 搜索出错：%s", e.Site, e.Error)
 		}
@@ -382,6 +388,8 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 		return "订阅没在找资源"
 	}
 	*sub = fresh
+	// 被刷流删掉的失败种子不挡着同一个种子（见 brushremoved.go）：先清掉，再读台账与订阅的种子
+	s.releaseBrushRemoved(ctx, sub)
 	profile := s.profileFor(ctx, sub, set)
 	mt := newMatcher(*sub)
 	var lg *ledger
@@ -495,6 +503,10 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 			ok = slices.DeleteFunc(ok, func(o scored) bool { return o.v.Score <= base })
 		}
 		return s.pushReviewed(ctx, sub, ok, set, nil)
+	}
+	// TMDB 还没写播出日期、站点上已经有了的集：这一轮一起补（见 addReleasedEarly）
+	if early := lg.addReleasedEarly(ok); len(early) > 0 {
+		step(ctx, stepInfo, "%s TMDB 没写播出日期，站点上已经有了，一起补", episodesText(early))
 	}
 	msg := s.pickTV(ctx, sub, profile, ok, set, lg)
 	// 推送了的话按新的种子重建台账（锁住的版本也可能刚写上）：详情与进度马上看得到这几集在下载
@@ -884,6 +896,9 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		AdoptExisting: o.repush != nil,
 		// 推送前辅种（#933）：再推的不查（下载器里本来就有，或者辅种没成以后照常推）
 		ReseedCheck: reseedCheckFor(o),
+		// 下载器里已经有、数据在刷流那边的同一个种子：从刷流接过来（移到追剧的目录、改分类与标签，刷流不再删它），
+		// 不然刷流按自己的规则删掉以后这几集要等很久才重新找（2026-12-04《风生水起》E18）
+		TakeOverFor: subTitle(sub),
 	})
 	if err != nil {
 		return fmt.Sprintf("推送 %s 失败：%v", o.c.Item.Title, err)
@@ -965,10 +980,14 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	row := models.MediaSubscriptionTorrent{
 		SubscriptionID: sub.ID, SiteName: o.c.Site, TorrentID: o.c.Item.ID, InfoHash: hash, Title: truncate(o.c.Item.Title, 512),
 		Subtitle: truncate(o.c.Item.Subtitle, 512), Score: o.v.Score, Episode: o.sp.Start, EpisodeEnd: o.sp.End, Complete: o.sp.Whole,
-		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Adopted: res.Skipped,
+		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Adopted: res.Skipped && !res.TakenOver,
 		Status: models.MediaSubTorrentDownloading, CreatedAt: now, UpdatedAt: now,
 	}
-	if res.Skipped {
+	switch {
+	case res.TakenOver:
+		// 从刷流接过来的：移进了追剧的目录、改成了追剧的分类，是追剧自己的种子（洗版照常换、能拉黑、能再推）
+		row.Message = truncate(res.Message, 1024)
+	case res.Skipped:
 		row.Message = "下载器里已经有这个种子"
 		if res.Status == ptinternal.PushStatusSkippedElsewhere {
 			row.Message = res.Message
@@ -1005,9 +1024,13 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	if err := s.cfg.DB.WithContext(ctx).Create(&row).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 记下订阅的种子失败: %v", err)
 	}
+	s.recordRelease(ctx, sub, o)
 	s.notify(ctx, sub, o, set, kept)
-	if len(kept) > 0 {
+	switch {
+	case len(kept) > 0:
 		return "下载了 " + o.c.Item.Title + "（只下 " + episodeList(kept) + "）"
+	case res.TakenOver:
+		return "下载了 " + o.c.Item.Title + "（" + res.Message + "）"
 	}
 	return "下载了 " + o.c.Item.Title
 }

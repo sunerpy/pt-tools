@@ -474,6 +474,25 @@ func (s *Service) searchKeywords(ctx context.Context, kws, sites []string, deadl
 	var items []v2.TorrentItem
 	var errs []MediaSearchError
 	seen, seenErr := map[string]bool{}, map[string]bool{}
+	// errSites[i] 是第 i 个关键字出了错（包括没搜）的站点：站点要求搜索间隔时几个关键字同时搜，只有一个能在时限里发出去，
+	// 别的关键字在这个站点上没搜（Throttled）；有一个关键字在这个站点上搜成了，就不把没搜的当错误给页面看
+	errSites := make([]map[string]bool, len(outs))
+	for i, o := range outs {
+		if o.err == nil {
+			errSites[i] = map[string]bool{}
+			for _, e := range o.res.Errors {
+				errSites[i][strings.ToLower(e.Site)] = true
+			}
+		}
+	}
+	searchedElsewhere := func(i int, site string) bool {
+		for j, o := range outs {
+			if j != i && o.err == nil && !errSites[j][strings.ToLower(site)] {
+				return true
+			}
+		}
+		return false
+	}
 	failed := 0
 	for i, o := range outs {
 		if o.err != nil {
@@ -482,6 +501,9 @@ func (s *Service) searchKeywords(ctx context.Context, kws, sites []string, deadl
 			continue
 		}
 		for _, e := range o.res.Errors {
+			if e.Throttled && searchedElsewhere(i, e.Site) {
+				continue
+			}
 			if !seenErr[e.Site] {
 				seenErr[e.Site] = true
 				timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && strings.Contains(e.Error, context.DeadlineExceeded.Error())
@@ -634,7 +656,7 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		if ep := season.Episode(n); ep != nil {
 			e.AirDate, e.Name = ep.AirDate, ep.Name
 		}
-		aired := e.AirDate != "" && e.AirDate <= today
+		aired := airedOn(e.AirDate, today)
 		d, isDown := down[n]
 		h, inLib := lib[n]
 		hit, inServer := onServer[n]
@@ -821,6 +843,11 @@ func groupHits(hits []searchHit, p Profile, total int, states map[int]MediaSearc
 				switch states[n].State {
 				case models.MediaEpisodeMissing, models.MediaEpisodeWaitingVersion:
 					g.Covers = append(g.Covers, n)
+				case models.MediaEpisodeUpcoming:
+					// TMDB 还没写播出日期、站点上已经有了：追剧会一起补（见 addReleasedEarly），整季包不算
+					if states[n].AirDate == "" && !best.sp.Whole {
+						g.Covers = append(g.Covers, n)
+					}
 				case models.MediaEpisodeDownloading:
 					g.Downloading = append(g.Downloading, n)
 				}

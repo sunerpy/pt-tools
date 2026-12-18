@@ -48,6 +48,9 @@ const form = ref<BrushTaskConfig>({
   remove_inactive_h: 0,
   remove_free_expired_incomplete: false,
   remove_with_data: false,
+  smart_replace: false,
+  smart_min_keep_h: 24,
+  smart_max_mb_per_gb_h: 50,
 });
 const numericFields: {
   key: keyof BrushTaskConfig;
@@ -97,6 +100,21 @@ const numericFields: {
     zh: "每日下载上限（GB，0 不限）",
     en: "Daily download limit (GB, 0 = unlimited)",
     min: 0,
+  },
+  {
+    key: "smart_min_keep_h",
+    zh: "择优刷流：至少做种（小时，0 按 24）",
+    en: "Smart brushing: minimum seeding (hours, 0 = 24)",
+    min: 0,
+    max: 720,
+    integer: true,
+  },
+  {
+    key: "smart_max_mb_per_gb_h",
+    zh: "择优刷流：上传效率低于（MB/GB·h，0 按 50）",
+    en: "Smart brushing: efficiency below (MB/GB·h, 0 = 50)",
+    min: 0,
+    max: 100000,
   },
   {
     key: "remove_seed_time_h",
@@ -308,6 +326,17 @@ onMounted(() => void load());
           <el-checkbox v-model="form.remove_with_data">{{
             t("删种时连数据一起删除", "Delete data when removing torrents")
           }}</el-checkbox>
+          <el-checkbox
+            v-model="form.smart_replace"
+            :disabled="!form.max_total_size_gb && !form.smart_replace"
+            data-testid="mobile-brush-smart"
+            >{{
+              t(
+                "择优刷流：总体积满了时换掉上传效率最低的已下完种子",
+                "Smart brushing: replace the least efficient finished torrents when the size limit is full",
+              )
+            }}</el-checkbox
+          >
           <p v-if="form.remove_with_data" role="alert" class="mobile-note">
             {{
               t(

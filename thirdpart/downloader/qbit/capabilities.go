@@ -140,12 +140,16 @@ func (q *QbitClient) ExportTorrent(ctx context.Context, hash string) ([]byte, er
 
 // EditTracker 经 torrents/editTracker 把种子的 oldURL 改成 newURL。
 // qBittorrent 在原地址不存在或新地址已在种子里时回 409，统一报 ErrTrackerNotFound。
+//
+// 原地址的参数名 5.2.0 起从 origUrl 改成了 url（WebAPI 2.13.0，qBittorrent #22963），只传一个名字时另一边回 400
+// 「Missing required parameters」（#1004）。两个名字都传：qBittorrent 只检查必需参数在不在，不管多余的参数，
+// 新旧版本都认，也不依赖版本探测。同一次改动起成功回 204（以前是 200），版本没探测成、按旧版处理时也要认 2xx。
 func (q *QbitClient) EditTracker(ctx context.Context, hash, oldURL, newURL string) error {
 	hash, oldURL, newURL = strings.TrimSpace(hash), strings.TrimSpace(oldURL), strings.TrimSpace(newURL)
 	if hash == "" || oldURL == "" || newURL == "" {
 		return fmt.Errorf("种子 hash、原地址和新地址都不能为空")
 	}
-	form := url.Values{"hash": {hash}, "origUrl": {oldURL}, "newUrl": {newURL}}
+	form := url.Values{"hash": {hash}, "origUrl": {oldURL}, "url": {oldURL}, "newUrl": {newURL}}
 	resp, err := q.postFormContext(ctx, "/api/v2/torrents/editTracker", form)
 	if err != nil {
 		return fmt.Errorf("修改 tracker 失败: %w", err)
@@ -156,7 +160,7 @@ func (q *QbitClient) EditTracker(ctx context.Context, hash, oldURL, newURL strin
 		return fmt.Errorf("%w（或新地址已经在种子里）", downloader.ErrTrackerNotFound)
 	case resp.StatusCode == http.StatusNotFound:
 		return fmt.Errorf("%w：%s", downloader.ErrTorrentNotFound, hash)
-	case !q.isSuccessStatus(resp.StatusCode):
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("修改 tracker 失败: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}

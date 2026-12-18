@@ -33,6 +33,9 @@ const (
 	MediaPrefAvoid   = "avoid"
 )
 
+// MediaDVNoP5 是质量档案「杜比视界」的「不要只有杜比视界的（P5）」；这一项另外还有空串（不限）与 MediaPrefAvoid（不要杜比视界）。
+const MediaDVNoP5 = "no_p5"
+
 // 订阅下载的种子的状态。
 const (
 	MediaSubTorrentDownloading = "downloading"
@@ -64,6 +67,8 @@ type MediaQualityProfile struct {
 	HDR         string `gorm:"column:hdr;size:16;not null;default:''" json:"hdr"`
 	ChineseSubs string `gorm:"size:16;not null;default:''" json:"chinese_subs"`
 	Free        string `gorm:"size:16;not null;default:''" json:"free"`
+	// DolbyVision 是杜比视界：空串（不限）、MediaDVNoP5（不要只有杜比视界的，多半是 P5）、MediaPrefAvoid（不要杜比视界）
+	DolbyVision string `gorm:"size:16;not null;default:''" json:"dolby_vision"`
 	// Groups 是偏好的制作组（JSON 数组）
 	Groups string `gorm:"type:text;not null;default:''" json:"-"`
 	// MinSizeGB、MaxSizeGB 是体积区间（0 不限）：电影按整部算，剧集按每集算
@@ -330,11 +335,15 @@ type MediaSubscriptionTorrent struct {
 	Adopted bool `gorm:"not null;default:false" json:"adopted"`
 	// Reseeded 是推送前辅种（#933）记下的：种子加进了数据所在的下载器辅种，订阅没有下载。辅种成了以后订阅自己让整理入库
 	// 整理一次（自动整理认不出这样的种子）；辅种没成时这一行删掉，这几集重新算缺的，之后照常推送
-	Reseeded  bool      `gorm:"not null;default:false" json:"-"`
-	Status    string    `gorm:"size:16;not null;default:'';index" json:"status"`
-	Message   string    `gorm:"size:1024;not null;default:''" json:"message"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Reseeded bool   `gorm:"not null;default:false" json:"-"`
+	Status   string `gorm:"size:16;not null;default:'';index" json:"status"`
+	Message  string `gorm:"size:1024;not null;default:''" json:"message"`
+	// SlowNote 是下载中的种子现在下得怎么样（「下载停了 32 分钟」「下载很慢：……还要约 5 小时」），下得动时为空；
+	// SlowSince 是第一次这样的时间（之后又下得动了也留着：同一个种子只提示一次）
+	SlowNote  string     `gorm:"size:256;not null;default:''" json:"slow_note"`
+	SlowSince *time.Time `json:"slow_since,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 func (MediaSubscriptionTorrent) TableName() string { return "media_subscription_torrents" }

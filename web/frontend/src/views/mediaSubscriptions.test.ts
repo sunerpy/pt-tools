@@ -181,6 +181,7 @@ const profile = {
   hdr: "prefer",
   chinese_subs: "",
   free: "",
+  dolby_vision: "",
   groups: [],
   min_size_gb: 0,
   max_size_gb: 0,
@@ -241,6 +242,7 @@ async function mountPage(
     settingsFail?: boolean;
     keepSettings?: boolean;
     subs?: unknown[];
+    profiles?: unknown[];
     path?: string;
   } = {},
 ) {
@@ -249,7 +251,7 @@ async function mountPage(
   if (opts.listFail) api.list.mockRejectedValue(new Error("读取订阅失败"));
   else api.list.mockResolvedValue(opts.subs ?? [movie, tv]);
   api.profiles.mockResolvedValue({
-    items: [profile],
+    items: opts.profiles ?? [profile],
     resolutions: ["2160p", "1080p"],
     sources: ["BluRay"],
     codecs: ["H.265"],
@@ -403,12 +405,14 @@ describe("订阅", () => {
           adopted: false,
           status: "downloading",
           message: "",
+          slow_note: "下载停了 32 分钟",
           created_at: "2026-10-08T10:00:00Z",
         },
       ],
     });
     q("ms-detail-2")!.click();
     await vi.waitFor(() => expect(q("sub-detail-episodes")).not.toBeNull());
+    expect(q("sub-torrent-slow-7")!.textContent).toContain("下载停了 32 分钟");
     const eps = q("sub-detail-episodes")!.textContent ?? "";
     expect(eps, "图例写明各种状态的集数").toContain("已入库 1");
     expect(eps).toContain("还没播 1");
@@ -456,6 +460,7 @@ describe("订阅", () => {
             {
               id: 31,
               name: "E01.mkv",
+              probe: "2160p · HEVC · HDR Vivid",
               episode: 1,
               status: "done",
               scrape_status: "partial",
@@ -505,6 +510,7 @@ describe("订阅", () => {
     expect(files).toContain("E01.mkv");
     expect(files).toContain("S04E01");
     expect(files).toContain("部分刮削");
+    expect(files).toContain("2160p · HEVC · HDR Vivid");
     expect(files).toContain("豆瓣没取到");
     expect(files).toContain("目标已有同名文件");
     expect(files).toContain("正在自动重试");
@@ -908,12 +914,25 @@ describe("订阅", () => {
       hdr: "",
       chinese_subs: "",
       free: "",
+      dolby_vision: "",
       groups: [],
       min_size_gb: 0,
       max_size_gb: 0,
       min_seeders: 0,
       exclude_hr: false,
     });
+  });
+
+  it("质量档案的杜比视界：列表写明不要 P5，修改时原样带回去", async () => {
+    await mountPage({ profiles: [{ ...profile, dolby_vision: "no_p5" }] });
+    expect(q("ms-profiles")!.textContent).toContain("2160p · HDR优先 · 不要 P5 杜比视界");
+    api.updateProfile.mockResolvedValue({ ...profile, dolby_vision: "no_p5" });
+    q("ms-profile-edit-3")!.click();
+    await vi.waitFor(() => expect(q("profile-dialog")).not.toBeNull());
+    expect(q("profile-dialog")!.textContent).toContain("P5 只有杜比视界、没有 HDR10");
+    q("qp-save")!.click();
+    await vi.waitFor(() => expect(api.updateProfile).toHaveBeenCalledTimes(1));
+    expect(api.updateProfile.mock.calls[0]![1]).toMatchObject({ dolby_vision: "no_p5" });
   });
 
   it("豆瓣想看：异常写明原因，立即拉取写明建了几个订阅，条目列表", async () => {
@@ -1003,6 +1022,7 @@ describe("订阅", () => {
         ],
       },
       torrent_list: [],
+      forecast: [{ day_index: 0, from_minutes: 40, to_minutes: 70, samples: 4, probe_minutes: 10 }],
     });
     api.episodeRules.mockResolvedValue([
       {
@@ -1037,6 +1057,9 @@ describe("订阅", () => {
     await vi.waitFor(() => expect(q("sub-ep-5")).not.toBeNull());
     expect(q("sub-detail-follow")!.textContent).toContain("版本锁 HHWEB 1080p");
     expect(q("sub-detail-follow")!.textContent).toContain("追完以后追下一季");
+    expect(q("sub-detail-forecast-0")!.textContent).toContain(
+      "前几集一般在播出后 40 分钟到 1 小时 10 分钟出现（4 集），那段时间每 10 分钟搜一次",
+    );
 
     // 在等锁住的版本的那一集：可以跳过，也可以换版本
     q("sub-ep-5")!.click();

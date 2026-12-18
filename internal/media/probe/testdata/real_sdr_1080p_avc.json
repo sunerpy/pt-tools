@@ -1,0 +1,30 @@
+{
+  "creatingLibrary": {
+    "name": "MediaInfoLib",
+    "version": "24.04",
+    "url": "https://mediaarea.net/MediaInfo"
+  },
+  "media": {
+    "track": [
+      {
+        "@type": "General",
+        "Format": "Matroska"
+      },
+      {
+        "@type": "Video",
+        "Format": "AVC",
+        "Format_Profile": "High",
+        "CodecID": "V_MPEG4/ISO/AVC",
+        "Width": "1920",
+        "Height": "1080",
+        "FrameRate_Mode": "CFR",
+        "FrameRate": "24.000",
+        "BitDepth": "8"
+      },
+      {
+        "@type": "Audio",
+        "Format": "E-AC-3"
+      }
+    ]
+  }
+}

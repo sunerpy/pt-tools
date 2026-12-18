@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -90,6 +91,12 @@ type BrushTask struct {
 	RemoveInactiveH             float64 `gorm:"not null;default:0" json:"remove_inactive_h"`
 	RemoveFreeExpiredIncomplete bool    `gorm:"not null;default:false" json:"remove_free_expired_incomplete"`
 	RemoveWithData              bool    `gorm:"not null;default:false" json:"remove_with_data"`
+	// 择优刷流（默认关）：任务总体积到上限、又有新种子因为它进不来时，删掉上传效率最低的已下完种子换进新种子，一轮最多
+	// BrushSmartMaxPerRound 个。只换做种满 SmartMinKeepH 小时、H&R 已做满、最近 24 小时上传效率（每 GB 体积每小时上传多少 MB）
+	// 低于 SmartMaxMBPerGBH、采样完整的；保留与保护标签、有进行中辅种任务的照旧不删。要先设任务总体积上限
+	SmartReplace     bool    `gorm:"not null;default:false" json:"smart_replace"`
+	SmartMinKeepH    float64 `gorm:"not null;default:0" json:"smart_min_keep_h"`
+	SmartMaxMBPerGBH float64 `gorm:"not null;default:0" json:"smart_max_mb_per_gb_h"`
 	// LowYieldRules 是低收益规则组（#934）：组内的条件都满足才删，组与组之间、组与上面的单条规则之间任一满足即删。
 	// 默认为空（不按组删），最多 MaxBrushLowYieldRules 组；库里存成 JSON 文本，见 BrushLowYieldRules。
 	LowYieldRules BrushLowYieldRules `gorm:"type:text;default:''" json:"low_yield_rules"`
@@ -238,7 +245,11 @@ const (
 	BrushProgressDownloading = "downloading"
 	BrushProgressCompleted   = "completed"
 	MaxBrushLowYieldRules    = 5
-	maxBrushLowYieldName     = 20
+	// BrushSmartMaxPerRound 是择优刷流一轮最多换掉几个种子；DefaultBrushSmartMinKeepH、DefaultBrushSmartMaxMBPerGBH 是两项设置的默认值
+	BrushSmartMaxPerRound        = 2
+	DefaultBrushSmartMinKeepH    = 24
+	DefaultBrushSmartMaxMBPerGBH = 50
+	maxBrushLowYieldName         = 20
 )
 
 // BrushLowYieldRules 是刷流任务的低收益规则组，库里存成 JSON 文本（没有时是空串），接口里是数组（没有时是 []）。
@@ -670,6 +681,51 @@ func (r *BrushRepository) EndActiveByHash(dlID uint, hash, reason string, at tim
 		}
 	}
 	return len(rows), nil
+}
+
+// ActiveByHash 是下载器 dlID 上这个种子仍在做的刷流记录（info hash 不区分大小写）：追剧接管刷流的种子时用它写明是哪个任务在管。
+func (r *BrushRepository) ActiveByHash(dlID uint, hash string) ([]BrushTorrent, error) {
+	var rows []BrushTorrent
+	if err := r.activeOn(dlID).Where("LOWER(brush_torrents.info_hash) = ?", strings.ToLower(strings.TrimSpace(hash))).
+		Select("brush_torrents.*").Order("brush_torrents.id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	return rows, nil
+}
+
+// RemovedSince 报告下载器 dlID 上的这个种子（info hash 不区分大小写）是不是在 since 以后被刷流任务删掉的（removed）：
+// 订阅记下的种子从下载器里没了，是刷流删的就不当成用户不要它（见 subscribe 的 releaseBrushRemoved）。交还（gone）的不算。
+// 时间读出来按时刻比：订阅的时间存成本地时区，刷流的是 UTC，按文本比会差几个小时。
+func (r *BrushRepository) RemovedSince(dlID uint, hash string, since time.Time) (bool, error) {
+	var at []*time.Time
+	if err := r.db.Model(&BrushTorrent{}).
+		Joins("LEFT JOIN brush_tasks ON brush_tasks.id = brush_torrents.task_id").
+		Where("brush_torrents.state = ? AND LOWER(brush_torrents.info_hash) = ?", BrushTorrentRemoved, strings.ToLower(strings.TrimSpace(hash))).
+		Where("brush_torrents.downloader_id = ? OR (brush_torrents.downloader_id = 0 AND brush_tasks.downloader_id = ?)", dlID, dlID).
+		Pluck("brush_torrents.removed_at", &at).Error; err != nil {
+		return false, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	for _, t := range at {
+		if t != nil && !t.Before(since) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// IsBrushTag 报告这个标签是不是刷流加的、用来认刷流种子的标签：BrushTagAll 或某个任务的 BrushTaskTag（大小写不敏感）。
+// 追剧接管刷流的种子时去掉它们；站点名与用户自己填的标签不算。
+func IsBrushTag(tag string) bool {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	if tag == BrushTagAll {
+		return true
+	}
+	n, ok := strings.CutPrefix(tag, "pt-brush-")
+	if !ok || n == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(n, 10, 64)
+	return err == nil
 }
 
 // CountActive 返回任务名下仍在做的种子数。

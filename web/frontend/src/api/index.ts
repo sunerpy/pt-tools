@@ -210,11 +210,75 @@ export interface LogsResponse {
   truncated: boolean;
 }
 
+/** 任务记录留着没删的原因（internal/taskrecord 的 Reason），text 是后端给的完整说明 */
+export interface TaskKeptReason {
+  reason: string;
+  text: string;
+  count: number;
+}
+
+/** 读不出种子列表的下载器：有它们时已推送的记录都留着 */
+export interface TaskDownloaderError {
+  id: number;
+  name: string;
+  error: string;
+}
+
+/** 勾选删除的结果：failed 是留着没删的（每条「标题: 原因」在 failed_errors，按原因的合计在 kept） */
 export interface DeleteTasksResponse {
   success: number;
   failed: number;
-  failed_ids: number[];
-  failed_errors: string[];
+  failed_ids: number[] | null;
+  failed_errors: string[] | null;
+  kept?: TaskKeptReason[];
+  downloader_errors?: TaskDownloaderError[];
+}
+
+/** 一张表里删掉（预览时是能删）的条数：没推送过的、种子已经不在下载器里的 */
+export interface TaskCleanupCounts {
+  unpushed: number;
+  gone: number;
+}
+
+/** POST /api/tasks/cleanup 的结果（dry_run 时 active / archive / deleted 是能删的条数） */
+export interface TaskCleanupResult {
+  dry_run: boolean;
+  older_than_days: number;
+  include_archive: boolean;
+  active: TaskCleanupCounts;
+  archive: TaskCleanupCounts;
+  deleted: number;
+  kept_total: number;
+  kept: TaskKeptReason[];
+  downloader_errors: TaskDownloaderError[];
+  /** 最后一次变动还在这几天以内、这次不在范围里的条数（没勾归档时 archive_recent 是 0） */
+  active_recent: number;
+  archive_recent: number;
+}
+
+/** 任务记录的自动清理：retention_days 为 0 是不自动清理 */
+export interface TaskCleanupSettings {
+  retention_days: number;
+}
+
+/** 最近一次自动清理（随归档每 6 小时一次，程序启动时也跑一次）的结果；只在内存里 */
+export interface TaskCleanupAutoRun {
+  at: string;
+  older_than_days: number;
+  active: TaskCleanupCounts;
+  archive: TaskCleanupCounts;
+  deleted: number;
+  kept_total: number;
+  kept: TaskKeptReason[];
+  /** 读不出种子列表的下载器台数：有它们时已推送的记录那一轮都留着 */
+  downloader_errors: number;
+  /** 这一轮没跑完的原因 */
+  error?: string;
+}
+
+/** GET/PUT /api/tasks/cleanup/settings 的结果：last_auto_run 为 null 是这次启动以来还没自动清理过 */
+export interface TaskCleanupSettingsResponse extends TaskCleanupSettings {
+  last_auto_run: TaskCleanupAutoRun | null;
 }
 
 /** 站点代理的模式：全部站点、只有选中的站点、除了选中的站点 */
@@ -671,6 +735,12 @@ export const tasksApi = {
     api.get<TaskListResponse>(`/api/tasks?${params.toString()}`, { signal }),
   stats: () => api.get<TaskStatsResponse>("/api/tasks/stats"),
   batchDelete: (ids: number[]) => api.post<DeleteTasksResponse>("/api/tasks/batch-delete", { ids }),
+  /** 按天数清理任务记录（dryRun 只预览），规则与自动清理相同 */
+  cleanup: (body: { older_than_days: number; include_archive: boolean; dry_run: boolean }) =>
+    api.post<TaskCleanupResult>("/api/tasks/cleanup", body),
+  cleanupSettings: () => api.get<TaskCleanupSettingsResponse>("/api/tasks/cleanup/settings"),
+  saveCleanupSettings: (s: TaskCleanupSettings) =>
+    api.put<TaskCleanupSettingsResponse>("/api/tasks/cleanup/settings", s),
 };
 
 /** 日志目录清单 —— 画板 29 左栏的「文件清单 / 归档」 */
@@ -2656,6 +2726,12 @@ export interface BrushTaskConfig {
   remove_inactive_h: number;
   remove_free_expired_incomplete: boolean;
   remove_with_data: boolean;
+  /** 择优刷流：任务总体积到上限、又有新种子进不来时，换掉上传效率最低的已下完种子（一轮最多 2 个）；要先设任务总体积 */
+  smart_replace?: boolean;
+  /** 择优刷流只换做种满这么多小时的（0 按 24） */
+  smart_min_keep_h?: number;
+  /** 择优刷流只换最近 24 小时上传效率低于这个的（每 GB 每小时上传多少 MB，0 按 50） */
+  smart_max_mb_per_gb_h?: number;
   /** 运行时段（#932）：空 = 全天都能加种。不带时服务器保留原来的，带空数组才清空 */
   run_windows?: BrushRunWindow[];
   /** 运行时段的模式；空值同 inside */
@@ -3705,6 +3781,8 @@ export interface OrganizeSettings {
   watch_realtime: boolean;
   /** 定期扫描与目录监控扫描上一次、下一次大约什么时候（在内存里，重启以后从头算；只在读设置时回） */
   runs?: OrganizeRunTimes;
+  /** 装没装 mediainfo：装了时整理好的文件在后台实测画面（只读，保存时不带） */
+  probe_available?: boolean;
 }
 
 export interface OrganizeRunTimes {
@@ -3714,7 +3792,10 @@ export interface OrganizeRunTimes {
   watch_next?: string;
 }
 
-export type OrganizeSettingsInput = Omit<OrganizeSettings, "auto_since" | "runs">;
+export type OrganizeSettingsInput = Omit<
+  OrganizeSettings,
+  "auto_since" | "runs" | "probe_available"
+>;
 
 /** 刮削内容（和后端 scrape.AllItems 一致） */
 export type MediaScrapeItem =
@@ -4198,6 +4279,11 @@ export interface MediaHistoryItem {
   scrape_status: "" | MediaScrapeStatus;
   /** 刮削出的问题与说明（用了 TMDB 代替的一类） */
   scrape_note: string;
+  /** 实测的画面（mediainfo）：「2160p · HEVC · 杜比视界 P8.1 · HDR10」；还没测或没测成时为空 */
+  probe_summary?: string;
+  /** 没测成的原因（一天以后再试） */
+  probe_note?: string;
+  probed_at?: string;
   scraped_at?: string;
   created_at: string;
   updated_at: string;
@@ -4522,6 +4608,9 @@ export type SubscriptionSource = "manual" | "explore" | "douban" | "chatops" | "
 /** 空串不限；prefer 优先；require 必须有；avoid 不要（只有 Remux 与 HDR 有） */
 export type QualityPref = "" | "prefer" | "require" | "avoid";
 
+/** 质量档案的杜比视界：不限、不要只有杜比视界的（P5）、不要杜比视界。 */
+export type DolbyVisionPref = "" | "no_p5" | "avoid";
+
 export interface SubscribeSettings {
   enabled: boolean;
   search_interval_hours: number;
@@ -4556,6 +4645,7 @@ export interface QualityProfile {
   hdr: QualityPref;
   chinese_subs: QualityPref;
   free: QualityPref;
+  dolby_vision: DolbyVisionPref;
   groups: string[];
   min_size_gb: number;
   max_size_gb: number;
@@ -4718,6 +4808,8 @@ export interface SubscriptionTorrent {
   adopted: boolean;
   status: "downloading" | "done" | "failed" | "replaced";
   message: string;
+  /** 下载中的种子下得怎么样：「下载停了 32 分钟」「下载很慢：……还要约 5 小时」，下得动时为空 */
+  slow_note?: string;
   created_at: string;
   /** 这个种子整理进媒体库的情况：每个视频文件一条整理记录（还没整理过时为空） */
   files?: SubscriptionTorrentFile[];
@@ -4743,10 +4835,23 @@ export interface SubscriptionTorrentFile {
   next_retry_at?: string;
   /** 整理队列正在重试它 */
   retrying?: boolean;
+  /** 实测的画面（mediainfo），还没测或测不了时为空 */
+  probe?: string;
+}
+
+/** 按前几集的发布时间算的预测：当天第几集（0 起）在播出后 from 到 to 分钟出现（负的是播出以前），窗口里每 probe 分钟搜一次 */
+export interface SubscriptionForecast {
+  day_index: number;
+  from_minutes: number;
+  to_minutes: number;
+  samples: number;
+  probe_minutes: number;
 }
 
 export interface SubscriptionDetail extends Subscription {
   torrent_list: SubscriptionTorrent[];
+  /** 按播出时间搜索的追剧攒够了样本时才有 */
+  forecast?: SubscriptionForecast[];
 }
 
 /** 新建订阅前读的条目（GET /api/media/subscriptions/draft，只读） */

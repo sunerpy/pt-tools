@@ -144,9 +144,11 @@ func newDB(t *testing.T) *gorm.DB {
 		&models.MediaTransferHistory{}, &models.TorrentInfo{}, &models.DownloaderSetting{},
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{},
 		&models.MediaSubscribeSetting{}, &models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaLibrary{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaLibrary{}, &models.MediaReleaseSample{},
 		&models.MediaTorrentBlock{}, &models.MediaServer{}, &models.MediaServerItem{}, &models.MediaIssue{},
 		&models.TorrentInfoArchive{}, &models.SiteSetting{}, &models.SettingsGlobal{},
+		// 刷流记录与辅种记录：认领、推送时认刷流的种子与刷流种子的辅种
+		&models.BrushTask{}, &models.BrushTorrent{}, &models.ReseedRecord{}, &models.TorrentTransferJob{},
 	))
 	return db
 }

@@ -2,6 +2,7 @@
  * 订阅（路线图 M11）页面共用的文字与小函数：订阅状态、来源、质量档案的选项、进度、单集与种子状态。
  */
 import type {
+  DolbyVisionPref,
   EpisodeGroup,
   EpisodeRule,
   FollowSchedule,
@@ -156,6 +157,13 @@ export function prefLabel(v: string): string {
   return { "": "不限", prefer: "优先", require: "必须有", avoid: "不要" }[v] ?? v;
 }
 
+/** 质量档案「杜比视界」的选项。P5 只有杜比视界、没有 HDR10 兜底。 */
+export const DOLBY_VISION_OPTIONS: readonly { value: DolbyVisionPref; label: string }[] = [
+  { value: "", label: "不限" },
+  { value: "no_p5", label: "不要只有杜比视界的（P5）" },
+  { value: "avoid", label: "不要杜比视界" },
+];
+
 /** 质量档案的一句话说明：分辨率、来源、编码与几个要求。 */
 export function profileSummary(p: {
   resolutions: string[];
@@ -165,6 +173,7 @@ export function profileSummary(p: {
   hdr: string;
   chinese_subs: string;
   free: string;
+  dolby_vision?: string;
   min_size_gb: number;
   max_size_gb: number;
   exclude_hr: boolean;
@@ -181,6 +190,8 @@ export function profileSummary(p: {
   ] as const) {
     if (v) parts.push(`${name}${prefLabel(v)}`);
   }
+  if (p.dolby_vision === "no_p5") parts.push("不要 P5 杜比视界");
+  else if (p.dolby_vision === "avoid") parts.push("不要杜比视界");
   if (p.min_size_gb > 0 || p.max_size_gb > 0) {
     parts.push(`${p.min_size_gb || 0}–${p.max_size_gb || "∞"} GB`);
   }
@@ -384,4 +395,31 @@ export function ruleText(
 
 export function ruleSource(source: string): string {
   return { manual: "手动", ai: "AI", auto: "自动" }[source] ?? source;
+}
+
+/** 分钟数写成「1 小时 10 分钟」「40 分钟」。 */
+function minutesText(m: number): string {
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  if (!h) return `${r} 分钟`;
+  return r ? `${h} 小时 ${r} 分钟` : `${h} 小时`;
+}
+
+/** 预测窗口相对播出时刻的写法：「播出后 40 分钟到 1 小时 10 分钟」「播出前 20 分钟到播出后 40 分钟」。 */
+function windowText(from: number, to: number): string {
+  if (from >= 0) return `播出后 ${minutesText(from)}到 ${minutesText(to)}`;
+  if (to <= 0) return `播出前 ${minutesText(-from)}到 ${minutesText(-to)}`;
+  return `播出前 ${minutesText(-from)}到播出后 ${minutesText(to)}`;
+}
+
+/** 发布时间预测的一句话：「前几集一般在播出后 40 分钟到 1 小时 10 分钟出现（4 集），那段时间每 10 分钟搜一次」。 */
+export function forecastText(f: {
+  day_index: number;
+  from_minutes: number;
+  to_minutes: number;
+  samples: number;
+  probe_minutes: number;
+}): string {
+  const who = f.day_index > 0 ? `当天第 ${f.day_index + 1} 集` : "前几集";
+  return `${who}一般在${windowText(f.from_minutes, f.to_minutes)}出现（${f.samples} 集），那段时间每 ${f.probe_minutes} 分钟搜一次`;
 }
