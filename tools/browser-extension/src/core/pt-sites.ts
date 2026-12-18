@@ -285,7 +285,6 @@ const NEXUSPHP_DOMAINS: string[] = [
   "xp.m-team.cc",
   "xp.m-team.io",
   "yingk.com",
-  "zhuque.in",
   "zmpt.cc",
   "zp.m-team.io",
   "zrpt.cc",
@@ -350,6 +349,12 @@ const GAZELLE_DOMAINS: string[] = [
   "uhdbits.org",
 ];
 
+/**
+ * 认得出是 PT 站点、但没有一键采集的架构，只能在弹窗里逐页采当前页面。朱雀（zhuque.in）用 TNode：
+ * 页面是前端外壳、数据走 /api 接口，按 NexusPHP 一键采集只会拿到同一个外壳（2026-12-17 核实；以前列在 NexusPHP 里）
+ */
+const MANUAL_ONLY_DOMAINS: string[] = ["zhuque.in"];
+
 /** 站点自己写程序、单独一个架构的站点 */
 const IPTORRENTS_DOMAINS: string[] = ["iptorrents.com"];
 const PIGGO_DOMAINS: string[] = ["piggo.me"];
@@ -359,6 +364,7 @@ const FIREFLY_DOMAINS: string[] = ["star-space.net"];
 
 const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [NEXUSPHP_DOMAINS, "NexusPHP"],
+  [MANUAL_ONLY_DOMAINS, "Unknown"],
   [UNIT3D_DOMAINS, "Unit3D"],
   [GAZELLE_DOMAINS, "Gazelle"],
   [IPTORRENTS_DOMAINS, "IPTorrents"],
@@ -368,6 +374,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
   ...NEXUSPHP_DOMAINS,
+  ...MANUAL_ONLY_DOMAINS,
   ...UNIT3D_DOMAINS,
   ...GAZELLE_DOMAINS,
   ...IPTORRENTS_DOMAINS,
