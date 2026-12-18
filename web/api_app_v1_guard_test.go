@@ -208,3 +208,17 @@ func TestAppGuard_RemoteDevice(t *testing.T) {
 	assert.Equal(t, "success", entries[1].Result)
 	assert.Equal(t, true, entries[1].Args["resume_torrents"])
 }
+
+// App API 只给出恢复人的通道（web、api_token、remote_device、ChatOps 通道），不给出网页登录用户名或令牌编号
+func TestAppGuardSiteView_ResumedByChannelOnly(t *testing.T) {
+	for in, want := range map[string]string{
+		"web:admin":          "web",
+		"api_token:12":       "api_token",
+		"remote_device:dev1": "remote_device",
+		"telegram:10086":     "telegram",
+		"":                   "",
+		"web":                "web",
+	} {
+		assert.Equal(t, want, appGuardSiteView(guard.SiteStatus{ResumedBy: in}).ResumedBy, in)
+	}
+}

@@ -2393,7 +2393,7 @@ components:
         resumed_at: { type: integer, format: int64, description: Unix 秒；最近一次手动恢复的时间 }
         resumed_by:
           type: string
-          description: 最近一次是谁恢复的：web:用户名、api_token:令牌编号、remote_device:设备编号，或 ChatOps 的「通道:用户」
+          description: 最近一次经哪个通道恢复：web、api_token、remote_device，或 ChatOps 的通道名（不含用户名与编号）
         disabled: { type: boolean, description: 站点设置里关掉了保护 }
         active:
           {

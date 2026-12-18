@@ -117,10 +117,17 @@ func appGuardMetrics(m *guard.Metrics) *AppGuardMetrics {
 	}
 }
 
+// resumedChannel 只取恢复人的通道部分（web、api_token、remote_device、ChatOps 通道）：
+// 网页登录用户名、令牌与设备编号不经 App API 给出。
+func resumedChannel(by string) string {
+	channel, _, _ := strings.Cut(by, ":")
+	return channel
+}
+
 func appGuardSiteView(st guard.SiteStatus) AppGuardSite {
 	v := AppGuardSite{
 		Site: st.Site, Name: st.Name, State: st.State, Signal: st.Signal, SignalLabel: st.SignalLabel, Reason: st.Reason,
-		TrippedAt: unixPtr(st.TrippedAt), Metrics: appGuardMetrics(st.Metrics), ResumedAt: unixPtr(st.ResumedAt), ResumedBy: st.ResumedBy,
+		TrippedAt: unixPtr(st.TrippedAt), Metrics: appGuardMetrics(st.Metrics), ResumedAt: unixPtr(st.ResumedAt), ResumedBy: resumedChannel(st.ResumedBy),
 		Disabled: st.Disabled, Active: st.Active, Paused: st.Paused, PausePending: st.PausePending, ResumePending: st.ResumePending,
 		LastSampleAt: unixPtr(st.LastSampleAt),
 	}

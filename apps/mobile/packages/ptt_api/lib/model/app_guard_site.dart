@@ -87,7 +87,7 @@ class AppGuardSite {
   ///
   int? resumedAt;
 
-  /// 最近一次是谁恢复的：web:用户名、api_token:令牌编号、remote_device:设备编号，或 ChatOps 的「通道:用户」
+  /// 最近一次经哪个通道恢复：web、api_token、remote_device，或 ChatOps 的通道名（不含用户名与编号）
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
   /// does not include a default value (using the "default:" property), however, the generated
