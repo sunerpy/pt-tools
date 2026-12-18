@@ -2,6 +2,7 @@ package internal
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/sunerpy/pt-tools/internal/guard"
 )
@@ -18,4 +19,11 @@ func IsGuardBlocked(err error) bool { return errors.Is(err, guard.ErrBlocked) }
 // GuardBlockedResult 是推送被分享率保护拦下时的结果：Success 为假，状态 PushStatusBlockedByGuard，消息写明站点与恢复方式。
 func GuardBlockedResult(site, torrentHash string) *PushTorrentResult {
 	return &PushTorrentResult{TorrentHash: torrentHash, Status: PushStatusBlockedByGuard, Message: GuardBlockedMessage(site)}
+}
+
+// heldStartNote 是已经在下载器里的种子因为分享率保护没有开始时，附在结果说明后面的话（RSS 补记账、追剧接管刷流暂停的种子）：
+// 种子已经记进保护暂停表，恢复保护时一并开始。
+func heldStartNote(site string) string {
+	return fmt.Sprintf("站点 %s 的分享率保护已触发，没有开始下载；种子保持暂停，到「全局设置 → 分享率保护」恢复时一并开始",
+		guard.DisplayName(site))
 }

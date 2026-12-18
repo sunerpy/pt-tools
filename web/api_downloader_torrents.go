@@ -18,7 +18,9 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/events"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 )
@@ -956,6 +958,13 @@ func (s *Server) apiAddDownloaderTorrent(w http.ResponseWriter, r *http.Request)
 		source = strings.TrimSpace(req.SourceURL)
 	}
 
+	// 分享率保护：按种子文件的 tracker（种子地址按主机名）认站点，站点已触发时不添加。磁力链接认不出站点，放行
+	site := downloaderAddSite(newDownloaderAddResolver(), torrentBytes, source)
+	if _, tripped := guard.Default().Tripped(site); tripped {
+		http.Error(w, ptinternal.GuardBlockedMessage(site), http.StatusConflict)
+		return
+	}
+
 	resp := AddDownloaderTorrentResponse{Results: make([]AddDownloaderTorrentResult, 0, len(records))}
 	for _, rec := range records {
 		dl, err := acquireDownloader(r.Context(), dm, rec.Name)
@@ -969,57 +978,84 @@ func (s *Server) apiAddDownloaderTorrent(w http.ResponseWriter, r *http.Request)
 			})
 			continue
 		}
-		release, guardErr := reserveDownloaderAddDiskBudget(r.Context(), dl, torrentBytes, source)
-		if guardErr != nil {
-			resp.FailedCount++
-			resp.Results = append(resp.Results, AddDownloaderTorrentResult{
-				DownloaderID:   rec.ID,
-				DownloaderName: rec.Name,
-				Success:        false,
-				Message:        guardErr.Error(),
-			})
-			continue
-		}
-
-		var result downloader.AddTorrentResult
-		if len(torrentBytes) > 0 {
-			result, err = dl.AddTorrentFileEx(torrentBytes, opt)
-		} else {
-			result, err = dl.AddTorrentEx(source, opt)
-		}
-		// 推送前辅种缓存的这台下载器的种子列表里没有刚加的这个（报错时也丢：可能其实加进去了，#933 刷流评审）
-		ptinternal.ForgetPushList(rec.ID)
-		if err != nil || !result.Success {
-			release()
-		}
-
-		if err != nil {
-			resp.FailedCount++
-			resp.Results = append(resp.Results, AddDownloaderTorrentResult{
-				DownloaderID:   rec.ID,
-				DownloaderName: rec.Name,
-				Success:        false,
-				Message:        err.Error(),
-			})
-			continue
-		}
-
-		if result.Success {
+		item := addToDownloader(r.Context(), dl, rec, site, torrentBytes, source, opt)
+		if item.Success {
 			resp.SuccessCount++
 		} else {
 			resp.FailedCount++
 		}
-		resp.Results = append(resp.Results, AddDownloaderTorrentResult{
-			DownloaderID:   rec.ID,
-			DownloaderName: rec.Name,
-			Success:        result.Success,
-			TaskID:         result.ID,
-			Hash:           result.Hash,
-			Message:        fmt.Sprint(result.Message),
-		})
+		resp.Results = append(resp.Results, item)
 	}
 
 	writeJSON(w, resp)
+}
+
+// newDownloaderAddResolver 是下载器页面直接添加时认站点用的解析器（测试里换成只认测试站点的）。
+var newDownloaderAddResolver = v2.NewTrackerResolver
+
+// downloaderAddSite 认出下载器页面直接添加的种子属于哪个站点（分享率保护按站点拦）：有种子文件时按文件里的 tracker，
+// 否则按种子地址的主机名（站点的下载链接）。磁力链接与认不出的返回空（放行）。
+func downloaderAddSite(resolver *v2.TrackerResolver, torrentBytes []byte, source string) string {
+	if len(torrentBytes) > 0 {
+		parsed, err := v2.ParseTorrent(torrentBytes)
+		if err != nil {
+			return ""
+		}
+		urls := []string{parsed.Announce}
+		for _, tier := range parsed.AnnounceList {
+			urls = append(urls, tier...)
+		}
+		for _, u := range urls {
+			if id, ok := resolver.Resolve(u); ok {
+				return id
+			}
+		}
+		return ""
+	}
+	if source == "" || strings.HasPrefix(strings.ToLower(source), "magnet:") {
+		return ""
+	}
+	if id, ok := resolver.Resolve(source); ok {
+		return id
+	}
+	return ""
+}
+
+// addToDownloader 把种子加进一台下载器：分享率保护（持站点读锁到加入返回）、磁盘保护，再加入。
+// 锁的顺序与推送一样：先保护读锁，再 PushMutex（在 reserveDownloaderAddDiskBudget 里）。
+func addToDownloader(ctx context.Context, dl downloader.Downloader, rec downloaderRecord, site string, torrentBytes []byte, source string,
+	opt downloader.AddTorrentOptions,
+) AddDownloaderTorrentResult {
+	item := AddDownloaderTorrentResult{DownloaderID: rec.ID, DownloaderName: rec.Name}
+	hold, err := guard.Default().Hold(site)
+	if err != nil {
+		item.Message = ptinternal.GuardBlockedMessage(site)
+		return item
+	}
+	defer hold()
+	release, err := reserveDownloaderAddDiskBudget(ctx, dl, torrentBytes, source)
+	if err != nil {
+		item.Message = err.Error()
+		return item
+	}
+
+	var result downloader.AddTorrentResult
+	if len(torrentBytes) > 0 {
+		result, err = dl.AddTorrentFileEx(torrentBytes, opt)
+	} else {
+		result, err = dl.AddTorrentEx(source, opt)
+	}
+	// 推送前辅种缓存的这台下载器的种子列表里没有刚加的这个（报错时也丢：可能其实加进去了，#933 刷流评审）
+	ptinternal.ForgetPushList(rec.ID)
+	if err != nil || !result.Success {
+		release()
+	}
+	if err != nil {
+		item.Message = err.Error()
+		return item
+	}
+	item.Success, item.TaskID, item.Hash, item.Message = result.Success, result.ID, result.Hash, fmt.Sprint(result.Message)
+	return item
 }
 
 // reserveDownloaderAddDiskBudget executes the disk-protect gate for the manual
