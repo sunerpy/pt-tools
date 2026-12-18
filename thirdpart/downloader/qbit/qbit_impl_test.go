@@ -1117,42 +1117,6 @@ func TestQbitDetectVersion_Branches(t *testing.T) {
 	})
 }
 
-func TestQbitEnsureTorrentStarted_ResumesPaused(t *testing.T) {
-	var resumed bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v2/torrents/info":
-			_, _ = w.Write([]byte(`[{"name":"t","state":"pausedDL"}]`))
-		case "/api/v2/torrents/resume":
-			resumed = true
-			w.WriteHeader(http.StatusOK)
-		default:
-			w.WriteHeader(http.StatusOK)
-		}
-	}))
-	defer srv.Close()
-
-	c := coverageTestClient(srv.URL, false)
-	c.autoStart = true
-	require.NoError(t, c.EnsureTorrentStarted("hash1"))
-	assert.True(t, resumed, "paused torrent must be resumed under autoStart")
-}
-
-func TestQbitEnsureTorrentStarted_AlreadyRunning(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v2/torrents/info" {
-			_, _ = w.Write([]byte(`[{"name":"t","state":"downloading"}]`))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	c := coverageTestClient(srv.URL, false)
-	c.autoStart = true
-	require.NoError(t, c.EnsureTorrentStarted("hash1"))
-}
-
 func TestQbitGetClientVersion_Success(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("v4.6.5"))

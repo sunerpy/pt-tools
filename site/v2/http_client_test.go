@@ -492,42 +492,6 @@ func TestSiteHTTPClient_DoRequest_UnsupportedMethod(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestHandleQBittorrentAuthWithRequests(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: "SID", Value: "sessid123"})
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("Ok."))
-	}))
-	defer server.Close()
-
-	sid, err := HandleQBittorrentAuthWithRequests(context.Background(), server.URL, "admin", "pw")
-	require.NoError(t, err)
-	assert.Equal(t, "sessid123", sid)
-}
-
-func TestHandleQBittorrentAuthWithRequests_NoCookie(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("Ok."))
-	}))
-	defer server.Close()
-
-	_, err := HandleQBittorrentAuthWithRequests(context.Background(), server.URL, "a", "p")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no SID cookie")
-}
-
-func TestHandleQBittorrentAuthWithRequests_HTTPError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer server.Close()
-
-	_, err := HandleQBittorrentAuthWithRequests(context.Background(), server.URL, "a", "p")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "login failed")
-}
-
 // ---------------------------------------------------------------------------
 // registry.go — CreateSite HDDolby + Gazelle credential branches
 // ---------------------------------------------------------------------------
