@@ -96,6 +96,7 @@ type searchIn struct {
 	FreeOnly   bool     `json:"free_only,omitempty" jsonschema:"only free torrents"`
 	MinSeeders int      `json:"min_seeders,omitempty" jsonschema:"only torrents with at least this many seeders"`
 	Limit      int      `json:"limit,omitempty" jsonschema:"return at most this many results, 1 to 100 (default 20)"`
+	Section    string   `json:"section,omitempty" jsonschema:"M-Team only: normal (default) or adult (the adult section); other sites ignore it. Use adult only when the user asks for adult content"`
 }
 
 type torrentIn struct {
@@ -353,6 +354,7 @@ func registerTools(s *sdk.Server, d *Deps) {
 	register(s, d, spec{
 		name: "search_torrents", title: "Search PT sites", openWorld: true,
 		min: map[string]float64{"min_seeders": 0, "limit": 1}, max: map[string]float64{"limit": 100},
+		enums:       map[string][]any{"section": {"normal", "adult"}},
 		description: "Search torrents on the user's enabled PT sites. Results have site and torrent_id (use them with push_torrent), size, seeders, free/discount status and H&R. No download links are returned.",
 	}, func(in searchIn) (call, error) {
 		kw := strings.TrimSpace(in.Keyword)
@@ -364,10 +366,15 @@ func registerTools(s *sdk.Server, d *Deps) {
 			limit = 20
 		}
 		limit = min(limit, 100)
+		body := map[string]any{
+			"keyword": kw, "sites": in.Sites, "category": in.Category, "free_only": in.FreeOnly, "min_seeders": in.MinSeeders,
+		}
+		if in.Section != "" {
+			// 只对 M-Team 生效，别的站点由 App API 忽略（#987）
+			body["section"] = in.Section
+		}
 		return call{
-			req: Request{Method: http.MethodPost, Path: "/search", Body: map[string]any{
-				"keyword": kw, "sites": in.Sites, "category": in.Category, "free_only": in.FreeOnly, "min_seeders": in.MinSeeders,
-			}},
+			req: Request{Method: http.MethodPost, Path: "/search", Body: body},
 			shape: func(out map[string]any) map[string]any {
 				if items, ok := out["items"].([]any); ok && len(items) > limit {
 					out["items"], out["truncated"] = items[:limit], true
