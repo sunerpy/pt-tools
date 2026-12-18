@@ -256,3 +256,43 @@ func TestOnSaved_PartialIgnored(t *testing.T) {
 	var nilGuard *Guard
 	nilGuard.OnUserInfoSaved(t.Context(), "hdsky", v2.UserInfo{}, false)
 }
+
+// 上次读下载器以后才加进来的种子：第一次见到时它的下载全发生在上次读以后，全部算进来（QA C3：两次检测之间推送、
+// 下了一大段的付费种不能当成无法解释的计费）；上次读以前就有、只是没读到的仍记 0；重新加入（负增量且加入时间在上次见到以后）
+// 按新的累计值算。下载器第一次读（没有任何标记）时一律记 0。
+func TestLedger_AddedSinceLastRead(t *testing.T) {
+	e := newEnv(t)
+	dl := e.dl(1)
+	now := e.clock()
+	e.info(models.TorrentInfo{SiteName: "hdsky", TorrentID: "9", TorrentHash: ptr("eeee"), FreeLevel: "NONE", FreeValidity: "not_free"})
+	// 下载器第一次读：加入时间再新也记 0（保护刚装上时不追算）
+	dl.put(downloader.Torrent{InfoHash: "aaaa", Tracker: tracker("hdsky"), TotalDownloaded: 5 * gib, DateAdded: now.Add(time.Minute).Unix()})
+	e.save("hdsky", 1000*gib, 500*gib)
+	assert.Zero(t, e.cum("hdsky").PTBillableCum)
+
+	// 两次读之间推送的付费种下了 60 GiB；另一个上次读以前就加了、没读到的旧种子不追算
+	e.advance(30 * time.Minute)
+	dl.put(downloader.Torrent{InfoHash: "eeee", Tracker: tracker("hdsky"), TotalDownloaded: 60 * gib, DateAdded: e.clock().Add(-10 * time.Minute).Unix()})
+	dl.put(downloader.Torrent{InfoHash: "ffff", Tracker: tracker("hdsky"), TotalDownloaded: 70 * gib, DateAdded: now.Add(-48 * time.Hour).Unix()})
+	e.save("hdsky", 1000*gib, 560*gib)
+	assert.Equal(t, 60*gib, e.cum("hdsky").PTBillableCum, "上次读以后加进来的种子按全部下载量算")
+
+	// 重新加入：累计值变小、加入时间在上次见到以后，按新的累计值算
+	e.advance(30 * time.Minute)
+	dl.setDownloaded("aaaa", 2*gib)
+	dl.torrents["aaaa"].DateAdded = e.clock().Add(-5 * time.Minute).Unix()
+	e.save("hdsky", 1000*gib, 562*gib)
+	assert.Equal(t, 62*gib, e.cum("hdsky").PTBillableCum)
+}
+
+// 空下载器也记下读过的时间：之后第一次推送进来的付费种按全部下载量算。
+func TestLedger_EmptyDownloaderRemembersRead(t *testing.T) {
+	e := newEnv(t)
+	dl := e.dl(1)
+	e.info(models.TorrentInfo{SiteName: "hdsky", TorrentID: "9", TorrentHash: ptr("eeee"), FreeLevel: "NONE", FreeValidity: "not_free"})
+	e.save("hdsky", 1000*gib, 500*gib)
+	e.advance(30 * time.Minute)
+	dl.put(downloader.Torrent{InfoHash: "eeee", Tracker: tracker("hdsky"), TotalDownloaded: 60 * gib, DateAdded: e.clock().Add(-10 * time.Minute).Unix()})
+	e.save("hdsky", 1000*gib, 560*gib)
+	assert.Equal(t, 60*gib, e.cum("hdsky").PTBillableCum)
+}
