@@ -349,15 +349,16 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	// 用全局互斥锁串行化整个 check + Reserve + push 临界区。pre_reserved 只算还没出现在下载器里的推送（见 PendingForGate）。
 	var pushTorrentSize int64
 	releaseReservation := func() {}
-	// unlockPush 放开 PushMutex（没拿时什么也不做，可以重复调用）：下载器说原来就有这个种子时提前放开，再去接管或记账
+	// unlockPush 放开下面拿的全局推送锁（没拿时什么也不做，可以重复调用）：下载器说原来就有这个种子时提前放开，
+	// 再去接管或记账；记账写成以后也放开，开始并确认（最多几秒）不占着它
 	unlockPush := func() {}
+	defer func() { unlockPush() }()
 	// 数据已经在盘上时不再占用空间，不走磁盘保护
 	diskProtectOn := record && glErr == nil && glOnly.CleanupDiskProtect && glOnly.CleanupMinDiskSpaceGB > 0
 	if diskProtectOn {
 		mu := PushMutex()
 		mu.Lock()
 		unlockPush = sync.OnceFunc(mu.Unlock)
-		defer unlockPush()
 
 		freeSpace, spaceErr := dl.GetClientFreeSpace(ctx)
 		if spaceErr != nil {
@@ -439,7 +440,6 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			mu := PushMutex()
 			mu.Lock()
 			unlockPush = sync.OnceFunc(mu.Unlock)
-			defer unlockPush()
 		}
 		capSize := pushTorrentSize
 		if capSize == 0 {
@@ -635,12 +635,12 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	case startAfter && pauseDueBy(snap, req.Policy.Now().Add(resumeGuard)):
 		res.Status, res.Message = PushStatusPushedPaused, pauseDueMessage
 	case startAfter:
-		// 开始下载仍在加入前取的保护读锁里：查状态到开始之间不会触发（不另取 HoldStart：读锁不可重入，
-		// 这时可能还持着 PushMutex）。触发要等这里放开读锁，暂停扫描会看到它在下载、把它暂停
-		if resumeErr := dl.ResumeTorrent(taskID); resumeErr != nil {
-			sLogger().Warnf("[PushTorrent] 种子已暂停加入并登记了免费结束监控，但开始下载失败: site=%s, id=%s, %v", req.SiteID, req.TorrentID, resumeErr)
-			res.Status, res.Message = PushStatusPushedPaused, fmt.Sprintf("已暂停加入，开始下载失败: %v", resumeErr)
-		}
+		// 加入与记账都做完了：放开全局推送锁，开始并确认最多要几秒，不挡着别的推送。开始仍在加入前取的保护读锁里：
+		// 查状态到开始之间不会触发（不另取 HoldStart：读锁不可重入）；触发要等这里放开读锁，暂停扫描会看到它在下载、把它暂停
+		unlockPush()
+		applyStartOutcome(res, req, startAndConfirm(ctx, dl, taskID, func() bool {
+			return !pauseDueBy(snap, req.Policy.Now().Add(resumeGuard))
+		}))
 	}
 	releaseGuard()
 	// 记账已在库里（周期对账从库里重建）；内存定时器在开始之后才登记：到期暂停不会抢在开始之前执行、又被开始撤掉
@@ -832,10 +832,14 @@ func adoptExistingTorrent(ctx context.Context, dl downloader.Downloader, target 
 			sLogger().Infof("[PushTorrent] 补记账后没有开始下载（分享率保护已触发）: site=%s, id=%s, hash=%s", req.SiteID, req.TorrentID, hash)
 			res.Message += "；" + heldStartNote(req.SiteID)
 		} else {
-			if err := dl.ResumeTorrent(hash); err != nil {
-				sLogger().Warnf("[PushTorrent] 补记账后开始下载失败: site=%s, id=%s, %v", req.SiteID, req.TorrentID, err)
-			}
+			// 补上记账的是上一次自己暂停加入的任务：同样开始以后读回状态（见 startAndConfirm）；跳过的结果仍按已存在报
+			out := startAndConfirm(ctx, dl, hash, func() bool { return !pauseDueBy(snap, req.Policy.Now().Add(resumeGuard)) })
 			rel()
+			if msg := startFailureMessage(out); msg != "" {
+				sLogger().Warnf("[PushTorrent] 补记账后开始下载没有生效: site=%s, id=%s, %s", req.SiteID, req.TorrentID, msg)
+				recordStartFailure(req.SiteID, req.TorrentID, msg)
+				res.Message += "；" + msg
+			}
 		}
 	}
 	if decision.Monitor {
