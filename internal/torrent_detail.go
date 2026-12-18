@@ -74,8 +74,8 @@ func GetTorrentDetailForTest(ctx context.Context, siteName models.SiteGroup, ite
 			}
 			sLogger().Debugf("[TorrentDetail] %s: Name=%s, SubTitle=%s, IsFree=%v", siteName, result.Title, result.Tag, result.IsFree)
 			return result, nil
-		case v2.SchemaNexusPHP, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaPigGo:
-			// IPTorrents、FireFly（Star-space）也是用 Cookie 读详情页，猪猪用存取令牌读实验室接口：都经站点驱动的
+		case v2.SchemaNexusPHP, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaPigGo, v2.SchemaTTG:
+			// IPTorrents、FireFly（Star-space）、TTG 也是用 Cookie 读详情页，猪猪用存取令牌读实验室接口：都经站点驱动的
 			// TorrentDetailFetcher 取（与 RSS 取详情同一条路）
 			detail, err := fetchSiteDetail(ctx, siteName, item, def.Schema)
 			if err != nil {

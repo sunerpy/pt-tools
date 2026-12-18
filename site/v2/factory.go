@@ -142,6 +142,11 @@ type PigGoOptions struct {
 	APIKey string `json:"apiKey"`
 }
 
+// TTGOptions 是 TTG 站点实例的凭据：登录后浏览器里的整串 Cookie。
+type TTGOptions struct {
+	Cookie string `json:"cookie"`
+}
+
 type SiteFactory struct {
 	logger *zap.Logger
 }
@@ -163,6 +168,7 @@ var typeToSchemaMap = map[string]Schema{
 	"iptorrents": SchemaIPTorrents,
 	"firefly":    SchemaFireFly,
 	"piggo":      SchemaPigGo,
+	"ttg":        SchemaTTG,
 }
 
 func typeToSchema(t string) Schema {

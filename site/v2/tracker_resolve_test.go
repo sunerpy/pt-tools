@@ -51,6 +51,7 @@ func TestParseDownloadURL(t *testing.T) {
 	ipt := &SiteDefinition{ID: "ipt", Schema: SchemaIPTorrents, URLs: []string{"https://ipt.example.com/"}}
 	ff := &SiteDefinition{ID: "ff", Schema: SchemaFireFly, URLs: []string{"https://ff.example.com/"}}
 	pig := &SiteDefinition{ID: "pig", Schema: SchemaPigGo, URLs: []string{"https://api.pig.example.com/"}, WebURL: "https://pig.example.com/"}
+	ttg := &SiteDefinition{ID: "ttg", Schema: SchemaTTG, URLs: []string{"https://ttg.example.com/"}}
 	cases := []struct {
 		def  *SiteDefinition
 		raw  string
@@ -95,6 +96,14 @@ func TestParseDownloadURL(t *testing.T) {
 		{pig, "https://pig.example.com/details.php?id=57403", ""},
 		{pig, "https://evil.example.net/download.php?id=57403", ""},
 		{pig, "https://evil.example.net/v1/web/torrents/57403/dl/x", ""},
+		// TTG 的下载地址是 /dl/{id}/{Cookie 下载用的数字或个人 passkey}；打包下载与种子页不是
+		{ttg, "https://ttg.example.com/dl/843981/587", "843981"},
+		{ttg, "https://ttg.example.com/dl/843981/FAKE_TEST_PASSKEY", "843981"},
+		{ttg, "https://ttg.example.com/dl/843981/zip/4593", ""},
+		{ttg, "https://ttg.example.com/dl/abc/587", ""},
+		{ttg, "https://ttg.example.com/t/843981/", ""},
+		{ttg, "https://ttg.example.com/download.php?id=843981", ""},
+		{ttg, "https://evil.example.net/dl/843981/587", ""},
 		{nil, "https://hdsky.me/download.php?id=1", ""},
 		{nexus, "::bad", ""},
 	}
@@ -117,9 +126,10 @@ func TestParseDownloadURL(t *testing.T) {
 
 // ParseTorrentPageURL 给 RSS 条目认编号：下载地址照 ParseDownloadURL；FireFly 两个区的详情页与下载地址共用编号，也认；
 // 猪猪另认网页的详情页 /detail/{id}、/torrents/{id} 与实验室接口的 /v1/api/torrents/{id}（它的订阅格式没有核实，
-// guid 可能是详情页地址）。别的架构只认下载地址。
+// guid 可能是详情页地址）；TTG 另认种子页 /t/{id}/ 与 details.php?id=。别的架构只认下载地址。
 func TestParseTorrentPageURL(t *testing.T) {
 	nexus := &SiteDefinition{ID: "hdsky", Schema: SchemaNexusPHP, URLs: []string{"https://hdsky.me/"}}
+	ttg := &SiteDefinition{ID: "ttg", Schema: SchemaTTG, URLs: []string{"https://ttg.example.com/"}}
 	ff := &SiteDefinition{ID: "ff", Schema: SchemaFireFly, URLs: []string{"https://ff.example.com/"}}
 	pig := &SiteDefinition{ID: "pig", Schema: SchemaPigGo, URLs: []string{"https://api.pig.example.com/"}, WebURL: "https://pig.example.com/"}
 	cases := []struct {
@@ -127,6 +137,13 @@ func TestParseTorrentPageURL(t *testing.T) {
 		raw  string
 		want string
 	}{
+		{ttg, "https://ttg.example.com/t/843981/", "843981"},
+		{ttg, "https://ttg.example.com/t/843981", "843981"},
+		{ttg, "https://ttg.example.com/details.php?id=843981&hit=1", "843981"},
+		{ttg, "https://ttg.example.com/dl/843981/FAKE_TEST_PASSKEY", "843981"},
+		{ttg, "https://ttg.example.com/userdetails.php?id=1", ""},
+		{ttg, "https://ttg.example.com/t/abc/", ""},
+		{ttg, "https://evil.example.net/t/843981/", ""},
 		{ff, "https://ff.example.com/p_torrent/download.php?tid=42&passkey=x", "42"},
 		{ff, "https://ff.example.com/p_torrent/video_detail.php?tid=42", "42"},
 		{ff, "https://ff.example.com/p_torrent/video_detail.php?tid=42&peer=1", "42"},

@@ -72,6 +72,8 @@ const (
 	SiteFireFly SiteKind = "firefly"
 	// SitePigGo 是猪猪（piggo.me）自己写的站点程序（实验室接口 + 存取令牌）
 	SitePigGo SiteKind = "piggo"
+	// SiteTTG 是 TTG（totheglory.im）自己的站点程序（网页 + Cookie）
+	SiteTTG SiteKind = "ttg"
 )
 
 // AuthMethod represents the authentication method for a site
@@ -129,12 +131,16 @@ const (
 	// SchemaPigGo 是猪猪（piggo.me）2026-11 换上的站点自己写的程序：不再是 NexusPHP，给程序用的是「实验室接口」
 	// （/v1/api，存取令牌放在 Authorization: Bearer 里）；驱动由站点定义的 CreateDriver 提供（definitions/piggo.go）
 	SchemaPigGo Schema = "PigGo"
+	// SchemaTTG 是 TTG（totheglory.im）自己的站点程序：页面像早年的 TBSource（browse.php、userdetails.php），
+	// 地址与写法都和 NexusPHP 不同（种子页 /t/{id}/、下载 /dl/{id}/…、签到 signed.php），没有给第三方用的 API，
+	// 用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/ttg.go）
+	SchemaTTG Schema = "TTG"
 )
 
 // IsValid checks if the schema is a known valid value
 func (s Schema) IsValid() bool {
 	switch s {
-	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo:
+	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG:
 		return true
 	default:
 		return false
@@ -167,6 +173,8 @@ func (s Schema) ToSiteKind() SiteKind {
 		return SiteFireFly
 	case SchemaPigGo:
 		return SitePigGo
+	case SchemaTTG:
+		return SiteTTG
 	default:
 		return SiteNexusPHP // Default fallback
 	}

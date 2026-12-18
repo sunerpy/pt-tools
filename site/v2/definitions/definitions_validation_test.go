@@ -296,6 +296,8 @@ func fakeOptionsForSchema(schema v2.Schema) json.RawMessage {
 		return json.RawMessage(`{"cookie":"ffid=1; ff1=FAKE; ff2=FAKE"}`)
 	case v2.SchemaPigGo:
 		return json.RawMessage(`{"apiKey":"FAKE_TEST_PIGGO_TOKEN"}`)
+	case v2.SchemaTTG:
+		return json.RawMessage(`{"cookie":"uid=1; pass=FAKE"}`)
 	default:
 		return json.RawMessage(`{}`)
 	}
