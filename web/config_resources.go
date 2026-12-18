@@ -157,12 +157,15 @@ func (s *Server) configResources() []*configResource {
 				"push_sources":        "推送前辅种参与的入口：rss、free_watch、subscribe、brush（刷流只查不辅种：别处已有这份数据就不收）、manual（网页推送一个种子时先问）",
 				"push_downloader_ids": "推送前辅种在哪些下载器里找（downloaders 的 id），空是全部启用的",
 				"push_incomplete":     "原种子没下完时：wait（等它下完）或 download（照常下载）",
+				"skip_hash_check":     "辅种跳过校验，默认关：只对 qBittorrent、原种子每个文件都下完的辅种生效，转移做种照常校验",
 			},
 			Impact: []string{
 				"开着、有令牌时按间隔自动辅种：会往下载器里加种子",
 				"开着推送前辅种时：选了的入口（RSS、等免费、订阅）推送前先在下载器里找同一个种子或文件完全相同的种子，" +
 					"找到就加进数据所在的下载器辅种、不再下载，种子不进入口选的下载器；选了刷流时只查不辅种，下载器里已有这份数据就不收；" +
 					"选了手动推送时网页推送一个种子以前先问改为辅种还是照常下载",
+				"开着辅种跳过校验时：辅种加进 qBittorrent 不校验、马上开始做种；数据要是和种子对不上，" +
+					"qBittorrent 要到做种时读到坏块才发现，那时会重新校验并去下载缺的部分",
 			},
 		},
 		{

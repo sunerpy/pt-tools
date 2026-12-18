@@ -51,3 +51,25 @@ func TestReseedPush_UpgradeAddsColumns(t *testing.T) {
 	require.NoError(t, db.First(&j).Error)
 	assert.Empty(t, j.Origin)
 }
+
+// 辅种跳过校验（#1033）也只加列：旧表升级以后有 reseed_settings.skip_hash_check 与 torrent_transfer_jobs.skip_check，旧行是假（照常校验）。
+func TestReseedSkipCheck_UpgradeAddsColumns(t *testing.T) {
+	db := newMemDB(t)
+	require.NoError(t, db.AutoMigrate(&ReseedSetting{}, &TorrentTransferJob{}))
+	require.NoError(t, db.Migrator().DropColumn(&ReseedSetting{}, "skip_hash_check"))
+	require.NoError(t, db.Migrator().DropColumn(&TorrentTransferJob{}, "skip_check"))
+	require.NoError(t, db.Exec("INSERT INTO reseed_settings (id, enabled) VALUES (1, 1)").Error)
+	require.NoError(t, db.Exec("INSERT INTO torrent_transfer_jobs (kind, source_downloader_id, target_downloader_id, info_hash, state) VALUES (?, 1, 1, 'h', ?)",
+		JobKindReseed, TransferExported).Error)
+
+	require.NoError(t, db.AutoMigrate(&ReseedSetting{}, &TorrentTransferJob{}))
+	assert.True(t, db.Migrator().HasColumn(&ReseedSetting{}, "skip_hash_check"))
+	assert.True(t, db.Migrator().HasColumn(&TorrentTransferJob{}, "skip_check"))
+	var s ReseedSetting
+	require.NoError(t, db.First(&s, 1).Error)
+	assert.True(t, s.Enabled)
+	assert.False(t, s.SkipHashCheck)
+	var j TorrentTransferJob
+	require.NoError(t, db.First(&j).Error)
+	assert.False(t, j.SkipCheck, "旧任务照常校验")
+}

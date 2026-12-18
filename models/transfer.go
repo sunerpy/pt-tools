@@ -81,6 +81,10 @@ type TorrentTransferJob struct {
 	Progress float64 `gorm:"not null;default:0" json:"progress"`
 	// RecheckIssued 表示已经让目标下载器开始校验。
 	RecheckIssued bool `gorm:"not null;default:false" json:"recheck_issued"`
+	// SkipCheck 是建辅种任务时定下的「跳过校验」（#1033）：设置里开着、下载器是 qBittorrent、原种子每个文件都下完了。
+	// 为真时加入目标时让 qBittorrent 不校验、按完整数据加入，加进去就是 100% 时不再让它校验；没按跳过加入（进度不是 100%）时照常校验。
+	// 只有辅种任务（Kind 是 reseed）会设；转移做种永远是假
+	SkipCheck bool `gorm:"not null;default:false" json:"skip_check"`
 	// TorrentData 是导出的种子文件；任务结束时清空。
 	TorrentData []byte `gorm:"type:blob" json:"-"`
 	RuleID      *uint  `gorm:"index" json:"rule_id,omitempty"`

@@ -66,4 +66,16 @@ func TestPushTorrent_ContentLayout(t *testing.T) {
 	assert.Equal(t, map[string]any{"contentLayout": "NoSubfolder", "root_folder": "false"}, captured[2].AdvanceOptions)
 	assert.Nil(t, captured[3].AdvanceOptions, "没给布局时不传，按 qB 的设置")
 	assert.True(t, captured[3].ForceSavePath)
+	for _, c := range captured {
+		assert.False(t, c.SkipHashCheck, "没要求跳过校验")
+	}
+
+	// #1033：辅种要求跳过校验时原样交给下载器；数据不在盘上的推送就算带了也不跳过
+	skip := reuse(downloader.ContentLayoutOriginal, "")
+	skip.SkipHashCheck = true
+	push("5", skip)
+	push("6", PushTorrentRequest{SkipHashCheck: true})
+	require.Len(t, captured, 6)
+	assert.True(t, captured[4].SkipHashCheck)
+	assert.False(t, captured[5].SkipHashCheck, "新下载的种子从不跳过校验")
 }

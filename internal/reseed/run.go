@@ -730,6 +730,8 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		TargetDownloaderID: src.dlID, InfoHash: c.InfoHash, Name: src.torrent.Name, TotalSize: src.torrent.TotalSize,
 		SiteName: site, TorrentID: c.TorrentID, SourceSavePath: src.torrent.SavePath, TargetSavePath: src.torrent.SavePath,
 		Category: src.torrent.Category, Tags: site, TorrentData: data, ContentLayout: layout,
+		// 跳过校验只在原种子每个文件都下完时（上面只看了种子整体的进度：qBittorrent 只按要下载的文件算）
+		SkipCheck: s.skipCheck(ctx, src.dl, oldFiles),
 	}
 	if origin != "" {
 		job.Origin, job.TorrentID = models.JobOriginPush, s.entryTorrentID(ctx, site, c.InfoHash, c.TorrentID)

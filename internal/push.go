@@ -49,6 +49,9 @@ type PushTorrentRequest struct {
 	// 跳过磁盘预留，站点容量闸门照常（辅种记录里的原种子还在这台下载器里时不占容量，见 siteSeedingUsage）；
 	// 不写种子记录，成功后由调用方更新。
 	ReuseExistingData bool
+	// SkipHashCheck 让 qBittorrent 不校验、按完整数据加入（见 downloader.AddTorrentOptions.SkipHashCheck）。
+	// 只有辅种任务在设置里开了「辅种跳过校验」时设（#1033）；只和 ReuseExistingData 一起生效，新下载的种子从不跳过
+	SkipHashCheck bool
 	// IMDbID、DoubanID 是调用方已经知道的外部编号（刷流、订阅从搜索结果带来）；为空的不覆盖库里已有的值。
 	IMDbID   string
 	DoubanID string
@@ -311,6 +314,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		ForceSavePath: req.ForceSavePath && req.SavePath != "",
 		Category:      req.Category,
 		Tags:          req.Tags,
+		SkipHashCheck: req.SkipHashCheck && req.ReuseExistingData,
 	}
 	startAfter := decision.Monitor && target.AutoStart && !req.AddPaused && !req.ReuseExistingData
 	if name := strings.TrimSpace(req.Rename); name != "" {
