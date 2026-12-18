@@ -83,7 +83,7 @@ When a site trips, pt-tools pauses the site's torrents that are not finished and
 
 Check the cause first: look at the figures in the notification or in the site's status, and compare the download on the site, for example whether your IP address was taken for a seedbox, or whether you downloaded the site's torrents in a client pt-tools does not manage. When it is dealt with, resume in any of these places:
 
-- **Web**: resume the site under Global settings → Ratio guard (全局设置 → 分享率保护). You can choose to start the torrents the guard paused at the same time (the default) or keep them paused.
+- **Web**: click Resume (恢复) on the banner at the top of the page, on the banner in the site details, or under Global settings → Ratio guard · sites (全局设置 → 分享率保护 · 各站点). You can choose to start the torrents the guard paused at the same time (the default) or keep them paused.
 - **Mobile app**: the Overview page lists the tripped sites and can resume them.
 - **ChatOps**: send `/guard resume <site>` (admin only), with the site ID or the name `/guard` shows; the torrents the guard paused are started at the same time.
 
@@ -105,7 +105,7 @@ The settings are under Global settings → Ratio guard (全局设置 → 分享�
 | Switch                  | On                            | —              | When off, nothing is checked or tripped; a tripped site still has to be resumed by hand                 |
 | Billed download anomaly | On, 50 GiB                    | 1–102400 GiB   | Trips when the unexplained billed download in the window reaches this amount                            |
 | Abnormal ratio drop     | On, 15 %                      | 1 %–90 %       | Trips when the ratio with the accounted part taken out falls this much and some download is unexplained |
-| Window                  | 24 hours                      | 6–72 hours     | How far back the comparison goes                                                                        |
+| Comparison window       | 24 hours                      | 6–72 hours     | How far back the comparison goes                                                                        |
 | Check interval          | 60 minutes                    | 30–360 minutes | How often sites with a download entry have their user information refreshed and checked                 |
 | Notification channels   | Empty (every enabled channel) | —              | Where trip and resume notifications go                                                                  |
 
@@ -117,7 +117,7 @@ Adjusting:
 - You often download a site's torrents in a client pt-tools does not manage: that download counts as unexplained, so raise the threshold or turn the guard off for the site.
 - After a false trip, resuming takes one step; use the figures in the trip notification to decide whether to adjust.
 
-Turning it off for one site: in the site's settings on its detail page, turn off the ratio guard for that site. The site is then not checked and does not trip; if it has already tripped, it still has to be resumed by hand.
+Turning it off for one site: on the site's detail page, switch on Turn off ratio guard (关闭分享率保护) in the site configuration. It takes effect at once; you do not need to click Save configuration (保存配置). The site is then not checked and does not trip; if it has already tripped, it still has to be resumed by hand.
 
 The [AI assistant](assistant.md#changing-the-configuration) and MCP's `change_config` can change these too: the guard's settings are the configuration resource `ratio_guard`, and the per-site switch is `ratio_guard_disabled` in the `sites` resource.
 
