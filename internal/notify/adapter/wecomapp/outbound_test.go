@@ -124,7 +124,7 @@ func TestTokenCache_RefreshesBeforeExpiry(t *testing.T) {
 	ch := newTestChannel(t, f, 1, baseConfig(`"to_user":"u"`))
 	now := time.Unix(1_700_000_000, 0)
 	var mu sync.Mutex
-	tokens.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	tokens.setClock(func() time.Time { mu.Lock(); defer mu.Unlock(); return now })
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
 
 	require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "1"}))

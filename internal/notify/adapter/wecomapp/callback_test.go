@@ -478,7 +478,7 @@ func TestInbox_SerialPerUserAndHandoff(t *testing.T) {
 
 func TestInbox_DroppedWhenNoInstanceComesBack(t *testing.T) {
 	isolate(t)
-	inbox.wait = 100 * time.Millisecond
+	inbox.setWait(100 * time.Millisecond)
 	f := newFakeWeCom(t)
 	rec := newRecorder()
 	rec.block = make(chan struct{})

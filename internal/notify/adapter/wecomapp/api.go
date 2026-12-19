@@ -296,8 +296,8 @@ func (c *client) tokenKey() string {
 // get 取 access_token：缓存里有、还不用换新时直接用，否则去换。
 func (t *tokenCache) get(ctx context.Context, c *client) (string, error) {
 	key := c.tokenKey()
-	now := t.now()
 	t.mu.Lock()
+	now := t.now()
 	e := t.m[key]
 	if e != nil && e.token != "" && now.Before(e.refreshAt) {
 		token := e.token
@@ -333,10 +333,14 @@ func (t *tokenCache) get(ctx context.Context, c *client) (string, error) {
 		if r.Err != nil {
 			// 换新失败、旧的还没过期：接着用旧的
 			t.mu.Lock()
-			old := t.m[key]
+			old, at := t.m[key], t.now()
+			var token string
+			if old != nil && old.token != "" && at.Before(old.expireAt) {
+				token = old.token
+			}
 			t.mu.Unlock()
-			if old != nil && old.token != "" && t.now().Before(old.expireAt) {
-				return old.token, nil
+			if token != "" {
+				return token, nil
 			}
 			return "", r.Err
 		}
@@ -345,9 +349,9 @@ func (t *tokenCache) get(ctx context.Context, c *client) (string, error) {
 }
 
 func (t *tokenCache) store(key, token string, ttl time.Duration, err error) {
-	now := t.now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := t.now()
 	e := t.m[key]
 	if e == nil {
 		e = &tokenEntry{}
@@ -376,6 +380,13 @@ func (t *tokenCache) invalidate(c *client, token string) {
 	if e := t.m[key]; e != nil && e.token == token {
 		delete(t.m, key)
 	}
+}
+
+// setClock 换掉取当前时间的函数（测试用）。
+func (t *tokenCache) setClock(now func() time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.now = now
 }
 
 func (t *tokenCache) reset() {

@@ -93,7 +93,10 @@ func (b *inboxQueues) drain(key inboxKey) {
 
 // run 把一条消息交给还在收消息的实例；等不到实例时返回 false。
 func (b *inboxQueues) run(it inboxItem) bool {
-	deadline := time.Now().Add(b.wait)
+	b.mu.Lock()
+	wait := b.wait
+	b.mu.Unlock()
+	deadline := time.Now().Add(wait)
 	for {
 		c, changed := receivers.live(it.msg.SourceConfID, it.scope)
 		if c != nil && c.track() {
@@ -127,9 +130,17 @@ func (b *inboxQueues) dropAll(key inboxKey, first inboxItem) {
 	b.mu.Lock()
 	n := len(b.queues[key]) + 1
 	b.queues[key] = nil
+	wait := b.wait
 	b.mu.Unlock()
 	inboxLogger().Warnf("企业微信自建应用(%d): 通道关掉以后 %s 内没有重新启用接收消息，丢掉 %d 条排队的消息 user=%s msg_id=%s",
-		key.conf, b.wait, n, key.user, first.msgID)
+		key.conf, wait, n, key.user, first.msgID)
+}
+
+// setWait 改等新实例的时长（测试用）。
+func (b *inboxQueues) setWait(d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.wait = d
 }
 
 func (b *inboxQueues) reset() {
