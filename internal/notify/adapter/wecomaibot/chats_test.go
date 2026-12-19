@@ -1,6 +1,7 @@
 package wecomaibot
 
 import (
+	"errors"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -86,4 +88,51 @@ type countingStore struct {
 func (s *countingStore) LoadChats(key string) (string, error) {
 	s.loads.Add(1)
 	return s.memStore.LoadChats(key)
+}
+
+// failingStore 在 fail 为 true 时读写都报错（数据库一时锁住、磁盘出错）。
+type failingStore struct {
+	*memStore
+	fail atomic.Bool
+}
+
+func (s *failingStore) LoadChats(key string) (string, error) {
+	if s.fail.Load() {
+		return "", errors.New("database is locked")
+	}
+	return s.memStore.LoadChats(key)
+}
+
+// 读库失败时不能当成空名单：以前会把它记成读过，下一次写库只写进新来的会话，库里原有的全被冲掉。
+// 现在读不出来时不写库、下次再读；读出来以后和内存里新记下的合在一起，推送照常认得内存里的会话。
+func TestChatsLoadErrorDoesNotOverwrite(t *testing.T) {
+	isolate(t)
+	mem := &memStore{}
+	SetChatStore(mem)
+	now := time.Now().Truncate(time.Second)
+	_, err := chats.remember(testBotID, "zhangsan", false, now)
+	require.NoError(t, err)
+	require.NoError(t, chats.save(testBotID))
+
+	store := &failingStore{memStore: mem}
+	store.fail.Store(true)
+	SetChatStore(store) // 换一个进程：内存里的名单清空，读库失败
+	_, err = chats.remember(testBotID, "lisi", false, now.Add(time.Minute))
+	require.Error(t, err)
+	require.Error(t, chats.save(testBotID), "名单没读出来，不写库")
+	raw, _ := mem.LoadChats(chatsKey(testBotID))
+	assert.Contains(t, raw, "zhangsan", "库里原有的会话还在")
+	_, err = pushTarget(&Config{BotID: testBotID}, notify.Notification{Targets: map[string]string{"chat_id": "lisi"}})
+	require.NoError(t, err, "内存里记下的会话照样能推送")
+
+	store.fail.Store(false)
+	_, ok, err := chats.lookup(testBotID, "zhangsan")
+	require.NoError(t, err)
+	assert.True(t, ok, "库恢复以后读回原有的会话")
+	_, ok, _ = chats.lookup(testBotID, "lisi")
+	assert.True(t, ok, "内存里新记下的还在")
+	require.NoError(t, chats.save(testBotID))
+	raw, _ = mem.LoadChats(chatsKey(testBotID))
+	assert.Contains(t, raw, "zhangsan")
+	assert.Contains(t, raw, "lisi")
 }

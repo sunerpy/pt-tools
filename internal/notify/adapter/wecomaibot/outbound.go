@@ -125,7 +125,8 @@ func pushTarget(cfg *Config, n notify.Notification) (target, error) {
 		return target{}, fmt.Errorf("企业微信智能机器人：收件会话格式不对：%q", shorten(id, 64))
 	}
 	e, ok, err := chats.lookup(cfg.BotID, id)
-	if err != nil {
+	if !ok && err != nil {
+		// 名单没能从库里读出来：内存里也没有这个会话时才报读库的错误
 		return target{}, err
 	}
 	if !ok {

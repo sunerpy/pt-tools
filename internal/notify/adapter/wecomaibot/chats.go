@@ -81,21 +81,28 @@ func chatsKey(botID string) string {
 	return chatsKeyPrefix + hex.EncodeToString(sum[:16])
 }
 
-// ensure 在第一次用到这个机器人时从库里读名单（b.mu 已持有）。读不出来时记一条错误、当作空名单。
+// ensure 在第一次用到这个机器人时从库里读名单（b.mu 已持有）。
+//   - 读库失败（数据库一时锁住、磁盘出错）：不记成读过，下次用到时再读；内存里记下的会话照样能查，
+//     但 save 不写库，免得只把新来的几个写进去、冲掉库里原有的会话。读出来以后与内存里的合在一起（同一个会话取较新的）。
+//   - 库里的内容坏了：记一条错误、当作空名单，下次写库时覆盖。
 func (b *chatBook) ensure(botID string) error {
 	if b.loaded[botID] {
 		return nil
 	}
-	b.loaded[botID] = true
-	set := map[string]chatEntry{}
-	b.m[botID] = set
+	set := b.m[botID]
+	if set == nil {
+		set = map[string]chatEntry{}
+		b.m[botID] = set
+	}
 	if b.store == nil {
+		b.loaded[botID] = true
 		return nil
 	}
 	raw, err := b.store.LoadChats(chatsKey(botID))
 	if err != nil {
 		return fmt.Errorf("读取企业微信智能机器人的会话名单失败: %w", err)
 	}
+	b.loaded[botID] = true
 	if raw == "" {
 		return nil
 	}
@@ -104,11 +111,30 @@ func (b *chatBook) ensure(botID string) error {
 		return fmt.Errorf("企业微信智能机器人的会话名单格式不对: %w", err)
 	}
 	for _, e := range f.Chats {
-		if validID(e.ID) {
-			set[e.ID] = e
+		if !validID(e.ID) {
+			continue
 		}
+		if cur, ok := set[e.ID]; ok && !e.At.After(cur.At) {
+			continue
+		}
+		set[e.ID] = e
 	}
+	trimChats(set)
 	return nil
+}
+
+// trimChats 把名单裁到 maxChats 个，丢掉最久没发过消息的。
+func trimChats(set map[string]chatEntry) {
+	for len(set) > maxChats {
+		var oldest string
+		var oldestAt time.Time
+		for id, e := range set {
+			if oldest == "" || e.At.Before(oldestAt) {
+				oldest, oldestAt = id, e.At
+			}
+		}
+		delete(set, oldest)
+	}
 }
 
 // preload 先把这个机器人的名单从库里读进来：监督协程连长连接以前调用，第一条消息回调不用在读协程里等数据库。
@@ -129,16 +155,7 @@ func (b *chatBook) remember(botID, chatID string, group bool, now time.Time) (bo
 		return false, err
 	}
 	set[chatID] = chatEntry{ID: chatID, Group: group, At: now}
-	for len(set) > maxChats {
-		var oldest string
-		var oldestAt time.Time
-		for id, e := range set {
-			if oldest == "" || e.At.Before(oldestAt) {
-				oldest, oldestAt = id, e.At
-			}
-		}
-		delete(set, oldest)
-	}
+	trimChats(set)
 	return b.store != nil, err
 }
 
@@ -157,6 +174,13 @@ func (b *chatBook) save(botID string) error {
 	defer b.saveMu.Unlock()
 	b.mu.Lock()
 	store := b.store
+	if store != nil {
+		// 库里的名单还没读出来（上次读失败）：先再读一次，还读不出来就不写，免得冲掉库里原有的会话
+		if err := b.ensure(botID); err != nil && !b.loaded[botID] {
+			b.mu.Unlock()
+			return err
+		}
+	}
 	list := make([]chatEntry, 0, len(b.m[botID]))
 	for _, e := range b.m[botID] {
 		list = append(list, e)
