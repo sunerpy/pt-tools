@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2343,4 +2344,51 @@ func TestHandleFreeEnded_FollowsRecordChoice(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 分享率保护暂停着的种子（暂停表里是 pausing、paused、resuming）记录再旧也不归档：恢复保护时要接着下，归档以后免费结束
+// 监控与「暂停任务」页都看不到它了。保护已经不管的（用户选了不恢复、下载器里没有了）和别的系统暂停一样按期归档。
+func TestArchiveOldTorrents_SkipsRatioGuardHeld(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	old := time.Now().AddDate(0, 0, -archiveRetentionDays-1)
+	pushed := true
+	dlID := uint(3)
+	for _, c := range []struct{ id, hash, state string }{
+		{"held", "AAAA", models.RatioGuardRowPaused},
+		{"pausing", "bbbb", models.RatioGuardRowPausing},
+		{"resuming", "cccc", models.RatioGuardRowResuming},
+		{"kept", "dddd", models.RatioGuardRowKept},
+		{"gone", "eeee", models.RatioGuardRowGone},
+	} {
+		hash := c.hash
+		tor := models.TorrentInfo{
+			SiteName: "hdsky", TorrentID: c.id, Title: c.id, IsPushed: &pushed, TorrentHash: &hash, DownloaderID: &dlID,
+			IsPausedBySystem: true, PauseReason: models.PauseReasonRatioGuard, DownloaderTaskID: hash,
+		}
+		require.NoError(t, db.DB.Create(&tor).Error)
+		require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Where("id = ?", tor.ID).Update("created_at", old).Error)
+		require.NoError(t, db.DB.Create(&models.RatioGuardPaused{
+			Site: "hdsky", DownloaderID: dlID, InfoHash: strings.ToLower(hash), State: c.state,
+		}).Error)
+	}
+	// 同一个哈希在另一台下载器里被保护暂停着，不影响这一台的记录
+	otherDL := uint(4)
+	h := "ffff"
+	other := models.TorrentInfo{
+		SiteName: "hdsky", TorrentID: "other", Title: "other", IsPushed: &pushed, TorrentHash: &h, DownloaderID: &otherDL,
+		IsPausedBySystem: true, PauseReason: models.PauseReasonRatioGuard,
+	}
+	require.NoError(t, db.DB.Create(&other).Error)
+	require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Where("id = ?", other.ID).Update("created_at", old).Error)
+	require.NoError(t, db.DB.Create(&models.RatioGuardPaused{Site: "hdsky", DownloaderID: dlID, InfoHash: h, State: models.RatioGuardRowPaused}).Error)
+
+	m.archiveOldTorrents()
+
+	var live []string
+	require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Order("torrent_id").Pluck("torrent_id", &live).Error)
+	assert.Equal(t, []string{"held", "pausing", "resuming"}, live)
+	var archived []string
+	require.NoError(t, db.DB.Model(&models.TorrentInfoArchive{}).Order("torrent_id").Pluck("torrent_id", &archived).Error)
+	assert.Equal(t, []string{"gone", "kept", "other"}, archived)
 }

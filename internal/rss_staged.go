@@ -17,6 +17,7 @@ import (
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/filter"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/internal/maintenance"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -190,7 +191,8 @@ func torrentIDFromStagedName(filePath string, siteName models.SiteGroup) string 
 }
 
 // processFile 处理一个暂存的 .torrent。返回 downloader.ErrInsufficientSpace / ErrTorrentTooLarge /
-// ErrSiteCapacityExceeded 时由推送循环决定停下还是跳过；errStagedNotMine、errStagedHeld 表示文件留着、不算失败。
+// ErrSiteCapacityExceeded 时由推送循环决定停下还是跳过；errStagedNotMine、errStagedHeld 表示文件留着、不算失败；
+// 被分享率保护拦下（IsGuardBlocked）时文件留着、这一轮停下，也不算失败。
 func (sp *stagedPush) processFile(ctx context.Context, filePath string) error {
 	torrent, torrentHash, err := sp.lookup(filePath)
 	if err != nil {
@@ -262,6 +264,10 @@ func (sp *stagedPush) processFile(ctx context.Context, filePath string) error {
 		// 当成已经有了、认领走，辅种撤回以后这个种子就再也不下了
 		return errStagedHeld
 	}
+	// 站点的分享率保护已触发（这一轮开始以后才触发的）：不复查资格（不再读站点），文件留着，这一轮停下
+	if _, tripped := guard.Default().Tripped(string(sp.siteName)); tripped {
+		return sp.guardHeld(torrentHash, guard.BlockedMessage(string(sp.siteName)))
+	}
 	policy := sp.policyFor(*torrent, gl.FreeEndAdvanceMinutes)
 	snap := snapshotFromRecord(*torrent)
 	if (policy.RequireFree || policy.PauseOnFreeEnd) && !freshSnapshot(snap, sp.attemptStart, time.Now()) {
@@ -312,6 +318,8 @@ func (sp *stagedPush) processFile(ctx context.Context, filePath string) error {
 		return downloader.ErrTorrentTooLarge
 	case PushStatusRejectedCapacity:
 		return ErrSiteCapacityExceeded
+	case PushStatusBlockedByGuard:
+		return sp.guardHeld(torrentHash, res.Message)
 	case PushStatusRejectedNotFree:
 		sp.dropStaged(torrent.ID, map[string]any{"is_skipped": true}, filePath, res.Message)
 		return nil
@@ -326,6 +334,13 @@ func (sp *stagedPush) processFile(ctx context.Context, filePath string) error {
 		return errStagedHeld
 	}
 	return fmt.Errorf("推送种子失败: %s", res.Message)
+}
+
+// guardHeld 是推送被分享率保护拦下：原因写进记录（不加重试次数，不是这个种子的问题），文件留着；返回的错误让推送循环
+// 停下这一轮（同一站点后面的种子同样会被拦），不算失败。
+func (sp *stagedPush) guardHeld(torrentHash, msg string) error {
+	recordDiskProtectError(sp.siteName, torrentHash, msg)
+	return fmt.Errorf("%s: %w", msg, guard.ErrBlocked)
 }
 
 // policyFor 是暂存项的入场策略：是否要求免费跟着记录（取详情阶段按免费通道或规则写入），免费结束时暂停还是删除跟着本 RSS。

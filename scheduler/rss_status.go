@@ -1,9 +1,13 @@
 package scheduler
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -41,6 +45,51 @@ type RSSStatus struct {
 	AutoStart     bool
 	// StartedAt 是最早一个在运行的任务的启动时间，没有任务在运行时为零值。
 	StartedAt time.Time
+	// GuardBlocked 是分享率保护已触发、RSS 任务每一轮都跳过的站点（按站点名排序），没有时为空。
+	GuardBlocked []RSSGuardBlocked
+}
+
+// RSSGuardBlocked 是一个分享率保护已触发的站点：它在运行的 RSS 任务每一轮都跳过（不读 RSS、不推暂存的种子），
+// 直到用户恢复保护。
+type RSSGuardBlocked struct {
+	Site string
+	// Jobs 是这个站点在运行的 RSS 任务数
+	Jobs      int
+	TrippedAt time.Time
+}
+
+// rssGuardSkipped 报告这个站点的 RSS 这一轮是不是因为分享率保护跳过（不取锁的快速判断；暂存推送真正加入下载器前
+// 推送入口还会在保护的读锁里再查一次）。跳过时写一行日志。
+func rssGuardSkipped(site models.SiteGroup, cfg models.RSSConfig) bool {
+	if _, tripped := guard.Default().Tripped(string(site)); !tripped {
+		return false
+	}
+	global.GetSlogger().Infof("[分享率保护] 站点 %s 的 RSS %s 这一轮跳过：%s", site, cfg.Name, guard.BlockedMessage(string(site)))
+	return true
+}
+
+// guardBlockedJobs 按在运行的 RSS 任务的站点（每个任务一项）数出分享率保护已触发的站点，按站点名排序。
+func guardBlockedJobs(jobSites []string) []RSSGuardBlocked {
+	g := guard.Default()
+	blocked := map[string]*RSSGuardBlocked{}
+	for _, site := range jobSites {
+		info, tripped := g.Tripped(site)
+		if !tripped {
+			continue
+		}
+		name := cmp.Or(info.Site, strings.ToLower(site))
+		if b := blocked[name]; b != nil {
+			b.Jobs++
+		} else {
+			blocked[name] = &RSSGuardBlocked{Site: name, Jobs: 1, TrippedAt: info.TrippedAt}
+		}
+	}
+	var out []RSSGuardBlocked
+	for _, b := range blocked {
+		out = append(out, *b)
+	}
+	slices.SortFunc(out, func(a, b RSSGuardBlocked) int { return strings.Compare(a.Site, b.Site) })
+	return out
 }
 
 // RSSStatus 按全局设置和已启用站点下的订阅，给出 RSS 任务此刻的状态。
@@ -48,14 +97,19 @@ type RSSStatus struct {
 func (m *Manager) RSSStatus(gl models.SettingsGlobal, rss []models.RSSConfig) RSSStatus {
 	m.mu.Lock()
 	st := RSSStatus{Jobs: len(m.jobs), AutoStart: gl.AutoStart}
-	for _, j := range m.jobs {
+	jobSites := make([]string, 0, len(m.jobs))
+	for k, j := range m.jobs {
 		if st.StartedAt.IsZero() || j.startedAt.Before(st.StartedAt) {
 			st.StartedAt = j.startedAt
 		}
+		// 任务的键是「站点|订阅名」：站点名里没有「|」，订阅名里可能有
+		site, _, _ := strings.Cut(k, "|")
+		jobSites = append(jobSites, site)
 	}
 	reloading := m.reloading > 0
 	paused, wanted, decision := m.jobsPaused, m.jobsWanted, m.lastDecision
 	m.mu.Unlock()
+	st.GuardBlocked = guardBlockedJobs(jobSites)
 
 	for i := range rss {
 		if !rss[i].ShouldSkip() && validRSS(rss[i].URL) {

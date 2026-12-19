@@ -159,6 +159,20 @@ type SettingsGlobal struct {
 	// SaveGlobalSettings 不改这一列。
 	TaskRecordRetentionDays int `json:"task_record_retention_days" gorm:"default:30"`
 
+	// 分享率保护（internal/guard）：站点的计费下载量比 pt-tools 预计的多出阈值，或分享率异常下降时，停止这个站点的新增下载
+	// 并暂停它在下载的种子。默认开启，已有的安装加列时也是开启（列的 gorm default，与 core 里的默认值一致）。
+	// 两种信号各有开关与阈值：计费下载异常是窗口内无法解释的计费下载量（GiB），分享率下降是扣掉可解释部分后的降幅（%）。
+	// 窗口 6–72 小时、检测间隔 30–360 分钟；通知通道是 JSON 数组，空表示所有启用的通道。
+	// 只经 ConfigStore.SaveRatioGuardSettings 写；SaveGlobalSettings 不改这几列。
+	RatioGuardEnabled          bool    `json:"ratio_guard_enabled" gorm:"default:true"`
+	RatioGuardBillableEnabled  bool    `json:"ratio_guard_billable_enabled" gorm:"default:true"`
+	RatioGuardBillableGiB      float64 `json:"ratio_guard_billable_gib" gorm:"column:ratio_guard_billable_gib;default:50"`
+	RatioGuardRatioDropEnabled bool    `json:"ratio_guard_ratio_drop_enabled" gorm:"default:true"`
+	RatioGuardRatioDropPct     float64 `json:"ratio_guard_ratio_drop_pct" gorm:"default:15"`
+	RatioGuardWindowH          int     `json:"ratio_guard_window_h" gorm:"column:ratio_guard_window_h;default:24"`
+	RatioGuardIntervalMin      int     `json:"ratio_guard_interval_min" gorm:"default:60"`
+	RatioGuardChannelIDs       string  `json:"ratio_guard_channel_ids" gorm:"size:512;default:'[]'"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -258,12 +272,15 @@ type SiteSetting struct {
 	// HRSeedTimeH 是用户填的 H&R 做种要求（小时）：站点定义里没有 H&R 做种时长时用它（#727），0=未填
 	HRSeedTimeH int `gorm:"default:0" json:"hr_seed_time_h"`
 	// HRUploadRatio 是用户填的「H&R 上传量达标」（#542）：种子下完以后，上传量达到体积的这么多倍也算 H&R 达标；0=不用
-	HRUploadRatio     float64   `gorm:"default:0" json:"hr_upload_ratio"`
-	AttendanceEnabled bool      `gorm:"default:false" json:"attendance_enabled"` // 每日自动签到，默认关闭；只经 ConfigStore.SetSiteAttendanceEnabled 写
-	IsBuiltin         bool      `json:"is_builtin"`
-	TemplateID        *uint     `gorm:"index" json:"template_id,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	HRUploadRatio     float64 `gorm:"default:0" json:"hr_upload_ratio"`
+	AttendanceEnabled bool    `gorm:"default:false" json:"attendance_enabled"` // 每日自动签到，默认关闭；只经 ConfigStore.SetSiteAttendanceEnabled 写
+	// RatioGuardDisabled 是对这个站点关掉分享率保护（默认不关）：不检测、不触发；已经触发的照样要手动恢复。
+	// 只经 ConfigStore.SetSiteRatioGuardDisabled 写
+	RatioGuardDisabled bool      `gorm:"default:false" json:"ratio_guard_disabled"`
+	IsBuiltin          bool      `json:"is_builtin"`
+	TemplateID         *uint     `gorm:"index" json:"template_id,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // RSS 订阅

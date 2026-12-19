@@ -31,7 +31,15 @@ var (
 	errMagnet         = errors.New("不接受磁力链接")
 	errUnknownURL     = errors.New("认不出是哪个已启用站点的种子链接")
 	errSiteDisabled   = errors.New("站点没有启用")
+	// errRatioGuard 是站点的分享率保护已触发、推送被拦下（审计记 denied:ratio_guard）。种子说明用推送结果的文字
+	errRatioGuard = errors.New("分享率保护已触发")
 )
+
+// guardBlockedError 是推送被分享率保护拦下：Error() 是推送结果里的统一文字，errors.Is(err, errRatioGuard) 为真。
+type guardBlockedError struct{ msg string }
+
+func (e guardBlockedError) Error() string        { return e.msg }
+func (e guardBlockedError) Is(target error) bool { return target == errRatioGuard }
 
 // addOptions 是 torrents/add 的选项（字段名按 qB）。
 type addOptions struct {
@@ -252,6 +260,9 @@ func (s *Server) pushData(ctx context.Context, b *backend, data []byte, siteID, 
 	switch {
 	case err != nil:
 		return addOutcome{err: err}
+	case res != nil && res.Status == internal.PushStatusBlockedByGuard:
+		// 站点的分享率保护已触发：不加入，回 Fails.（和别的失败一样），审计按策略拒绝记
+		return addOutcome{err: guardBlockedError{msg: res.Message}}
 	case res == nil || !res.Success:
 		msg := "下载器没有接收"
 		if res != nil && res.Message != "" {
@@ -276,12 +287,13 @@ func (s *Server) siteOf(p *v2.ParsedTorrent) string {
 	return ""
 }
 
-// recordAdd 记一条添加的审计：成功 success；有失败的 error:partial；全失败时按原因（denied:magnet、denied:url 或 error:add_failed）。
+// recordAdd 记一条添加的审计：成功 success；有失败的 error:partial；全失败时按原因（denied:magnet、denied:url、
+// denied:ratio_guard 或 error:add_failed）。
 func (s *Server) recordAdd(r *http.Request, c *call, outcomes []addOutcome, files, links int, o addOptions) {
 	c.audited = true
 	var added, skipped int
 	var reasons []string
-	policy := 0
+	policy, blocked := 0, 0
 	for _, x := range outcomes {
 		switch {
 		case x.ok && x.skipped:
@@ -293,6 +305,9 @@ func (s *Server) recordAdd(r *http.Request, c *call, outcomes []addOutcome, file
 			if errors.Is(x.err, errMagnet) || errors.Is(x.err, errUnknownURL) || errors.Is(x.err, errSiteDisabled) {
 				policy++
 			}
+			if errors.Is(x.err, errRatioGuard) {
+				blocked++
+			}
 		}
 	}
 	failed := len(reasons)
@@ -300,6 +315,8 @@ func (s *Server) recordAdd(r *http.Request, c *call, outcomes []addOutcome, file
 	switch {
 	case failed > 0 && added+skipped > 0:
 		result = "error:partial"
+	case failed > 0 && blocked == failed:
+		result = "denied:ratio_guard"
 	case failed > 0 && policy == failed && errorsAll(outcomes, errMagnet):
 		result = "denied:magnet"
 	case failed > 0 && policy == failed:

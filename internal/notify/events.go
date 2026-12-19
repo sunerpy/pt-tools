@@ -28,6 +28,8 @@ const (
 	EventDeadTorrents        = "downloader.dead_torrents"
 	EventFreeEndPauseFailed  = "downloader.free_end_pause_failed"
 	EventReseedRound         = "reseed.round"
+	EventRatioGuardTripped   = "ratio_guard.tripped"
+	EventRatioGuardResumed   = "ratio_guard.resumed"
 	EventRemotePaired        = "remote.paired"
 	EventBackupFailed        = "system.backup_failed"
 	EventFreeWatchPushed     = "torrent.free_watch.pushed"
@@ -341,7 +343,7 @@ var notifyEvents = []EventSpec{
 		SampleText:  "· hdtime：签到成功（获得 10 魔力）\n· hdsky：签到失败（站点超时）",
 	},
 	{
-		Type: EventReportDaily, Name: "每日战报", Desc: "每天定时发的上传、下载（计费）与魔力统计（登录异常、签到、刷流、辅种几段只在 text 里）",
+		Type: EventReportDaily, Name: "每日战报", Desc: "每天定时发的上传、下载（计费）与魔力统计（登录异常、分享率保护、签到、刷流、辅种几段只在 text 里）",
 		Vars: []Var{
 			{Key: "day", Type: VarString, Desc: "统计的日期（统计范围是前一天时是昨天）", Sample: "2026-10-12"},
 			{Key: "scope", Type: VarString, Desc: "统计范围：previous_day（前一天整天）或 today（当天截至发送时刻）", Sample: "previous_day"},
@@ -398,6 +400,57 @@ var notifyEvents = []EventSpec{
 		},
 		SampleTitle: "免费结束暂停失败",
 		SampleText:  "「Dune.Part.Two.2024.2160p」（hdsky）的免费期在 2026-10-16 20:00 结束，已经连续 3 次没能在下载器 家里的 qB 里暂停：暂停接口返回成功，但下载器里的状态仍是 downloading。pt-tools 会继续重试；也请到下载器里手动暂停，避免产生计费下载量。",
+	},
+	{
+		Type: EventRatioGuardTripped, Name: "分享率保护触发",
+		Desc: "站点的计费下载量比 pt-tools 预计的多出阈值，或分享率异常下降：停止这个站点的新增下载并暂停它在下载的种子（不受静默时段限制）",
+		Vars: []Var{
+			{Key: "site", Type: VarString, Desc: "站点", Sample: "hdsky"},
+			{Key: "site_name", Type: VarString, Desc: "站点名称", Sample: "HDSky"},
+			{Key: "signal", Type: VarString, Desc: "信号：billable（计费下载异常）或 ratio_drop（分享率异常下降）", Sample: "billable"},
+			{Key: "signal_label", Type: VarString, Desc: "信号的名称", Sample: "计费下载异常"},
+			{Key: "reason", Type: VarString, Desc: "一句话原因", Sample: "24 小时内站点计费下载增加 1.40 TiB，pt-tools 预计 0 B，多出 1.40 TiB（阈值 50.00 GiB）"},
+			{Key: "window_hours", Type: VarInt, Desc: "窗口（小时）", Sample: int64(24)},
+			{Key: "billed", Type: VarString, Desc: "窗口内站点计费下载的增量（Δ计费）", Sample: "1.40 TiB"},
+			{Key: "billed_bytes", Type: VarInt, Desc: "Δ计费（字节）", Sample: int64(1539316278886)},
+			{Key: "expected", Type: VarString, Desc: "pt-tools 预计的计费下载（Δ预计）", Sample: "0 B"},
+			{Key: "expected_bytes", Type: VarInt, Desc: "Δ预计（字节）", Sample: int64(0)},
+			{Key: "unexplained", Type: VarString, Desc: "无法解释的计费下载（Δ计费 − Δ预计）", Sample: "1.40 TiB"},
+			{Key: "unexplained_bytes", Type: VarInt, Desc: "无法解释的计费下载（字节）", Sample: int64(1539316278886)},
+			{Key: "threshold", Type: VarString, Desc: "触发的信号的阈值", Sample: "50.00 GiB"},
+			{Key: "ratio_before", Type: VarFloat, Desc: "基线分享率（下载量为 0 时是 -1）", Sample: float64(3.2)},
+			{Key: "ratio_now", Type: VarFloat, Desc: "现在的分享率", Sample: float64(2.1)},
+			{Key: "ratio_adjusted", Type: VarFloat, Desc: "扣掉 pt-tools 可解释的下载后的分享率", Sample: float64(2.1)},
+			{Key: "drop_pct", Type: VarFloat, Desc: "扣掉可解释部分后分享率的降幅（%）", Sample: float64(34.4)},
+			{Key: "stopped_entrances", Type: VarString, Desc: "停了哪些入口", Sample: "刷流（2 个任务）、RSS（1 条）、网页、App、MCP、AI 助手与 qB 兼容入口的推送、下载器页面添加"},
+			{Key: "paused", Type: VarInt, Desc: "暂停了几个在下载的种子", Sample: int64(3)},
+			{Key: "pause_pending", Type: VarInt, Desc: "还没暂停成的种子数（下载器连不上等，之后自动重试）", Sample: int64(0)},
+			{Key: "missing_downloaders", Type: VarString, Desc: "没读到的下载器（空是都读到了）", Sample: ""},
+			{Key: "tripped_at", Type: VarString, Desc: "触发时间", Sample: "2026-12-18 10:00:00"},
+			{Key: "resume_hint", Type: VarString, Desc: "怎么恢复", Sample: "确认原因后到「全局设置 → 分享率保护」恢复，或发送 /guard resume hdsky"},
+		},
+		SampleTitle: "分享率保护：HDSky 已停止新增下载",
+		SampleText: "HDSky 触发了分享率保护（计费下载异常）：24 小时内站点计费下载增加 1.40 TiB，pt-tools 预计 0 B，多出 1.40 TiB（阈值 50.00 GiB）。\n" +
+			"· 窗口：2026-12-17 10:00 → 2026-12-18 10:00\n· 计费下载：站点增加 1.40 TiB，pt-tools 预计 0 B\n" +
+			"· 分享率：3.20 → 2.10（扣掉 pt-tools 可解释的下载后 2.10）\n" +
+			"· 已停止新增下载：刷流（2 个任务）、RSS（1 条）、网页、App、MCP、AI 助手与 qB 兼容入口的推送、下载器页面添加\n" +
+			"· 已暂停这个站点在下载的 3 个种子\n确认原因后到「全局设置 → 分享率保护」恢复，或发送 /guard resume hdsky。",
+	},
+	{
+		Type: EventRatioGuardResumed, Name: "分享率保护恢复", Desc: "用户手动恢复了一个触发了分享率保护的站点（网页、App 或 ChatOps）",
+		Vars: []Var{
+			{Key: "site", Type: VarString, Desc: "站点", Sample: "hdsky"},
+			{Key: "site_name", Type: VarString, Desc: "站点名称", Sample: "HDSky"},
+			{Key: "tripped_at", Type: VarString, Desc: "这次保护的触发时间", Sample: "2026-12-18 10:00:00"},
+			{Key: "resumed_by", Type: VarString, Desc: "谁恢复的（通道:身份）", Sample: "web:admin"},
+			{Key: "resume_torrents", Type: VarBool, Desc: "是否同时开始了保护暂停的种子", Sample: true},
+			{Key: "resumed", Type: VarInt, Desc: "已开始的种子数", Sample: int64(3)},
+			{Key: "resume_pending", Type: VarInt, Desc: "还没开始成的种子数（之后自动重试）", Sample: int64(0)},
+			{Key: "gone", Type: VarInt, Desc: "已不在下载器里的种子数", Sample: int64(0)},
+			{Key: "kept", Type: VarInt, Desc: "选了不恢复、保持暂停的种子数", Sample: int64(0)},
+		},
+		SampleTitle: "分享率保护：HDSky 已恢复",
+		SampleText:  "HDSky 的分享率保护已恢复，可以新增下载了；已开始保护暂停的 3 个种子。\n· 恢复人：web:admin\n· 基线从现在重新开始，6 小时以后才会再判断",
 	},
 	{
 		Type: EventReseedRound, Name: "辅种结果", Desc: "IYUU 辅种的一轮结束（辅种设置里开了每轮结果推送；pt-tools 退出时被打断的轮次不发）",

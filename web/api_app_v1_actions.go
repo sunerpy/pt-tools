@@ -359,7 +359,12 @@ func (s *Server) appPush(w http.ResponseWriter, r *http.Request) {
 	default:
 		out.Success, out.Skipped, out.InfoHash, out.Message = true, res.Skipped, res.TorrentHash, appRedactAddr(res.Message)
 	}
-	if !out.Success {
+	switch {
+	case out.Success:
+	case internal.IsGuardBlocked(err) || (res != nil && res.Status == internal.PushStatusBlockedByGuard):
+		// 被分享率保护拦下是拒绝，不是失败：和 qB 兼容入口一样记 denied:ratio_guard
+		appSetOutcome(r, "denied:ratio_guard")
+	default:
 		appSetOutcome(r, "error:push_failed")
 	}
 	appJSON(w, out)

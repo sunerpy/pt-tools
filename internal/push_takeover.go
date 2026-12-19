@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -113,7 +114,7 @@ func takeOverBrush(ctx context.Context, dl downloader.Downloader, target pushTar
 	if err != nil {
 		return refuse("下载器里已经有这个种子，刷流在用它；等删除锁超时，这次没有接过来")
 	}
-	done, err := takeOverLocked(db, dl, target, req, hash)
+	done, err := takeOverLocked(ctx, db, dl, target, req, hash)
 	unlock()
 	switch {
 	case errors.Is(err, errNotBrush):
@@ -137,7 +138,7 @@ func takeOverBrush(ctx context.Context, dl downloader.Downloader, target pushTar
 // 或者有用着同一个文件的种子就不接；刷流暂停过的先恢复，移到这次的保存路径，改分类与标签，交还刷流记录。
 // 返回结果说明；已经不是刷流的返回 errNotBrush。移动成功以后分类、标签没改成只写进说明：种子已经挪进追剧的目录，
 // 这时停下反倒把它留给了刷流。
-func takeOverLocked(db *gorm.DB, dl downloader.Downloader, target pushTarget, req PushTorrentRequest, hash string) (string, error) {
+func takeOverLocked(ctx context.Context, db *gorm.DB, dl downloader.Downloader, target pushTarget, req PushTorrentRequest, hash string) (string, error) {
 	// 建辅种任务也拿删除锁（确认原种子还在才建）：锁里读到的辅种记录与任务是准的
 	links, err := ReseedLinks(db, target.ID)
 	if err != nil {
@@ -169,6 +170,8 @@ func takeOverLocked(db *gorm.DB, dl downloader.Downloader, target pushTarget, re
 		return "", fmt.Errorf("下载器里已经有这个种子，%s，和另外 %d 个种子用着同一份数据（辅种与原种子），挪走会弄坏它们，这次没有接过来", what, n)
 	}
 	repo := models.NewBrushRepository(db)
+	// heldNote 是分享率保护挡下了恢复时附在结果说明后面的话
+	heldNote := ""
 	if len(own.held) > 0 && !downloader.Running(t) {
 		// 刷流在不加种的时段里暂停过的：交还以后刷流不再管它，停着的就一直停着了
 		paused, perr := repo.PausedByHash(target.ID, hash)
@@ -176,8 +179,17 @@ func takeOverLocked(db *gorm.DB, dl downloader.Downloader, target pushTarget, re
 			return "", fmt.Errorf("下载器里已经有这个种子，%s；%v，这次没有接过来", what, perr)
 		}
 		if paused {
-			if rerr := dl.ResumeTorrent(t.ID); rerr != nil {
-				return "", fmt.Errorf("下载器里已经有这个种子，%s；恢复刷流暂停的下载失败（%v），这次没有接过来", what, rerr)
+			// 恢复也是新增下载：站点的分享率保护已触发时不恢复，照样接过来，种子保持暂停、记进保护暂停表，恢复保护时一并开始。
+			// 这里持着删除锁再取保护读锁（锁的顺序：删除锁 → 保护读锁）
+			rel, gerr := guard.Default().HoldStart(ctx, req.SiteID, guard.TorrentRef{DownloaderID: target.ID, InfoHash: hash, Name: t.Name})
+			if gerr != nil {
+				heldNote = "；" + heldStartNote(req.SiteID)
+			} else {
+				rerr := dl.ResumeTorrent(t.ID)
+				rel()
+				if rerr != nil {
+					return "", fmt.Errorf("下载器里已经有这个种子，%s；恢复刷流暂停的下载失败（%v），这次没有接过来", what, rerr)
+				}
 			}
 		}
 	}
@@ -196,6 +208,7 @@ func takeOverLocked(db *gorm.DB, dl downloader.Downloader, target pushTarget, re
 	if lerr := setTakeOverLabels(dl, t, brushCategory(db, own), req.Category, req.Tags); lerr != nil {
 		msg += "（" + lerr.Error() + "）"
 	}
+	msg += heldNote
 	if len(own.held) > 0 {
 		reason := "交给追剧「" + req.TakeOverFor + "」：移到 " + dest
 		if _, err := repo.EndActiveByHash(target.ID, hash, reason, time.Now()); err != nil {

@@ -100,6 +100,9 @@ const (
 	PushStatusSkippedSameData PushStatus = "skipped_same_data"
 	// PushStatusReseedMissed 只在用户选了改为辅种（网页手动推送）时出现：没找到能辅种的种子，这次没有推送（Success 为假）
 	PushStatusReseedMissed PushStatus = "reseed_missed"
+	// PushStatusBlockedByGuard 是这个站点的分享率保护已触发，新增下载被拦下（Success 为假，不算免费拒绝，也不是失败：
+	// 恢复保护以前每次都会被拦）。Message 是 GuardBlockedMessage(站点)
+	PushStatusBlockedByGuard PushStatus = "blocked_ratio_guard"
 )
 
 // IsFreeRejection 报告状态是不是免费资格门禁的拒绝（不是磁盘、容量这类暂时问题）。

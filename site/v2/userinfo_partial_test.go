@@ -625,3 +625,48 @@ func TestUserInfo_SeedingListEmptyWhileSeeding(t *testing.T) {
 		})
 	}
 }
+
+// 保存成功以后调 OnSaved：完整结果 partial 为假；上传或下载量沿用上一次的为真（分享率保护不拿它判断）；
+// 只缺别的字段为假；没保存（取失败、保存失败）时不调。
+func TestUserInfoService_OnSaved(t *testing.T) {
+	type call struct {
+		site    string
+		info    UserInfo
+		partial bool
+	}
+	var calls []call
+	repo := NewInMemoryUserInfoRepo()
+	service := NewUserInfoService(UserInfoServiceConfig{Repo: repo, OnSaved: func(_ context.Context, site string, cur UserInfo, partial bool) {
+		calls = append(calls, call{site, cur, partial})
+	}})
+	ctx := context.Background()
+	reason := fmt.Errorf("HTTP 403: %w", ErrCloudflareChallenge)
+	site := &MockSite{}
+	site.On("ID").Return("hdsky")
+	site.On("GetUserInfo", ctx).Return(UserInfo{Site: "hdsky", Username: "u", Uploaded: 100, Downloaded: 50}, nil).Once()
+	site.On("GetUserInfo", ctx).Return(UserInfo{Site: "hdsky", Username: "u", Uploaded: 120}, &PartialUserInfoError{Missing: []string{"downloaded"}, Err: reason}).Once()
+	site.On("GetUserInfo", ctx).Return(UserInfo{Site: "hdsky", Username: "u", Uploaded: 130, Downloaded: 60}, &PartialUserInfoError{Missing: []string{"bonus"}, Err: reason}).Once()
+	site.On("GetUserInfo", ctx).Return(UserInfo{}, ErrSessionExpired).Once()
+	service.RegisterSite(site)
+
+	for range 4 {
+		_, _ = service.FetchAndSave(ctx, "hdsky")
+	}
+	require.Len(t, calls, 3, "取失败的那次不调")
+	assert.Equal(t, call{"hdsky", calls[0].info, false}, calls[0])
+	assert.Equal(t, int64(50), calls[0].info.Downloaded)
+	assert.True(t, calls[1].partial, "下载量沿用上一次的")
+	assert.Equal(t, int64(50), calls[1].info.Downloaded)
+	assert.False(t, calls[2].partial, "只缺魔力：上传、下载是这次的")
+	assert.Equal(t, int64(60), calls[2].info.Downloaded)
+
+	failing := NewUserInfoService(UserInfoServiceConfig{Repo: failingSaveRepo{UserInfoRepo: repo, err: errors.New("磁盘满了")}, OnSaved: func(context.Context, string, UserInfo, bool) {
+		t.Fatal("保存失败时不调 OnSaved")
+	}})
+	other := &MockSite{}
+	other.On("ID").Return("hdsky")
+	other.On("GetUserInfo", ctx).Return(UserInfo{Site: "hdsky", Username: "u", Uploaded: 1, Downloaded: 1}, nil)
+	failing.RegisterSite(other)
+	_, err := failing.FetchAndSave(ctx, "hdsky")
+	assert.ErrorIs(t, err, ErrUserInfoPersist)
+}
