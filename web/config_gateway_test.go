@@ -18,6 +18,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/app"
 	"github.com/sunerpy/pt-tools/internal/crypto"
 	"github.com/sunerpy/pt-tools/internal/notify"
+	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecomaibot"
 	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -387,6 +388,37 @@ func TestConfigNotifyChannels_WeComApp(t *testing.T) {
 	hint := e.srv.configNotifyChannelsResource().Hints["channel_type"]
 	assert.Contains(t, hint, "wecom_app")
 	assert.Contains(t, hint, wecomapp.RegenerateCallback)
+}
+
+// 企业微信智能机器人：Secret 与代理只写不读；Bot ID、默认会话与名单照常读出；channel_type 的提示里有它。
+// 它的适配器只由 cmd 导入，本文件另外导入了一次，保存前的检查才认得它。
+func TestConfigNotifyChannels_WeComAIBot(t *testing.T) {
+	e := newConfigEnv(t)
+	ctx := context.Background()
+	res, err := e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "add", Values: map[string]any{
+		"channel_type": "wecom_aibot", "name": "智能机器人", "enabled": true,
+		"config": map[string]any{
+			"bot_id": "aibBOT01", "secret": "gw-aibot-secret-value", "default_chat_id": "ZhangSan",
+			"admin_users": []any{"ZhangSan"}, "proxy_url": "socks5://user:pw@proxy:1080",
+		},
+	}})
+	require.NoError(t, err)
+	for _, k := range []string{"secret", "proxy_url"} {
+		assert.Equal(t, ConfigSecretSet, res.Item["config."+k], k)
+	}
+	assert.Equal(t, "aibBOT01", res.Item["config.bot_id"])
+	assert.Equal(t, "ZhangSan", res.Item["config.default_chat_id"])
+	assert.NotContains(t, configJSON(t, res), "gw-aibot-secret-value")
+	cfg := e.channelConfig(t, res.ID)
+	assert.Equal(t, "gw-aibot-secret-value", cfg["secret"])
+
+	_, err = e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "add", Values: map[string]any{
+		"channel_type": "wecom_aibot", "name": "缺 Secret", "config": map[string]any{"bot_id": "aibBOT02"},
+	}})
+	require.Error(t, err, "保存前按适配器的规则检查")
+
+	hint := e.srv.configNotifyChannelsResource().Hints["channel_type"]
+	assert.Contains(t, hint, "wecom_aibot")
 }
 
 // channelConfig 读通知通道解密以后的配置。

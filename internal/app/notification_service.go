@@ -462,7 +462,8 @@ func (s *notificationService) TestConf(ctx context.Context, id uint) error {
 // QQ 私聊发给第一个管理员 QQ，没有时第一个允许 QQ，再没有时第一个完成绑定的账号；
 // Telegram 先用默认 Chat ID，没有时同样退到第一个管理员用户与第一个绑定的账号；
 // 飞书应用机器人先用默认会话 ID，没有时第一个管理员 open_id，再没有时第一个绑定的账号；
-// 企业微信自建应用填了默认的成员、部门或标签时交给通道，没有时与飞书相同（第一个管理员 UserID、第一个绑定的账号）。
+// 企业微信自建应用填了默认的成员、部门或标签时交给通道，没有时与飞书相同（第一个管理员 UserID、第一个绑定的账号）；
+// 企业微信智能机器人与飞书相同（默认会话、第一个管理员 UserID、第一个绑定的账号）。
 //
 // 每日战报、签到、追剧、登录提醒与 RSS 推送都不带收件人：Telegram 自己会退到默认 Chat ID，
 // QQ 没有这一步，以前一律报「缺少目标 chat_id」，而测试消息因为另外挑了收件人照常能发。
@@ -512,7 +513,8 @@ func (s *notificationService) testChatID(ctx context.Context, row models.Notific
 // Telegram 是默认 Chat ID，没有时第一个管理员用户，再没有时第一个完成绑定的账号；
 // 飞书应用机器人是默认会话 ID，没有时第一个管理员 open_id，再没有时第一个完成绑定的账号（与 Telegram 一样不退到允许名单）；
 // 企业微信自建应用是默认的成员、部门或标签（返回的是显示用的文字，发送时由通道自己用），没有时第一个管理员 UserID，
-// 再没有时第一个完成绑定的账号。其它通道不需要收件人，返回空串。绑定页上「通知发给谁」也读它。
+// 再没有时第一个完成绑定的账号；企业微信智能机器人是默认会话，没有时第一个管理员 UserID（单聊的会话就是这个人），
+// 再没有时第一个完成绑定的账号，能不能推送由通道按「发过消息的会话」判断。其它通道不需要收件人，返回空串。绑定页上「通知发给谁」也读它。
 func defaultRecipient(ctx context.Context, db *gorm.DB, row models.NotificationConf) (string, error) {
 	switch row.ChannelType {
 	case "qq_onebot":
@@ -569,6 +571,22 @@ func defaultRecipient(ctx context.Context, db *gorm.DB, row models.NotificationC
 			return bindingChatID, err
 		}
 		return "", errors.New("企业微信自建应用通道无可用收件人：在通道设置里填写默认的成员、部门或标签，或者管理员 UserID，或者先完成一次绑定")
+	case "wecom_aibot":
+		lists, err := readChannelLists(row)
+		if err != nil {
+			return "", err
+		}
+		if lists.defaultChat != "" {
+			return lists.defaultChat, nil
+		}
+		if len(lists.admins) > 0 {
+			return lists.admins[0], nil
+		}
+		if bindingChatID, err := firstBindingUser(ctx, db, row.ID); err != nil || bindingChatID != "" {
+			return bindingChatID, err
+		}
+		return "", errors.New("企业微信智能机器人通道无可用收件人：在通道设置里填写默认会话或管理员 UserID，或者先完成一次绑定" +
+			"（收件人还要先在企业微信里给机器人发过消息）")
 	default:
 		return "", nil
 	}
