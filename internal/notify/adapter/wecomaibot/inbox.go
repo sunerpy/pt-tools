@@ -49,6 +49,8 @@ type inboxQueues struct {
 	slots  chan struct{}
 	// wait 是等新实例的时长（测试里调小）
 	wait time.Duration
+	// afterTrack 不为空时，在登记了要等的协程以后、等处理槽以前调用（测试用：在这里关掉实例）
+	afterTrack func(*Channel)
 }
 
 var inbox = newInbox()
@@ -94,23 +96,20 @@ func (b *inboxQueues) drain(key inboxKey) {
 // run 把一条消息交给还在用这个机器人的实例；等不到实例时返回 false。
 func (b *inboxQueues) run(it inboxItem) bool {
 	b.mu.Lock()
-	wait := b.wait
+	wait, afterTrack := b.wait, b.afterTrack
 	b.mu.Unlock()
 	deadline := time.Now().Add(wait)
 	for {
 		c, changed := bots.live(it.botID, it.msg.SourceConfID)
 		if c != nil && c.track() {
-			// 等处理槽时实例关掉了：这一条接着等重建的实例
-			select {
-			case b.slots <- struct{}{}:
-				c.handle(it)
-				<-b.slots
-				c.wg.Done()
-				return true
-			case <-c.lifetime().Done():
-				c.wg.Done()
-				continue
+			if afterTrack != nil {
+				afterTrack(c)
 			}
+			if b.handleOn(c, it) {
+				return true
+			}
+			// 等处理槽时实例关掉了：这一条接着等重建的实例
+			continue
 		}
 		left := time.Until(deadline)
 		if left <= 0 {
@@ -123,6 +122,25 @@ func (b *inboxQueues) run(it inboxItem) bool {
 		}
 		timer.Stop()
 	}
+}
+
+// handleOn 等一个处理槽，把消息交给实例 c（调用方已经 track 过，这里负责 wg.Done）。c 在这期间关掉时返回 false。
+// 处理槽与 Done 同时就绪时 select 随机选一个，所以拿到处理槽以后再看一次生命周期：已经取消的把槽还回去，
+// 不能把消息交给关掉的实例（它的 handle 看到 ctx 取消就不处理，消息就丢了）。
+func (b *inboxQueues) handleOn(c *Channel, it inboxItem) bool {
+	defer c.wg.Done()
+	life := c.lifetime()
+	select {
+	case b.slots <- struct{}{}:
+	case <-life.Done():
+		return false
+	}
+	defer func() { <-b.slots }()
+	if life.Err() != nil {
+		return false
+	}
+	c.handle(it)
+	return true
 }
 
 // dropAll 丢掉这个人排着的全部消息（第一条 first 已经取出来了）。
@@ -143,11 +161,19 @@ func (b *inboxQueues) setWait(d time.Duration) {
 	b.wait = d
 }
 
+// setAfterTrack 设置登记以后、等处理槽以前的钩子（测试用）。
+func (b *inboxQueues) setAfterTrack(fn func(*Channel)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.afterTrack = fn
+}
+
 func (b *inboxQueues) reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.queues = map[inboxKey][]inboxItem{}
 	b.wait = handoffWait
+	b.afterTrack = nil
 }
 
 // handle 把消息交给 MessageChain（ctx 是实例的生命周期，Close 时取消）。

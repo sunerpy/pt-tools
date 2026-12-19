@@ -2,6 +2,7 @@ package wecomaibot
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -217,6 +218,45 @@ func TestInboundHandoffOnReload(t *testing.T) {
 	assert.Equal(t, "第二条", got.Text)
 	assert.Equal(t, "R2", got.MessageID)
 	rec.none(t, 50*time.Millisecond)
+}
+
+// 实例在登记了要等的协程以后马上关掉：处理槽与 Done 同时就绪，select 随机选一个。选中处理槽时也不能把消息
+// 交给已经取消的实例（它的 handle 看到 ctx 取消就不处理，消息就丢了），要接着等重建的实例。循环多次：
+// 旧代码每一轮都有一半的机会丢消息。
+func TestInboundClosedRightAfterTrackWaitsForReplacement(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	for i := range 20 {
+		old, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+		hooked := make(chan struct{})
+		inbox.setAfterTrack(func(c *Channel) {
+			if c != old {
+				return
+			}
+			// Close 会等这个已经登记的协程，所以放到后台；等到生命周期取消，两个分支就都就绪了
+			go func() { _ = old.Close(context.Background()) }()
+			<-old.lifetime().Done()
+			close(hooked)
+		})
+		id := strconv.Itoa(i)
+		require.NoError(t, fc.send(textCallback("R"+id, "M"+id, "zhangsan", "", "第"+id+"条")))
+		select {
+		case <-hooked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("消息没有交到实例上")
+		}
+
+		next, rec2, _ := startChannel(t, f, 7, baseConfig(admins))
+		got := rec2.wait(t)
+		require.Equal(t, "第"+id+"条", got.Text, "第 %d 轮", i)
+		rec.mu.Lock()
+		handled := len(rec.msgs)
+		rec.mu.Unlock()
+		require.Zero(t, handled, "第 %d 轮：消息交给了已经关掉的实例", i)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		require.NoError(t, next.Close(ctx))
+		cancel()
+	}
 }
 
 // 交接等不到新实例（通道停用）时丢掉并记一条 Warn。
