@@ -1,7 +1,6 @@
 package subscribe
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -20,8 +19,12 @@ import (
 //
 // 现在订阅自己看下载器：订阅推送的、认领的、再推过的、推送前辅种成了的种子在下载器里下完了（进度 100%，暂停、停止了的也算），
 // 还没有整理记录时，订阅按自己的条目与媒体库让整理入库整理一次（同「重新整理」，不看自动整理的开关与范围），每个种子每
-// reorgEvery 最多一次；整理不成时原因写进种子行的说明，详情里有「整理入库」。下完了的种子不再按 7 天判失败。
+// reorgEvery 最多一次（只记在内存里：重启以后最多多整理一次，整理同一个种子不会重复放文件、重复写记录）；整理不成时原因写进
+// 种子行的说明（写了整理记录的，原因在每个文件的记录里），详情里有「整理入库」。下完了的种子不再按 7 天判失败。
 // 这些集仍是「下载中」（集的状态不加新的取值），进度里另外数出下完、等整理的集。
+//
+// 和已经整理好的种子共用文件的（推送前辅种在等的原种子先整理了）：整理记录按文件记、记在原种子名下，这个种子自己永远不会有
+// 记录。这些文件的记录都是订阅的这个条目时直接标成已入库（见 sharedDone），否则说明里写明。
 
 // 下完了、等整理入库的种子在说明里写的。
 const (
@@ -29,13 +32,20 @@ const (
 	noteDownloadedQueued  = "已下完，整理入库在后台整理，稍后在整理历史里看结果"
 	noteDownloadedPartly  = "已下完，有文件已经整理入库，其余的在自动重试"
 	noteDownloadedFailed  = "已下完，整理入库没有成功："
-	noteDownloadedRetry   = "已下完，整理入库没有成功，会自动重试："
 	noteDownloadedNoOrgan = "已下完，整理入库没有启动"
+	// 整理写了记录、都没整理成：原因在每个文件的整理记录里（详情里就列在种子的说明下面），不再写一遍
+	noteDownloadedFiles      = "已下完，整理入库没有成功，原因见每个文件的说明"
+	noteDownloadedFilesRetry = "已下完，整理入库没有成功，会自动重试，原因见每个文件的说明"
+	// noteSharedDone 是和别的种子共用文件、那些文件已经整理进这个订阅的条目时种子标成已入库写的
+	noteSharedDone = "已整理入库（文件已经在库里，整理记录不在这个种子名下，例如和别的种子共用文件）"
+	// noteDownloadedError 是下完以后在下载器里出错了的（文件不在了、磁盘没挂上）：不整理，也不按 7 天判失败，要用户处理
+	noteDownloadedError = "已下完，下载器里这个种子出错了（例如文件不在了）：在下载器里重新校验，或者删掉它让订阅重新找"
 )
 
-// settled 报告下载器里这个种子的进度能不能用：校验中的进度在变，出错的（文件丢了、磁盘满了）进度不可信。
+// settled 报告下载器里这个种子的进度能不能用：校验中的进度在变，出错的（文件丢了、磁盘满了）进度不可信，
+// 认不出的状态（qBittorrent 移动文件中、分配空间中）也先不看。
 func settled(dt downloader.Torrent) bool {
-	return dt.State != downloader.TorrentChecking && dt.State != downloader.TorrentError
+	return dt.State != downloader.TorrentChecking && dt.State != downloader.TorrentError && dt.State != downloader.TorrentUnknown
 }
 
 // reseedPending 报告推送前辅种（#933）记下的种子辅种还没成（校验中）：这时的进度是校验的进度，不算下完。
@@ -45,9 +55,13 @@ func reseedPending(ctx context.Context, t *models.MediaSubscriptionTorrent) bool
 }
 
 // watchDownloaded 看一个下载中的订阅种子在下载器里（dt）下完了没有：下完了的记下时间、让整理入库整理（见 organizeDownloaded），
-// 说明写现在在等什么；又没下完了的清掉下完的时间。校验中、出错的这一拍不看，推送前辅种还没成的不看。
+// 说明写现在在等什么；又没下完了的清掉下完的时间。校验中、出错的这一拍不看，推送前辅种还没成的不看；记下下完以后出错了的
+// 说明里写明（下完了的不按 7 天判失败，不写的话一直停在「已下完 · 等整理入库」、看不出原因）。
 func (s *Service) watchDownloaded(ctx context.Context, t *models.MediaSubscriptionTorrent, dt downloader.Torrent, now time.Time) {
 	if !settled(dt) {
+		if dt.State == downloader.TorrentError && t.DownloadedAt != nil && t.Message != noteDownloadedError {
+			s.noteDownloaded(ctx, t, noteDownloadedError)
+		}
 		return
 	}
 	if dt.Progress < 1 {
@@ -62,7 +76,11 @@ func (s *Service) watchDownloaded(ctx context.Context, t *models.MediaSubscripti
 	if t.DownloadedAt == nil {
 		s.markDownloaded(ctx, t, &now)
 	}
-	if note := s.organizeDownloaded(ctx, t, now); note != "" && note != t.Message {
+	note := s.organizeDownloaded(ctx, t, now)
+	if note == "" && t.Message == noteDownloadedError {
+		note = noteDownloadedWait // 出错的处理好了：一小时里已经交过一次整理的，到时再交
+	}
+	if note != "" && note != t.Message {
 		s.noteDownloaded(ctx, t, note)
 	}
 }
@@ -110,44 +128,81 @@ func (s *Service) organizeDownloaded(ctx context.Context, t *models.MediaSubscri
 		return noteDownloadedFailed + err.Error()
 	}
 	s.cfg.Logger.Infof("[订阅] 「%s」下完以后没有整理记录，让整理入库整理了一次：%s", t.Title, organizeText(res))
-	switch {
-	case res.Queued:
+	if res.Queued {
 		return noteDownloadedQueued
-	case res.Created+res.Done+res.Changed > 0:
+	}
+	// 写了整理记录的按记录写说明（整理好了的由刷新或整理完成的回调标成已入库）
+	if hist, err = s.historyFor(ctx, t); err != nil {
+		return ""
+	}
+	if len(hist) > 0 {
+		return s.historyNote(hist)
+	}
+	if s.sharedDone(ctx, t, &sub, res) {
 		return ""
 	}
 	return noteDownloadedFailed + organizeReason(res)
 }
 
+// sharedDone 在整理入库说这个种子的视频文件都已经整理好、可这个种子自己没有整理记录时（和已经整理好的种子共用文件，
+// 记录按文件记、记在那个种子名下），这些记录都是订阅的这个条目（剧集还要是这一季）就把种子标成已入库（条件更新）。
+// 返回标成了没有。记录是别的条目的（文件当初整理进了别的剧）不标：说明里写明，见 organizeReason。
+func (s *Service) sharedDone(ctx context.Context, t *models.MediaSubscriptionTorrent, sub *models.MediaSubscription, res *organize.Result) bool {
+	if res == nil || res.Queued || res.Plan == nil || len(res.Plan.Items) == 0 || res.Created+res.Changed+res.Failed+res.Skipped > 0 {
+		return false
+	}
+	ids := make([]uint, 0, len(res.Plan.Items))
+	for _, it := range res.Plan.Items {
+		// 只认库里已经是这个文件、条目也没变的（换条目的、原盘不算）
+		if it.Status != organize.ItemDone || it.HistoryID == 0 || it.PriorTMDBID != 0 || it.Disc != nil {
+			return false
+		}
+		ids = append(ids, it.HistoryID)
+	}
+	if hist, err := s.historyFor(ctx, t); err != nil || len(hist) > 0 {
+		return false
+	}
+	q := s.cfg.DB.WithContext(ctx).Model(&models.MediaTransferHistory{}).
+		Where("id IN ? AND status = ? AND media_type = ? AND tmdb_id = ?", ids, models.MediaTransferDone, sub.MediaType, sub.TMDBID)
+	if sub.MediaType == models.MediaKindTV {
+		q = q.Where("season = ?", sub.Season)
+	}
+	var n int64
+	if err := q.Count(&n).Error; err != nil || n != int64(len(ids)) {
+		return false
+	}
+	if !s.claimTorrent(ctx, t.ID, models.MediaSubTorrentDownloading, models.MediaSubTorrentDone, noteSharedDone) {
+		return false
+	}
+	s.cfg.Logger.Infof("[订阅] 「%s」的文件和别的种子共用，已经整理进这个订阅的条目：标成已入库", t.Title)
+	return true
+}
+
 // historyNote 是有了整理记录、还没标成已入库的下完了的种子的说明：整理好了的不改（刷新马上标成已入库），
-// 有文件整理好、其余在重试的写明，都没整理成的写第一个没整理成的文件的原因。
+// 有文件整理好、其余在重试的写明，都没整理成的写整理没有成功、会不会自动重试。原因在每个文件的记录里（详情里列在种子的
+// 说明下面），不再写进种子的说明：以前写第一个文件的原因，详情里同一段话出现两次。
 func (s *Service) historyNote(hist []models.MediaTransferHistory) string {
-	done, retrying := false, false
-	var first *models.MediaTransferHistory
+	done, retrying, other := false, false, false
 	for i := range hist {
 		h := &hist[i]
 		if h.Status == models.MediaTransferDone {
 			done = true
 			continue
 		}
+		other = true
 		if h.Status == models.MediaTransferFailed && (h.NextRetryAt != nil || (s.cfg.Organizer != nil && s.cfg.Organizer.Retrying(h.ID))) {
 			retrying = true
-		}
-		if first == nil {
-			first = h
 		}
 	}
 	switch {
 	case done && retrying:
 		return noteDownloadedPartly
-	case done || first == nil:
+	case done || !other:
 		return ""
+	case retrying:
+		return noteDownloadedFilesRetry
 	}
-	why := cmp.Or(strings.TrimSpace(first.Message), "整理记录里没有写明原因")
-	if retrying {
-		return noteDownloadedRetry + why
-	}
-	return noteDownloadedFailed + why
+	return noteDownloadedFiles
 }
 
 // organizeReason 是一次整理没有整理出文件的原因。
@@ -161,6 +216,9 @@ func organizeReason(r *organize.Result) string {
 		return fmt.Sprintf("%d 个文件整理失败", r.Failed)
 	case r.Skipped > 0:
 		return fmt.Sprintf("%d 个文件跳过了", r.Skipped)
+	case r.Done > 0:
+		// 库里已经有这些文件、可这个种子没有记录（见 sharedDone）：多半是和别的种子共用文件，那个种子整理进了别的条目
+		return "这些文件已经整理进别的条目（整理记录不在这个种子名下），在「整理历史」里查看"
 	}
 	return "没有整理出文件"
 }

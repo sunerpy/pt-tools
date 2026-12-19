@@ -84,7 +84,7 @@ func TestDownloadedTorrentOrganizedBySubscription(t *testing.T) {
 }
 
 // 下完以后被暂停、停止（qBittorrent 的分享率限制到了就停）或排队的，看进度不看状态，照样算下完；
-// 校验中、出错的不算，也不整理。
+// 校验中、出错、移动文件中的不算，也不整理。
 func TestDownloadedStates(t *testing.T) {
 	for _, tc := range []struct {
 		state downloader.TorrentState
@@ -96,6 +96,8 @@ func TestDownloadedStates(t *testing.T) {
 		{downloader.TorrentSeeding, true},
 		{downloader.TorrentChecking, false},
 		{downloader.TorrentError, false},
+		// qBittorrent 移动文件中（moving）、分配空间中等认不出的状态：进度不一定作数，这一拍不看
+		{downloader.TorrentUnknown, false},
 	} {
 		t.Run(string(tc.state), func(t *testing.T) {
 			e := newEnv(t)
@@ -130,8 +132,39 @@ func TestDownloadedClearedWhenIncompleteAgain(t *testing.T) {
 	assert.Zero(t, e.detail(tv.ID).Progress.Downloaded)
 }
 
-// 整理失败（路径映射缺失、库目录不可写）：原因写进种子的说明，能「整理入库」；有了失败的记录以后订阅不再自己整理
-// （整理入库按自己的规则重试），8 天以后这几集还是下载中，不变成缺的。
+// 下完以后在下载器里出错了（文件不在了、磁盘没挂上）：不整理，说明里写明要在下载器里处理；下完的时间留着，
+// 8 天以后也不判失败（不会悄悄卡在「已下完 · 等整理入库」）。处理好以后接着整理。
+func TestDownloadedThenErrorNoted(t *testing.T) {
+	e := newEnv(t)
+	e.enable(nil)
+	tv, tor := followOneEpisode(t, e)
+	e.relist(otherTorrent, inDownloader(tor, 1, downloader.TorrentSeeding))
+	require.NotNil(t, e.linked(tv.ID)[0].DownloadedAt)
+	e.relist(otherTorrent, inDownloader(tor, 1, downloader.TorrentError))
+	e.advance(11 * time.Minute)
+	e.svc.refresh(e.ctx)
+	row := e.linked(tv.ID)[0]
+	assert.NotNil(t, row.DownloadedAt)
+	assert.Equal(t, "已下完，下载器里这个种子出错了（例如文件不在了）：在下载器里重新校验，或者删掉它让订阅重新找", row.Message)
+	assert.Empty(t, e.org.organizeCalls(), "出错的不整理")
+	e.advance(8 * 24 * time.Hour)
+	e.svc.refresh(e.ctx)
+	assert.Equal(t, models.MediaSubTorrentDownloading, e.linked(tv.ID)[0].Status)
+
+	e.org.mu.Lock()
+	e.org.onOrganize = func(organize.Request) {
+		e.organized(tor.InfoHash, models.MediaKindTV, 100088, 2, 1, "/lib/S02E01.mkv")
+	}
+	e.org.mu.Unlock()
+	e.relist(otherTorrent, inDownloader(tor, 1, downloader.TorrentSeeding))
+	assert.Len(t, e.org.organizeCalls(), 1, "处理好以后接着整理")
+	e.svc.refresh(e.ctx)
+	assert.Equal(t, models.MediaSubTorrentDone, e.linked(tv.ID)[0].Status)
+}
+
+// 整理失败（路径映射缺失、库目录不可写）：说明写整理没有成功，原因在每个文件的整理记录里（详情里种子说明下面就是这些文件，
+// 不再重复写一遍），能「整理入库」；有了失败的记录以后订阅不再自己整理（整理入库按自己的规则重试），8 天以后这几集还是下载中，
+// 不变成缺的。
 func TestDownloadedOrganizeFailureNoted(t *testing.T) {
 	e := newEnv(t)
 	e.enable(nil)
@@ -151,16 +184,18 @@ func TestDownloadedOrganizeFailureNoted(t *testing.T) {
 	e.svc.refresh(e.ctx)
 	require.Len(t, e.org.organizeCalls(), 1)
 	row := e.linked(tv.ID)[0]
-	assert.Equal(t, "已下完，整理入库没有成功："+problem, row.Message)
+	assert.Equal(t, "已下完，整理入库没有成功，原因见每个文件的说明", row.Message, "整理写了记录：原因不重复写进种子的说明")
 	d := e.detail(tv.ID)
 	require.Len(t, d.TorrentList, 1)
 	assert.True(t, d.TorrentList[0].CanOrganize)
+	require.Len(t, d.TorrentList[0].Files, 1)
+	assert.Equal(t, problem, d.TorrentList[0].Files[0].Message, "原因在文件的整理记录里")
 
 	e.advance(8 * 24 * time.Hour)
 	e.svc.refresh(e.ctx)
 	row = e.linked(tv.ID)[0]
 	assert.Equal(t, models.MediaSubTorrentDownloading, row.Status, "下完了的不按 7 天判失败")
-	assert.Equal(t, "已下完，整理入库没有成功："+problem, row.Message)
+	assert.Equal(t, "已下完，整理入库没有成功，原因见每个文件的说明", row.Message)
 	assert.Len(t, e.org.organizeCalls(), 1, "有了失败的记录：订阅不再自己整理")
 	d = e.detail(tv.ID)
 	assert.NotContains(t, d.Progress.Missing, 1)
@@ -173,7 +208,7 @@ func TestDownloadedOrganizeFailureNoted(t *testing.T) {
 	require.NoError(t, e.db.Model(&models.MediaTransferHistory{}).Where("info_hash = ?", tor.InfoHash).Update("next_retry_at", retry).Error)
 	e.advance(2 * time.Minute)
 	e.svc.refresh(e.ctx)
-	assert.Equal(t, "已下完，整理入库没有成功，会自动重试："+problem, e.linked(tv.ID)[0].Message)
+	assert.Equal(t, "已下完，整理入库没有成功，会自动重试，原因见每个文件的说明", e.linked(tv.ID)[0].Message)
 }
 
 // 整理入库回了错误（例如队列满了），或者没有整理出文件（没有可用的媒体库、文件还在写）、也没写记录：原因写进说明，

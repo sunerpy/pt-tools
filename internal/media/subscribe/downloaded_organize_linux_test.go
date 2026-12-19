@@ -128,11 +128,13 @@ func TestDownloadedOrganizeFailsWithRealOrganizer(t *testing.T) {
 	r.svc.refresh(r.ctx)
 	row := r.linked(tv.ID)[0]
 	assert.Equal(t, models.MediaSubTorrentDownloading, row.Status)
-	assert.True(t, strings.HasPrefix(row.Message, "已下完，整理入库没有成功："), row.Message)
-	assert.Contains(t, row.Message, "路径映射")
+	assert.True(t, strings.HasPrefix(row.Message, "已下完，整理入库没有成功"), row.Message)
+	assert.NotContains(t, row.Message, "路径映射", "原因在文件的整理记录里，种子的说明不再重复")
 	d := r.detail(tv.ID)
 	require.Len(t, d.TorrentList, 1)
 	assert.True(t, d.TorrentList[0].CanOrganize)
+	require.Len(t, d.TorrentList[0].Files, 1)
+	assert.Contains(t, d.TorrentList[0].Files[0].Message, "路径映射")
 	assert.Equal(t, 1, d.Progress.Downloaded)
 
 	r.advance(8 * 24 * time.Hour)
@@ -147,4 +149,70 @@ func TestDownloadedOrganizeFailsWithRealOrganizer(t *testing.T) {
 	assert.Len(t, r.libraryFiles(), 1)
 	assert.Equal(t, models.MediaSubTorrentDone, r.linked(tv.ID)[0].Status)
 	assert.Equal(t, models.MediaEpisodeLibrary, epState(r.env, tv.ID, 1))
+}
+
+// shareWith 在下载器里加一个和订阅种子共用文件的种子（同一个保存目录、同一个文件，像推送前辅种在等的原种子），
+// 按 tmdbID 整理它：整理记录按文件记，记在它名下，订阅种子自己永远不会有整理记录。
+func (r *realOrganize) shareWith(tor models.MediaSubscriptionTorrent, hash string, tmdbID int) {
+	r.t.Helper()
+	name := tor.Title + ".mkv"
+	o := downloader.Torrent{
+		ID: hash, InfoHash: hash, Name: name, Progress: 1, IsCompleted: true, SavePath: "/downloads", ContentPath: "/downloads/" + name,
+		State: downloader.TorrentSeeding, TotalSize: 200 << 20,
+	}
+	list, err := r.dl.GetAllTorrents()
+	require.NoError(r.t, err)
+	r.dl.setTorrents(append(list, o)...)
+	r.dl.setFiles(o.ID, downloader.TorrentFile{Name: name, Size: 200 << 20, Progress: 1, Priority: 1})
+	res, err := r.org.Organize(r.ctx, organize.Request{DownloaderID: 1, Hash: hash, MediaType: models.MediaKindTV, TMDBID: tmdbID})
+	require.NoError(r.t, err)
+	require.Equal(r.t, 1, res.Created)
+}
+
+// 和已经整理好的种子共用文件（推送前辅种在等的原种子先由自动整理整理了）：整理入库说文件都已在库里，可整理记录在原种子名下，
+// 订阅种子自己不会有记录。以前这样的种子一直停在「已下完 · 等整理入库」、每小时让整理入库整理一次；现在这些文件的记录都是
+// 订阅的这一季时标成已入库。点「整理入库」也一样。
+func TestDownloadedSharedFilesWithRealOrganizer(t *testing.T) {
+	for _, viaButton := range []bool{false, true} {
+		t.Run(map[bool]string{false: "后台", true: "整理入库按钮"}[viaButton], func(t *testing.T) {
+			r := newRealOrganize(t, true, organize.SettingsInput{})
+			tv, tor := followOneEpisode(t, r.env)
+			r.downloaded(tor, downloader.TorrentSeeding, nil)
+			r.shareWith(tor, "0123000000000000000000000000000000000abc", 100088)
+			if viaButton {
+				r.svc.refresh(r.ctx) // 推送不到 10 分钟：记下下完了，还不整理
+				_, err := r.svc.OrganizeTorrent(r.ctx, tv.ID, tor.ID)
+				require.NoError(t, err)
+			} else {
+				r.advance(11 * time.Minute)
+				r.svc.refresh(r.ctx)
+			}
+			row := r.linked(tv.ID)[0]
+			assert.Equal(t, models.MediaSubTorrentDone, row.Status, row.Message)
+			assert.Equal(t, "已整理入库（文件已经在库里，整理记录不在这个种子名下，例如和别的种子共用文件）", row.Message)
+			assert.Len(t, r.libraryFiles(), 1, "库里只有原种子放的那一份")
+			var n int64
+			require.NoError(t, r.db.Model(&models.MediaTransferHistory{}).Count(&n).Error)
+			assert.EqualValues(t, 1, n, "不多写整理记录")
+			r.advance(8 * 24 * time.Hour)
+			r.svc.refresh(r.ctx)
+			assert.Equal(t, models.MediaEpisodeLibrary, epState(r.env, tv.ID, 1))
+		})
+	}
+}
+
+// 共用文件的原种子整理进了别的条目：不算这个订阅入库，说明里写明，按钮还在；不按 7 天判失败（下完了）。
+func TestDownloadedSharedFilesOtherItem(t *testing.T) {
+	r := newRealOrganize(t, true, organize.SettingsInput{})
+	tv, tor := followOneEpisode(t, r.env)
+	r.downloaded(tor, downloader.TorrentSeeding, nil)
+	r.tmdb.set("/3/tv/100099", `{"id":100099,"name":"别的剧","first_air_date":"2020-01-01","number_of_seasons":2,"seasons":[{"season_number":2,"episode_count":9}]}`)
+	r.tmdb.set("/3/tv/100099/season/2", `{"season_number":2,"episodes":[{"episode_number":1,"name":"1","air_date":"2020-01-01"}]}`)
+	r.shareWith(tor, "0123000000000000000000000000000000000abc", 100099)
+	r.advance(11 * time.Minute)
+	r.svc.refresh(r.ctx)
+	row := r.linked(tv.ID)[0]
+	assert.Equal(t, models.MediaSubTorrentDownloading, row.Status)
+	assert.Equal(t, "已下完，整理入库没有成功：这些文件已经整理进别的条目（整理记录不在这个种子名下），在「整理历史」里查看", row.Message)
+	assert.True(t, r.detail(tv.ID).TorrentList[0].CanOrganize)
 }
