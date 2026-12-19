@@ -38,6 +38,9 @@ const (
 	chatsKeyPrefix = "wecom_aibot_chats:"
 )
 
+// chatsLoadRetry 是读名单失败以后多久才再读一次：消息回调在读协程里记会话，库一直读不出来时不能每条消息都等一次数据库（测试里调成 0）。
+var chatsLoadRetry = time.Minute
+
 // ChatStore 是会话名单的持久化：按键读写一段 JSON。
 type ChatStore interface {
 	LoadChats(key string) (string, error)
@@ -61,11 +64,17 @@ type chatBook struct {
 	store  ChatStore
 	loaded map[string]bool
 	m      map[string]map[string]chatEntry
+	// loadErr / retryAt 是上一次读名单失败的原因与下一次再读的时间
+	loadErr map[string]error
+	retryAt map[string]time.Time
 	// saveMu 让写库一次一个：每次写的都是写的那一刻的全部名单
 	saveMu sync.Mutex
 }
 
-var chats = &chatBook{loaded: map[string]bool{}, m: map[string]map[string]chatEntry{}}
+var chats = &chatBook{
+	loaded: map[string]bool{}, m: map[string]map[string]chatEntry{},
+	loadErr: map[string]error{}, retryAt: map[string]time.Time{},
+}
 
 // SetChatStore 接上会话名单的持久化（cmd 在运行时初始化以后调用）。传 nil 时只记在内存里。
 func SetChatStore(s ChatStore) {
@@ -74,6 +83,8 @@ func SetChatStore(s ChatStore) {
 	chats.store = s
 	chats.loaded = map[string]bool{}
 	chats.m = map[string]map[string]chatEntry{}
+	chats.loadErr = map[string]error{}
+	chats.retryAt = map[string]time.Time{}
 }
 
 func chatsKey(botID string) string {
@@ -82,7 +93,7 @@ func chatsKey(botID string) string {
 }
 
 // ensure 在第一次用到这个机器人时从库里读名单（b.mu 已持有）。
-//   - 读库失败（数据库一时锁住、磁盘出错）：不记成读过，下次用到时再读；内存里记下的会话照样能查，
+//   - 读库失败（数据库一时锁住、磁盘出错）：不记成读过，过 chatsLoadRetry 以后用到时再读；内存里记下的会话照样能查，
 //     但 save 不写库，免得只把新来的几个写进去、冲掉库里原有的会话。读出来以后与内存里的合在一起（同一个会话取较新的）。
 //   - 库里的内容坏了：记一条错误、当作空名单，下次写库时覆盖。
 func (b *chatBook) ensure(botID string) error {
@@ -98,11 +109,18 @@ func (b *chatBook) ensure(botID string) error {
 		b.loaded[botID] = true
 		return nil
 	}
+	if err := b.loadErr[botID]; err != nil && time.Now().Before(b.retryAt[botID]) {
+		return err
+	}
 	raw, err := b.store.LoadChats(chatsKey(botID))
 	if err != nil {
-		return fmt.Errorf("读取企业微信智能机器人的会话名单失败: %w", err)
+		b.loadErr[botID] = fmt.Errorf("读取企业微信智能机器人的会话名单失败: %w", err)
+		b.retryAt[botID] = time.Now().Add(chatsLoadRetry)
+		return b.loadErr[botID]
 	}
 	b.loaded[botID] = true
+	delete(b.loadErr, botID)
+	delete(b.retryAt, botID)
 	if raw == "" {
 		return nil
 	}
@@ -205,6 +223,8 @@ func (b *chatBook) reset() {
 	defer b.mu.Unlock()
 	b.loaded = map[string]bool{}
 	b.m = map[string]map[string]chatEntry{}
+	b.loadErr = map[string]error{}
+	b.retryAt = map[string]time.Time{}
 }
 
 // appMetaStore 把会话名单存在 app_meta 表里。

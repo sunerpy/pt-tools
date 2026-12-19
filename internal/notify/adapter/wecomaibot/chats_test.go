@@ -3,6 +3,7 @@ package wecomaibot
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,6 +108,9 @@ func (s *failingStore) LoadChats(key string) (string, error) {
 // 现在读不出来时不写库、下次再读；读出来以后和内存里新记下的合在一起，推送照常认得内存里的会话。
 func TestChatsLoadErrorDoesNotOverwrite(t *testing.T) {
 	isolate(t)
+	retry := chatsLoadRetry
+	chatsLoadRetry = 0
+	t.Cleanup(func() { chatsLoadRetry = retry })
 	mem := &memStore{}
 	SetChatStore(mem)
 	now := time.Now().Truncate(time.Second)
@@ -135,4 +139,29 @@ func TestChatsLoadErrorDoesNotOverwrite(t *testing.T) {
 	raw, _ = mem.LoadChats(chatsKey(testBotID))
 	assert.Contains(t, raw, "zhangsan")
 	assert.Contains(t, raw, "lisi")
+}
+
+// 读库一直失败时，过 chatsLoadRetry 才再读一次：消息回调在读协程里记会话，不能每条消息都等一次数据库。
+func TestChatsLoadErrorRetriesAtMostOncePerInterval(t *testing.T) {
+	isolate(t)
+	store := &failingStore{memStore: &memStore{}}
+	store.fail.Store(true)
+	cs := &countingStore{memStore: store.memStore}
+	SetChatStore(&countingFailing{countingStore: cs, failing: store})
+	for i := 0; i < 5; i++ {
+		_, err := chats.remember(testBotID, "u"+strconv.Itoa(i), false, time.Now())
+		require.Error(t, err)
+	}
+	assert.EqualValues(t, 1, cs.loads.Load(), "一分钟里只读一次")
+}
+
+// countingFailing 记读库次数，按 failing 的开关决定报不报错。
+type countingFailing struct {
+	*countingStore
+	failing *failingStore
+}
+
+func (s *countingFailing) LoadChats(key string) (string, error) {
+	s.loads.Add(1)
+	return s.failing.LoadChats(key)
 }
