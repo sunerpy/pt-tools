@@ -56,3 +56,25 @@ func TestFeishuAppAdapterCheckConfig(t *testing.T) {
 		assert.Error(t, checker.CheckConfig(&models.NotificationConf{ChannelType: "feishu_app", ConfigJSON: bad}), bad)
 	}
 }
+
+// 企业微信自建应用在保存前检查配置，并在打开接收消息时补上回调地址的随机段（ConfigPreparer）。
+func TestWeComAppAdapterChecksAndPreparesConfig(t *testing.T) {
+	ch, err := notify.DefaultRegistry().Make("wecom_app")
+	require.NoError(t, err)
+	checker, ok := ch.(notify.ConfigChecker)
+	require.True(t, ok)
+	preparer, ok := ch.(notify.ConfigPreparer)
+	require.True(t, ok)
+	assert.NoError(t, checker.CheckConfig(&models.NotificationConf{ChannelType: "wecom_app", ConfigJSON: `{"corp_id":"ww1","agent_id":1000002,"secret":"s"}`}))
+	for _, bad := range []string{
+		`{"corp_id":"ww1","secret":"s"}`,
+		`{"corp_id":"ww1","agent_id":1,"secret":"s","receive_enabled":true,"token":"t"}`,
+	} {
+		assert.Error(t, checker.CheckConfig(&models.NotificationConf{ChannelType: "wecom_app", ConfigJSON: bad}), bad)
+	}
+	raw := `{"corp_id":"ww1","agent_id":1,"secret":"s","receive_enabled":true,"token":"t","encoding_aes_key":"jWmYm7qr5nMoAUwZRjGtBxmz3KA1tkAj3ykkR6q2B2C"}`
+	prepared, err := preparer.PrepareConfig(nil, []byte(raw))
+	require.NoError(t, err)
+	assert.Error(t, checker.CheckConfig(&models.NotificationConf{ChannelType: "wecom_app", ConfigJSON: raw}), "没有随机段")
+	assert.NoError(t, checker.CheckConfig(&models.NotificationConf{ChannelType: "wecom_app", ConfigJSON: string(prepared)}))
+}

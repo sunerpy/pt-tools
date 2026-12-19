@@ -367,7 +367,7 @@ func TestSend_LifecycleChecks(t *testing.T) {
 	ch := newTestChannel(t, f, 1, baseConfig(`"to_user":"u"`))
 	assert.True(t, ch.Healthy())
 	assert.Equal(t, ChannelType, ch.Type())
-	assert.False(t, ch.SupportsInbound(), "这一版只发通知")
+	assert.True(t, ch.SupportsInbound())
 	require.NoError(t, ch.Close(context.Background()))
 	assert.False(t, ch.Healthy())
 	assert.Error(t, ch.Send(context.Background(), notify.Notification{Text: "x"}))

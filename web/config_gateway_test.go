@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -337,6 +338,38 @@ func TestConfigNotifyChannels_FeishuApp(t *testing.T) {
 		assert.Contains(t, hint, typ)
 	}
 	assert.NotContains(t, hint, "qq、", "提示要写注册表里的真实 ID")
+}
+
+// 企业微信自建应用：Secret、Token、EncodingAESKey、代理与回调地址的随机段只写不读；随机段只由 pt-tools 生成，经网关写进来的不认。
+func TestConfigNotifyChannels_WeComApp(t *testing.T) {
+	e := newConfigEnv(t)
+	ctx := context.Background()
+	const forged = "Forged-callback-key_0123456789abcdefghijklm"
+	res, err := e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "add", Values: map[string]any{
+		"channel_type": "wecom_app", "name": "企业微信", "enabled": true,
+		"config": map[string]any{
+			"corp_id": "ww0123456789abcdef", "agent_id": 1000002, "secret": "gw-wecom-secret-value",
+			"to_user": "zhangsan", "admin_users": []any{"zhangsan"}, "proxy_url": "http://user:pw@proxy:3128",
+			"receive_enabled": true, "token": "QDG6eK", "encoding_aes_key": "jWmYm7qr5nMoAUwZRjGtBxmz3KA1tkAj3ykkR6q2B2C",
+			"callback_key": forged,
+		},
+	}})
+	require.NoError(t, err)
+	for _, k := range []string{"secret", "token", "encoding_aes_key", "proxy_url", "callback_key"} {
+		assert.Equal(t, ConfigSecretSet, res.Item["config."+k], k)
+	}
+	assert.Equal(t, "ww0123456789abcdef", res.Item["config.corp_id"])
+	assert.Equal(t, "1000002", fmt.Sprint(res.Item["config.agent_id"]))
+	assert.Equal(t, "zhangsan", res.Item["config.to_user"])
+	assert.NotContains(t, configJSON(t, res), "gw-wecom-secret-value")
+	cfg := e.channelConfig(t, res.ID)
+	assert.Equal(t, "gw-wecom-secret-value", cfg["secret"])
+	key, _ := cfg["callback_key"].(string)
+	assert.Regexp(t, `^[A-Za-z0-9_-]{43}$`, key)
+	assert.NotEqual(t, forged, key, "随机段只由 pt-tools 生成")
+
+	hint := e.srv.configNotifyChannelsResource().Hints["channel_type"]
+	assert.Contains(t, hint, "wecom_app")
 }
 
 // channelConfig 读通知通道解密以后的配置。

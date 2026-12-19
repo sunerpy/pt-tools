@@ -145,7 +145,7 @@ func newTestChannel(t *testing.T, f *fakeWeCom, confID uint, cfgJSON string) *Ch
 	return ch
 }
 
-// isolate 清空进程级的状态（token 缓存与限速），测试结束时再清一次。
+// isolate 清空进程级的状态（token 缓存、限速、去重、登记表、交接队列），测试结束时再清一次。
 func isolate(t *testing.T) {
 	t.Helper()
 	resetForTest()
@@ -166,10 +166,4 @@ func allLogs(logs *observer.ObservedLogs) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
-}
-
-// resetForTest 清空进程级的状态（token 缓存与限速），测试用。
-func resetForTest() {
-	tokens.reset()
-	limiters.reset()
 }

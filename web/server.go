@@ -281,6 +281,8 @@ func (s *Server) buildHandler() http.Handler {
 	s.registerMCPRoutes(mux)
 	s.registerRemoteRoutes(mux)
 	s.registerAssistantRoutes(mux)
+	// 企业微信自建应用的回调地址：不认会话，凭随机段、签名与加密（api_wecom_callback.go）
+	s.registerWeComCallbackRoutes(mux)
 	// CloakBrowser-Manager 接入配置 + 连接测试（v2 / T10）
 	mux.HandleFunc("/api/cloak/config", s.auth(s.apiCloakConfig))
 	mux.HandleFunc("/api/cloak/test", s.auth(s.apiCloakTest))
