@@ -153,7 +153,7 @@ func (c *Channel) Init(_ context.Context, conf *models.NotificationConf) error {
 }
 
 // OnInbound 登记收到消息以后交给谁（MessageChain.Process）。第一次传入非空的 handler 时起监督协程去连长连接
-// （见包注释）；排在进程级队列里、等着这个通道的消息也从这时起接着处理（inbox.go）。
+// （见包注释）；排在进程级队列里、等着这个通道的消息在长连接订阅成功以后接着处理（inbox.go）。
 func (c *Channel) OnInbound(handler notify.InboundHandler) {
 	c.mu.Lock()
 	c.handler = handler
@@ -373,6 +373,8 @@ func (c *Channel) connectOnce(ctx context.Context, cfg *Config) (bool, error) {
 	defer c.cur.CompareAndSwap(l, nil)
 	c.setState(stateConnected)
 	c.lastErr.Store(nil)
+	// 排着队、等这个实例连上的消息（热重载交接、订阅回执之后紧跟着到的回调）从这时起接着处理
+	bots.linked()
 	_, confID := c.config()
 	c.logger().Infof("企业微信智能机器人(%d): 长连接已连上", confID)
 	ticker := time.NewTicker(c.timing(c.heartbeat, defaultHeartbeat))

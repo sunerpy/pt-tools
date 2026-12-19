@@ -68,7 +68,7 @@ type botHub struct {
 	mu      sync.Mutex
 	holders map[string]*Channel
 	wake    map[string]chan struct{}
-	// changed 在有实例登记时关闭并换新：等着交接的消息队列据此醒来（inbox.go）
+	// changed 在有实例登记、或者长连接订阅成功时关闭并换新：等着交接的消息队列据此醒来（inbox.go）
 	changed chan struct{}
 }
 
@@ -115,14 +115,25 @@ func (h *botHub) owner(botID string) *Channel {
 	return h.holders[botID]
 }
 
-// live 是这个通道编号、这个 BotID 的、还没关闭的实例；changed 在下一次有实例登记时关闭。
+// live 是这个通道编号、这个 BotID 的、还没关闭、长连接已经订阅成功的实例；changed 在下一次有实例登记或连上时关闭。
+// 没连上的不算：交给它的消息回复不出去。热重载时新实例登记 BotID 以后还要建连、订阅，排着队的消息等它连上。
 func (h *botHub) live(botID string, confID uint) (*Channel, <-chan struct{}) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c := h.holders[botID]; c != nil && c.confID == confID && !c.closed.Load() {
-		return c, h.changed
+		if l := c.cur.Load(); l != nil && l.alive() {
+			return c, h.changed
+		}
 	}
 	return nil, h.changed
+}
+
+// linked 在一条长连接订阅成功、可以收发以后调用：叫醒等着交接的消息队列。
+func (h *botHub) linked() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	close(h.changed)
+	h.changed = make(chan struct{})
 }
 
 func (h *botHub) reset() {

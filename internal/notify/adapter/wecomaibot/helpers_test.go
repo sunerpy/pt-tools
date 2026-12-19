@@ -72,6 +72,8 @@ type fakeWeCom struct {
 	ack func(f gotFrame) (int, string)
 	// silent 为 true 时什么都不回（心跳也不回）
 	silent bool
+	// holdSubscribe 不为空时，订阅的回执等它关闭以后才发（模拟建连、订阅还没完成）
+	holdSubscribe chan struct{}
 
 	subscribes atomic.Int32
 	pings      atomic.Int32
@@ -173,6 +175,12 @@ func (f *fakeWeCom) markGone(fc *fakeConn) {
 }
 
 func (f *fakeWeCom) onSubscribe(fc *fakeConn, g gotFrame) {
+	f.mu.Lock()
+	hold := f.holdSubscribe
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	f.mu.Lock()
 	code, msg := f.subscribeCode, f.subscribeMsg
 	if code == 0 && (g.Body["bot_id"] != testBotID || g.Body["secret"] != testSecret) {

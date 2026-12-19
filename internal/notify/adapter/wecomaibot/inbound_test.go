@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -320,6 +321,41 @@ func TestInboundHandoffOnReload(t *testing.T) {
 	assert.Equal(t, "第二条", got.Text)
 	assert.Equal(t, "R2", got.MessageID)
 	rec.none(t, 50*time.Millisecond)
+}
+
+// 热重载时新实例登记了 BotID、长连接还没订阅成功：排着队的消息等它连上再交过去。登记以后马上交的话，
+// 命令执行了，回复却因为「长连接没有连上」发不出去。
+func TestInboundHandoffWaitsForConnectedLink(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	old, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	rec.block = make(chan struct{}) // 一直不收尾，只有 ctx 取消才返回
+	require.NoError(t, fc.send(textCallback("R1", "M1", "zhangsan", "", "/status")))
+	rec.wait(t)
+	require.NoError(t, fc.send(textCallback("R2", "M2", "zhangsan", "", "/pause 1")))
+	time.Sleep(50 * time.Millisecond)
+
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release) // 断言失败提前结束时也放开假服务
+	f.set(func(f *fakeWeCom) { f.holdSubscribe = hold })
+	next := newTestChannel(t, f, 7, baseConfig(admins))
+	rec2 := newRecorder()
+	next.OnInbound(rec2.handler)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, old.Close(ctx))
+	waitFor(t, func() bool { return bots.owner(testBotID) == next }, "新实例登记 BotID")
+	rec2.none(t, 200*time.Millisecond)
+
+	release()
+	f.waitSubscribed(t)
+	got := rec2.wait(t)
+	assert.Equal(t, "/pause 1", got.Text)
+	require.Equal(t, notify.LinkConnected, next.LinkState(), "交过来的时候已经能回复")
+	require.NoError(t, next.Send(ctx, notify.Notification{Text: "已暂停", OriginalMessageID: got.MessageID, Targets: map[string]string{"chat_id": got.ChatID}}))
+	g := f.waitFrame(t)
+	assert.Equal(t, "R2", g.ReqID)
 }
 
 // 热重载把这个人移出了名单：排着队的消息交给新实例时按新实例的名单再查一次，不在名单里就不交给 ChatOps。
