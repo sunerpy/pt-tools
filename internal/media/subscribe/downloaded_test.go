@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -409,4 +410,21 @@ func (e *env) refreshPastGrace() {
 	e.svc.refresh(e.ctx)
 	e.advance(vanishGrace + time.Minute)
 	e.svc.refresh(e.ctx)
+}
+
+// 推送满 7 天、下载器列表是空的、这台下载器上推送前辅种还在进行（种子还没加进下载器）：不判失败，过了宽限期也不判
+// （同 dropVanished：辅种任务在排队、校验时下载器里还没有这个种子）。kirocodex 第三轮评审 #1050。
+func TestStuckMissingWhileReseedActive(t *testing.T) {
+	e := newEnv(t)
+	e.enable(nil)
+	tv, tor := followOneEpisode(t, e)
+	withReseedState(t, &ptinternal.PushReseedState{Result: "active", DownloaderID: tor.DownloaderID})
+	e.relist()
+	e.advance(8 * 24 * time.Hour)
+	e.refreshPastGrace()
+	e.advance(vanishGrace + time.Minute)
+	e.svc.refresh(e.ctx)
+	row := e.linked(tv.ID)[0]
+	assert.Equal(t, models.MediaSubTorrentDownloading, row.Status)
+	assert.Equal(t, noteStuckUnknown, row.Message)
 }

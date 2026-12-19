@@ -350,6 +350,9 @@ func (s *Service) refreshTorrent(ctx context.Context, t *models.MediaSubscriptio
 			// 列表里没有这个种子（包括空列表，下载器刚重启时会这样）：连着 vanishGrace 都看不到才判失败，
 			// 期间恢复了的照常处理（第一次看不到的时间和 dropVanished 记在同一处）
 			wait := !known && !missing
+			if wait {
+				s.forgetGone(t.ID) // 看不出来的这一拍不算「看不到」（辅种还在进行、校验中、出错）
+			}
 			if missing {
 				now := s.cfg.Now()
 				wait = now.Sub(s.noteGone(t.ID, now)) < vanishGrace

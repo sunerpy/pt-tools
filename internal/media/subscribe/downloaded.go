@@ -286,6 +286,10 @@ func (s *Service) finishedState(ctx context.Context, t *models.MediaSubscription
 		}
 		return dt.Progress >= 1, true, false
 	}
+	// 推送前辅种（#933）往这台下载器加它的辅种任务还在排队、校验，下载器里还没有这个种子：看不出来（同 dropVanished）
+	if st := ptinternal.PushReseedStateOf(ctx, ptinternal.PushReseedKey{Site: t.SiteName, Hash: t.InfoHash}); st.Result == "active" && st.DownloaderID == t.DownloaderID {
+		return false, false, false
+	}
 	return false, false, true
 }
 
