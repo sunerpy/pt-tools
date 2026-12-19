@@ -2,6 +2,7 @@ package subscribe
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -286,8 +287,9 @@ func TestDownloadedIgnoredWhenDisabled(t *testing.T) {
 	assert.Empty(t, e.org.organizeCalls())
 }
 
-// 认领的下载器里的种子（不是订阅推送的）下完了也由订阅整理：按订阅的条目。
-func TestAdoptedDownloadedOrganized(t *testing.T) {
+// 认领的下载器里已有的种子（不是 pt-tools 推送的，站点名是 downloader:<编号>）下完了订阅不自己整理：那是用户自己加的种子，
+// 媒体库用「移动」时整理会把它移出下载目录、不能再做种。说明里写明，详情里给「整理入库」。
+func TestAdoptedFromDownloaderNotOrganized(t *testing.T) {
 	e := newEnv(t)
 	sub := e.follow(func(in *SubscriptionInput) { in.LockVersion = off() })
 	e.enable(nil)
@@ -296,8 +298,17 @@ func TestAdoptedDownloadedOrganized(t *testing.T) {
 	require.Equal(t, models.MediaEpisodeDownloading, e.ledger(sub).row(3).State)
 	e.advance(11 * time.Minute)
 	e.svc.refresh(e.ctx)
-	assert.Equal(t, []organize.Request{{DownloaderID: 1, Hash: h, MediaType: models.MediaKindTV, TMDBID: 231620, Auto: true}}, e.org.organizeCalls())
-	assert.NotNil(t, e.linkOf(sub.ID, h).DownloadedAt)
+	assert.Empty(t, e.org.organizeCalls())
+	row := e.linkOf(sub.ID, h)
+	require.True(t, row.Adopted)
+	require.True(t, strings.HasPrefix(row.SiteName, models.MediaAdoptedSitePrefix), row.SiteName)
+	assert.NotNil(t, row.DownloadedAt)
+	assert.Equal(t, noteDownloadedAdopted, row.Message)
+	// 下完了的不按 7 天判失败
+	e.advance(8 * 24 * time.Hour)
+	e.svc.refresh(e.ctx)
+	assert.Equal(t, models.MediaSubTorrentDownloading, e.linkOf(sub.ID, h).Status)
+	assert.Empty(t, e.org.organizeCalls())
 }
 
 // 电影：下完、等整理时进度里数出来。
