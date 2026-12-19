@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0](https://github.com/sunerpy/pt-tools/compare/v1.4.0...v1.5.0) (2026-12-19)
+
+
+### Features
+
+* **app-api:** 分享率保护的状态与恢复接口，手机概览显示已触发的站点 ([#1048](https://github.com/sunerpy/pt-tools/issues/1048)) ([52dce91](https://github.com/sunerpy/pt-tools/commit/52dce9151e675f07a5a2d35d99226ee5846152bd))
+* **guard:** 分享率保护：分享率异常下降时停止站点的新增下载并通知 ([98d5e70](https://github.com/sunerpy/pt-tools/commit/98d5e705d1b0ebaab46b61ceeddfb75c1422f739))
+* **mcp:** search_torrents 加 section 参数，M-Team 可以搜成人区 ([#1037](https://github.com/sunerpy/pt-tools/issues/1037)) ([6b82fbc](https://github.com/sunerpy/pt-tools/commit/6b82fbc014d395c396269c7fc5cf9d74d2e99a03))
+* **reseed:** 辅种跳过校验（默认关） ([#1042](https://github.com/sunerpy/pt-tools/issues/1042)) ([8a41c81](https://github.com/sunerpy/pt-tools/commit/8a41c81ec0f3ff35318769fac99bff7bb2581ce5))
+* **site:** 新增 TTG ([#1035](https://github.com/sunerpy/pt-tools/issues/1035)) ([9c0a934](https://github.com/sunerpy/pt-tools/commit/9c0a9340e353f8e35bbfb8ba7e2b3b4181ad9023))
+* **web:** 分享率保护的设置、顶部提示条与各站点状态 ([#1047](https://github.com/sunerpy/pt-tools/issues/1047)) ([5ebdbfe](https://github.com/sunerpy/pt-tools/commit/5ebdbfecd5184111bb8f2a315d84f8b0d483df09))
+
+
+### Bug Fixes
+
+* **assistant:** 补齐无参 MCP 工具的 JSON Schema 以兼容严格校验的 OpenAI 兼容端点 ([#1034](https://github.com/sunerpy/pt-tools/issues/1034)) ([bae06ad](https://github.com/sunerpy/pt-tools/commit/bae06ad5c76c2adb49ebee21a92c146dbaab154c))
+* **downloader:** 适配 qBittorrent 5.3 的会话数上限，写接口会话过期时重新登录 ([#1044](https://github.com/sunerpy/pt-tools/issues/1044)) ([609b54c](https://github.com/sunerpy/pt-tools/commit/609b54ce3fddec252f117e57d5a345ee0391710d))
+* **extension:** 脱敏补上 Passkey 一格与路径里的 passkey，导出前再查一遍疑似凭据 ([#1040](https://github.com/sunerpy/pt-tools/issues/1040)) ([18ddb32](https://github.com/sunerpy/pt-tools/commit/18ddb327f050b4819364abd852d5414092540bc6))
+* **push:** 免费结束暂停的推送开始以后读回状态，开始命令落空时重发 ([98d5e70](https://github.com/sunerpy/pt-tools/commit/98d5e705d1b0ebaab46b61ceeddfb75c1422f739))
+* **site:** KEEPFRDS 详情页没有免费结束时间时到免费列表第一页补 ([#1041](https://github.com/sunerpy/pt-tools/issues/1041)) ([24e0d5c](https://github.com/sunerpy/pt-tools/commit/24e0d5c0748bb76db4cc550acc61dec3d172e3c3))
+* **site:** NexusPHP 站点的发布时间按站点时区读，不再晚 8 小时 ([#1003](https://github.com/sunerpy/pt-tools/issues/1003)) ([b43f4a6](https://github.com/sunerpy/pt-tools/commit/b43f4a6a830894103dd72d00c0604d2264ef1dc3)), refs [#1019](https://github.com/sunerpy/pt-tools/issues/1019)
+* **subscribe:** 追剧的种子下完以后订阅自己交给整理入库，不再一直显示下载中 ([#1050](https://github.com/sunerpy/pt-tools/issues/1050)) ([c8f3c73](https://github.com/sunerpy/pt-tools/commit/c8f3c736138d7df9e433cee2a63f621f6883f505))
+
 ## [1.4.0](https://github.com/sunerpy/pt-tools/compare/v1.3.1...v1.4.0) (2026-12-17)
 
 
