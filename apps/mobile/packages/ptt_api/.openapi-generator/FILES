@@ -68,6 +68,12 @@ lib/model/app_free_watch_batch_result.dart
 lib/model/app_free_watch_cancel.dart
 lib/model/app_free_watch_page.dart
 lib/model/app_from_torrent.dart
+lib/model/app_guard_check.dart
+lib/model/app_guard_metrics.dart
+lib/model/app_guard_resume.dart
+lib/model/app_guard_resume_result.dart
+lib/model/app_guard_site.dart
+lib/model/app_guard_status.dart
 lib/model/app_library_ref.dart
 lib/model/app_media_history.dart
 lib/model/app_media_history_page.dart

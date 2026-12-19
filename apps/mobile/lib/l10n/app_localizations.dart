@@ -673,6 +673,90 @@ abstract class S {
   /// **'只算状态是做种的种子。辅种和原种子共用一份数据，这里各算一次（站点上报的做种体积也是这样算的），所以合计比硬盘上实际占用的多。'**
   String get seedingNote;
 
+  /// No description provided for @guardTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'分享率保护已触发'**
+  String get guardTitle;
+
+  /// No description provided for @guardIntro.
+  ///
+  /// In zh, this message translates to:
+  /// **'下面的站点已停止新增下载，在下载的种子已暂停。确认计费下载增加的原因后再恢复。'**
+  String get guardIntro;
+
+  /// No description provided for @guardSignalBillable.
+  ///
+  /// In zh, this message translates to:
+  /// **'计费下载异常'**
+  String get guardSignalBillable;
+
+  /// No description provided for @guardSignalRatioDrop.
+  ///
+  /// In zh, this message translates to:
+  /// **'分享率异常下降'**
+  String get guardSignalRatioDrop;
+
+  /// No description provided for @guardTrippedAt.
+  ///
+  /// In zh, this message translates to:
+  /// **'{signal} · {time} 触发'**
+  String guardTrippedAt(String signal, String time);
+
+  /// No description provided for @guardPaused.
+  ///
+  /// In zh, this message translates to:
+  /// **'保护暂停的种子：{count} 个'**
+  String guardPaused(int count);
+
+  /// No description provided for @guardResume.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复'**
+  String get guardResume;
+
+  /// No description provided for @guardResumeTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复 {site} 的分享率保护？'**
+  String guardResumeTitle(String site);
+
+  /// No description provided for @guardResumeBody.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复以后，{site} 的刷流、RSS、等免费、订阅和手动推送可以重新新增下载，检测从恢复时重新计算。请先确认计费下载增加的原因。'**
+  String guardResumeBody(String site);
+
+  /// No description provided for @guardResumeTorrents.
+  ///
+  /// In zh, this message translates to:
+  /// **'同时开始保护暂停的 {count} 个种子'**
+  String guardResumeTorrents(int count);
+
+  /// No description provided for @guardResumeKeepNote.
+  ///
+  /// In zh, this message translates to:
+  /// **'不勾选时这些种子保持暂停，保护不再管它们。'**
+  String get guardResumeKeepNote;
+
+  /// No description provided for @guardReadOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'这台设备只读，不能恢复。请在网页的「全局设置 → 分享率保护」里恢复。'**
+  String get guardReadOnly;
+
+  /// No description provided for @guardFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'读取分享率保护的状态失败'**
+  String get guardFailed;
+
+  /// No description provided for @guardResumed.
+  ///
+  /// In zh, this message translates to:
+  /// **'已恢复'**
+  String get guardResumed;
+
   /// No description provided for @updatedAt.
   ///
   /// In zh, this message translates to:

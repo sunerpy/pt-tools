@@ -68,6 +68,8 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | GET    | `/free-watches`                               | 读取        | 等免费的记录                                 |
 | POST   | `/free-watches/batch`                         | 操作        | 批量登记等免费（`dry_run` 只算不写）         |
 | POST   | `/free-watches/{id}/cancel`                   | 操作        | 取消一条在等的                               |
+| GET    | `/guard`                                      | 读取        | 分享率保护：各站点的状态                     |
+| POST   | `/guard/{site}/resume`                        | 操作        | 手动恢复一个已触发的站点                     |
 | GET    | `/tasks`                                      | 读取        | 任务列表（推送记录）                         |
 | GET    | `/brush/tasks`                                | 读取        | 刷流任务                                     |
 | GET    | `/brush/stats`                                | 读取        | 刷流收益按日、周、月、季度或年分段           |
@@ -118,7 +120,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 | POST   | `/config/{resource}/preview`                  | 配置 + 读取 | 预览一次改动：改以前、改以后与影响           |
 | POST   | `/config/{resource}/changes`                  | 配置 + 操作 | 保存一次改动                                 |
 
-路径都省略了 `/api/app/v1` 前缀。搜索、识别、整理预览、模板预览与配置预览用 POST 传内容，但只要「读取」权限。令牌调用「操作」接口（包括因为权限不够被拒的）都记在「ChatOps → 操作审计」里，通道是「API 令牌」；推送被拦下、批量动作有失败时，即使回应是 200 也记为出错。
+路径都省略了 `/api/app/v1` 前缀。搜索、识别、整理预览、模板预览与配置预览用 POST 传内容，但只要「读取」权限。令牌调用「操作」接口（包括因为权限不够被拒的）都记在「ChatOps → 操作审计」里，通道是「API 令牌」；推送被拦下、批量动作有失败时，即使回应是 200 也记为出错；推送被分享率保护拦下记为拒绝（`denied:ratio_guard`）。
 
 ## 基本信息
 
@@ -269,7 +271,7 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 
 `save_path` 是下载器里看到的目录，不填时用下载器自己的默认目录；网页「下载器设置」里给各下载器预设的目录在 [`GET /mobile/options`](#手机编辑与统计导出) 的 `directories` 里。`tags` 多个时用英文逗号隔开。下载器现有的分类与标签见 [`GET /downloaders/{id}/labels`](#get-downloadersidlabels)；推到 Transmission 时 `category` 会写成第一个 label。
 
-回应有 `success`、`skipped`（下载器里已经有这个种子）、`message`、`info_hash`、`downloader_id`、`downloader`。被磁盘空间保护或站点做种容量拦下时 `success` 是 `false`、`message` 写明原因，状态码仍是 200；种子文件下载失败时回 502。推送前搜索过这个种子时，搜索结果里的体积、H&R、免费与免费到期会一并记进任务记录（H&R 保护与免费到期清理要用）。
+回应有 `success`、`skipped`（下载器里已经有这个种子）、`message`、`info_hash`、`downloader_id`、`downloader`。被磁盘空间保护、站点做种容量或[分享率保护](#分享率保护)拦下时 `success` 是 `false`、`message` 写明原因，状态码仍是 200；种子文件下载失败时回 502。推送前搜索过这个种子时，搜索结果里的体积、H&R、免费与免费到期会一并记进任务记录（H&R 保护与免费到期清理要用）。
 
 ## 等免费
 
@@ -310,6 +312,36 @@ curl -H "Authorization: Bearer $PTT_TOKEN" https://pt-tools.example.com/api/app/
 取消一条在等的。请求体可以不带，也可以带 `{"reason": "已入库"}`（最多 100 个字，写进说明，变成「取消了：已入库」）。回应是取消以后的记录；没有这条回 404，已经不在等了回 409 `conflict`。
 
 脚本的常见用法：先 `dry_run` 看汇总，再正式登记；入库、云盘、演员这类过滤留在脚本里；要撤销某个种子，先 `GET /free-watches?site=mteam&torrent_id=912345&status=watching` 找到编号，再调 cancel 并写原因。
+
+## 分享率保护
+
+`/meta` 的 `features` 含 `ratio_guard` 时才有这两个接口。某个站点的计费下载量出现 pt-tools 无法解释的增长，或者分享率下降过快时，分享率保护停止这个站点的新增下载（刷流、RSS、等免费、订阅与各处的手动推送），暂停这个站点在下载器里还在下载的种子，并发通知；之后只能手动恢复。保护的设置只在网页的「全局设置 → 分享率保护」里改。
+
+### GET /guard
+
+回应有 `enabled`（保护的总开关）、`tripped`（已触发的站点数）和 `sites`：启用的站点与已触发的站点各一项，已触发的在前。每项的字段：
+
+| 字段                                        | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `site`、`name`                              | 站点 ID 与显示名                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `state`                                     | `ok` 或 `tripped`（已触发）                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `signal`、`signal_label`                    | 触发的信号：`billable` 计费下载异常、`ratio_drop` 分享率异常下降；`signal_label` 是中文名                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `reason`、`tripped_at`                      | 触发的原因（一句中文，带窗口、增量与阈值）与触发时间                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `metrics`                                   | 触发时的数据：`billed_bytes`（窗口内站点计费下载的增量）、`expected_bytes`（pt-tools 预计的计费下载增量）、`unexplained_bytes`（两者之差）、`ratio_before`、`ratio_now`、`ratio_adjusted`（扣掉 pt-tools 可解释的下载以后的分享率；下载量为 0 时是 -1）、`drop_pct`、`threshold_bytes`、`threshold_pct`、`window_hours`、`baseline_at`、`at`。`ledger_partial` 为 `true` 时这次有下载器没读到（名字在 `missing`），`partial_judged` 为 `true` 时有下载器连续 6 小时没读到，已按读到的数据判断 |
+| `paused`、`pause_pending`、`resume_pending` | 保护暂停着的种子数、尚未暂停成功的种子数、恢复以后尚未成功开始的种子数                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `resumed_at`、`resumed_by`                  | 最近一次手动恢复的时间与通道：`web`、`api_token`、`remote_device`，或 ChatOps 的通道名（不含用户名与编号）                                                                                                                                                                                                                                                                                                                                                                                    |
+| `disabled`、`active`                        | 站点设置里关掉了保护；站点有下载入口（启用的刷流、RSS、等免费或订阅），按检测间隔刷新并判断                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `last_sample_at`、`last_check`              | 最近一个样本的时间；最近一次检测：`at`、`evaluated`（判断了没有）、`skip`（没判断的原因，例如「数据不足 6 小时，还不判断」「有下载器没读到，这次不判断」）、`signal`、`reason`、`metrics`                                                                                                                                                                                                                                                                                                     |
+
+72 小时的样本走势只在网页上显示。
+
+### POST /guard/{site}/resume
+
+手动恢复一个已触发的站点：这个站点重新可以新增下载，判断的基线从恢复时重新开始。`{site}` 是站点 ID，不分大小写。请求体可以不带，或者是 `{"resume_torrents": false}`：`resume_torrents` 不给时是 `true`，同时开始保护暂停的种子；为 `false` 时这些种子保持暂停，保护不再管它们。
+
+回应有 `site`、`resume_torrents`、`resumed`（读回确认已开始的种子数）、`pending`（尚未成功开始的种子数，下载器连不上等，之后自动重试）、`gone`（已不在下载器里的种子数）、`kept`（保持暂停的种子数）和 `message`（一句话的结果）。站点没有触发时回 409 `conflict`。
+
+令牌与远程设备的恢复记进操作审计（通道是「API 令牌」或「远程设备」），参数带站点、`resume_torrents` 与上面的种子数；分享率保护自己也记一行恢复，恢复人是 `api_token:令牌编号` 或 `remote_device:设备编号`。
 
 ## 任务列表
 

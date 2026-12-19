@@ -389,6 +389,37 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppFreeWatch" }
         default: { $ref: "#/components/responses/Error" }
+  /guard:
+    get:
+      operationId: getRatioGuard
+      tags: [App]
+      summary: 分享率保护：各站点的状态（已触发的在前）；`/meta` 的 features 含 ratio_guard 时才有
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppGuardStatus" }
+        default: { $ref: "#/components/responses/Error" }
+  /guard/{site}/resume:
+    post:
+      operationId: resumeRatioGuard
+      tags: [App]
+      summary: 手动恢复一个已触发的站点（可选同时开始保护暂停的种子）；没触发回 409
+      parameters:
+        - $ref: "#/components/parameters/Site"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppGuardResume" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppGuardResumeResult" }
+        default: { $ref: "#/components/responses/Error" }
   /tasks:
     get:
       operationId: listTasks
@@ -2330,6 +2361,128 @@ components:
       additionalProperties: false
       properties:
         reason: { type: string, maxLength: 100, description: 写进说明，例如「已入库」 }
+    AppGuardStatus:
+      type: object
+      required: [enabled, tripped, sites]
+      properties:
+        enabled:
+          {
+            type: boolean,
+            description: 分享率保护的总开关（关着时不再检测，已触发的站点照样要手动恢复）,
+          }
+        tripped: { type: integer, description: 已触发的站点数 }
+        sites:
+          type: array
+          description: 启用的站点与已触发的站点，已触发的在前
+          items: { $ref: "#/components/schemas/AppGuardSite" }
+    AppGuardSite:
+      type: object
+      required: [site, name, state, disabled, active, paused, pause_pending, resume_pending]
+      properties:
+        site: { type: string, description: 站点 ID（小写） }
+        name: { type: string, description: 显示名 }
+        state: { type: string, enum: [ok, tripped] }
+        signal:
+          type: string
+          enum: [billable, ratio_drop]
+          description: 触发的信号（只在 tripped 时有）：billable 计费下载异常、ratio_drop 分享率异常下降
+        signal_label: { type: string, description: 信号的中文名 }
+        reason: { type: string, description: 触发的原因（中文，带窗口、增量与阈值） }
+        tripped_at: { type: integer, format: int64, description: Unix 秒；只在 tripped 时有 }
+        metrics: { $ref: "#/components/schemas/AppGuardMetrics" }
+        resumed_at: { type: integer, format: int64, description: Unix 秒；最近一次手动恢复的时间 }
+        resumed_by:
+          type: string
+          description: 最近一次经哪个通道恢复：web、api_token、remote_device，或 ChatOps 的通道名（不含用户名与编号）
+        disabled: { type: boolean, description: 站点设置里关掉了保护 }
+        active:
+          {
+            type: boolean,
+            description: 有下载入口（启用的刷流、RSS、等免费或订阅），按检测间隔刷新并判断,
+          }
+        paused: { type: integer, description: 保护暂停着的种子数 }
+        pause_pending:
+          { type: integer, description: 尚未暂停成功的种子数（下载器连不上等，之后重试） }
+        resume_pending: { type: integer, description: 恢复以后尚未成功开始的种子数（之后重试） }
+        last_sample_at: { type: integer, format: int64, description: Unix 秒；最近一个样本的时间 }
+        last_check: { $ref: "#/components/schemas/AppGuardCheck" }
+    AppGuardMetrics:
+      type: object
+      description: 一次评估的数据：站点的 metrics 是触发时的（只在 tripped 时有），last_check 里的是最近一次检测的
+      required:
+        [
+          window_hours,
+          at,
+          billed_bytes,
+          expected_bytes,
+          unexplained_bytes,
+          ratio_before,
+          ratio_now,
+          ratio_adjusted,
+          drop_pct,
+          threshold_bytes,
+          threshold_pct,
+          ledger_partial,
+          partial_judged,
+        ]
+      properties:
+        window_hours: { type: integer }
+        baseline_at:
+          { type: integer, format: int64, description: Unix 秒；基线样本的时间，没有基线时没有 }
+        at: { type: integer, format: int64, description: Unix 秒；这次样本的时间 }
+        billed_bytes: { type: integer, format: int64, description: 窗口内站点计费下载的增量 }
+        expected_bytes:
+          { type: integer, format: int64, description: 窗口内 pt-tools 预计的计费下载增量 }
+        unexplained_bytes:
+          { type: integer, format: int64, description: 两者之差（无法解释的计费下载） }
+        ratio_before: { type: number, description: 基线分享率；下载量为 0 时是 -1 }
+        ratio_now: { type: number, description: 现在的分享率；下载量为 0 时是 -1 }
+        ratio_adjusted:
+          { type: number, description: 扣掉 pt-tools 可解释的下载以后的分享率；下载量为 0 时是 -1 }
+        drop_pct: { type: number, description: 扣掉可解释部分以后分享率的降幅（%） }
+        threshold_bytes: { type: integer, format: int64, description: 计费下载异常的阈值 }
+        threshold_pct: { type: number, description: 分享率下降的阈值（%） }
+        ledger_partial:
+          { type: boolean, description: 这次有下载器没读到，pt-tools 预计的计费下载可能偏小 }
+        missing:
+          type: array
+          description: 没读到的下载器的名字
+          items: { type: string }
+        partial_judged:
+          { type: boolean, description: 有下载器连续 6 小时没读到，已按读到的数据判断 }
+    AppGuardCheck:
+      type: object
+      required: [at, evaluated]
+      properties:
+        at: { type: integer, format: int64, description: Unix 秒 }
+        evaluated: { type: boolean, description: 这次判断了没有 }
+        skip:
+          {
+            type: string,
+            description: 没判断的原因，例如「数据不足 6 小时，还不判断」「有下载器没读到，这次不判断」,
+          }
+        signal: { type: string, enum: [billable, ratio_drop] }
+        reason: { type: string }
+        metrics: { $ref: "#/components/schemas/AppGuardMetrics" }
+    AppGuardResume:
+      type: object
+      additionalProperties: false
+      properties:
+        resume_torrents:
+          type: boolean
+          description: 同时开始保护暂停的种子（不给时是 true）；false 时这些种子保持暂停，保护不再管它们
+    AppGuardResumeResult:
+      type: object
+      required: [site, resume_torrents, resumed, pending, gone, kept, message]
+      properties:
+        site: { type: string }
+        resume_torrents: { type: boolean }
+        resumed: { type: integer, description: 读回确认已开始的种子数 }
+        pending:
+          { type: integer, description: 尚未成功开始的种子数（下载器连不上等，之后自动重试） }
+        gone: { type: integer, description: 已不在下载器里的种子数 }
+        kept: { type: integer, description: 选了不恢复、保持暂停的种子数 }
+        message: { type: string, description: 一句话的结果 }
     AppTaskPage:
       type: object
       required: [items, total, page, page_size]
