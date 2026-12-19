@@ -114,19 +114,51 @@ func TestInboundMixed(t *testing.T) {
 	assert.Equal(t, "这是今日的测试情况\n第二行", in.Text)
 }
 
-// 别的消息类型（图片、语音、文件、视频）回一句不支持，不交给 ChatOps。
+// 语音消息：企业微信把语音转成文字放在 voice.content（「接收消息」文档的语音结构体，只在单聊），和文字消息一样交给
+// ChatOps；转出来的文字是空的时回一句没听清，不交给 ChatOps。
+func TestInboundVoice(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	voice := func(reqID, msgID, content string) map[string]any {
+		return map[string]any{
+			"cmd": cmdMsgCallback, "headers": map[string]string{"req_id": reqID},
+			"body": map[string]any{
+				"msgid": msgID, "aibotid": testBotID, "chattype": "single",
+				"from": map[string]string{"userid": "zhangsan"}, "msgtype": "voice",
+				"voice": map[string]string{"content": content},
+			},
+		}
+	}
+	require.NoError(t, fc.send(voice("REQ-V1", "MSG-V1", " 今天上传了多少 ")))
+	in := rec.wait(t)
+	assert.Equal(t, "今天上传了多少", in.Text)
+	assert.Equal(t, "zhangsan", in.ChannelUserID)
+	assert.Equal(t, "private", in.MessageType)
+	assert.Equal(t, "REQ-V1", in.MessageID, "回复照样用回复帧回到这个会话")
+
+	require.NoError(t, fc.send(voice("REQ-V2", "MSG-V2", "  ")))
+	g := f.waitFrame(t)
+	assert.Equal(t, cmdRespondMsg, g.Cmd)
+	assert.Equal(t, "REQ-V2", g.ReqID)
+	content, _ := streamContent(t, g)
+	assert.Equal(t, voiceEmptyText, content)
+	rec.none(t, 100*time.Millisecond)
+}
+
+// 别的消息类型（图片、文件、视频）回一句不支持，不交给 ChatOps。
 func TestInboundUnsupported(t *testing.T) {
 	isolate(t)
 	f := newFakeWeCom(t, false)
 	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
-	for i, typ := range []string{"image", "voice", "file", "video"} {
+	for i, typ := range []string{"image", "file", "video"} {
 		reqID := "REQ-U" + string(rune('0'+i))
 		require.NoError(t, fc.send(map[string]any{
 			"cmd": cmdMsgCallback, "headers": map[string]string{"req_id": reqID},
 			"body": map[string]any{
 				"msgid": "MSG-U" + string(rune('0'+i)), "aibotid": testBotID, "chattype": "single",
 				"from": map[string]string{"userid": "zhangsan"}, "msgtype": typ,
-				typ: map[string]string{"url": "URL", "aeskey": "K", "content": "语音转成的文字"},
+				typ: map[string]string{"url": "URL", "aeskey": "K"},
 			},
 		}))
 		g := f.waitFrame(t)

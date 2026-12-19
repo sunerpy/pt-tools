@@ -27,6 +27,10 @@ type msgBody struct {
 	Text    *struct {
 		Content string `json:"content"`
 	} `json:"text"`
+	// Voice 是语音消息：企业微信已经把语音转成文字放在 content 里（「接收消息」的语音结构体，只在单聊）
+	Voice *struct {
+		Content string `json:"content"`
+	} `json:"voice"`
 	Mixed *struct {
 		MsgItem []struct {
 			MsgType string `json:"msgtype"`
@@ -124,7 +128,7 @@ func (c *Channel) onMessage(f inFrame) {
 	}
 	text, ok := messageText(m)
 	if !ok {
-		log.Infof("企业微信智能机器人(%d): 只处理文字消息，回一句不支持 msgtype=%s user=%s", confID, shorten(m.MsgType, 32), user)
+		log.Infof("企业微信智能机器人(%d): 只处理文字与语音消息，回一句不支持 msgtype=%s user=%s", confID, shorten(m.MsgType, 32), user)
 		c.sendNotice(reqID, to, unsupportedText)
 		return
 	}
@@ -133,6 +137,10 @@ func (c *Channel) onMessage(f inFrame) {
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
+		if m.MsgType == "voice" {
+			// 语音转不出文字：回一句没听清，不然发的人不知道这条没有处理
+			c.sendNotice(reqID, to, voiceEmptyText)
+		}
 		return
 	}
 	in := notify.InboundMessage{
@@ -158,7 +166,8 @@ func (c *Channel) onMessage(f inFrame) {
 		confID, user, chatType, chatID, shorten(m.MsgID, 64), len(text))
 }
 
-// messageText 取出交给 ChatOps 的文字：text 是全文，mixed 是其中文字项连起来（图片丢掉）。其余类型返回 false。
+// messageText 取出交给 ChatOps 的文字：text 是全文，voice 是企业微信转好的文字（可能是空串），mixed 是其中文字项
+// 连起来（图片丢掉）。其余类型返回 false。
 func messageText(m msgBody) (string, bool) {
 	switch m.MsgType {
 	case "text":
@@ -166,6 +175,11 @@ func messageText(m msgBody) (string, bool) {
 			return "", false
 		}
 		return m.Text.Content, true
+	case "voice":
+		if m.Voice == nil {
+			return "", true
+		}
+		return m.Voice.Content, true
 	case "mixed":
 		if m.Mixed == nil {
 			return "", false
@@ -202,7 +216,8 @@ func stripMention(s string) string {
 }
 
 const (
-	unsupportedText = "pt-tools 暂时只处理文字消息：请把命令或问题用文字发过来。"
+	unsupportedText = "pt-tools 暂时只处理文字与语音消息：请把命令或问题用文字或语音发过来。"
+	voiceEmptyText  = "pt-tools 没有听清这条语音（转出来的文字是空的）：请再说一遍，或者用文字发过来。"
 	busyText        = "你发得太快了，pt-tools 还在处理前面的消息，这一条没有处理：请稍后重新发送。"
 )
 
