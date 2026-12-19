@@ -2,9 +2,11 @@ package definitions
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,4 +373,36 @@ func TestKeepFRDSDetailFreeEndFromList(t *testing.T) {
 	assert.True(t, item.DiscountEndTime.Equal(end), "end=%s", item.DiscountEndTime)
 	assert.Equal(t, v2.FreeUntil, item.Promotion(time.Now()).Validity)
 	assert.Equal(t, 1, listReqs)
+}
+
+// #1025：页面上没有签到入口（首页导航、用户栏、魔力值页的获取方式里都没有），定义标为不支持；
+// 站点实例也报不支持，签到不发请求，不再按 NexusPHP 默认去试 attendance.php。
+func TestKeepFRDS_AttendanceUnsupported(t *testing.T) {
+	def := getKeepFRDSDef(t)
+	ok, reason := v2.AttendanceSupport(def)
+	assert.False(t, ok)
+	assert.Contains(t, reason, "签到入口")
+
+	var attendanceReqs atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/attendance.php" {
+			attendanceReqs.Add(1)
+			_, _ = w.Write([]byte("<html><body>签到成功</body></html>"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	site, err := v2.NewSiteFactory(nil).CreateSite(v2.SiteConfig{
+		ID: "keepfrds", BaseURL: server.URL, Options: json.RawMessage(`{"cookie":"c_secure_uid=demo; c_secure_pass=demo"}`), RateLimit: 100, RateBurst: 10,
+	})
+	require.NoError(t, err)
+	base, ok := site.(*v2.BaseSite[v2.NexusPHPRequest, v2.NexusPHPResponse])
+	require.True(t, ok)
+	assert.False(t, base.SupportsAttendance())
+	_, err = base.Attend(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, v2.ErrAttendanceUnsupported)
+	assert.Zero(t, attendanceReqs.Load(), "不支持时不发签到请求")
 }

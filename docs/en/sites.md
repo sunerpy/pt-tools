@@ -55,7 +55,7 @@
 | **PTHome**            | Cookie  | RSS, search, user info                     | ✅     | 铂金家 (pthome.net; upload, download, bonus and seeding points are read from info_block)                                  |
 | **TangPT**            | Cookie  | RSS, search, user info                     | ✅     | 糖果 (www.tangpt.top; CHD template; issue #456)                                                                           |
 | **T-Baozi**           | Cookie  | RSS, search, user info                     | ✅     | 包子 (p.t-baozi.cc; data is read from info_block; issue #457)                                                             |
-| **PT@KEEPFRDS**       | Cookie  | RSS, search, user info                     | ✅     | 朋友 / FRDS (pt.keepfrds.com, issue #449)                                                                                 |
+| **PT@KEEPFRDS**       | Cookie  | RSS, search, user info                     | ✅     | 朋友 / FRDS (pt.keepfrds.com; no sign-in, so no automatic sign-in; issues #449, #1025)                                    |
 | **DiscFan**           | Cookie  | RSS, search, user info                     | ✅     | 碟粉 (discfan.net; Traditional Chinese interface; issue #494)                                                             |
 | **TCCF**              | Cookie  | RSS, search, user info                     | ✅     | TorrentCCF (et8.org; the torrent list has a progress column; issue #496)                                                  |
 | **TLFBits**           | Cookie  | RSS, search, user info                     | ✅     | TLF / The Last Fantasy (pt.eastgame.org, issue #502)                                                                      |
@@ -99,6 +99,9 @@
 > - **Sign-in**: signing in now starts from 做种会员签到处 (sign-in for seeding members) in the drop-down menu at the top of the home page. Its address changes from time to time, the sign-in page asks for a Cloudflare human check (Turnstile), and after signing in the entry turns into nebuirobot.php. The issue reports that only members seeding enough torrents can sign in; the exact threshold has not been checked. pt-tools cannot pass the human check, so it does not sign in automatically and no longer opens bakatest.php, the old quiz sign-in page; sign in on the website. If you turned on automatic sign-in for 52PT before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
 > - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
 > - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
+
+> [!NOTE]
+> PT@KEEPFRDS (pt.keepfrds.com), checked against the two captures in issue #1025: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there and no longer requests `attendance.php`. If you turned on automatic sign-in for KEEPFRDS before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
 
 ### Other platforms (8)
 

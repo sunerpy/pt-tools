@@ -55,7 +55,7 @@
 | **PTHome**            | Cookie   | RSS、搜索、用户信息           | ✅       | 铂金家（pthome.net，info_block 取上传/下载/魔力/做种积分）                   |
 | **TangPT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 糖果（www.tangpt.top，CHD 模板，issue #456）                                 |
 | **T-Baozi**           | Cookie   | RSS、搜索、用户信息           | ✅       | 包子（p.t-baozi.cc，info_block 取数据，issue #457）                          |
-| **PT@KEEPFRDS**       | Cookie   | RSS、搜索、用户信息           | ✅       | 朋友/FRDS（pt.keepfrds.com，issue #449）                                     |
+| **PT@KEEPFRDS**       | Cookie   | RSS、搜索、用户信息           | ✅       | 朋友/FRDS（pt.keepfrds.com，没有签到，不自动签到，issue #449、#1025）        |
 | **DiscFan**           | Cookie   | RSS、搜索、用户信息           | ✅       | 碟粉（discfan.net，繁体界面，issue #494）                                    |
 | **TCCF**              | Cookie   | RSS、搜索、用户信息           | ✅       | TorrentCCF（et8.org，种子列表含进度列，issue #496）                          |
 | **TLFBits**           | Cookie   | RSS、搜索、用户信息           | ✅       | TLF / The Last Fantasy（pt.eastgame.org，issue #502）                        |
@@ -99,6 +99,9 @@
 > - **签到**：签到入口改成了首页下拉菜单里的「做种会员签到处」，地址每隔一段时间换一个，签到页要过 Cloudflare 人机验证（Turnstile），签到以后入口换成 nebuirobot.php。issue 里反馈要做种数量够才能签到，具体门槛没有核实。pt-tools 过不了人机验证，暂不自动签到，也不再打开以前答题签到用的 bakatest.php，请在网页上签到。以前打开过 52PT 自动签到的，到「站点 → 自动签到」页把它的开关关掉，不然每天都记一条「不支持自动签到」。
 > - **H&R**：整站 H&R。每个种子下载完成起 5 天内做种累计满 24 小时，或者这个种子的实际分享率达到 1，满足一条就达标；未达标满 4 条会暂停下载。pt-tools 按 24 小时保护，分享率这一条可以在站点详情的设置里把「H&R 上传量达标（倍）」填成 1。
 > - **保号**：首页公告（2026-05-21）写明，超过 30 天（系统设定 60 天）没有上传下载的账号会被自动封禁。登录探测刷新的「最近动向」不代表站点的不活跃判定。
+
+> [!NOTE]
+> PT@KEEPFRDS（pt.keepfrds.com）按 issue #1025 的两份采集核对：首页导航和用户栏都没有签到入口，常见问题、规则页和魔力值页列的获取方式里也没有签到，pt-tools 不自动签到，也不再去请求 `attendance.php`。以前打开过 KEEPFRDS 自动签到的，到「站点 → 自动签到」页把它的开关关掉，不然每天都记一条「不支持自动签到」。
 
 ### 其他架构（8）
 
