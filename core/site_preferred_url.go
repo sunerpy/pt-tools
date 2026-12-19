@@ -22,6 +22,7 @@ func siteConfigOf(ss models.SiteSetting, cookie string) models.SiteConfig {
 
 // NormalizePreferredURL 检查站点 site 的首选地址（#1001）：空串是用站点定义的第一个地址；否则必须是站点定义 URLs 里的一个
 // （不分大小写，末尾的 / 不算），返回定义里的写法。别的地址一律拒绝，不把 Cookie、API Key 发到站点定义以外的地址。
+// 另有网页地址的站点（M-Team、猪猪，见 v2.SiteDefinition.AllowsPreferredURL）只能是空串。
 // 错误里只列可选的地址，不回显填进来的值。
 func NormalizePreferredURL(site, raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
@@ -30,6 +31,9 @@ func NormalizePreferredURL(site, raw string) (string, error) {
 	def, ok := v2.GetDefinitionRegistry().Get(strings.ToLower(site))
 	if !ok || len(def.URLs) == 0 {
 		return "", fmt.Errorf("站点 %s 没有内置的站点地址，不能设首选地址", site)
+	}
+	if !def.AllowsPreferredURL() {
+		return "", fmt.Errorf("站点 %s 的请求发到接口地址，网页地址另算，不能设首选地址", site)
 	}
 	if u, ok := def.MatchURL(raw); ok {
 		return u, nil

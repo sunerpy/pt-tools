@@ -45,6 +45,11 @@ var (
 	gazDef    = &v2.SiteDefinition{ID: "mooko", Schema: v2.SchemaGazelle, URLs: []string{"https://mooko.example/"}}
 	mteamDef  = &v2.SiteDefinition{ID: "mteam", Schema: v2.SchemaMTorrent, URLs: []string{"https://api.m-team.cc/"}, WebURL: "https://kp.m-team.cc/"}
 	multiDef  = &v2.SiteDefinition{ID: "multi", Schema: v2.SchemaNexusPHP, URLs: []string{"https://pt.multi.example/", "https://t.mirror.example/"}}
+	// splitDef 另有网页地址：和 M-Team 一样不能选首选地址
+	splitDef = &v2.SiteDefinition{
+		ID: "split", Schema: v2.SchemaNexusPHP,
+		URLs: []string{"https://api.split.example/", "https://www.split.example/"}, WebURL: "https://www.split.example/",
+	}
 )
 
 // M1d：导航地址与主通道访问同一个站点地址（首选地址优先，其次 APIUrl，否则定义的默认地址）；M-Team 的网页固定用 WebURL。
@@ -76,6 +81,7 @@ func TestNavigationURL(t *testing.T) {
 		{"preferred url beats api url", models.SiteSetting{APIUrl: "https://mirror.example/", PreferredURL: "https://t.mirror.example/"}, multiDef, id, "https://t.mirror.example/userdetails.php?id=93012", true},
 		{"preferred url not in definition", models.SiteSetting{PreferredURL: "https://evil.example/"}, multiDef, id, "https://pt.multi.example/userdetails.php?id=93012", true},
 		{"mteam preferred url keeps the web url", models.SiteSetting{PreferredURL: "https://api.m-team.cc/"}, mteamDef, Identity{}, "https://kp.m-team.cc/profile", true},
+		{"web url site ignores preferred url", models.SiteSetting{PreferredURL: "https://www.split.example/"}, splitDef, id, "https://api.split.example/userdetails.php?id=93012", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

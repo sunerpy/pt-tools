@@ -227,3 +227,26 @@ func TestConfigSites_PreferredURL(t *testing.T) {
 	_, err = e.srv.ConfigApply(ctx, "sites", ConfigChange{Op: "update", ID: "gtkpw", Values: map[string]any{"site_urls": []any{"https://evil.example/"}}})
 	require.Error(t, err, "能选的地址只给看")
 }
+
+// 配置网关：M-Team 这类另有网页地址的站点没有首选地址（请求发到接口地址）。读出来 preferred_url 是空串
+// （库里存了也一样）、没有能选的地址；改首选地址回 400，库里不变。
+func TestConfigSites_WebURLSiteHasNoPreferredURL(t *testing.T) {
+	e := newConfigEnv(t)
+	ctx := context.Background()
+	db := global.GlobalDB.DB
+	site := models.SiteSetting{Name: "mteam", AuthMethod: "api_key", APIKey: "demo-key", IsBuiltin: true, PreferredURL: "https://kp.m-team.cc"}
+	require.NoError(t, db.Create(&site).Error)
+
+	st, err := e.srv.ConfigRead(ctx, "sites", "mteam")
+	require.NoError(t, err)
+	require.Len(t, st.Items, 1)
+	assert.Equal(t, "", st.Items[0]["preferred_url"], "库里存的值当作没选")
+	assert.Equal(t, []any{}, st.Items[0]["site_urls"], "没有能选的地址")
+
+	_, err = e.srv.ConfigApply(ctx, "sites", ConfigChange{Op: "update", ID: "mteam", Values: map[string]any{"preferred_url": "https://kp.m-team.cc"}})
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, configStatus(err))
+	assert.Contains(t, err.Error(), "不能设首选地址")
+	require.NoError(t, db.First(&site, site.ID).Error)
+	assert.Equal(t, "https://kp.m-team.cc", site.PreferredURL, "拒绝时库里不变")
+}

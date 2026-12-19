@@ -67,3 +67,19 @@ func TestSettingRequestBaseURL(t *testing.T) {
 	assert.Equal(t, "https://api.example.org", SettingRequestBaseURL(models.SiteSetting{Name: def.ID, APIUrl: "https://api.example.org", PreferredURL: "https://gone.example.org/"}),
 		"不在定义里的首选地址不用")
 }
+
+// 定义里另有网页地址（WebURL）的站点（M-Team、猪猪）：请求发到接口地址（BaseURL/api/…），网页前端不一定有这些接口，
+// 选了网页前端可能整个站点都用不了，所以不能选首选地址；库里存了也当作没选，照旧用站点设置里的接口地址。
+func TestPreferredURLIgnoredForWebURLSites(t *testing.T) {
+	def := &SiteDefinition{
+		ID: "preferredweburltest", Name: "首选地址测试", Schema: SchemaMTorrent,
+		URLs: []string{"https://api.example.org/", "https://web.example.org/"}, WebURL: "https://web.example.org/",
+	}
+	GetDefinitionRegistry().Register(def)
+
+	assert.Empty(t, ResolvePreferredURL(def.ID, "https://web.example.org/"), "网页地址另算的站点不用首选地址")
+	assert.Empty(t, ResolvePreferredURL(def.ID, "https://api.example.org/"))
+	assert.Equal(t, "https://api.example.org", SettingRequestBaseURL(models.SiteSetting{
+		Name: def.ID, APIUrl: "https://api.example.org", PreferredURL: "https://web.example.org/",
+	}), "照旧用站点设置里的接口地址")
+}

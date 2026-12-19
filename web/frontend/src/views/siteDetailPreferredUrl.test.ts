@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 /*
  * 钉子：站点详情的「首选地址」（#1001）。只有站点定义里有多个地址的站点显示选择框，选项只是这几个内置地址，
- * 第一个标「默认」；选了以后随站点配置一起保存，选回第一个时存空（用默认）。只有一个地址的站点不显示。
+ * 第一个标「默认」；选了以后随站点配置一起保存，选回第一个时存空（用默认）。只有一个地址的站点、接口地址与网页地址分开的站点
+ * （M-Team、猪猪：定义里有网页地址 web_url）不显示。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
@@ -44,7 +45,7 @@ const GTKPW_URLS = [
 
 let view: MountedView | null = null;
 
-async function mountDetail(urls: string[], preferred: string) {
+async function mountDetail(urls: string[], preferred: string, extra: object = {}) {
   api.getSite.mockResolvedValue({
     enabled: true,
     auth_method: "cookie",
@@ -62,6 +63,7 @@ async function mountDetail(urls: string[], preferred: string) {
     urls,
     is_builtin: true,
     rss: [],
+    ...extra,
   });
   api.saveSite.mockResolvedValue(undefined);
   const SiteDetail = (await import("./SiteDetail.vue")).default;
@@ -144,6 +146,22 @@ describe("站点详情：首选地址", () => {
     await vi.waitFor(() => expect(field()).toBeTruthy());
     await pick("https://pt.gtkpw.xyz/");
     expect((await savedBody()).preferred_url).toBe("");
+  });
+
+  it("接口地址与网页地址分开的站点（M-Team）不显示：请求发到接口地址，不能选网页前端", async () => {
+    await mountDetail(
+      [
+        "https://api.m-team.cc",
+        "https://kp.m-team.cc",
+        "https://zp.m-team.io",
+        "https://xp.m-team.cc",
+      ],
+      "",
+      { api_url: "https://api.m-team.cc", web_url: "https://kp.m-team.cc", auth_method: "api_key" },
+    );
+    await vi.waitFor(() => expect(document.body.textContent).toContain("api.m-team.cc"));
+    expect(field()).toBeNull();
+    expect(document.body.textContent).not.toContain("首选地址");
   });
 
   it("只有一个内置地址的站点不显示", async () => {

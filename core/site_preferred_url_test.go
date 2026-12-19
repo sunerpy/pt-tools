@@ -149,3 +149,36 @@ func TestNormalizePreferredURL(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, def.URLs, 4, "GTKPW 的 4 个地址都能选")
 }
+
+// M-Team、猪猪的站点定义另有网页地址（WebURL）：请求发到接口地址，选了网页前端可能整个站点都用不了，
+// 所以不能设首选地址（写入时拒绝），库里存了也当作没选。
+func TestPreferredURL_WebURLSitesHaveNone(t *testing.T) {
+	for site, raw := range map[string]string{"mteam": "https://kp.m-team.cc", "piggo": "https://api.piggo.me/"} {
+		_, err := NormalizePreferredURL(site, raw)
+		require.Error(t, err, site)
+		assert.Contains(t, err.Error(), "首选地址", site)
+		got, err := NormalizePreferredURL(site, "")
+		require.NoError(t, err, site)
+		assert.Empty(t, got, site)
+	}
+
+	db, err := OpenTestDB(t)
+	require.NoError(t, err)
+	s := NewConfigStore(db)
+	require.NoError(t, db.DB.Create(&models.SiteSetting{
+		Name: "mteam", AuthMethod: "api_key", APIKey: "demo-key", APIUrl: "https://api.m-team.cc", Enabled: true,
+		PreferredURL: "https://kp.m-team.cc",
+	}).Error)
+	sc, err := s.GetSiteConf("mteam")
+	require.NoError(t, err)
+	assert.Empty(t, sc.PreferredURL, "库里存的值当作没选")
+	assert.Equal(t, "https://api.m-team.cc", sc.RequestBaseURL(), "照旧用接口地址")
+
+	web := "https://kp.m-team.cc"
+	err = s.UpdateSiteOptions("mteam", SiteOptions{PreferredURL: &web})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "首选地址")
+	empty := ""
+	require.NoError(t, s.UpdateSiteOptions("mteam", SiteOptions{PreferredURL: &empty}), "清空可以")
+	assert.Empty(t, storedPreferred(t, s, "mteam"))
+}

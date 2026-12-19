@@ -518,7 +518,7 @@ func (s *Server) configSitesResource() *configResource {
 			"attendance_enabled":   "每天自动签到；不支持签到的站点开不了",
 			"ratio_guard_disabled": "true 是对这个站点关掉分享率保护（不检测、不触发；已经触发的照样要手动恢复），默认 false",
 			"preferred_url":        "pt-tools 访问站点（用户信息、搜索、下载、签到）与生成种子链接用的地址，只能是 site_urls 里的一个；空串是用第一个。这个地址打不开时不会换用别的地址",
-			"site_urls":            "站点定义内置的地址（只读）",
+			"site_urls":            "能选作首选地址的站点内置地址（只读）；为空时这个站点不能设首选地址（M-Team、猪猪这类请求发到接口地址、网页地址另算的站点）",
 		},
 		Impact: []string{"改了凭据、启用状态或首选地址以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
 		load:   s.configSitesLoad,
@@ -555,7 +555,9 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 		siteURLs := []string{}
 		if def, ok := defs.Get(row.Name); ok {
 			display, unavailable = def.Name, def.Unavailable
-			siteURLs = append(siteURLs, def.URLs...)
+			if def.AllowsPreferredURL() {
+				siteURLs = append(siteURLs, def.URLs...)
+			}
 		}
 		items = append(items, configNormalize(map[string]any{
 			"name": row.Name, "display_name": display, "enabled": row.Enabled, "auth_method": row.AuthMethod,

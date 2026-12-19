@@ -179,19 +179,21 @@ const apiKeyPlaceholder = computed(() => {
 });
 
 /**
- * 「API URL」一栏与右栏摘要显示的接口地址：数据库里存的（M-Team 由启动时按站点定义写入）；
- * 这类站点选了首选地址时显示首选地址，请求实际发到它。
+ * 「API URL」一栏与右栏摘要显示的接口地址：数据库里存的（M-Team 由启动时按站点定义写入）。
  * 猪猪的实验室接口就在站点地址下，数据库里不存，显示站点定义的地址，不留一栏空白。
  * 只是显示：保存时照旧发 form.api_url。
  */
 const apiUrlShown = computed(() => {
-  if (form.value.api_url) return form.value.preferred_url || form.value.api_url;
+  if (form.value.api_url) return form.value.api_url;
   if (siteName.value.toLowerCase() === "piggo") return form.value.urls?.[0] ?? "";
   return "";
 });
 
-/** 站点定义里有多个地址时才能选首选地址（#1001） */
-const hasUrlChoice = computed(() => (form.value.urls?.length ?? 0) > 1);
+/**
+ * 站点定义里有多个地址时才能选首选地址（#1001）。另有网页地址（web_url）的站点（M-Team、猪猪）不能选：
+ * 请求发到接口地址，几个地址里还有网页前端，选了它可能整个站点都用不了，服务端也不收。
+ */
+const hasUrlChoice = computed(() => (form.value.urls?.length ?? 0) > 1 && !form.value.web_url);
 
 /**
  * 首选地址选择框的值：没选（空串）时显示第一个地址。选回第一个地址存空串，表示用默认，

@@ -22,15 +22,22 @@ func (d *SiteDefinition) MatchURL(raw string) (string, bool) {
 	return "", false
 }
 
+// AllowsPreferredURL 报告这个站点能不能选首选地址：定义里另有网页地址（WebURL）的站点（M-Team、猪猪）不能。
+// 它们的请求发到接口地址（BaseURL/api/…），URLs 里除了接口地址还有网页前端，网页前端不一定提供这些接口，
+// 选了它可能整个站点都用不了。
+func (d *SiteDefinition) AllowsPreferredURL() bool {
+	return d != nil && d.WebURL == ""
+}
+
 // ResolvePreferredURL 返回站点 siteID 实际用的首选地址：stored 是站点定义的地址之一时返回定义里的写法；
-// 空串、没有这个站点的定义、站点定义已经去掉了这个地址时返回空串，调用方照旧用定义的第一个地址。
-// 不认的地址一律不用，也不换成定义里别的地址。
+// 空串、没有这个站点的定义、站点不能选首选地址（AllowsPreferredURL）、站点定义已经去掉了这个地址时返回空串，
+// 调用方照旧用站点设置里的地址或定义的第一个地址。不认的地址一律不用，也不换成定义里别的地址。
 func ResolvePreferredURL(siteID, stored string) string {
 	if strings.TrimSpace(stored) == "" {
 		return ""
 	}
 	def, ok := GetDefinitionRegistry().Get(siteID)
-	if !ok {
+	if !ok || !def.AllowsPreferredURL() {
 		return ""
 	}
 	u, _ := def.MatchURL(stored)
