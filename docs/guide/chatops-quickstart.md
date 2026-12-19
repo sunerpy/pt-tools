@@ -11,7 +11,7 @@ ChatOps 的核心思路和 Hermes / MoviePilot 类似：在你熟悉的 IM 里�
 功能亮点：
 
 - **内置命令**覆盖状态查询、种子控制、任务管理和站点签到
-- **绑定后才能使用**，只有完成绑定的账号（用绑定码，在「ChatOps 绑定」页直接绑定，或扫码一键创建飞书应用机器人时的扫码人）才能执行命令；QQ、Telegram、飞书应用机器人和企业微信自建应用通道还会先按通道里的名单过滤发送者
+- **绑定后才能使用**，只有完成绑定的账号（用绑定码，在「ChatOps 绑定」页直接绑定，或扫码一键创建飞书应用机器人时的扫码人）才能执行命令；QQ、Telegram、飞书应用机器人、企业微信自建应用和企业微信智能机器人通道还会先按通道里的名单过滤发送者
 - **绑定码机制**，8 字符一次性码，默认 5 分钟有效（可选 1 小时到永久），通过 Web UI 生成再发给需要绑定的用户
 - **操作审计**，每条命令的执行结果、延迟、触发用户全部记录到 `action_audit` 表
 - **AES-GCM 加密落库**，Bot Token / Access Token 等凭证加密存储，截图不泄漏明文
@@ -21,18 +21,19 @@ ChatOps 的核心思路和 Hermes / MoviePilot 类似：在你熟悉的 IM 里�
 
 ## 支持的通道
 
-| 通道                        | 协议                          | 入站命令 | 出站推送 | 推荐场景                                                                                                      |
-| --------------------------- | ----------------------------- | :------: | :------: | ------------------------------------------------------------------------------------------------------------- |
-| **QQ OneBot**               | OneBot v11 反向 WebSocket     |    ✅    |    ✅    | 国内用户、日常 QQ 就是主要 IM                                                                                 |
-| **Telegram**                | Bot API 长轮询                |    ✅    |    ✅    | 海外用户、需要对接外网通知                                                                                    |
-| **飞书应用机器人**          | 长连接（官方 SDK）            |    ✅    |    ✅    | 用飞书；可以扫码一键创建，见[飞书应用机器人](chatops-feishu.md)                                               |
-| **企业微信自建应用**        | 服务端 API + 接收消息回调     |    ✅    |    ✅    | 用企业微信；收命令要把回调地址经反向代理放到公网，见[企业微信自建应用](notify-channels.md#企业微信自建应用)   |
-| **企业微信群机器人**        | 企业微信 Webhook              |    ❌    |    ✅    | 出站推送（群内告警），见[更多通知通道](notify-channels.md)                                                    |
-| **钉钉 / 飞书群机器人**     | Webhook（可加签）             |    ❌    |    ✅    | 出站推送，见[更多通知通道](notify-channels.md)                                                                |
-| **Bark / Server 酱 / ntfy** | 各自的推送接口                |    ❌    |    ✅    | 推到手机，见[更多通知通道](notify-channels.md)                                                                |
-| **通用 Webhook**            | HTTP（可选 HMAC-SHA256 签名） |    ❌    |    ✅    | 发给自己的服务，例如 n8n、Home Assistant、Discord、Slack，见[更多通知通道](notify-channels.md#自定义-webhook) |
+| 通道                        | 协议                          | 入站命令 | 出站推送 | 推荐场景                                                                                                                                   |
+| --------------------------- | ----------------------------- | :------: | :------: | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **QQ OneBot**               | OneBot v11 反向 WebSocket     |    ✅    |    ✅    | 国内用户、日常 QQ 就是主要 IM                                                                                                              |
+| **Telegram**                | Bot API 长轮询                |    ✅    |    ✅    | 海外用户、需要对接外网通知                                                                                                                 |
+| **飞书应用机器人**          | 长连接（官方 SDK）            |    ✅    |    ✅    | 用飞书；可以扫码一键创建，见[飞书应用机器人](chatops-feishu.md)                                                                            |
+| **企业微信自建应用**        | 服务端 API + 接收消息回调     |    ✅    |    ✅    | 用企业微信；收命令要把回调地址经反向代理放到公网，见[企业微信自建应用](notify-channels.md#企业微信自建应用)                                |
+| **企业微信智能机器人**      | 长连接（WebSocket）           |    ✅    |    ✅    | 用企业微信、没有公网地址或固定出口 IP；通知只能推送到给机器人发过消息的会话，见[企业微信智能机器人](notify-channels.md#企业微信智能机器人) |
+| **企业微信群机器人**        | 企业微信 Webhook              |    ❌    |    ✅    | 出站推送（群内告警），见[更多通知通道](notify-channels.md)                                                                                 |
+| **钉钉 / 飞书群机器人**     | Webhook（可加签）             |    ❌    |    ✅    | 出站推送，见[更多通知通道](notify-channels.md)                                                                                             |
+| **Bark / Server 酱 / ntfy** | 各自的推送接口                |    ❌    |    ✅    | 推到手机，见[更多通知通道](notify-channels.md)                                                                                             |
+| **通用 Webhook**            | HTTP（可选 HMAC-SHA256 签名） |    ❌    |    ✅    | 发给自己的服务，例如 n8n、Home Assistant、Discord、Slack，见[更多通知通道](notify-channels.md#自定义-webhook)                              |
 
-> 入站命令（IM→pt-tools）需要双向连接，Webhook 类通道只支持单向出站推送。企业微信自建应用的入站是企业微信回调 pt-tools 的地址，这个地址要能从公网访问。
+> 入站命令（IM→pt-tools）需要双向连接，Webhook 类通道只支持单向出站推送。企业微信自建应用的入站是企业微信回调 pt-tools 的地址，这个地址要能从公网访问；企业微信智能机器人由 pt-tools 主动连企业微信，不需要公网地址。
 
 ---
 
@@ -47,8 +48,10 @@ ChatOps 的核心思路和 Hermes / MoviePilot 类似：在你熟悉的 IM 里�
 │        ├── 是 → QQ OneBot (NapCat)  →  docs/guide/chatops-qq-napcat.md
 │        └── 否 → 用飞书？
 │                  ├── 是 → 飞书应用机器人  →  docs/guide/chatops-feishu.md
-│                  └── 否 → 用企业微信，并且能把一个地址经反向代理放到公网？
-│                            ├── 是 → 企业微信自建应用  →  docs/guide/notify-channels.md
+│                  └── 否 → 用企业微信？
+│                            ├── 是 → 能把一个地址经反向代理放到公网，出口 IP 也固定？
+│                            │         ├── 是 → 企业微信自建应用（也可以用智能机器人）  →  docs/guide/notify-channels.md
+│                            │         └── 否 → 企业微信智能机器人  →  docs/guide/notify-channels.md
 │                            └── 否 → 能访问 Telegram？
 │                                      ├── 是 → Telegram Bot  →  docs/guide/chatops-telegram.md
 │                                      └── 否 → 挂代理后再用 Telegram
@@ -109,6 +112,7 @@ ChatOps 的核心思路和 Hermes / MoviePilot 类似：在你熟悉的 IM 里�
 - **Telegram** → [chatops-telegram.md](chatops-telegram.md)
 - **飞书应用机器人** → [chatops-feishu.md](chatops-feishu.md)
 - **企业微信自建应用** → [notify-channels.md#企业微信自建应用](notify-channels.md#企业微信自建应用)
+- **企业微信智能机器人** → [notify-channels.md#企业微信智能机器人](notify-channels.md#企业微信智能机器人)
 
 配置完成后，建议打开 Web UI 的操作审计页面（`/chatops/audit`），确认命令正常执行并被记录。
 
