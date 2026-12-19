@@ -111,7 +111,7 @@ The callback address is the only address in pt-tools that works without signing 
 ### Limitations
 
 - Only text messages are handled: images, voice, files, locations and events (such as entering the app) are ignored. Messages go between a member and the app only, never into groups.
-- A received message is acknowledged to WeCom first, then queued per member, so one member's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, and the queued ones pass to the rebuilt channel; if none takes them over within 2 minutes (for example because the channel was disabled or Receive messages was turned off), they are dropped.
+- A received message is acknowledged to WeCom first, then queued per member, so one member's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, and the queued ones pass to the rebuilt channel (messages from members no longer on its lists are not handled); if none takes them over within 2 minutes (for example because the channel was disabled or Receive messages was turned off), they are dropped.
 - Receiving messages works only with the XML data format.
 - The callback address has to be reachable from the internet; when that is not possible, use this channel for notifications only. WeCom's smart bot (智能机器人) long connection, which needs no public address, is not supported in this version.
 

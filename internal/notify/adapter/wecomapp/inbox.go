@@ -183,12 +183,17 @@ func (c *Channel) lifetime() context.Context {
 	return c.ctx
 }
 
-// handle 把消息交给 MessageChain（ctx 是实例的生命周期，Close 时取消）。
+// handle 把消息交给 MessageChain（ctx 是实例的生命周期，Close 时取消）。名单按这个实例的配置再查一次：
+// 排着队的消息可能是热重载以前收下的，新配置已经把这个人移出了名单。
 func (c *Channel) handle(it inboxItem) {
 	c.mu.RLock()
-	h, ctx := c.handler, c.ctx
+	h, ctx, cfg := c.handler, c.ctx, c.cfg
 	c.mu.RUnlock()
-	if h == nil || ctx == nil {
+	if h == nil || ctx == nil || cfg == nil {
+		return
+	}
+	if !cfg.permitted(it.msg.ChannelUserID) {
+		c.logger().Infof("企业微信自建应用(%d): 这个人已经不在名单里，不再处理排队的消息 user=%s msg_id=%s", c.confID, it.msg.ChannelUserID, it.msgID)
 		return
 	}
 	if err := h(ctx, it.msg); err != nil && ctx.Err() == nil {

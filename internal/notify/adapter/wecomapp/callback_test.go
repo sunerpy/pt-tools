@@ -476,6 +476,46 @@ func TestInbox_SerialPerUserAndHandoff(t *testing.T) {
 	assert.Equal(t, 1, rec.count())
 }
 
+// 热重载把这个人移出了名单：排着队的消息交给新实例时按新实例的名单再查一次，不在名单里就不交给 MessageChain。
+// 否则管理员刚撤掉的人，排在队里的命令照样执行。
+func TestInbox_HandoffRechecksAllowlist(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t)
+	rec := newRecorder()
+	rec.block = make(chan struct{})
+	a := newReceiver(t, f, 5, receiverConfig(""), rec)
+	ts := strconv.FormatInt(sampleNow.Unix(), 10)
+	post := func(text, id string) {
+		q, b := signedPost(t, a.crypt, textXML("mycreate", text, id, sampleNow.Unix()), ts, "h"+id)
+		require.Equal(t, http.StatusOK, call(http.MethodPost, testCallbackKey, q, b).Code)
+	}
+	post("/status", "1")
+	rec.wait(t)
+	post("/delete 1", "2")
+	rec.none(t, 100*time.Millisecond)
+
+	require.NoError(t, a.Close(context.Background()))
+	// 新配置的名单里没有 mycreate 了
+	b := New()
+	b.base = f.srv.URL
+	b.now = func() time.Time { return sampleNow }
+	require.NoError(t, b.Init(context.Background(), &models.NotificationConf{
+		ID: 5, ChannelType: ChannelType, ConfigJSON: receiverConfig(`"admin_users":["lisi"]`),
+	}))
+	logs := captureLogs(b)
+	rec2 := newRecorder()
+	b.OnInbound(rec2.handle)
+	t.Cleanup(func() { _ = b.Close(context.Background()) })
+
+	rec2.none(t, 200*time.Millisecond)
+	inbox.mu.Lock()
+	left := len(inbox.queues)
+	inbox.mu.Unlock()
+	assert.Zero(t, left, "排着的消息已经取走，不再等别的实例")
+	assert.Contains(t, allLogs(logs), "不在名单里")
+	assert.Equal(t, 1, rec.count())
+}
+
 // 实例在登记了要等的协程以后马上关掉：处理槽与 Done 同时就绪，select 随机选一个。选中处理槽时也不能把消息
 // 交给已经取消的实例，要接着等重建的实例。循环多次：旧代码每一轮都有一半的机会把消息交给关掉的实例。
 func TestInbox_ClosedRightAfterTrackWaitsForReplacement(t *testing.T) {
