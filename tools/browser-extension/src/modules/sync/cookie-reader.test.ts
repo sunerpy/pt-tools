@@ -590,6 +590,39 @@ describe("checkCookieHealth: 烧包只有一个 c_secure_pass", () => {
 });
 
 /*
+ * HDU（issue #1028）有两个地址：pt.hdupt.com（IPv4 与 IPv6）和只走 IPv4 的 pt.upxin.net（详情页的直接下载链接给了它）。
+ * 登录 Cookie 是 c_secure_uid、c_secure_pass、c_secure_tracker_ssl 这一套，只在 pt.upxin.net 上登录的也要认出来。
+ */
+describe("checkCookieHealth: HDU 的两个地址", () => {
+  const HDUPT = KNOWN_SITES.find((site) => site.id === "hdupt") as KnownSite;
+
+  it("只在 pt.upxin.net 上登录时也算登录着", async () => {
+    jar["pt.upxin.net"] = [
+      cookie("c_secure_uid", "OTAwMDE%3D", 30),
+      cookie("c_secure_pass", "0123456789abcdef0123456789abcdef", 30),
+      cookie("c_secure_tracker_ssl", "bm9wZQ%3D%3D", 30),
+      cookie("c_secure_login", "bm9wZQ%3D%3D", 30),
+    ];
+
+    const health = await checkCookieHealth(HDUPT);
+
+    expect(HDUPT.schema).toBe("NexusPHP");
+    expect(health.status).toBe("valid");
+    expect(health.cookieString).toContain("c_secure_uid=OTAwMDE%3D");
+    expect(health.cookieString).toContain("c_secure_pass=0123456789abcdef0123456789abcdef");
+    expect(health.cookieString).toContain("c_secure_tracker_ssl=bm9wZQ%3D%3D");
+  });
+
+  it("只有 c_secure_ssl 这类偏好 Cookie 时不算登录着", async () => {
+    jar["pt.hdupt.com"] = [cookie("c_secure_ssl", "eWVhaA%3D%3D", 30)];
+
+    const health = await checkCookieHealth(HDUPT);
+
+    expect(health.status).toBe("missing");
+  });
+});
+
+/*
  * Star-space 不是 NexusPHP（站点自己写的程序 FireFly）：登录以后有 ffid（自己的用户编号）、ff1、ff2 与 PHPSESSID，
  * 三个 ff 都在才算认得出的登录格式；同步时整组一起发，PHPSESSID 也在里面。
  */
