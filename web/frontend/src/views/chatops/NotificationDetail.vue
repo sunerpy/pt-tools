@@ -1233,7 +1233,7 @@ const previewText = computed(() => {
                       <span v-else class="field-tip">保存凭证以后生成</span>
                     </div>
                     <el-switch
-                      v-if="f.kind === 'switch'"
+                      v-else-if="f.kind === 'switch'"
                       v-model="confBool[f.key]"
                       :data-testid="`cred-${f.key}`" />
                     <el-select
