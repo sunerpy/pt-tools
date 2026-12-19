@@ -2156,6 +2156,8 @@ export interface NotificationConfig {
   callback_key?: string;
   /** 只写：为 true 时后端换一个新的回调地址随机段（旧地址随即失效），这个标记不存进配置 */
   regenerate_callback?: boolean;
+  /** 企业微信智能机器人：Bot ID；Secret、默认会话（default_chat_id）、名单与代理与上面共用 */
+  bot_id?: string;
 }
 
 const NOTIFICATION_BASE_FIELDS = new Set<keyof NotificationConfig>([
@@ -2212,6 +2214,7 @@ const NOTIFICATION_DYNAMIC_FIELDS = [
   "encoding_aes_key",
   "callback_key",
   "regenerate_callback",
+  "bot_id",
 ] as const;
 
 interface NotificationWireBody {

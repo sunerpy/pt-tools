@@ -1290,6 +1290,21 @@ function getChannelLabel(type: string) {
             >。
           </span>
         </div>
+        <div v-if="newChannel.channel_type === 'wecom_aibot'" class="pt-note">
+          <PtIcon name="info" :size="14" class="pt-note__icon" />
+          <span>
+            在企业微信客户端「工作台 → 智能机器人」里创建机器人，选「API
+            模式」与「使用长连接」，把显示的 Bot ID 与 Secret 填进来。pt-tools
+            主动连企业微信，不需要公网地址；同一个机器人只能给一个程序用。通知只能推送到给机器人发过消息的会话：
+            创建以后先在企业微信里给机器人发一条消息。步骤见
+            <a
+              href="https://github.com/sunerpy/pt-tools/blob/main/docs/guide/notify-channels.md#企业微信智能机器人"
+              target="_blank"
+              rel="noopener noreferrer"
+              >企业微信智能机器人文档</a
+            >。
+          </span>
+        </div>
       </el-form>
 
       <template #footer>

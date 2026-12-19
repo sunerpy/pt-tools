@@ -16,11 +16,12 @@ const NOTIFY_VIA: Record<string, string> = {
 
 /**
  * 飞书应用机器人的设置项叫「默认会话 ID」（oc_ 开头的群或单聊会话，也可以是个人 open_id）；
- * 企业微信自建应用的是「默认收件人」（成员，没有时「部门 …」「标签 …」）
+ * 企业微信自建应用的是「默认收件人」（成员，没有时「部门 …」「标签 …」）；企业微信智能机器人的是「默认会话」
  */
 const NOTIFY_VIA_BY_TYPE: Record<string, Record<string, string>> = {
   feishu_app: { default_chat_id: "默认会话 ID" },
   wecom_app: { default_chat_id: "默认收件人" },
+  wecom_aibot: { default_chat_id: "默认会话" },
 };
 
 export function notifyViaText(via: string | undefined, channelType?: string): string {

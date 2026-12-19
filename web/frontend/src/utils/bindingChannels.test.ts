@@ -12,6 +12,10 @@ describe("绑定页「通道」一栏的读法", () => {
     expect(notifyViaText("default_chat_id", "wecom_app"), "企业微信的设置项叫「默认收件人」").toBe(
       "默认收件人",
     );
+    expect(
+      notifyViaText("default_chat_id", "wecom_aibot"),
+      "智能机器人的设置项叫「默认会话」",
+    ).toBe("默认会话");
     expect(notifyViaText("binding")).toBe("第一个绑定的账号");
     expect(notifyViaText(undefined)).toBe("");
     expect(roleTexts(["admin", "allowed"])).toEqual(["管理员", "允许"]);

@@ -145,3 +145,38 @@ describe("审计日志：认得飞书应用机器人", () => {
     expect(params.get("channel_type")).toBe("feishu_app");
   });
 });
+
+describe("审计日志：认得企业微信智能机器人", () => {
+  it("表里写短名，筛选里是全名，选了发 channel_type=wecom_aibot", async () => {
+    api.list.mockResolvedValue({
+      items: [
+        {
+          ...tokenWrite,
+          id: 10,
+          channel_type: "wecom_aibot",
+          channel_user_id: "ZhangSan",
+          command: "status",
+        },
+      ],
+      total: 1,
+    });
+    const AuditLog = (await import("./AuditLog.vue")).default;
+    view = mountView(AuditLog);
+    await vi.waitFor(() =>
+      expect(document.querySelector(".el-table")?.textContent ?? "").toContain("智能机器人"),
+    );
+    expect(document.body.textContent ?? "").not.toContain("wecom_aibot");
+    const chip = document.querySelector("[data-testid=audit-channel-chip]")!;
+    (chip.querySelector<HTMLElement>(".el-select__wrapper") ?? (chip as HTMLElement)).click();
+    await vi.waitFor(() => {
+      const opt = [...document.querySelectorAll<HTMLElement>(".el-select-dropdown__item")].find(
+        (o) => (o.textContent ?? "").trim() === "通道: 企业微信智能机器人",
+      );
+      expect(opt).toBeTruthy();
+      opt!.click();
+    });
+    await vi.waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    const params = api.list.mock.calls[1]![0] as URLSearchParams;
+    expect(params.get("channel_type")).toBe("wecom_aibot");
+  });
+});

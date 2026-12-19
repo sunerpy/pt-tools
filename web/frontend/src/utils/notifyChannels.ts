@@ -1,7 +1,7 @@
 import type { LucideIconName } from "@/icons/lucide";
 
 /**
- * 按字段渲染的通知通道（路线图 M8 的只出站通道，以及企业微信自建应用）：类型名与后端适配器的注册名一致
+ * 按字段渲染的通知通道（路线图 M8 的只出站通道，以及企业微信自建应用与智能机器人）：类型名与后端适配器的注册名一致
  * （internal/notify/adapter/<type>），字段名与适配器解析的 ConfigJSON 一致。新建对话框与详情页都填全部字段：
  * 自建服务器的地址与鉴权要在创建时就填好，不然通道一创建就会先连默认的公共服务器。
  *
@@ -52,7 +52,9 @@ export type OutboundFieldKey =
   | "allowed_users"
   | "receive_enabled"
   | "encoding_aes_key"
-  | "callback_key";
+  | "callback_key"
+  | "bot_id"
+  | "default_chat_id";
 
 const SERVER_URL = /^https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/i;
 const SERVER_URL_MESSAGE = "服务器地址要以 http:// 或 https:// 开头，不能带用户名密码、? 或 #";
@@ -214,6 +216,74 @@ const WECOM_APP: OutboundChannel = {
   ],
 };
 
+/*
+ * 与后端 wecomaibot.validID 同一套规则：1 到 128 个可见的 ASCII 字符，不含名单的分隔符（逗号、分号、|）。
+ * 官方文档没有写 BotID、UserID 与会话 ID 的字符集；机器人的创建者不是企业超级管理员时 userid 是加密过的，区分大小写。
+ */
+const AIBOT_ID = /^[\x21-\x2b\x2d-\x3a\x3c-\x7b\x7d\x7e]{1,128}$/;
+
+const WECOM_AIBOT: OutboundChannel = {
+  type: "wecom_aibot",
+  label: "企业微信智能机器人",
+  icon: "bot",
+  color: "var(--pt-ok)",
+  inbound: true,
+  fields: [
+    {
+      key: "bot_id",
+      label: "Bot ID",
+      required: true,
+      tip: "企业微信客户端「工作台 → 智能机器人」里创建机器人，选「API 模式」与「使用长连接」以后页面上显示的 Bot ID",
+      pattern: /^\s*[\x21-\x2b\x2d-\x3a\x3c-\x7b\x7d\x7e]{1,128}\s*$/,
+      patternMessage: "Bot ID 格式不对：只能是英文字母、数字与符号，中间不能有空白",
+    },
+    {
+      key: "secret",
+      label: "Secret",
+      kind: "password",
+      required: true,
+      tip: "和 Bot ID 一起显示的长连接专用 Secret",
+      pattern: /^\s*\S+\s*$/,
+      patternMessage: "Secret 中间不能有空白",
+    },
+    {
+      key: "default_chat_id",
+      label: "默认会话（可选）",
+      placeholder: "成员的 UserID，或群的会话 ID",
+      tip: "没有指定收件人的通知（每日战报、签到…）推送到哪：单聊填成员的 UserID，群聊填群的会话 ID（日志「收到消息」那一行的 chatid）。只能推送到给机器人发过消息的会话；留空时发给第一个管理员",
+      pattern: /^\s*[\x21-\x2b\x2d-\x3a\x3c-\x7b\x7d\x7e]{1,128}\s*$/,
+      patternMessage: "默认会话只填一个：成员的 UserID 或群的会话 ID",
+    },
+    {
+      key: "admin_users",
+      label: "管理员 UserID",
+      kind: "list",
+      placeholder: "ZhangSan, lisi",
+      tip: "能发命令的成员；名单外的人单聊机器人时会收到他的 UserID，原样填进来（区分大小写）。用逗号分开",
+      pattern: AIBOT_ID,
+      patternMessage: "名单里要填成员的 UserID（英文字母、数字与符号）",
+    },
+    {
+      key: "allowed_users",
+      label: "允许的成员 UserID",
+      kind: "list",
+      placeholder: "wangwu",
+      tip: "也能发命令，权限与绑定时的设置有关。用逗号分开",
+      pattern: AIBOT_ID,
+      patternMessage: "名单里要填成员的 UserID（英文字母、数字与符号）",
+    },
+    {
+      key: "proxy_url",
+      label: "代理地址（可选）",
+      kind: "password",
+      placeholder: "http://127.0.0.1:7890 或 socks5://…",
+      tip: "长连接经这个代理连企业微信；留空时跟环境变量 HTTPS_PROXY",
+      pattern: /^\s*(http|socks5h?):\/\/[^\s/?#]+:\d+\/?\s*$/i,
+      patternMessage: "代理地址要以 http:// 或 socks5:// 开头，并带上主机与端口",
+    },
+  ],
+};
+
 export const OUTBOUND_CHANNELS: readonly OutboundChannel[] = [
   {
     type: "bark",
@@ -358,6 +428,7 @@ export const OUTBOUND_CHANNELS: readonly OutboundChannel[] = [
     ],
   },
   WECOM_APP,
+  WECOM_AIBOT,
 ];
 
 /** 按类型取按字段渲染的通道的定义；不是这几种时返回 undefined */
