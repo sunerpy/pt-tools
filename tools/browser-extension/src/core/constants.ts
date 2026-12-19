@@ -719,6 +719,17 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "cookie",
   },
   {
+    // 烧包是新版 NexusPHP：issue #995 采集时登录后的浏览器里只有一个 c_secure_pass（新版登录只设这一个），
+    // 没有 c_secure_uid、c_secure_tracker_ssl，所以只要求它
+    id: "ptsbao",
+    name: "烧包",
+    domains: ["ptsbao.club"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_pass"],
+    syncField: "cookie",
+  },
+  {
     // Star-space 是站点自己写的程序 FireFly（不是 NexusPHP）：2026-11-30 登录后的浏览器里，ffid 是自己的用户编号，
     // ff1、ff2 是两段令牌，另有 PHPSESSID（整组一起同步）。只登记 star-space.net；PT-depiler 记的旧域名没在站点上核实，不写。
     id: "starspace",
