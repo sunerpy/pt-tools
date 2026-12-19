@@ -1301,13 +1301,18 @@ func (d *MTorrentDriver) GetPeerStatus(ctx context.Context) (seeder, leecher int
 	if err = json.Unmarshal(res.RawBody, &status); err != nil {
 		return 0, 0, fmt.Errorf("parse peer status: %w", err)
 	}
-	s, err := status.Data.Seeder.Int64()
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse seeder %q: %w", status.Data.Seeder, err)
+	var s, l int64
+	if strings.TrimSpace(string(status.Data.Seeder)) != "" {
+		s, err = status.Data.Seeder.Int64()
+		if err != nil {
+			return 0, 0, fmt.Errorf("parse seeder %q: %w", status.Data.Seeder, err)
+		}
 	}
-	l, err := status.Data.Leecher.Int64()
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse leecher %q: %w", status.Data.Leecher, err)
+	if strings.TrimSpace(string(status.Data.Leecher)) != "" {
+		l, err = status.Data.Leecher.Int64()
+		if err != nil {
+			return 0, 0, fmt.Errorf("parse leecher %q: %w", status.Data.Leecher, err)
+		}
 	}
 	return int(s), int(l), nil
 }
@@ -1361,12 +1366,18 @@ func (d *MTorrentDriver) GetSeedingSize(ctx context.Context, userID string) (cou
 		if err = json.Unmarshal(res.RawBody, &list); err != nil {
 			return 0, 0, fmt.Errorf("parse seeding list page %d: %w", page, err)
 		}
-		pages, err := list.Data.TotalPages.Int64()
-		if err != nil {
-			return 0, 0, fmt.Errorf("parse seeding list totalPages %q: %w", list.Data.TotalPages, err)
-		}
-		if pages > mtorrentMaxSeedingPages {
-			return 0, 0, fmt.Errorf("seeding list has %d pages, more than %d", pages, mtorrentMaxSeedingPages)
+		hasTotalPages := strings.TrimSpace(string(list.Data.TotalPages)) != ""
+		var pages int64
+		if hasTotalPages {
+			pages, err = list.Data.TotalPages.Int64()
+			if err != nil {
+				return 0, 0, fmt.Errorf("parse seeding list totalPages %q: %w", list.Data.TotalPages, err)
+			}
+			if pages > mtorrentMaxSeedingPages {
+				return 0, 0, fmt.Errorf("seeding list has %d pages, more than %d", pages, mtorrentMaxSeedingPages)
+			}
+		} else if page > mtorrentMaxSeedingPages {
+			return 0, 0, fmt.Errorf("seeding list exceeded %d pages", mtorrentMaxSeedingPages)
 		}
 		for _, row := range list.Data.Data {
 			n, err := row.Torrent.Size.Int64()
@@ -1374,13 +1385,18 @@ func (d *MTorrentDriver) GetSeedingSize(ctx context.Context, userID string) (cou
 				return 0, 0, fmt.Errorf("parse torrent size %q: %w", row.Torrent.Size, err)
 			}
 			size += n
+			count++
 		}
-		if int64(page) >= pages || len(list.Data.Data) == 0 {
-			total, err := list.Data.Total.Int64()
-			if err != nil {
-				return 0, 0, fmt.Errorf("parse seeding list total %q: %w", list.Data.Total, err)
+		done := (hasTotalPages && int64(page) >= pages) || len(list.Data.Data) == 0 || (!hasTotalPages && len(list.Data.Data) < mtorrentSeedingPageSize)
+		if done {
+			if strings.TrimSpace(string(list.Data.Total)) != "" {
+				total, err := list.Data.Total.Int64()
+				if err != nil {
+					return 0, 0, fmt.Errorf("parse seeding list total %q: %w", list.Data.Total, err)
+				}
+				return int(total), size, nil
 			}
-			return int(total), size, nil
+			return count, size, nil
 		}
 	}
 }
