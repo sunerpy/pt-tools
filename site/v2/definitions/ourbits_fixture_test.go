@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -357,6 +360,7 @@ func TestOurbits_Fixtures_NoSecrets(t *testing.T) {
 		"detail":      ourbitsDetailFixture,
 		"list_icon":   ourbitsListIconFixture,
 		"list_word":   ourbitsListWordFixture,
+		"detail_real": ourbitsDetailRealFixture(t),
 	}
 	for name, data := range fixtures {
 		t.Run(name, func(t *testing.T) { RequireNoSecrets(t, name, data) })
@@ -364,8 +368,7 @@ func TestOurbits_Fixtures_NoSecrets(t *testing.T) {
 }
 
 // OurBits 按种子标记 H&R（#936）：列表里大多数种子没有 H&R 图标，整站不是 H&R。
-// 详情页只认标题后面的 hitandrun 标记；页头菜单、脚本里写着「H&R」的文字不算这个种子有 H&R。
-// 下面的详情页是合成的，等报告人的真实详情页样本（带、不带 H&R 各一份）替换。
+// 详情页只认标题里的 hitandrun 标记；页头 #info_block 里用户自己的「H&R: 0/10」计数不算这个种子有 H&R。
 func TestOurbits_HRPerTorrent(t *testing.T) {
 	def := getOurbitsDef(t)
 	assert.False(t, def.HREnabled, "整站不是 H&R，只看种子标记")
@@ -376,15 +379,16 @@ func TestOurbits_HRPerTorrent(t *testing.T) {
 	assert.True(t, items[0].HasHR, "列表里带 img.hitandrun 的种子")
 	assert.False(t, items[1].HasHR)
 
+	page := ourbitsDetailRealFixture(t)
 	parser := v2.NewNexusPHPParserFromDefinition(def)
 	cases := []struct {
 		name string
 		html string
 		want bool
 	}{
-		{"没有标记", ourbitsDetailFixture, false},
-		{"标题后面带 H&R 图标", ourbitsDetailHRFixture(`<img class="hitandrun" src="pic/trans.gif" alt="H&amp;R" title="H&amp;R">`), true},
-		{"只有页头与脚本里写着 H&R", ourbitsDetailHRFixture(""), false},
+		{"精简的详情页没有标记", ourbitsDetailFixture, false},
+		{"真实详情页没有标记，页头写着 H&R: 0/10", page, false},
+		{"标题后面带 H&R 图标", ourbitsDetailWithHRIcon(t, page), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -394,15 +398,38 @@ func TestOurbits_HRPerTorrent(t *testing.T) {
 	}
 }
 
-// ourbitsDetailHRFixture 是带页头的合成详情页：页头的菜单链接与脚本里都写着「H&R」，mark 放在标题后面。
-func ourbitsDetailHRFixture(mark string) string {
-	return `<html><head><script type="text/javascript">var hrTip = "H&R 考核：Hit & Run";</script></head><body>
-<table id="info_block"><tr><td><a href="userdetails.php?id=70001" class="User_Name">ob_demo_user</a> [<a href="myhr.php">H&amp;R</a>]</td></tr></table>
-<h1 align="center" id="top">Demo.TV.S01E01.2026.1080p&nbsp; <b>[<font class='halfdown'>50%</font>]</b>` + mark + `</h1>
-<table>
-  <tr><td class="rowhead">下载</td><td class="rowfollow"><a href="download.php?id=10002">demo.torrent</a></td></tr>
-  <tr><td class="rowhead">副标题</td><td class="rowfollow">演示剧集副标题</td></tr>
-  <tr><td class="rowhead">基本信息</td><td class="rowfollow">大小：2.34 GB 类型: TV</td></tr>
-</table>
-</body></html>`
+// 真实详情页（带 <head>、页头、脚本）的其他字段照常解析：标题、免费与结束时间、体积、编号。
+func TestOurbits_DetailRealPage(t *testing.T) {
+	parser := v2.NewNexusPHPParserFromDefinition(getOurbitsDef(t))
+	doc := FixtureDoc(t, "ourbits_detail_real", ourbitsDetailRealFixture(t))
+	info := parser.ParseAll(doc.Selection)
+	assert.Equal(t, "344783", info.TorrentID)
+	assert.Equal(t, "The Bride! 2026 UHD BluRay 2160p HEVC Atmos TrueHD7 1-BHYS@OurBits", info.Title)
+	assert.Equal(t, v2.DiscountFree, info.DiscountLevel)
+	assert.True(t, info.DiscountEnd.Equal(cst(t, "2026-05-15 19:26:44")), "结束时间 %v", info.DiscountEnd)
+	assert.Empty(t, info.DiscountErr)
+	assert.InDelta(t, 86.63*1024, info.SizeMB, 0.01)
+	assert.False(t, info.HasHR)
+}
+
+// ourbitsDetailRealFixture 是真实的 OurBits 详情页（issue #329 附件 ourbits.club-*.zip 里的 details.php?id=344783，
+// 2026-05-15 抓取）的脱敏版本：当前用户、感谢者的用户名与 UID 换成演示值（ob_demo_user / 70001 起），退出链接的 token
+// 与 passkey 换成 REDACTED，其余（<head>、页头、脚本、简介）照原样。这个种子没有 H&R，页头 #info_block 里有用户自己的
+// 「H&R: 0/10」。
+func ourbitsDetailRealFixture(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "ourbits_detail_no_hr.html"))
+	require.NoError(t, err)
+	return string(data)
+}
+
+// ourbitsDetailWithHRIcon 往真实详情页的标题里加上 H&R 图标，当作带 H&R 的详情页。这一份是合成的：没有带 H&R 的
+// OurBits 详情页样本。图标放在 h1#top 的末尾、剩余时间后面，和上游 NexusPHP（xiaomlove/nexusphp）public/details.php
+// 一样（标题、促销、剩余时间之后接 get_hr_img()，一起输出在 h1#top 里）；图标的写法照 OurBits 种子列表里的
+// img.hitandrun（列表样本里有两个）。
+func ourbitsDetailWithHRIcon(t *testing.T, page string) string {
+	t.Helper()
+	const icon = `<img class="hitandrun" src="pic/trans.gif" alt="H&amp;R" title="H&amp;R" />`
+	require.Equal(t, 1, strings.Count(page, "</h1>"), "详情页只有一个 h1")
+	return strings.Replace(page, "</h1>", icon+"</h1>", 1)
 }
