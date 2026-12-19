@@ -100,7 +100,7 @@ func TestOrganizeFailedTorrent(t *testing.T) {
 	_, err := e.svc.SearchNow(e.ctx, tv.ID)
 	require.NoError(t, err)
 	e.advance(8 * 24 * time.Hour)
-	e.svc.refresh(e.ctx)
+	e.refreshPastGrace() // 下载器里没有这个种子：连着 10 分钟看不到才判失败
 	tor := e.linked(tv.ID)[0]
 	require.Equal(t, models.MediaSubTorrentFailed, tor.Status)
 

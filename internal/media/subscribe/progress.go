@@ -342,13 +342,19 @@ func (s *Service) refreshTorrent(ctx context.Context, t *models.MediaSubscriptio
 	if s.cfg.Now().Sub(laterOf(t.CreatedAt, t.UpdatedAt)) > stuckAfter && t.DownloadedAt == nil {
 		what := "7 天仍未整理入库"
 		if s.cfg.Downloaders != nil && t.InfoHash != "" && t.DownloaderID != 0 {
-			finished, known := s.finishedState(ctx, t)
+			finished, known, missing := s.finishedState(ctx, t)
 			if finished {
 				return false
 			}
-			if !known {
-				// 这一拍看不出下没下完（下载器读不到、校验中、出错、推送前辅种还没成）：不判失败，等看得出的那一拍；
-				// 下载器里已经没有这个种子的由 dropVanished 判（列表读得出来时，10 分钟宽限）
+			// 这一拍看不出下没下完（下载器读不到、校验中、出错、推送前辅种还没成）：不判失败，等看得出的那一拍。
+			// 列表里没有这个种子（包括空列表，下载器刚重启时会这样）：连着 vanishGrace 都看不到才判失败，
+			// 期间恢复了的照常处理（第一次看不到的时间和 dropVanished 记在同一处）
+			wait := !known && !missing
+			if missing {
+				now := s.cfg.Now()
+				wait = now.Sub(s.noteGone(t.ID, now)) < vanishGrace
+			}
+			if wait {
 				if t.Message != noteStuckUnknown {
 					s.noteDownloaded(ctx, t, noteStuckUnknown)
 				}

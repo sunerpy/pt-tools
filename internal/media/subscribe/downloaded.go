@@ -43,7 +43,7 @@ const (
 	// noteSharedUpgrade 是洗版的订阅遇到共用文件写的：标成已入库就不再做洗版替换、不改版本锁，旧版本会留在库里，所以不认
 	noteSharedUpgrade = "已下完，文件已经由别的种子整理进这个条目；洗版订阅不按别的种子的整理记录认入库（不会换掉旧版本），在「整理历史」里确认后处理"
 	// noteStuckUnknown 是推送满 7 天、这一拍看不出下没下完（下载器读不到、校验中、出错、推送前辅种还没成）时写的：先不判失败
-	noteStuckUnknown = "7 天仍未整理入库，这次看不到下载器里这个种子的状态（下载器读不到、校验中或出错），先不判失败"
+	noteStuckUnknown = "7 天仍未整理入库，这次看不到下载器里这个种子的状态（下载器读不到、列表里暂时没有、校验中或出错），先不判失败"
 	// noteDownloadedAdopted 是认领的下载器里已有的种子（不是 pt-tools 推送的）下完了写的：订阅不替用户整理它
 	noteDownloadedAdopted = "已下完。这是认领的下载器里已有的种子，订阅不自己整理：点「整理入库」，或在整理入库里打开定期扫描"
 	// noteDownloadedError 是下完以后在下载器里出错了的（文件不在了、磁盘没挂上）：不整理，也不按 7 天判失败，要用户处理
@@ -267,26 +267,26 @@ func (s *Service) noteDownloaded(ctx context.Context, t *models.MediaSubscriptio
 }
 
 // finishedState 报告下载器里这个种子现在下完了没有（7 天的规则用）：known 为假时这一拍看不出来（下载器列不出来、校验中、
-// 出错、推送前辅种还没成，或者没记下下载器与 info hash），调用方先不判失败。列表读得出来、里面没有这个种子（包括列表是空的）
-// 算看得出来、没下完：推送满 7 天、下载器里没有它，照旧判失败。
-func (s *Service) finishedState(ctx context.Context, t *models.MediaSubscriptionTorrent) (finished, known bool) {
+// 出错、推送前辅种还没成，或者没记下下载器与 info hash），调用方先不判失败。missing 为真是列表读得出来、里面没有这个种子
+// （包括列表是空的）：下载器刚重启时会暂时这样，调用方要连着 vanishGrace 都看不到才判失败（同 dropVanished）。
+func (s *Service) finishedState(ctx context.Context, t *models.MediaSubscriptionTorrent) (finished, known, missing bool) {
 	if s.cfg.Downloaders == nil || t.InfoHash == "" || t.DownloaderID == 0 {
-		return false, false
+		return false, false, false
 	}
 	list, err := s.downloaderTorrents(ctx, t.DownloaderID)
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	for _, dt := range list {
 		if !strings.EqualFold(dt.InfoHash, t.InfoHash) {
 			continue
 		}
 		if !settled(dt) || reseedPending(ctx, t) {
-			return false, false
+			return false, false, false
 		}
-		return dt.Progress >= 1, true
+		return dt.Progress >= 1, true, false
 	}
-	return false, true
+	return false, false, true
 }
 
 // downloadedIDs 是订阅里下载中、在下载器里已经下完的种子（订阅种子的编号）。

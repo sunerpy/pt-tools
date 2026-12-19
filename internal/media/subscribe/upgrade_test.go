@@ -180,7 +180,7 @@ func TestUpgradeBaselineIgnoresFailedAndFollowsProfile(t *testing.T) {
 	_, err = e.svc.SearchNow(e.ctx, m.ID)
 	require.NoError(t, err)
 	e.advance(8 * 24 * time.Hour)
-	e.svc.refresh(e.ctx)
+	e.refreshPastGrace() // 下载器里没有这个种子：连着 10 分钟看不到才判失败
 	require.Equal(t, models.MediaSubTorrentFailed, e.linkOf(m.ID, "g2").Status)
 	e.search.set(e.item("hdsky", "g3", "Dune.Part.Two.2024.2160p.WEB-DL.H265-Y", "", 20, 50))
 	msg, err := e.svc.SearchNow(e.ctx, m.ID)

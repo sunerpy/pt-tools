@@ -368,3 +368,45 @@ func TestStuckUnknownNotFailed(t *testing.T) {
 		})
 	}
 }
+
+// 推送满 7 天那一拍下载器列表是空的或暂时没有这个种子（下载器刚重启）：先不判失败，宽限期内恢复的照常处理；
+// 连着 10 分钟都看不到才判失败（kirocodex 第二轮评审 #1050）。
+func TestStuckMissingFromListWaitsGrace(t *testing.T) {
+	t.Run("宽限期内恢复", func(t *testing.T) {
+		e := newEnv(t)
+		e.enable(nil)
+		tv, tor := followOneEpisode(t, e)
+		e.relist() // 空列表
+		e.advance(8 * 24 * time.Hour)
+		e.svc.refresh(e.ctx)
+		row := e.linked(tv.ID)[0]
+		assert.Equal(t, models.MediaSubTorrentDownloading, row.Status)
+		assert.Equal(t, noteStuckUnknown, row.Message)
+		e.relist(otherTorrent, inDownloader(tor, 1, downloader.TorrentSeeding))
+		e.advance(2 * time.Minute)
+		e.svc.refresh(e.ctx)
+		row = e.linked(tv.ID)[0]
+		assert.Equal(t, models.MediaSubTorrentDownloading, row.Status)
+		assert.NotNil(t, row.DownloadedAt)
+	})
+	t.Run("一直看不到", func(t *testing.T) {
+		e := newEnv(t)
+		e.enable(nil)
+		tv, _ := followOneEpisode(t, e)
+		e.relist()
+		e.advance(8 * 24 * time.Hour)
+		e.svc.refresh(e.ctx)
+		assert.Equal(t, models.MediaSubTorrentDownloading, e.linked(tv.ID)[0].Status)
+		e.advance(11 * time.Minute)
+		e.svc.refresh(e.ctx)
+		assert.Equal(t, models.MediaSubTorrentFailed, e.linked(tv.ID)[0].Status)
+	})
+}
+
+// refreshPastGrace 刷新一拍，过 vanishGrace 再刷新一拍：推送满 7 天、下载器列表里没有这个种子时，
+// 连着 vanishGrace 都看不到才判失败（见 refreshTorrent）。
+func (e *env) refreshPastGrace() {
+	e.svc.refresh(e.ctx)
+	e.advance(vanishGrace + time.Minute)
+	e.svc.refresh(e.ctx)
+}

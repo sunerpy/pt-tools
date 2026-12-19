@@ -477,7 +477,7 @@ func TestStuckTorrentFails(t *testing.T) {
 	_, err := e.svc.SearchNow(e.ctx, tv.ID)
 	require.NoError(t, err)
 	e.advance(8 * 24 * time.Hour)
-	e.svc.refresh(e.ctx)
+	e.refreshPastGrace() // 下载器里没有这个种子：连着 10 分钟看不到才判失败
 	links := e.linked(tv.ID)
 	assert.Equal(t, models.MediaSubTorrentFailed, links[0].Status)
 	p, err := e.svc.progress(e.ctx, tv, false)
