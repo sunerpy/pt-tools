@@ -277,7 +277,12 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 			return response
 		}
 	case pushReseedChoose:
-		return s.pushAsReseed(ctx, req, siteID, torrentID, torrentData)
+		out := s.pushAsReseed(ctx, req, siteID, torrentID, torrentData)
+		// 改为辅种也记：建辅种任务时推送前辅种写了这个种子的记录，辅种成了以后按它认种子，H&R 照它
+		if out.Success && req.HasHR {
+			markPushedHR(siteID, torrentID, req.SizeBytes, torrentData)
+		}
+		return out
 	}
 
 	// 推送到每个下载器
@@ -573,7 +578,7 @@ func (s *Server) processBatchTorrentPush(r *http.Request, req BatchTorrentPushRe
 	return response
 }
 
-// markPushedHR 给网页推送成功（加进下载器，或者下载器里本来就有）、搜索结果里带 H&R 标记的种子写种子记录的 has_hr 与做种要求
+// markPushedHR 给网页推送成功（加进下载器、下载器里本来就有，或者改为辅种）、搜索结果里带 H&R 标记的种子写种子记录的 has_hr 与做种要求
 // （按站点定义、站点设置算），自动删种按它保护（#936）。只更新已有的记录，不为 pt-tools 没推过的种子新建记录；
 // 只写这两列：推送请求不带优惠信息，借用 PushTorrentMeta 会按它生成资格快照。
 // 没带标记的推送不调用它，记录里已有的标记（RSS 读详情页时记下的）不会被清掉。

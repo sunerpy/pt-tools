@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -155,4 +157,41 @@ func TestProcessTorrentPush_HRMarkOnSkippedNotOnFailure(t *testing.T) {
 	if err := db.Where("site_name = ? AND torrent_id = ?", "hdsky", "23").First(&failed).Error; err == nil {
 		assert.False(t, failed.HasHR, "加入失败时不记")
 	}
+}
+
+// 改为辅种（#933）也记 H&R：辅种任务建好时推送前辅种给这个种子写了种子记录（辅种成了以后按它认种子，H&R 照它），
+// 带 H&R 的搜索结果改为辅种时给这条记录记上 H&R 与站点设置的做种要求，自动删种按它保护；
+// 没带标记的不记，没找到能辅种的种子（这次没推）时也不记。
+func TestTorrentPushReseedChoose_RecordsHRMark(t *testing.T) {
+	e := newReseedPushEnv(t)
+	db := global.GlobalDB.DB
+	require.NoError(t, db.Table("site_settings").Create(map[string]any{
+		"name": "hdsky", "auth_method": "cookie", "enabled": true, "hr_seed_time_h": 72,
+	}).Error)
+	push := func(id string, hr bool) TorrentPushResponse {
+		req := httptest.NewRequest(http.MethodPost, "/api/v2/torrents/push", nil)
+		return e.server.processTorrentPush(req, TorrentPushRequest{
+			DownloadURL: "/api/site/hdsky/torrent/" + id + "/download", DownloaderIDs: []uint{e.dlID}, TorrentTitle: "Movie." + id,
+			Reseed: pushReseedChoose, HasHR: hr,
+		})
+	}
+
+	e.f.res = internal.PushReseedResult{Action: internal.PushReseedQueued, DownloaderID: e.dlID, DownloaderName: "qbmock", JobID: 5, Message: "已改为辅种"}
+	resp := push("1", true)
+	require.True(t, resp.Success, resp.Message)
+	marked := pushedRecord(t, db, "1")
+	assert.True(t, marked.HasHR, "改为辅种也记下 H&R")
+	assert.Equal(t, 72, marked.HRSeedTimeH, "做种要求按站点设置")
+
+	resp = push("2", false)
+	require.True(t, resp.Success, resp.Message)
+	assert.False(t, pushedRecord(t, db, "2").HasHR, "没带标记的不记")
+
+	e.f.res = internal.PushReseedResult{}
+	resp = push("3", true)
+	require.False(t, resp.Success)
+	var n int64
+	require.NoError(t, db.Model(&models.TorrentInfo{}).Where("site_name = ? AND torrent_id = ? AND has_hr", "hdsky", "3").Count(&n).Error)
+	assert.Zero(t, n, "没找到能辅种的种子、这次没推时不记")
+	assert.Nil(t, e.added, "改为辅种不往选的下载器加种子")
 }
