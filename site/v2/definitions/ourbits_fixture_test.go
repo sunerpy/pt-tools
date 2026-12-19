@@ -414,8 +414,8 @@ func TestOurbits_DetailRealPage(t *testing.T) {
 
 // ourbitsDetailRealFixture 是真实的 OurBits 详情页（issue #329 附件 ourbits.club-*.zip 里的 details.php?id=344783，
 // 2026-05-15 抓取）的脱敏版本：当前用户、感谢者的用户名与 UID 换成演示值（ob_demo_user / 70001 起），退出链接的 token
-// 与 passkey 换成 REDACTED，其余（<head>、页头、脚本、简介）照原样。这个种子没有 H&R，页头 #info_block 里有用户自己的
-// 「H&R: 0/10」。
+// 与 passkey 换成 REDACTED，页头用户栏里报告人自己的魔力值、签到所得、分享率、上传下载量、做种数与收件箱数换成示例值，
+// 其余（<head>、页头结构、脚本、简介）照原样。这个种子没有 H&R，页头 #info_block 里有用户自己的「H&R: 0/10」。
 func ourbitsDetailRealFixture(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "ourbits_detail_no_hr.html"))
