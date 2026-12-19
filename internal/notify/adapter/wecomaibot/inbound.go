@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/sunerpy/pt-tools/internal/notify"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/outbound"
 )
 
 // expireAfter：发出超过 30 分钟才送到的消息不执行（与飞书、企业微信自建应用一致）。回调里有 create_time 时才判断。
@@ -44,18 +45,107 @@ type msgBody struct {
 }
 
 // onCallback 处理有 cmd 的帧。在读协程里调用：只做内存操作，要发消息的放进后台协程，命令交给按人排的队列（inbox.go）。
-// 断开事件在 link.readLoop 里处理，进入会话、模板卡片、用户反馈事件不用回，忽略。
+// 断开事件在 link.readLoop 里处理；进入会话事件回欢迎语（onEvent），模板卡片、用户反馈事件不用回，忽略。
 func (c *Channel) onCallback(f inFrame) {
 	switch f.Cmd {
 	case cmdMsgCallback:
 		c.onMessage(f)
 	case cmdEventCallback:
-		_, confID := c.config()
-		c.logger().Debugf("企业微信智能机器人(%d): 忽略事件 eventtype=%s", confID, shorten(eventType(f.Body), 32))
+		c.onEvent(f)
 	default:
 		_, confID := c.config()
 		c.logger().Debugf("企业微信智能机器人(%d): 忽略不认识的帧 cmd=%s", confID, shorten(f.Cmd, 32))
 	}
+}
+
+// eventBody 是事件回调的 body（文档「接收事件回调」）。
+type eventBody struct {
+	MsgID      string `json:"msgid"`
+	CreateTime int64  `json:"create_time"`
+	AIBotID    string `json:"aibotid"`
+	ChatType   string `json:"chattype"`
+	From       struct {
+		UserID string `json:"userid"`
+	} `json:"from"`
+	Event struct {
+		EventType string `json:"eventtype"`
+	} `json:"event"`
+}
+
+const (
+	// welcomeWithin 是回欢迎语的时限：文档要求收到进入会话事件以后 5 秒内回复，超时就发不出去了。
+	welcomeWithin = 4 * time.Second
+	// welcomeStale：发出超过 1 分钟才送到的进入会话事件不回（早就过了 5 秒的回复期限）。
+	welcomeStale = time.Minute
+)
+
+// onEvent 处理事件回调。只有进入会话事件（用户当天首次进入单聊）要回：名单里的人回一句欢迎语，名单外的不回
+// （他发消息时会收到带 UserID 的提示）。同一个事件只回一次；别的事件忽略。
+func (c *Channel) onEvent(f inFrame) {
+	cfg, confID := c.config()
+	if cfg == nil {
+		return
+	}
+	log := c.logger()
+	var e eventBody
+	if json.Unmarshal(f.Body, &e) != nil {
+		log.Warnf("企业微信智能机器人(%d): 事件回调的格式不对，忽略", confID)
+		return
+	}
+	if e.Event.EventType != eventEnterChat {
+		log.Debugf("企业微信智能机器人(%d): 忽略事件 eventtype=%s", confID, shorten(e.Event.EventType, 32))
+		return
+	}
+	reqID := strings.TrimSpace(f.Headers.ReqID)
+	user := strings.TrimSpace(e.From.UserID)
+	if reqID == "" || !validID(user) || (e.ChatType != "" && e.ChatType != "single") {
+		return
+	}
+	if e.AIBotID != "" && e.AIBotID != cfg.BotID {
+		log.Warnf("企业微信智能机器人(%d): 事件不是发给这个机器人的（aibotid 对不上），忽略 msgid=%s", confID, shorten(e.MsgID, 64))
+		return
+	}
+	if e.MsgID != "" && seen.check(cfg.BotID+"\x00event\x00"+e.MsgID) {
+		return
+	}
+	if e.CreateTime > 0 && c.now().Sub(time.Unix(e.CreateTime, 0)) > welcomeStale {
+		log.Debugf("企业微信智能机器人(%d): 进入会话事件到得太晚，不回欢迎语 user=%s", confID, user)
+		return
+	}
+	if !cfg.permitted(user) {
+		log.Infof("企业微信智能机器人(%d): 名单外的人进入了会话，不回欢迎语 user=%s", confID, user)
+		return
+	}
+	c.sendWelcome(reqID, cfg, confID, user)
+}
+
+// sendWelcome 在后台用 aibot_respond_welcome_msg 回欢迎语（文本）。限时 welcomeWithin，失败只记日志：
+// 欢迎语只能在 5 秒内回，也不能改用推送（这个人还没给机器人发过消息）。
+func (c *Channel) sendWelcome(reqID string, cfg *Config, confID uint, user string) {
+	c.spawn(func() {
+		ctx, cancel := context.WithTimeout(c.lifetime(), welcomeWithin)
+		defer cancel()
+		l, err := c.linkFor(cfg)
+		if err == nil {
+			err = c.waitQuota(ctx, cfg, target{chatID: user})
+		}
+		var a ack
+		if err == nil {
+			body := map[string]any{"msgtype": "text", "text": map[string]string{"content": welcomeText}}
+			a, err = l.request(ctx, cmdRespondWelcome, reqID, body, welcomeWithin)
+		}
+		switch {
+		case err != nil:
+			if c.lifetime().Err() == nil {
+				c.logger().Infof("企业微信智能机器人(%d): 回欢迎语失败 user=%s: %s", confID, user, c.clean(cfg, err))
+			}
+		case a.Code != 0:
+			c.logger().Infof("企业微信智能机器人(%d): 欢迎语被拒（errcode=%d，%s） user=%s",
+				confID, a.Code, outbound.Clean(a.Msg, cfg.Secret), user)
+		default:
+			c.logger().Infof("企业微信智能机器人(%d): 已回欢迎语 user=%s", confID, user)
+		}
+	})
 }
 
 // onMessage 处理一条消息回调。
@@ -218,6 +308,7 @@ func stripMention(s string) string {
 const (
 	unsupportedText = "pt-tools 暂时只处理文字与语音消息：请把命令或问题用文字或语音发过来。"
 	voiceEmptyText  = "pt-tools 没有听清这条语音（转出来的文字是空的）：请再说一遍，或者用文字发过来。"
+	welcomeText     = "pt-tools 已连接：发 /help 查看命令，也可以直接用文字或语音提问。"
 	busyText        = "你发得太快了，pt-tools 还在处理前面的消息，这一条没有处理：请稍后重新发送。"
 )
 

@@ -146,6 +146,76 @@ func TestInboundVoice(t *testing.T) {
 	rec.none(t, 100*time.Millisecond)
 }
 
+// eventCallback 是一个事件回调（文档「接收事件回调」的形状）。
+func eventCallback(reqID, msgID, user, eventType, chatType string, created int64) map[string]any {
+	body := map[string]any{
+		"msgid": msgID, "create_time": created, "aibotid": testBotID,
+		"from": map[string]string{"userid": user}, "msgtype": "event",
+		"event": map[string]string{"eventtype": eventType},
+	}
+	if chatType != "" {
+		body["chattype"] = chatType
+	}
+	return map[string]any{"cmd": cmdEventCallback, "headers": map[string]string{"req_id": reqID}, "body": body}
+}
+
+// 进入会话事件（enter_chat，用户当天首次进入单聊）：名单里的人用 aibot_respond_welcome_msg 回一句欢迎语，
+// req_id 透传事件的 req_id，消息体是文本（文档「回复欢迎语」）；不交给 ChatOps。
+func TestEnterChatWelcome(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	ch, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	now := time.Now().Unix()
+	require.NoError(t, fc.send(eventCallback("REQ-E1", "EV-1", "zhangsan", "enter_chat", "single", now)))
+	g := f.waitFrame(t)
+	assert.Equal(t, cmdRespondWelcome, g.Cmd)
+	assert.Equal(t, "REQ-E1", g.ReqID)
+	assert.Equal(t, "text", g.Body["msgtype"])
+	text, _ := g.Body["text"].(map[string]any)
+	assert.Equal(t, welcomeText, text["content"])
+	assert.Contains(t, welcomeText, "/help")
+
+	// 同一个事件重推：不再回
+	require.NoError(t, fc.send(eventCallback("REQ-E1", "EV-1", "zhangsan", "enter_chat", "single", now)))
+	// 名单外的人进来：不回（他发消息时才收到带 UserID 的提示）
+	require.NoError(t, fc.send(eventCallback("REQ-E2", "EV-2", "stranger", "enter_chat", "single", now)))
+	// 别的事件、群里的事件、发出超过 1 分钟才到的事件（5 秒内才能回）：都不回
+	require.NoError(t, fc.send(eventCallback("REQ-E3", "EV-3", "zhangsan", "template_card_event", "single", now)))
+	require.NoError(t, fc.send(eventCallback("REQ-E4", "EV-4", "lisi", "enter_chat", "group", now)))
+	require.NoError(t, fc.send(eventCallback("REQ-E5", "EV-5", "lisi", "enter_chat", "single", now-120)))
+	f.noFrame(t, 200*time.Millisecond)
+	rec.none(t, 50*time.Millisecond)
+	assert.Equal(t, notify.LinkConnected, ch.LinkState())
+
+	// 允许的成员（不是管理员）也回
+	require.NoError(t, fc.send(eventCallback("REQ-E6", "EV-6", "lisi", "enter_chat", "", now)))
+	g = f.waitFrame(t)
+	assert.Equal(t, cmdRespondWelcome, g.Cmd)
+	assert.Equal(t, "REQ-E6", g.ReqID)
+}
+
+// 欢迎语被企业微信拒绝（比如超过 5 秒）时只记日志，不重试、不改用推送。
+func TestEnterChatWelcomeRejected(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	f.set(func(f *fakeWeCom) {
+		f.ack = func(g gotFrame) (int, string) {
+			if g.Cmd == cmdRespondWelcome {
+				return 40008, "invalid message type"
+			}
+			return 0, "ok"
+		}
+	})
+	ch, _, fc := startChannel(t, f, 7, baseConfig(admins))
+	logs := captureLogs(ch)
+	require.NoError(t, fc.send(eventCallback("REQ-E1", "EV-1", "zhangsan", "enter_chat", "single", time.Now().Unix())))
+	g := f.waitFrame(t)
+	assert.Equal(t, cmdRespondWelcome, g.Cmd)
+	f.noFrame(t, 200*time.Millisecond)
+	waitFor(t, func() bool { return strings.Contains(allLogs(logs), "40008") }, "记下被拒")
+	assert.NotContains(t, allLogs(logs), testSecret)
+}
+
 // 别的消息类型（图片、文件、视频）回一句不支持，不交给 ChatOps。
 func TestInboundUnsupported(t *testing.T) {
 	isolate(t)

@@ -167,6 +167,7 @@ When the bot's creator is a super administrator of the organisation, the UserID 
 
 - Text messages, and the text in mixed text-and-image messages, go to ChatOps. WeCom turns voice messages in private chats into text before sending them to pt-tools, and they are handled like text (a message starting with `/` is a command, anything else goes to the AI assistant); when no text comes out, the bot replies that it did not catch it. Images, files and video get a reply saying only text and voice are handled. In groups, only messages that @ the bot reach pt-tools, and the leading "@bot name" is removed.
 - Anyone not on the allow lists who messages the bot in a one-to-one chat gets a reply with their UserID (once every 10 minutes per person); in groups there is no reply.
+- The first time each day that someone on the lists opens the private chat with the bot, it replies "pt-tools 已连接：发 /help 查看命令，也可以直接用文字或语音提问。" (pt-tools is connected: send /help for the commands, or ask directly in text or voice). This answers WeCom's enter-chat event, which can be answered only within 5 seconds; if that is missed nothing is sent. People not on the lists get no reply when they open the chat.
 - Each message is handled once, and one person's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, the queued ones pass to the rebuilt channel, and they are dropped if none takes them over within 2 minutes.
 - pt-tools sends a heartbeat every 30 seconds and reconnects when nothing arrives from WeCom for 75 seconds; after a disconnect it waits before connecting again, from about 2 seconds, doubling up to about 2 minutes.
 - When the Bot ID or the Secret is wrong, WeCom refuses the connection and the channel shows Error (异常); pt-tools waits about 1 minute, doubling up to about 10 minutes, before trying again. After correcting them, clicking Save credentials reconnects at once.
@@ -177,7 +178,7 @@ When the bot's creator is a super administrator of the organisation, the UserID 
 
 - Whether the bot's messages arrive in the WeChat plugin has not been verified; to receive notifications in WeChat, use the [WeCom self-built app](#wecom-self-built-app).
 - Only text and voice are handled (voice through the text WeCom transcribes; pt-tools does not download the audio): images, files and video are not, and neither are messages forwarded by the smart assistant (智能助理) or channels (频道).
-- No template cards or welcome messages; AI assistant answers are sent in one piece when they are finished, not word by word.
+- No template cards; AI assistant answers are sent in one piece when they are finished, not word by word.
 - Pushes only reach chats that have messaged the bot.
 
 ## DingTalk group bot

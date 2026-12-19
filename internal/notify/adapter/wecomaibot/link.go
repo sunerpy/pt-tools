@@ -31,9 +31,13 @@ const (
 	cmdEventCallback = "aibot_event_callback"
 	cmdRespondMsg    = "aibot_respond_msg"
 	cmdSendMsg       = "aibot_send_msg"
+	// cmdRespondWelcome 是回复欢迎语：只用于进入会话事件，收到事件以后 5 秒内（文档「回复欢迎语」）
+	cmdRespondWelcome = "aibot_respond_welcome_msg"
 
 	// eventDisconnected 是旧连接被新连接顶替时收到的事件（同一个机器人只能有一条长连接）。
 	eventDisconnected = "disconnected_event"
+	// eventEnterChat 是进入会话事件：用户当天首次进入机器人的单聊会话。
+	eventEnterChat = "enter_chat"
 )
 
 const (
