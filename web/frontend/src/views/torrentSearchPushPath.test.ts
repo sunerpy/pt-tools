@@ -80,9 +80,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function openPush() {
+async function openPush(extra: Record<string, unknown> = {}) {
   api.getSites.mockResolvedValue(["xingyunge"]);
-  api.multiSite.mockResolvedValue(result);
+  api.multiSite.mockResolvedValue({ ...result, items: [{ ...result.items[0], ...extra }] });
   api.push.mockResolvedValue({ success: true, results: [], message: "" });
   const TorrentSearch = (await import("./TorrentSearch.vue")).default;
   view = mountView(TorrentSearch);
@@ -133,5 +133,21 @@ describe("种子搜索：推送时的保存路径", () => {
     buttonByText("推送").click();
     await vi.waitFor(() => expect(api.push).toHaveBeenCalledTimes(1));
     expect(api.push.mock.calls[0]![0].savePath).toBe("/mnt/other");
+  });
+});
+
+describe("种子搜索：推送带上 H&R 标记（#936）", () => {
+  it("搜索结果标了 H&R 的种子推送时带上 hasHR，后端记进种子记录", async () => {
+    await openPush({ hasHR: true });
+    buttonByText("推送").click();
+    await vi.waitFor(() => expect(api.push).toHaveBeenCalledTimes(1));
+    expect(api.push.mock.calls[0]![0].hasHR).toBe(true);
+  });
+
+  it("没标的不带", async () => {
+    await openPush();
+    buttonByText("推送").click();
+    await vi.waitFor(() => expect(api.push).toHaveBeenCalledTimes(1));
+    expect(api.push.mock.calls[0]![0].hasHR).toBeUndefined();
   });
 });

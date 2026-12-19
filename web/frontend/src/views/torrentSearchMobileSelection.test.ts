@@ -51,12 +51,13 @@ vi.mock("element-plus", async (orig) => {
   };
 });
 
-function item(id: string, title: string, category: string, isFree: boolean) {
+function item(id: string, title: string, category: string, isFree: boolean, hasHR = false) {
   return {
     id,
     title,
     category,
     isFree,
+    ...(hasHR ? { hasHR } : {}),
     sizeBytes: 1024 ** 3,
     seeders: 5,
     leechers: 1,
@@ -86,16 +87,16 @@ function mobileViewport() {
 }
 
 /** 搜索页挂载时会从 sessionStorage 恢复上一次的结果，借它铺数据，不用真的去搜 */
-async function mountWithResults() {
+async function mountWithResults(hrIds: string[] = []) {
   mobileViewport();
   sessionStorage.setItem(
     "pt-tools-search-cache",
     JSON.stringify({
       keyword: "测试",
       results: [
-        item("1", "电影甲", "电影/HD", true),
-        item("2", "电影乙", "电影/HD", false),
-        item("3", "剧集丙", "影剧/综艺/HD", true),
+        item("1", "电影甲", "电影/HD", true, hrIds.includes("1")),
+        item("2", "电影乙", "电影/HD", false, hrIds.includes("2")),
+        item("3", "剧集丙", "影剧/综艺/HD", true, hrIds.includes("3")),
       ],
       siteResultCounts: { mteam: 3 },
       errors: [],
@@ -185,5 +186,21 @@ describe("移动端：筛选之后按当前结果修剪已选", () => {
     expect(document.body.textContent).toContain("已选 1 个种子");
     expect(checkbox("电影甲")!.checked).toBe(true);
     expect(checkbox("电影乙")!.checked).toBe(false);
+  });
+});
+
+describe("批量推送带上 H&R 标记（#936）", () => {
+  it("每个种子带自己的 H&R 标记，没标的不带", async () => {
+    await mountWithResults(["1"]);
+    await pick("电影甲", "剧集丙");
+    await batchPushTitles();
+    const torrents = api.batchPush.mock.calls[0]![0].torrents as {
+      torrentTitle: string;
+      hasHR?: boolean;
+    }[];
+    expect(torrents.map((t) => [t.torrentTitle, t.hasHR])).toEqual([
+      ["电影甲", true],
+      ["剧集丙", undefined],
+    ]);
   });
 });
