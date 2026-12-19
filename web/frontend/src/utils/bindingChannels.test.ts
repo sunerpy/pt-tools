@@ -9,6 +9,9 @@ describe("绑定页「通道」一栏的读法", () => {
       "默认会话 ID",
     );
     expect(notifyViaText("admin", "feishu_app")).toBe("第一个管理员");
+    expect(notifyViaText("default_chat_id", "wecom_app"), "企业微信的设置项叫「默认收件人」").toBe(
+      "默认收件人",
+    );
     expect(notifyViaText("binding")).toBe("第一个绑定的账号");
     expect(notifyViaText(undefined)).toBe("");
     expect(roleTexts(["admin", "allowed"])).toEqual(["管理员", "允许"]);

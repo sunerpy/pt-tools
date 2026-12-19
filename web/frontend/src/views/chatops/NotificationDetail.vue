@@ -7,11 +7,16 @@ import PtStatusPill from "@/components/ui/PtStatusPill.vue";
 import PtTag from "@/components/ui/PtTag.vue";
 import { useIsMobile } from "@/composables/useIsMobile";
 import { isLoopbackListenAddr } from "@/utils/listenAddr";
+import { copyText } from "@/utils/clipboard";
 import {
   OUTBOUND_CHANNELS,
   apiErrorDetail,
+  listText,
   outboundChannel,
+  outboundFieldShown,
+  outboundPayload,
   outboundProblem,
+  wecomCallbackUrl,
 } from "@/utils/notifyChannels";
 import {
   HEADERS_ERROR,
@@ -142,6 +147,18 @@ const toastCopy: { kind: string; tone: "ok" | "warn" | "dang"; text: string; whe
     when: "飞书应用机器人的 App ID 或 App Secret 只有空白时保存凭证 —— 不会提交（留空时表单先提示「请填写」）",
   },
   {
+    kind: "成功",
+    tone: "ok",
+    text: "已复制回调地址",
+    when: "企业微信自建应用点了回调地址后面的「复制」",
+  },
+  {
+    kind: "提示",
+    tone: "warn",
+    text: "复制失败，请手动选中地址复制",
+    when: "浏览器不让复制时 —— 地址可以整段选中",
+  },
+  {
     kind: "提示",
     tone: "warn",
     text: "名单里要填 open_id，以 ou_ 开头：… 不是",
@@ -186,10 +203,19 @@ const channelTypeMap = [
   })),
 ];
 
-/* 只出站通道的字段按名字绑定：conf 始终是同一个 reactive 对象（resetConf 只删键、loadDetail 用 Object.assign） */
+/* 按字段渲染的通道的字段按名字绑定：conf 始终是同一个 reactive 对象（resetConf 只删键、loadDetail 用 Object.assign） */
 const confText = conf as unknown as Record<string, string | undefined>;
 const confNum = conf as unknown as Record<string, number | undefined>;
 const confBool = conf as unknown as Record<string, boolean | undefined>;
+const confAny = conf as unknown as Record<string, unknown>;
+
+/* 企业微信自建应用的回调地址：随机段由后端在打开接收消息时生成；用反向代理时用户把前面换成公网地址 */
+const wecomCallback = computed(() => wecomCallbackUrl(window.location.origin, conf.callback_key));
+
+async function copyWecomCallback() {
+  if (await copyText(wecomCallback.value)) ElMessage.success("已复制回调地址");
+  else ElMessage.warning("复制失败，请手动选中地址复制");
+}
 
 const credRules = computed<FormRules>(() => {
   switch (conf.channel_type) {
@@ -231,7 +257,7 @@ const credRules = computed<FormRules>(() => {
     default: {
       const rules: FormRules = {};
       for (const f of outboundChannel(conf.channel_type)?.fields ?? []) {
-        if (f.required)
+        if (f.required && outboundFieldShown(f, confAny))
           rules[f.key] = [{ required: true, message: `请填写${f.label}`, trigger: "blur" }];
       }
       return rules;
@@ -303,6 +329,11 @@ async function loadDetail() {
       fsForm.admin_users_text = userIdListToText(sink.admin_users);
       fsForm.allowed_users_text = userIdListToText(sink.allowed_users);
       if (!conf.domain) conf.domain = "feishu";
+    } else {
+      // 名单在编辑框里用逗号分开（保存时由 outboundPayload 拆回数组）
+      for (const f of outboundChannel(conf.channel_type)?.fields ?? []) {
+        if (f.kind === "list") confText[f.key] = listText(confAny[f.key]);
+      }
     }
     loaded.value = true;
     if (conf.channel_type === "webhook") void loadWebhookEvents();
@@ -456,13 +487,9 @@ async function handleSaveCredentials() {
         break;
       }
       default: {
-        // 只出站的通道：字段来自 utils/notifyChannels，整份发出（没填的发空值，后端按空处理）
-        const sink = payload as unknown as Record<string, unknown>;
-        for (const f of outboundChannel(conf.channel_type)?.fields ?? []) {
-          if (f.kind === "number") sink[f.key] = confNum[f.key] ?? 0;
-          else if (f.kind === "switch") sink[f.key] = confBool[f.key] === true;
-          else sink[f.key] = (confText[f.key] ?? "").trim();
-        }
+        // 按字段渲染的通道：字段来自 utils/notifyChannels，整份发出（没填的发空值，后端按空处理）；
+        // 回调地址与开关关着时不显示的字段不发，后端保留原值
+        Object.assign(payload, outboundPayload(conf.channel_type, confAny));
       }
     }
     await chatopsApi.notifications.update(conf.id, payload);
@@ -1184,45 +1211,60 @@ const previewText = computed(() => {
                 </el-form-item>
               </template>
 
-              <!-- 只出站的通道（Bark、Server 酱、ntfy、钉钉、飞书）：字段来自 utils/notifyChannels -->
+              <!-- 按字段渲染的通道（Bark、Server 酱、ntfy、钉钉、飞书、企业微信自建应用）：字段来自 utils/notifyChannels -->
               <template v-if="outboundChannel(conf.channel_type)">
-                <el-form-item
-                  v-for="f in outboundChannel(conf.channel_type)!.fields"
-                  :key="f.key"
-                  :label="f.label"
-                  :prop="f.key">
-                  <el-switch
-                    v-if="f.kind === 'switch'"
-                    v-model="confBool[f.key]"
-                    :data-testid="`cred-${f.key}`" />
-                  <el-select
-                    v-else-if="f.kind === 'select'"
-                    v-model="confText[f.key]"
-                    :placeholder="f.options?.[0]?.label"
-                    clearable
-                    :data-testid="`cred-${f.key}`">
-                    <el-option
-                      v-for="o in f.options"
-                      :key="o.value"
-                      :label="o.label"
-                      :value="o.value" />
-                  </el-select>
-                  <el-input-number
-                    v-else-if="f.kind === 'number'"
-                    v-model="confNum[f.key]"
-                    :min="f.min"
-                    :max="f.max"
-                    controls-position="right"
-                    :data-testid="`cred-${f.key}`" />
-                  <el-input
-                    v-else
-                    v-model="confText[f.key]"
-                    :type="f.kind === 'password' ? 'password' : 'text'"
-                    :show-password="f.kind === 'password'"
-                    :placeholder="f.placeholder"
-                    :data-testid="`cred-${f.key}`" />
-                  <div v-if="f.tip" class="field-tip">{{ f.tip }}</div>
-                </el-form-item>
+                <template v-for="f in outboundChannel(conf.channel_type)!.fields" :key="f.key">
+                  <el-form-item
+                    v-if="outboundFieldShown(f, confAny)"
+                    :label="f.label"
+                    :prop="f.key">
+                    <div v-if="f.kind === 'callback'" class="wecom-callback">
+                      <template v-if="wecomCallback">
+                        <code class="wecom-callback__url" data-testid="cred-callback-url">{{
+                          wecomCallback
+                        }}</code>
+                        <el-button
+                          size="small"
+                          data-testid="cred-callback-copy"
+                          @click="copyWecomCallback">
+                          <PtIcon name="copy" :size="13" /><span>复制</span>
+                        </el-button>
+                      </template>
+                      <span v-else class="field-tip">保存凭证以后生成</span>
+                    </div>
+                    <el-switch
+                      v-if="f.kind === 'switch'"
+                      v-model="confBool[f.key]"
+                      :data-testid="`cred-${f.key}`" />
+                    <el-select
+                      v-else-if="f.kind === 'select'"
+                      v-model="confText[f.key]"
+                      :placeholder="f.options?.[0]?.label"
+                      clearable
+                      :data-testid="`cred-${f.key}`">
+                      <el-option
+                        v-for="o in f.options"
+                        :key="o.value"
+                        :label="o.label"
+                        :value="o.value" />
+                    </el-select>
+                    <el-input-number
+                      v-else-if="f.kind === 'number'"
+                      v-model="confNum[f.key]"
+                      :min="f.min"
+                      :max="f.max"
+                      controls-position="right"
+                      :data-testid="`cred-${f.key}`" />
+                    <el-input
+                      v-else
+                      v-model="confText[f.key]"
+                      :type="f.kind === 'password' ? 'password' : 'text'"
+                      :show-password="f.kind === 'password'"
+                      :placeholder="f.placeholder"
+                      :data-testid="`cred-${f.key}`" />
+                    <div v-if="f.tip" class="field-tip">{{ f.tip }}</div>
+                  </el-form-item>
+                </template>
               </template>
             </div>
           </el-form>
@@ -1349,6 +1391,29 @@ const previewText = computed(() => {
 </template>
 
 <style scoped>
+/* 企业微信自建应用的回调地址：等宽、能整段选中，长了换行，复制按钮跟在后面 */
+.wecom-callback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+
+.wecom-callback__url {
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 4px 8px;
+  font-family: var(--pt-font-mono);
+  font-size: 12px;
+  color: var(--pt-t1);
+  word-break: break-all;
+  user-select: all;
+  background: var(--pt-bg-surface-muted);
+  border: 1px solid var(--pt-border);
+  border-radius: 4px;
+}
+
 /* Webhook 的请求（M21）：预设说明跟在名称后面，请求体模板与预览用等宽字 */
 .wh-preset__desc {
   margin-left: 8px;
