@@ -685,6 +685,35 @@ func (s *Service) PushReseedEnabled(ctx context.Context, source string) bool {
 	return r.PushEnabled && slices.Contains(pushSourcesOf(r), source)
 }
 
+// skipCheck 定下新建的辅种任务加入时跳不跳过校验（#1033）：设置里开着、原种子所在的下载器是 qBittorrent
+// （只有它认跳过校验），而且原种子每个文件都要下载、都下完了（files 是下载器里原种子的文件列表）。
+// 读不到设置、读不到文件时一律不跳过，照常校验。
+func (s *Service) skipCheck(ctx context.Context, dl downloader.Downloader, files []downloader.TorrentFile) bool {
+	return allFilesDone(files) && s.skipCheckEnabled(ctx, dl)
+}
+
+// skipCheckEnabled 报告设置里开了辅种跳过校验、下载器是 qBittorrent；读不到设置时按没开
+func (s *Service) skipCheckEnabled(ctx context.Context, dl downloader.Downloader) bool {
+	if dl == nil || dl.GetType() != downloader.DownloaderQBittorrent {
+		return false
+	}
+	r, err := s.row(ctx)
+	return err == nil && r.SkipHashCheck
+}
+
+// allFilesDone 报告文件列表里每个文件都要下载（优先级不是 0）、都下完了；空列表不算
+func allFilesDone(files []downloader.TorrentFile) bool {
+	if len(files) == 0 {
+		return false
+	}
+	for _, f := range files {
+		if f.Priority <= 0 || f.Progress < 1 {
+			return false
+		}
+	}
+	return true
+}
+
 // dropPushList 让这台下载器下一次重读种子列表，总是丢（不管是不是读得慢的那台）；已经开始的读的结果也不再存。
 func (s *Service) dropPushList(id uint) {
 	s.pushMu.Lock()
@@ -839,8 +868,18 @@ func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseed
 		Category: cmp.Or(q.Category, src.Category), Tags: joinTags(q.Tags, site),
 		TorrentData: q.TorrentData, Origin: models.JobOriginPush,
 	}
-	msg := fmt.Sprintf("已改为辅种：下载器 %s 里有文件完全相同的种子「%s」，新种子加进 %s，校验到 100%% 才开始做种，不再下载",
-		a.d.name, src.Name, a.d.name)
+	// 挑原种子时已经要求每个文件都下完；跳过校验前按下载器里现在的文件列表再核对一次
+	if s.skipCheckEnabled(ctx, a.d.dl) {
+		if files, ferr := withCtx(ctx, func() ([]downloader.TorrentFile, error) { return a.d.dl.GetTorrentFiles(src.ID) }); ferr == nil {
+			job.SkipCheck = allFilesDone(files)
+		}
+	}
+	check := "校验到 100% 才开始做种"
+	if job.SkipCheck {
+		check = "不校验、马上开始做种（设置里开了辅种跳过校验）"
+	}
+	msg := fmt.Sprintf("已改为辅种：下载器 %s 里有文件完全相同的种子「%s」，新种子加进 %s，%s，不再下载",
+		a.d.name, src.Name, a.d.name, check)
 	err := s.enqueueHeld(ctx, a.d.dl, src.InfoHash, &job, func(tx *gorm.DB) error {
 		// 查完候选以后原种子才开始转移的，在建任务的事务里再挡一次（同 IYUU 辅种）
 		if terr := transfer.CheckSourceNotTransferring(tx, a.d.id, src.InfoHash); terr != nil {

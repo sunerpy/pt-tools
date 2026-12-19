@@ -70,3 +70,26 @@ func TestReseedAPI_PushSettings(t *testing.T) {
 	assert.Equal(t, "a", page.Items[0].InfoHash)
 	assert.Equal(t, http.StatusBadRequest, serveAuthed(mux, http.MethodGet, "/api/reseed/records?origin=bogus", "").Code)
 }
+
+// 辅种跳过校验（#1033）：默认关；只带这一项保存后读回；旧页面不带它保存时保留；类型不对回 400。
+func TestReseedAPI_SkipHashCheck(t *testing.T) {
+	_, mux := newReseedServer(t)
+	read := func(body string) ReseedSettingsView {
+		t.Helper()
+		var got ReseedSettingsView
+		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		return got
+	}
+	w := serveAuthed(mux, http.MethodGet, "/api/reseed/settings", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.False(t, read(w.Body.String()).SkipHashCheck, "默认关")
+	assert.Contains(t, w.Body.String(), `"skip_hash_check":false`)
+
+	w = serveAuthed(mux, http.MethodPut, "/api/reseed/settings", `{"skip_hash_check":true}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.True(t, read(w.Body.String()).SkipHashCheck)
+	w = serveAuthed(mux, http.MethodPut, "/api/reseed/settings", `{"interval_hours":6}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.True(t, read(w.Body.String()).SkipHashCheck, "旧页面不带这一项：保留")
+	assert.Equal(t, http.StatusBadRequest, serveAuthed(mux, http.MethodPut, "/api/reseed/settings", `{"skip_hash_check":"yes"}`).Code)
+}

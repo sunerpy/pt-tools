@@ -838,6 +838,33 @@ describe("辅种通知", () => {
   });
 });
 
+describe("辅种跳过校验（#1033）", () => {
+  it("读回开着时开关是开的、页头写明不校验；保存时带上", async () => {
+    await mountPage(settings({ has_token: true, skip_hash_check: true }));
+    await chooseTab("设置");
+    await vi.waitFor(() =>
+      expect(testid("rs-skip-check").classList.contains("is-checked")).toBe(true),
+    );
+    expect(document.body.textContent).toContain("qBittorrent 上不校验、马上开始做种");
+    api.saveSettings.mockResolvedValue(settings({ has_token: true, skip_hash_check: true }));
+    testid("rs-save").click();
+    await vi.waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
+    expect(api.saveSettings.mock.calls[0][0]).toMatchObject({ skip_hash_check: true });
+  });
+
+  it("旧数据没有这一项时按关闭，页头照旧写校验到 100%", async () => {
+    await mountPage(settings({ has_token: true }));
+    await chooseTab("设置");
+    await vi.waitFor(() => expect(testid("rs-skip-check")).toBeTruthy());
+    expect(testid("rs-skip-check").classList.contains("is-checked")).toBe(false);
+    expect(document.body.textContent).toContain("校验到 100% 才开始做种");
+    api.saveSettings.mockResolvedValue(settings({ has_token: true }));
+    testid("rs-save").click();
+    await vi.waitFor(() => expect(api.saveSettings).toHaveBeenCalled());
+    expect(api.saveSettings.mock.calls[0][0]).toMatchObject({ skip_hash_check: false });
+  });
+});
+
 describe("辅种统计", () => {
   it("有 token 时先看统计：KPI、按段的成功数与明细、按站点、跳过的原因与 IYUU 请求", async () => {
     await mountPage(settings({ has_token: true }));

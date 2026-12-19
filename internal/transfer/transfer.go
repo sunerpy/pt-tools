@@ -593,6 +593,8 @@ func (s *Service) add(ctx context.Context, j *models.TorrentTransferJob) error {
 		DownloaderID:      j.TargetDownloaderID,
 		Source:            pushSource(j.Kind),
 		ReuseExistingData: true,
+		// 辅种在设置里开了跳过校验、建任务时核对过（qBittorrent、原种子每个文件都下完了）：不校验、按完整数据加入（#1033）
+		SkipHashCheck: skipsCheck(j),
 		// 转移做种与辅种：数据已经在盘上，不新增计费下载，不要求免费
 		Policy: ptinternal.AdmissionPolicy{SourceKind: ptinternal.SourceKindTransfer, SafetyMargin: ptinternal.DefaultSafetyMargin()},
 	})
@@ -667,27 +669,56 @@ func (s *Service) check(ctx context.Context, j *models.TorrentTransferJob) error
 		return s.fail(ctx, j, notOurs(j))
 	}
 	if !j.RecheckIssued {
+		if skipsCheck(j) {
+			// 跳过校验加入的辅种（#1033）：加进去就是 100%，不再让下载器校验。出错（缺文件等）的不算，照常校验
+			if checkDone(t) && t.State != downloader.TorrentError {
+				j.Progress = t.Progress
+				return s.moveTo(ctx, j, models.TransferVerified, "已跳过校验：下载器按完整数据加入")
+			}
+			// qBittorrent 刚加入时状态要过一会儿才更新（先报 checkingResumeData），宽限期内等它
+			if now.Sub(started) < s.cfg.CheckGrace && (stillChecking(t) || t.Progress >= 1) && t.State != downloader.TorrentError {
+				return s.save(ctx, j, "等待下载器按跳过校验加入")
+			}
+			// 没按跳过加入（下载器没认这个参数，或者别的原因）：照常校验，结果和没开跳过时一样
+		}
 		if err := target.RecheckTorrent(t.ID); err != nil {
 			return fmt.Errorf("让目标校验失败: %w", err)
 		}
 		j.RecheckIssued = true
-		return s.save(ctx, j, "正在校验")
+		msg := "正在校验"
+		if skipsCheck(j) {
+			msg = skipFallback + "，改为照常校验"
+		}
+		return s.save(ctx, j, msg)
 	}
 	j.Progress = t.Progress
 	pct := t.Progress * 100
+	// 跳过校验没成、改为照常校验的，校验期间的说明里一直写明
+	note := ""
+	if skipsCheck(j) {
+		note = skipFallback + "，"
+	}
 	switch {
 	case checkDone(t):
-		return s.moveTo(ctx, j, models.TransferVerified, "校验完成")
+		return s.moveTo(ctx, j, models.TransferVerified, note+"校验完成")
 	case stillChecking(t):
 		if j.Deadline != nil && now.After(*j.Deadline) {
 			return s.rollback(ctx, j, target, t, fmt.Sprintf("校验超过时限（到 %.1f%%）", pct))
 		}
-		return s.save(ctx, j, fmt.Sprintf("正在校验（%.1f%%）", pct))
+		return s.save(ctx, j, fmt.Sprintf("%s正在校验（%.1f%%）", note, pct))
 	case now.Sub(started) < s.cfg.CheckGrace:
 		return s.save(ctx, j, "等待目标开始校验")
 	default:
 		return s.rollback(ctx, j, target, t, fmt.Sprintf("校验只到 %.1f%%：目标路径下的数据与种子对不上，请检查路径映射", pct))
 	}
+}
+
+// skipFallback 是跳过校验没成、改为照常校验时写在任务说明前面的话
+const skipFallback = "下载器没有按跳过校验加入"
+
+// skipsCheck 报告这个任务加入目标时要不要跳过校验：只有辅种任务、建任务时定下了跳过的才跳过（见 TorrentTransferJob.SkipCheck）
+func skipsCheck(j *models.TorrentTransferJob) bool {
+	return j.Kind == models.JobKindReseed && j.SkipCheck
 }
 
 // rollback 从目标移除种子（不删数据），源不动。

@@ -1340,3 +1340,155 @@ func TestEnqueueReseedLinkSameTransaction(t *testing.T) {
 	assert.ErrorIs(t, e.svc.EnqueueReseed(ctx, &dup, func(*gorm.DB) error { calls++; return nil }), ErrJobActive)
 	assert.Equal(t, 1, calls, "已有进行中的任务时不执行回调")
 }
+
+// #1033：建任务时定下跳过校验的辅种，推送带上 SkipHashCheck；qBittorrent 按完整数据加入（加进去就是 100%）时不再让它校验，
+// 下一轮就记为校验完成，再下一轮开始做种。
+func TestReseedJobSkipCheck(t *testing.T) {
+	ctx := context.Background()
+	newJob := func(t *testing.T, e *env, name string, skip bool) (models.TorrentTransferJob, string) {
+		t.Helper()
+		data := torrentFile(t, name)
+		h, err := qbit.ComputeTorrentHash(data)
+		require.NoError(t, err)
+		j := models.TorrentTransferJob{
+			TargetDownloaderID: dstID, InfoHash: h, Name: name, TotalSize: 1 << 30, SiteName: "hdsky", TorrentID: "9",
+			TargetSavePath: "/data/movies", SourceSavePath: "/data/movies", TorrentData: data, SkipCheck: skip,
+		}
+		require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
+		return j, h
+	}
+
+	t.Run("按完整数据加入：不校验，直接做种", func(t *testing.T) {
+		e := newEnv(t)
+		e.onPush = func(req ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+			h, err := qbit.ComputeTorrentHash(req.TorrentData)
+			require.NoError(t, err)
+			if req.SkipHashCheck {
+				e.dst.put(downloader.Torrent{InfoHash: h, Name: req.Title, SavePath: req.SavePath, State: downloader.TorrentStopped, Progress: 1, IsCompleted: true, Tags: req.Tags})
+			} else {
+				e.addToTarget(req)
+			}
+			return &ptinternal.PushTorrentResult{Success: true, TorrentHash: h}, nil
+		}
+		j, h := newJob(t, e, "Movie.Skip", true)
+		e.svc.RunOnce(ctx) // 加入
+		require.Len(t, e.pushes, 1)
+		assert.True(t, e.pushes[0].SkipHashCheck)
+		assert.True(t, e.pushes[0].ReuseExistingData)
+		e.svc.RunOnce(ctx) // 看进度：已经是 100%
+		got := e.job(j.ID)
+		assert.Equal(t, models.TransferVerified, got.State)
+		assert.Contains(t, got.Message, "已跳过校验")
+		e.svc.RunOnce(ctx) // 开始做种
+		got = e.job(j.ID)
+		assert.Equal(t, models.TransferDone, got.State, got.Message)
+		assert.Empty(t, e.dst.recheck, "没让下载器校验")
+		assert.Equal(t, []string{h}, e.dst.resumed)
+	})
+
+	t.Run("下载器没按跳过加入：照常校验", func(t *testing.T) {
+		e := newEnv(t) // 默认的推送：加进去是暂停、进度 0（像 Transmission，或者没认这个参数）
+		j, h := newJob(t, e, "Movie.NoSkip", true)
+		e.svc.RunOnce(ctx) // 加入
+		require.Len(t, e.pushes, 1)
+		assert.True(t, e.pushes[0].SkipHashCheck)
+		e.svc.RunOnce(ctx) // 不是 100%：让它校验
+		got := e.job(j.ID)
+		assert.Equal(t, models.TransferChecking, got.State)
+		assert.True(t, got.RecheckIssued)
+		assert.Contains(t, got.Message, "改为照常校验")
+		assert.Equal(t, []string{h}, e.dst.recheck)
+		e.dst.finishCheck(h)
+		e.svc.RunOnce(ctx)
+		e.svc.RunOnce(ctx)
+		got = e.job(j.ID)
+		assert.Equal(t, models.TransferDone, got.State, got.Message)
+	})
+
+	t.Run("没定下跳过的辅种照旧", func(t *testing.T) {
+		e := newEnv(t)
+		j, h := newJob(t, e, "Movie.Default", false)
+		e.svc.RunOnce(ctx)
+		require.Len(t, e.pushes, 1)
+		assert.False(t, e.pushes[0].SkipHashCheck)
+		e.svc.RunOnce(ctx)
+		assert.Equal(t, []string{h}, e.dst.recheck)
+		assert.Equal(t, "正在校验", e.job(j.ID).Message)
+	})
+
+	t.Run("转移做种的任务就算列上是真也不跳过", func(t *testing.T) {
+		j := models.TorrentTransferJob{Kind: models.JobKindTransfer, SkipCheck: true}
+		assert.False(t, skipsCheck(&j))
+		j.Kind = models.JobKindReseed
+		assert.True(t, skipsCheck(&j))
+	})
+}
+
+// #1033：qBittorrent 刚加入时先报 checkingResumeData（进度已经是 1），过一会儿才更新状态：宽限期内等它，不让它校验；
+// 过了宽限期还不是 100%，或者出错（缺文件等），改为照常校验，校验期间的说明写明没能跳过。
+func TestReseedJobSkipCheckGrace(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T, first downloader.Torrent) (*env, models.TorrentTransferJob, string) {
+		t.Helper()
+		e := newEnv(t)
+		e.onPush = func(req ptinternal.PushTorrentRequest) (*ptinternal.PushTorrentResult, error) {
+			h, err := qbit.ComputeTorrentHash(req.TorrentData)
+			require.NoError(t, err)
+			tr := first
+			tr.InfoHash, tr.Name, tr.SavePath, tr.Tags = h, req.Title, req.SavePath, req.Tags
+			e.dst.put(tr)
+			return &ptinternal.PushTorrentResult{Success: true, TorrentHash: h}, nil
+		}
+		data := torrentFile(t, "Movie.Grace")
+		h, err := qbit.ComputeTorrentHash(data)
+		require.NoError(t, err)
+		j := models.TorrentTransferJob{
+			TargetDownloaderID: dstID, InfoHash: h, Name: "Movie.Grace", TotalSize: 1 << 30, SiteName: "hdsky", TorrentID: "9",
+			TargetSavePath: "/data/movies", SourceSavePath: "/data/movies", TorrentData: data, SkipCheck: true,
+		}
+		require.NoError(t, e.svc.EnqueueReseed(ctx, &j, nil))
+		e.svc.RunOnce(ctx) // 加入
+		return e, j, h
+	}
+
+	t.Run("刚加入时还在检查恢复数据：等它，变成 100% 以后不校验", func(t *testing.T) {
+		e, j, h := setup(t, downloader.Torrent{State: downloader.TorrentChecking, Progress: 1})
+		e.svc.RunOnce(ctx)
+		got := e.job(j.ID)
+		assert.Equal(t, models.TransferChecking, got.State)
+		assert.Equal(t, "等待下载器按跳过校验加入", got.Message)
+		assert.Empty(t, e.dst.recheck)
+		e.dst.set(h, func(t *downloader.Torrent) { t.State, t.IsCompleted = downloader.TorrentStopped, true })
+		e.svc.RunOnce(ctx)
+		assert.Equal(t, models.TransferVerified, e.job(j.ID).State)
+		e.svc.RunOnce(ctx)
+		assert.Equal(t, models.TransferDone, e.job(j.ID).State)
+		assert.Empty(t, e.dst.recheck, "一直没让它校验")
+	})
+
+	t.Run("过了宽限期还在检查：改为照常校验，说明一直写着没能跳过", func(t *testing.T) {
+		e, j, h := setup(t, downloader.Torrent{State: downloader.TorrentChecking, Progress: 0.3})
+		e.svc.RunOnce(ctx)
+		assert.Empty(t, e.dst.recheck, "宽限期内等")
+		e.now = e.now.Add(3 * time.Minute)
+		e.svc.RunOnce(ctx)
+		assert.Equal(t, []string{h}, e.dst.recheck)
+		assert.Equal(t, "下载器没有按跳过校验加入，改为照常校验", e.job(j.ID).Message)
+		e.svc.RunOnce(ctx)
+		assert.Contains(t, e.job(j.ID).Message, "下载器没有按跳过校验加入，正在校验")
+		e.dst.finishCheck(h)
+		e.svc.RunOnce(ctx)
+		got := e.job(j.ID)
+		assert.Equal(t, models.TransferVerified, got.State)
+		assert.Equal(t, "下载器没有按跳过校验加入，校验完成", got.Message)
+	})
+
+	t.Run("加进去就出错（缺文件等）：不算按完整数据加入，照常校验", func(t *testing.T) {
+		e, j, h := setup(t, downloader.Torrent{State: downloader.TorrentError, Progress: 1, IsCompleted: true})
+		e.svc.RunOnce(ctx)
+		got := e.job(j.ID)
+		assert.Equal(t, models.TransferChecking, got.State)
+		assert.True(t, got.RecheckIssued)
+		assert.Equal(t, []string{h}, e.dst.recheck)
+	})
+}

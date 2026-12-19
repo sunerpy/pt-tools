@@ -1523,8 +1523,11 @@ func (q *QbitClient) writeAddTorrentOptions(writer *multipart.Writer, opt downlo
 		}
 	}
 
-	// 设置高级选项
+	// 设置高级选项（跳过校验只认 SkipHashCheck，下面统一写，免得出现两个同名字段）
 	for key, value := range opt.AdvanceOptions {
+		if key == "skip_checking" || key == "seedMode" {
+			continue
+		}
 		if boolVal, ok := value.(bool); ok && boolVal {
 			if err := writer.WriteField(key, "true"); err != nil {
 				return fmt.Errorf("failed to write %s: %w", key, err)
@@ -1536,9 +1539,13 @@ func (q *QbitClient) writeAddTorrentOptions(writer *multipart.Writer, opt downlo
 		}
 	}
 
-	// 默认不跳过校验
-	if err := writer.WriteField("skip_checking", "false"); err != nil {
-		return fmt.Errorf("failed to write skip_checking: %w", err)
+	// 跳过校验：5.2 及以前读 skip_checking，5.3 起只读 seedMode（WebAPI 2.16.0，#24724），两个名字都写、各写一次。
+	// qBittorrent 不管多余的参数，同名字段取最后一个，所以每个名字只能出现一次；也不依赖版本探测（同 EditTracker）
+	skip := fmt.Sprintf("%t", opt.SkipHashCheck)
+	for _, key := range []string{"skip_checking", "seedMode"} {
+		if err := writer.WriteField(key, skip); err != nil {
+			return fmt.Errorf("failed to write %s: %w", key, err)
+		}
 	}
 
 	return nil

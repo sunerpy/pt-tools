@@ -40,7 +40,8 @@ func CheckSourceNotTransferring(tx *gorm.DB, dlID uint, sourceHash string) error
 }
 
 // EnqueueReseed 建一个辅种任务：种子文件已经下好并核对过（TorrentData），直接从「等待加入」开始，
-// 加入下载器时暂停、保存路径用原种子的路径，校验到 100% 才开始做种，不到就移除；不移除任何原有的种子。
+// 加入下载器时暂停、保存路径用原种子的路径，校验到 100% 才开始做种，不到就移除（SkipCheck 为真时让 qBittorrent 跳过校验，见 check）；
+// 不移除任何原有的种子。
 // link 不为 nil 时在建任务的同一个事务里执行（任务已经有 ID、还没提交）：辅种在这里写尝试与记录，
 // 出错时任务一起回滚，不会出现「任务建成了、记录没写上」。已有进行中的任务时不执行。
 func (s *Service) EnqueueReseed(ctx context.Context, j *models.TorrentTransferJob, link func(tx *gorm.DB) error) error {

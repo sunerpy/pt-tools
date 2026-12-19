@@ -170,6 +170,12 @@ func TestConfigReseedAndCookieCloud(t *testing.T) {
 	assert.Equal(t, "download", res.Item["push_incomplete"])
 	assert.Equal(t, "24", fmt.Sprint(res.Item["interval_hours"]))
 	assert.Equal(t, ConfigSecretSet, res.Item["token"])
+	// 辅种跳过校验（#1033）：经网关也能改，别的项原样
+	res = configRoundTrip(t, srv, "reseed", ConfigChange{Op: "set", Values: map[string]any{"skip_hash_check": true}})
+	assert.Equal(t, true, res.Item["skip_hash_check"])
+	assert.Equal(t, true, res.Item["push_enabled"])
+	assert.Equal(t, "24", fmt.Sprint(res.Item["interval_hours"]))
+	assert.Equal(t, ConfigSecretSet, res.Item["token"])
 
 	cc := newCookieCloudServer(t)
 	cc.srv.buildHandler()

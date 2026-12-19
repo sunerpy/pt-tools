@@ -144,6 +144,8 @@ type Settings struct {
 	PushSources       []string `json:"push_sources"`
 	PushDownloaderIDs []uint   `json:"push_downloader_ids"`
 	PushIncomplete    string   `json:"push_incomplete"`
+	// SkipHashCheck 是「辅种跳过校验」（#1033，见 models.ReseedSetting.SkipHashCheck）
+	SkipHashCheck bool `json:"skip_hash_check"`
 }
 
 // SettingsUpdate 是保存设置的请求。Token 为 nil 时保留原来的；为空串时清除。
@@ -167,6 +169,8 @@ type SettingsUpdate struct {
 	PushSources       *[]string `json:"push_sources,omitempty"`
 	PushDownloaderIDs *[]uint   `json:"push_downloader_ids,omitempty"`
 	PushIncomplete    *string   `json:"push_incomplete,omitempty"`
+	// SkipHashCheck 为 nil 时保留原来的（旧页面保存时不改它）
+	SkipHashCheck *bool `json:"skip_hash_check,omitempty"`
 }
 
 func (s *Service) row(ctx context.Context) (models.ReseedSetting, error) {
@@ -223,7 +227,7 @@ func view(r models.ReseedSetting) Settings {
 		IYUUMinIntervalSeconds: int(minInterval(r) / time.Second), IYUUMaxCallsPerDay: r.IYUUMaxCallsPerDay,
 		NotifyMode: notifyModeOf(r.NotifyMode), NotifyChannelIDs: decodeUints(r.NotifyChannelIDs), DailyReport: r.DailyReport,
 		PushEnabled: r.PushEnabled, PushSources: pushSourcesOf(r), PushDownloaderIDs: decodeUints(r.PushDownloaderIDs),
-		PushIncomplete: pushIncompleteOf(r),
+		PushIncomplete: pushIncompleteOf(r), SkipHashCheck: r.SkipHashCheck,
 	}
 	out.SiteMode = models.ReseedSiteModeOf(r.SiteMode, out.SiteNames)
 	if out.IntervalHours == 0 {
@@ -263,6 +267,9 @@ func (s *Service) SaveSettings(ctx context.Context, u SettingsUpdate) (Settings,
 	}
 	if u.IYUUMinIntervalSeconds != nil {
 		cols["iyuu_min_interval_seconds"] = *u.IYUUMinIntervalSeconds
+	}
+	if u.SkipHashCheck != nil {
+		cols["skip_hash_check"] = *u.SkipHashCheck
 	}
 	if u.SiteNames != nil {
 		names := dedupeStrings(*u.SiteNames)

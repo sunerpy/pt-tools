@@ -179,6 +179,12 @@ type AddTorrentOptions struct {
 	// AdvanceOptions 高级选项（可选）。qBittorrent 认 contentLayout（见 ContentLayout*）、rename 等
 	// 用于传递客户端特定的高级配置
 	AdvanceOptions map[string]any
+
+	// SkipHashCheck 为真时让下载器不校验、直接按完整数据加入（libtorrent 的 seed_mode）。只有 qBittorrent 认：
+	// 5.2 及以前叫 skip_checking，5.3 起改名 seedMode（WebAPI 2.16.0，qBittorrent #24724）；Transmission 没有这个选项，忽略。
+	// 只给辅种用：数据就是原种子那一份、文件路径与大小一致、每个文件都下完了（#1033）。转移做种的目标路径是按路径映射换算的，
+	// 要靠校验确认那里确实有这份数据，不要设
+	SkipHashCheck bool
 }
 
 // qBittorrent 加入种子时的内容布局（contentLayout）：原始是按种子里的路径放；创建子文件夹会给单文件种子套一层

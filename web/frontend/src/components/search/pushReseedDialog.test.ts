@@ -42,7 +42,7 @@ async function hintFor(selectedIds: number[]): Promise<string> {
 describe("推送前辅种弹窗：改为辅种的提示", () => {
   it("数据所在的下载器不在你选的里面：也不加进你选的下载器", async () => {
     expect(await hintFor([1])).toContain(
-      "改为辅种：新种子加进 保种，用那份数据，校验到 100% 才开始做种，不再下载，也不加进你选的下载器。",
+      "改为辅种：新种子加进 保种，用那份数据，校验到 100% 才开始做种（开了「辅种跳过校验」、数据在 qBittorrent 里时不校验），不再下载，也不加进你选的下载器。",
     );
   });
 
