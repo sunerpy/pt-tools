@@ -67,6 +67,9 @@ type chatBook struct {
 	// loadErr / retryAt 是上一次读名单失败的原因与下一次再读的时间
 	loadErr map[string]error
 	retryAt map[string]time.Time
+	// dirty 是内存里有还没写进库的改动；gen 每改一次加一，写库成功时只在写的那份就是最新的才清掉 dirty
+	dirty map[string]bool
+	gen   map[string]uint64
 	// saveMu 让写库一次一个：每次写的都是写的那一刻的全部名单
 	saveMu sync.Mutex
 }
@@ -74,6 +77,7 @@ type chatBook struct {
 var chats = &chatBook{
 	loaded: map[string]bool{}, m: map[string]map[string]chatEntry{},
 	loadErr: map[string]error{}, retryAt: map[string]time.Time{},
+	dirty: map[string]bool{}, gen: map[string]uint64{},
 }
 
 // SetChatStore 接上会话名单的持久化（cmd 在运行时初始化以后调用）。传 nil 时只记在内存里。
@@ -85,6 +89,8 @@ func SetChatStore(s ChatStore) {
 	chats.m = map[string]map[string]chatEntry{}
 	chats.loadErr = map[string]error{}
 	chats.retryAt = map[string]time.Time{}
+	chats.dirty = map[string]bool{}
+	chats.gen = map[string]uint64{}
 }
 
 func chatsKey(botID string) string {
@@ -162,7 +168,8 @@ func (b *chatBook) preload(botID string) error {
 	return b.ensure(botID)
 }
 
-// remember 记下一个发过消息的会话，返回要不要写库（新会话，或者上次写库以后过了 touchEvery）。
+// remember 记下一个发过消息的会话，返回要不要写库（新会话，或者上次写库以后过了 touchEvery，或者以前的改动还没写进去：
+// 上次写库失败、读库失败时只记在内存里）。
 func (b *chatBook) remember(botID, chatID string, group bool, now time.Time) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -170,10 +177,12 @@ func (b *chatBook) remember(botID, chatID string, group bool, now time.Time) (bo
 	set := b.m[botID]
 	old, ok := set[chatID]
 	if ok && old.Group == group && now.Sub(old.At) < touchEvery {
-		return false, err
+		return b.store != nil && b.dirty[botID], err
 	}
 	set[chatID] = chatEntry{ID: chatID, Group: group, At: now}
 	trimChats(set)
+	b.dirty[botID] = true
+	b.gen[botID]++
 	return b.store != nil, err
 }
 
@@ -203,6 +212,7 @@ func (b *chatBook) save(botID string) error {
 	for _, e := range b.m[botID] {
 		list = append(list, e)
 	}
+	gen := b.gen[botID]
 	b.mu.Unlock()
 	if store == nil {
 		return nil
@@ -215,6 +225,11 @@ func (b *chatBook) save(botID string) error {
 	if err := store.SaveChats(chatsKey(botID), string(data)); err != nil {
 		return fmt.Errorf("保存企业微信智能机器人的会话名单失败: %w", err)
 	}
+	b.mu.Lock()
+	if b.store == store && b.gen[botID] == gen {
+		delete(b.dirty, botID)
+	}
+	b.mu.Unlock()
 	return nil
 }
 
@@ -225,6 +240,8 @@ func (b *chatBook) reset() {
 	b.m = map[string]map[string]chatEntry{}
 	b.loadErr = map[string]error{}
 	b.retryAt = map[string]time.Time{}
+	b.dirty = map[string]bool{}
+	b.gen = map[string]uint64{}
 }
 
 // appMetaStore 把会话名单存在 app_meta 表里。

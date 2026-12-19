@@ -165,3 +165,64 @@ func (s *countingFailing) LoadChats(key string) (string, error) {
 	s.loads.Add(1)
 	return s.failing.LoadChats(key)
 }
+
+// flakyStore 按开关让读库、写库失败。
+type flakyStore struct {
+	*memStore
+	failLoad, failSave atomic.Bool
+}
+
+func (s *flakyStore) LoadChats(key string) (string, error) {
+	if s.failLoad.Load() {
+		return "", errors.New("database is locked")
+	}
+	return s.memStore.LoadChats(key)
+}
+
+func (s *flakyStore) SaveChats(key, value string) error {
+	if s.failSave.Load() {
+		return errors.New("database is locked")
+	}
+	return s.memStore.SaveChats(key, value)
+}
+
+// 写库失败以后名单还是「要写」：同一个会话 6 小时里再发消息也要再写一次，不然进程重启以后这个会话就推送不了。
+// 读库失败时只记在内存里的会话，同样要在库恢复以后的下一条消息写进去。
+func TestChatsDirtyUntilSaved(t *testing.T) {
+	isolate(t)
+	retry := chatsLoadRetry
+	chatsLoadRetry = 0
+	t.Cleanup(func() { chatsLoadRetry = retry })
+	store := &flakyStore{memStore: &memStore{}}
+	SetChatStore(store)
+	now := time.Now().Truncate(time.Second)
+
+	store.failSave.Store(true)
+	dirty, err := chats.remember(testBotID, "zhangsan", false, now)
+	require.NoError(t, err)
+	require.True(t, dirty)
+	require.Error(t, chats.save(testBotID))
+	store.failSave.Store(false)
+	dirty, err = chats.remember(testBotID, "zhangsan", false, now.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, dirty, "上次没写进去，还要写")
+	require.NoError(t, chats.save(testBotID))
+	raw, _ := store.memStore.LoadChats(chatsKey(testBotID))
+	assert.Contains(t, raw, "zhangsan")
+	dirty, err = chats.remember(testBotID, "zhangsan", false, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	assert.False(t, dirty, "写进去以后不再每条消息都写")
+
+	store.failLoad.Store(true)
+	SetChatStore(store) // 换一个进程：内存里的名单清空，读库失败
+	_, err = chats.remember(testBotID, "lisi", false, now)
+	require.Error(t, err)
+	store.failLoad.Store(false)
+	dirty, err = chats.remember(testBotID, "lisi", false, now.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, dirty, "库恢复以后把内存里记下的会话写进去")
+	require.NoError(t, chats.save(testBotID))
+	raw, _ = store.memStore.LoadChats(chatsKey(testBotID))
+	assert.Contains(t, raw, "zhangsan")
+	assert.Contains(t, raw, "lisi")
+}
