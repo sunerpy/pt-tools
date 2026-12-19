@@ -117,7 +117,7 @@ home:
       - icon: bell
         title: QQ、Telegram、飞书、企业微信与通知
         status: available
-        body: 飞书应用机器人可以扫码一键创建，不用去飞书开发者后台配置；企业微信用自建应用收发。在 QQ、Telegram、飞书、企业微信里查看运行状态和种子，暂停、恢复或删除种子，添加 RSS 订阅，每条命令都记入操作审计；RSS 上新推送支持静默时段、合并摘要和每小时配额。
+        body: 飞书应用机器人可以扫码一键创建，不用去飞书开发者后台配置；企业微信可以用自建应用或智能机器人收发，智能机器人不需要公网地址。在 QQ、Telegram、飞书、企业微信里查看运行状态和种子，暂停、恢复或删除种子，添加 RSS 订阅，每条命令都记入操作审计；RSS 上新推送支持静默时段、合并摘要和每小时配额。
         evidence:
           kind: code
           text: 扫码一键创建（推荐）
@@ -195,7 +195,7 @@ home:
         - title: 凭证不交给模型
           body: Cookie、Passkey 与密码不会发给模型，工具查到的数据先脱敏。
         - title: 哪里都能问
-          body: 网页、手机 App 都能对话，Telegram、QQ、飞书的机器人与企业微信自建应用也能把消息转给助手。
+          body: 网页、手机 App 都能对话，Telegram、QQ、飞书的机器人，企业微信的自建应用与智能机器人也能把消息转给助手。
       guide:
         text: AI 助手
         link: /guide/assistant
