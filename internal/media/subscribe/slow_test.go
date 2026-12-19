@@ -193,3 +193,26 @@ func TestSlowTorrentPausedSubscriptionAndPrune(t *testing.T) {
 	bare.watchSlow(e.ctx, []models.MediaSubscriptionTorrent{{ID: 1}})
 	assert.Empty(t, bare.speed, "没有下载器")
 }
+
+// 慢种的说明不改种子行的更新时间：7 天从推送算起，写了「下载停了」的种子照样 7 天判失败（以前每写一次说明，
+// 7 天的起点就往后推一次）。
+func TestSlowNoteKeepsStuckClock(t *testing.T) {
+	e := newEnv(t)
+	e.enable(nil)
+	tv, tor := followOneEpisode(t, e)
+	before := e.linked(tv.ID)[0].UpdatedAt
+	e.relist(otherTorrent, downloader.Torrent{
+		ID: tor.InfoHash, InfoHash: tor.InfoHash, Name: tor.Title, Progress: 0.2, State: downloader.TorrentDownloading,
+		TotalSize: 10 * int64(gib), AmountLeft: 8 * int64(gib),
+	})
+	e.advance(31 * time.Minute)
+	e.svc.refresh(e.ctx)
+	row := e.linked(tv.ID)[0]
+	require.Contains(t, row.SlowNote, "下载停了")
+	require.NotNil(t, row.SlowSince)
+	assert.True(t, row.UpdatedAt.Equal(before), "说明不改更新时间：%v → %v", before, row.UpdatedAt)
+
+	e.advance(8 * 24 * time.Hour)
+	e.svc.refresh(e.ctx)
+	assert.Equal(t, models.MediaSubTorrentFailed, e.linked(tv.ID)[0].Status)
+}
