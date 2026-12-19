@@ -86,7 +86,7 @@ var HDUPTDefinition = &v2.SiteDefinition{
 					"#info_block a[href*='userdetails.php']",
 				},
 			},
-			// 「当前活动：<img class="arrowup" … />2  <img class="arrowdown" … />0」
+			// 「当前活动：<img class="arrowup" … />3  <img class="arrowdown" … />1」
 			"seeding": {
 				Selector: []string{"#info_block"},
 				Attr:     "html",
@@ -103,7 +103,7 @@ var HDUPTDefinition = &v2.SiteDefinition{
 					{Name: "parseNumber"},
 				},
 			},
-			// 个人页「传输」一格：<strong>上传量</strong>:  325.43 GB
+			// 个人页「传输」一格：<strong>上传量</strong>:  250.00 GB
 			"uploaded": {
 				Selector: []string{"td.rowhead:contains('传输') + td"},
 				Attr:     "html",
@@ -120,7 +120,7 @@ var HDUPTDefinition = &v2.SiteDefinition{
 					{Name: "parseSize"},
 				},
 			},
-			// <strong>分享率</strong>:  <font color="">3.969</font>。分享率不到 1 时 font 带颜色值，标签与数值之间只跳过标签、空白和冒号；
+			// <strong>分享率</strong>:  <font color="">2.500</font>。分享率不到 1 时 font 带颜色值，标签与数值之间只跳过标签、空白和冒号；
 			// 不接 parseNumber：分享率由 parseRatio 解析，它认得无穷的写法
 			"ratio": {
 				Selector: []string{"td.rowhead:contains('传输') + td"},
@@ -134,12 +134,12 @@ var HDUPTDefinition = &v2.SiteDefinition{
 				Selector: []string{"td.rowhead:contains('等级') + td > img[title]", "td.rowhead:contains('等级') + td img[title]"},
 				Attr:     "title",
 			},
-			// 「魔力值」一行：32386.2（「捐赠魔力」一行不带「值」字，不会被选上）
+			// 「魔力值」一行：12345.6（「捐赠魔力」一行不带「值」字，不会被选上）
 			"bonus": {
 				Selector: []string{"td.rowhead:contains('魔力值') + td"},
 				Filters:  []v2.Filter{{Name: "parseNumber"}},
 			},
-			// 「做种   体积<br>Seeding Size」一行：77.06 GB，等于做种列表各行大小的合计
+			// 「做种   体积<br>Seeding Size」一行：64.50 GB，等于做种列表各行大小的合计
 			"seedingSize": {
 				Selector: []string{"td.rowhead:contains('Seeding Size') + td", "td.rowhead:contains('体积') + td"},
 				Filters:  []v2.Filter{{Name: "parseSize"}},
@@ -159,7 +159,7 @@ var HDUPTDefinition = &v2.SiteDefinition{
 					{Name: "parseTime"},
 				},
 			},
-			// 魔力值页只有一句「你当前每小时能获取7.829个魔力值 (A = 116)」，括号里的 A 值不是时魔
+			// 魔力值页只有一句「你当前每小时能获取6.512个魔力值 (A = 98.7)」，括号里的 A 值不是时魔
 			"bonusPerHour": {
 				Selector: []string{"#outer", "body"},
 				Filters: []v2.Filter{
