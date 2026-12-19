@@ -741,6 +741,17 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "cookie",
   },
   {
+    // PT分享站是旧版 NexusPHP：issue #988 采集时登录后的浏览器里有 c_secure_uid、c_secure_pass、c_secure_tracker_ssl
+    // （另有 c_secure_login、c_secure_ssl），按常见的三个认
+    id: "itzmx",
+    name: "PT分享站",
+    domains: ["pt.itzmx.com"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
     // Star-space 是站点自己写的程序 FireFly（不是 NexusPHP）：2026-11-30 登录后的浏览器里，ffid 是自己的用户编号，
     // ff1、ff2 是两段令牌，另有 PHPSESSID（整组一起同步）。只登记 star-space.net；PT-depiler 记的旧域名没在站点上核实，不写。
     id: "starspace",

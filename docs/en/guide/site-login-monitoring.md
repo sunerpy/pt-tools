@@ -151,6 +151,7 @@ Signing in to HDSky, OpenCD and PTCHDBits requires a captcha or a quiz answer an
 | Star-space   | It has no daily sign-in; bonus points come only from seeding or from other users' gifts                                                         |
 | 烧包         | It has a sign-in link, but the sign-in page and its reply have not been collected, so sign-in is not supported yet                              |
 | HDU          | It has a sign-in link, but the site's reply and how the home page looks once signed in have not been collected, so sign-in is not supported yet |
+| PT分享站     | Its pages have no sign-in entry, and sign-in is not among the ways of earning bonus points listed on its bonus page                             |
 
 Signing in adds one request to the site every day; make sure the site's rules allow automatic sign-in before turning it on.
 
