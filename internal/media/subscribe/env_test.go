@@ -274,6 +274,9 @@ type fakeOrganizer struct {
 	onOrganize func(organize.Request)
 	// queuedOnCancel 为真时，onOrganize 以后请求的 ctx 已取消就回 Queued（和真的整理服务一样：等不到结果先回，整理在后台继续）
 	queuedOnCancel bool
+	// orgRes 不为空时整理回它（模拟整理没整理成：没有媒体库、路径不对）；orgErr 不为空时整理回这个错误
+	orgRes *organize.Result
+	orgErr error
 }
 
 func (f *fakeOrganizer) setRetrying(id uint, on bool) {
@@ -324,11 +327,26 @@ func (f *fakeOrganizer) Organize(ctx context.Context, req organize.Request) (*or
 	}
 	f.mu.Lock()
 	queued := f.queuedOnCancel // 在 onOrganize 以后读：测试在 onOrganize 里决定结果是不是在取消以前送到了
+	res, err := f.orgRes, f.orgErr
 	f.mu.Unlock()
 	if queued && ctx.Err() != nil {
 		return &organize.Result{Queued: true}, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if res != nil {
+		out := *res
+		return &out, nil
+	}
 	return &organize.Result{Created: 1}, nil
+}
+
+// organizeCalls 是到现在为止「整理」的调用。
+func (f *fakeOrganizer) organizeCalls() []organize.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]organize.Request(nil), f.organized...)
 }
 
 func (f *fakeOrganizer) Rescrape(_ context.Context, id uint) (*organize.RescrapeResult, error) {
@@ -431,6 +449,18 @@ func (f *fakeDL) GetAllTorrents() ([]downloader.Torrent, error) {
 	return list, nil
 }
 
+// GetTorrent 按任务编号或 info hash 找下载器里的种子（真的整理入库按它读种子）。
+func (f *fakeDL) GetTorrent(id string) (downloader.Torrent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.torrents {
+		if t.ID == id || strings.EqualFold(t.InfoHash, id) {
+			return t, nil
+		}
+	}
+	return downloader.Torrent{}, downloader.ErrTorrentNotFound
+}
+
 func (f *fakeDL) listCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -486,6 +516,7 @@ type env struct {
 	t       *testing.T
 	ctx     context.Context
 	db      *gorm.DB
+	rec     *recognize.Service
 	tmdb    *tmdbOverride
 	svc     *Service
 	search  *fakeSearch
@@ -532,7 +563,7 @@ func newEnv(t *testing.T) *env {
 	require.NoError(t, err)
 	require.NoError(t, db.Create(&models.DownloaderSetting{Name: "qb", Type: "qbittorrent", URL: "http://qb", Enabled: true, IsDefault: true}).Error)
 	e := &env{
-		t: t, ctx: context.Background(), db: db, tmdb: over, search: &fakeSearch{}, site: &fakeSite{files: map[string][]byte{}},
+		t: t, ctx: context.Background(), db: db, rec: rec, tmdb: over, search: &fakeSearch{}, site: &fakeSite{files: map[string][]byte{}},
 		dl: &fakeDL{}, now: time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC),
 	}
 	e.org = &fakeOrganizer{db: db}

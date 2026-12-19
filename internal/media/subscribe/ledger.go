@@ -42,6 +42,8 @@ type ledger struct {
 	aired int
 	// listErr 不为空时读不到下载器里的种子：这一轮不推缺的集，免得重复下载正在下载的集
 	listErr string
+	// downloaded 是下载中、在下载器里已经下完的订阅种子（编号，进度里数「下完、等整理」的集用）；重建时带上，读台账时为空
+	downloaded map[uint]bool
 }
 
 func (lg *ledger) row(n int) *models.MediaSubscriptionEpisode {
@@ -572,6 +574,12 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 			lg.listErr = aerr.Error()
 		}
 		linked = append(linked, adopted...)
+	}
+	lg.downloaded = map[uint]bool{}
+	for _, t := range linked {
+		if t.Status == models.MediaSubTorrentDownloading && t.DownloadedAt != nil {
+			lg.downloaded[t.ID] = true
+		}
 	}
 	today := s.cfg.Now().In(time.Local).Format(time.DateOnly)
 	now := s.cfg.Now()

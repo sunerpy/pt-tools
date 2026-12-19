@@ -11,15 +11,16 @@ import (
 	"github.com/sunerpy/pt-tools/models"
 )
 
-// 追剧详情里下载过的种子：按 info hash 关联整理记录，写明每个文件整理、刮削得怎样；整理没成的能「重新整理」，
-// 整理好的能「重新刮削」（整季包和单集一样，一个种子一个按钮）。
+// 追剧详情里下载过的种子：按 info hash 关联整理记录，写明每个文件整理、刮削得怎样；整理没成的、下完了还没整理的能「重新整理」
+// （网页上没有整理记录时写「整理入库」），整理好的能「重新刮削」（整季包和单集一样，一个种子一个按钮）。
 
 // TorrentView 是订阅下载过的一个种子，带上它整理进媒体库的情况。
 type TorrentView struct {
 	models.MediaSubscriptionTorrent
 	// Files 是这个种子的整理记录（每个视频文件一条；还没整理过时为空）
 	Files []TorrentFile `json:"files"`
-	// CanOrganize 是能「重新整理」：有整理没成（失败、跳过）且不在自动重试的文件，或者种子标成了失败、还没有整理记录
+	// CanOrganize 是能「重新整理」：有整理没成（失败、跳过）且不在自动重试的文件，或者还没有整理记录、种子标成了失败或者
+	// 在下载器里已经下完了
 	CanOrganize bool `json:"can_organize"`
 	// CanRescrape 是能「重新刮削」：有整理好的文件
 	CanRescrape bool `json:"can_rescrape"`
@@ -83,7 +84,7 @@ func (s *Service) torrentViews(ctx context.Context, torrents []models.MediaSubsc
 			}
 			v.Files = append(v.Files, f)
 		}
-		if len(v.Files) == 0 && t.Status == models.MediaSubTorrentFailed {
+		if len(v.Files) == 0 && (t.Status == models.MediaSubTorrentFailed || (t.Status == models.MediaSubTorrentDownloading && t.DownloadedAt != nil)) {
 			v.CanOrganize = true
 		}
 		// 洗版换掉的旧版本是特意从库里删掉的，不再整理、刮削
