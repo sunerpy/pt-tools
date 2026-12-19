@@ -470,6 +470,20 @@ export const NONE_REJECT_REASON = "优惠类型 无优惠 不在允许范围";
 export const DISABLED_STOP_REASON = "任务已关闭，不加种";
 
 /**
+ * 站点的分享率保护已触发时这一轮的停止原因（与后端 brushStopRatioGuard 一致）：不加种、不换种，
+ * 采样与删种照常，任务开关不动。恢复在「全局设置 → 分享率保护」。
+ */
+export const RATIO_GUARD_STOP_REASON = "分享率保护已停止加种";
+
+/** 列表里那一行：任务的站点现在处于分享率保护触发状态时写停止原因，否则为空（trippedIds 是已触发的站点 ID，小写） */
+export function brushGuardReason(
+  task: Pick<BrushTask, "site_name">,
+  trippedIds: ReadonlySet<string>,
+): string {
+  return trippedIds.has(task.site_name.trim().toLowerCase()) ? RATIO_GUARD_STOP_REASON : "";
+}
+
+/**
  * 「立即运行」之后弹的提示：结论在前，原因在后。没读列表的一轮（任务关闭、不在运行时段、开始时就到了限额）不写
  * 「列表 0 个」：停止原因在前，写明这一轮没读列表（不然看起来像站点返回了空列表）。因为任务关闭停下的一轮只处理了
  * 已加入的种子，用黄色提示告诉用户打开开关才会加种；按这一轮的停止原因判断，不看页面上的开关（别的页面或 App
@@ -481,9 +495,12 @@ export function runMessage(
 ): { tone: "ok" | "warn" | "error"; text: string } {
   if (error) return { tone: "error", text: `运行失败：${error}` };
   const off = !r.list_read && r.stopped === DISABLED_STOP_REASON;
+  const guarded = r.stopped === RATIO_GUARD_STOP_REASON;
   const parts: string[] = [];
   if (off) {
     parts.push("任务没有开启：这一轮只处理了已加入的种子，没读列表、不加种");
+  } else if (guarded && !r.list_read) {
+    parts.push(`${RATIO_GUARD_STOP_REASON}：这一轮只处理了已加入的种子，没读列表、不加种`);
   } else if (!r.list_read) {
     if (r.stopped) parts.push(r.stopped);
     parts.push("这一轮没读列表");
@@ -507,8 +524,13 @@ export function runMessage(
   if (r.list_read && r.stopped) parts.push(r.stopped);
   const errs = r.errors ?? [];
   if (errs.length) parts.push(`${errs.length} 个错误：${errs[0]}`);
-  const text = parts.join("；") + (off ? "。打开开关后才会加种" : "");
-  return { tone: off || errs.length ? "warn" : "ok", text };
+  const tail = off
+    ? "。打开开关后才会加种"
+    : guarded
+      ? "。确认原因后到「全局设置 → 分享率保护」恢复"
+      : "";
+  const text = parts.join("；") + tail;
+  return { tone: off || guarded || errs.length ? "warn" : "ok", text };
 }
 
 /**

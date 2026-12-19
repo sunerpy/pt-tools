@@ -215,6 +215,9 @@ const NOT_ON_BOARD = {
   "mobile/SubscriptionPreview.vue":
     "手机 App 追剧编辑页的「试搜索」（追剧方案 F3）晚于画板 40 定稿：占满屏的结果弹层与点一组弹出的操作列表，" +
     "只在 App 内嵌的编辑页里出现；三栏与操作同网页的试搜索抽屉，见 docs/guide/mobile-app.md",
+  "components/settings/RatioGuardResumeDialog.vue":
+    "「恢复分享率保护」（1.5.0）晚于画板 40 定稿：顶部提示条、站点详情横条与全局设置的各站点状态共用，" +
+    "写明触发原因与停了哪些入口，可选是否同时开始保护暂停的种子；样式沿用「推送前辅种」弹窗",
   "components/home/HomeTodo.vue#drawerTitle":
     "首页「待处理」的抽屉（媒体中心 M8）晚于画板 40 定稿：「全部」与抽屉类的标签打开它，一件事一行；规格在画板 02、07（docs/design/media-hub-board-spec.md）",
   "components/search/EntrySearch.vue#(drawer 无 title)":
