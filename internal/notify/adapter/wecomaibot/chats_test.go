@@ -1,6 +1,7 @@
 package wecomaibot
 
 import (
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,8 +17,13 @@ import (
 // 会话名单经 app_meta 表存取：每个机器人一项，键里没有 Bot ID 明文，长度在 app_meta 的 64 字符以内。
 func TestAppMetaStoreRoundTrip(t *testing.T) {
 	isolate(t)
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "meta.db")), &gorm.Config{})
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
 	require.NoError(t, db.AutoMigrate(&models.AppMeta{}))
 	SetChatStore(NewAppMetaStore(db))
 
