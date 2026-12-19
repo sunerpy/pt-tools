@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/models"
@@ -375,6 +377,75 @@ func TestSend_RateLimitedPerRecipient(t *testing.T) {
 	assert.Contains(t, err.Error(), "发送配额")
 	// 别的成员不受影响
 	require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "x", UserID: "other"}))
+}
+
+// 企业微信的上限是「每个成员每分钟 30 条」：同一个成员出现在两次不同的收件人列表里，也只有他自己的那一份配额。
+// 一次发给几个成员时每个人的桶都要有令牌才发，等不到时谁的令牌都不扣。
+func TestSend_RateLimitedPerMemberAcrossLists(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t)
+	ch := newTestChannel(t, f, 1, baseConfig(""))
+	short := func() context.Context {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	for range sendBurst {
+		require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "x", UserID: "a|b"}))
+	}
+	err := ch.Send(short(), notify.Notification{Text: "x", UserID: "A|c"})
+	require.Error(t, err, "a 的配额已经用完：换一组收件人也不能再发给他")
+	assert.Contains(t, err.Error(), "发送配额")
+	assert.Error(t, ch.Send(short(), notify.Notification{Text: "x", Targets: map[string]string{"chat_id": "b"}}), "单发给 b 也一样")
+	calls := f.sendCalls.Load()
+	// 上面那次没发出去，c 的令牌没有被扣：c 照样能连发 sendBurst 条
+	for range sendBurst {
+		require.NoError(t, ch.Send(short(), notify.Notification{Text: "x", UserID: "c"}))
+	}
+	assert.Equal(t, calls+sendBurst, f.sendCalls.Load())
+}
+
+// 部门、标签与 @all 不知道里面有哪些成员，按整组一个桶；和单发给成员的桶互不影响。
+func TestSend_RateLimitedPerGroup(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t)
+	ch := newTestChannel(t, f, 1, baseConfig(`"to_party":"2","to_tag":"5"`))
+	for range sendBurst {
+		require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "x"}))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	err := ch.Send(ctx, notify.Notification{Text: "x"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "发送配额")
+	require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "x", UserID: "a"}))
+	require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "x", UserID: "@all"}), "@all 是另一组")
+}
+
+func TestRecipientLimitKeys(t *testing.T) {
+	const scope = "s"
+	assert.Equal(t, []string{"s\x00u:a", "s\x00u:b"}, recipients{user: "a|B|b"}.limitKeys(scope), "成员按小写去重")
+	assert.Equal(t, []string{"s\x00g:@all\x00\x00"}, recipients{user: "@all"}.limitKeys(scope))
+	assert.Equal(t, []string{"s\x00u:a", "s\x00g:\x002\x00"}, recipients{user: "a", party: "2"}.limitKeys(scope))
+	assert.Equal(t, []string{"s\x00g:\x00\x007"}, recipients{tag: "7"}.limitKeys(scope))
+}
+
+// 令牌桶表快满时先去掉攒满了令牌的桶（和新建的一样），用过的留着：整表重来会让刚用完配额的成员又能连发。
+func TestLimiterSet_MakeRoomKeepsUsedBuckets(t *testing.T) {
+	isolate(t)
+	require.Zero(t, limiters.take([]string{"used"}))
+	limiters.mu.Lock()
+	for i := range maxLimiters - 1 {
+		limiters.m[strconv.Itoa(i)] = rate.NewLimiter(rate.Limit(float64(sendPerMinute)/60), sendBurst)
+	}
+	limiters.mu.Unlock()
+	require.Zero(t, limiters.take([]string{"new"}))
+	limiters.mu.Lock()
+	_, kept := limiters.m["used"]
+	n := len(limiters.m)
+	limiters.mu.Unlock()
+	assert.True(t, kept)
+	assert.Equal(t, 2, n)
 }
 
 func TestSend_LifecycleChecks(t *testing.T) {

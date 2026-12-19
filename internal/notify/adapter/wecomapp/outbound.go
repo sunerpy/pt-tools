@@ -7,8 +7,10 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/time/rate"
@@ -33,11 +35,12 @@ const (
 )
 
 // 每个应用对同一个成员每分钟最多 30 条、每小时最多 1000 条，超出的企业微信直接丢掉、不报错（「发送应用消息」文档）。
-// 所以自己限速：每分钟 15 条、桶里最多 10 个令牌，任意一分钟最多 25 条、任意一小时最多 910 条。
+// 所以自己限速：每个成员每分钟 15 条、桶里最多 10 个令牌，任意一分钟最多 25 条、任意一小时最多 910 条。
 const (
 	sendPerMinute = 15
 	sendBurst     = 10
-	maxLimiters   = 1024
+	// maxLimiters 是令牌桶表的上限：一次发送最多 1000 个成员，要装得下几次这样的发送
+	maxLimiters = 4096
 )
 
 // recipients 是一次发送的收件人：成员、部门、标签各自用 | 分隔。
@@ -45,7 +48,26 @@ type recipients struct {
 	user, party, tag string
 }
 
-func (r recipients) key() string { return r.user + "\x00" + r.party + "\x00" + r.tag }
+// limitKeys 是一次发送要扣配额的令牌桶（scope 是应用）：明确列出的成员每人一个桶，同一个成员出现在几组收件人里
+// 也只有这一份配额；UserID 不分大小写，按小写算。部门、标签与 @all 不知道里面有哪些成员，合起来按整组一个桶。
+func (r recipients) limitKeys(scope string) []string {
+	var keys []string
+	if r.user != "" && r.user != "@all" {
+		for _, u := range strings.Split(r.user, "|") {
+			if k := scope + "\x00u:" + strings.ToLower(u); !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	if r.user == "@all" || r.party != "" || r.tag != "" {
+		all := ""
+		if r.user == "@all" {
+			all = "@all"
+		}
+		keys = append(keys, scope+"\x00g:"+all+"\x00"+r.party+"\x00"+r.tag)
+	}
+	return keys
+}
 
 // resolveRecipients 是收件人：Targets["chat_id"] → UserID → 通道的默认成员、部门与标签。
 // 管理员、绑定账号这两级回退在 app 层做（defaultRecipient）。
@@ -94,7 +116,7 @@ func (c *Channel) Send(ctx context.Context, n notify.Notification) error {
 
 // post 发一条已经组好的消息体：先等限速，access_token 被拒时作废缓存、重换一次。
 func (c *Channel) post(ctx context.Context, cl *client, to recipients, body map[string]any, dedupe bool) error {
-	if err := limiters.get(cl.cfg.scope() + "\x00" + to.key()).Wait(ctx); err != nil {
+	if err := limiters.wait(ctx, to.limitKeys(cl.cfg.scope())); err != nil {
 		return fmt.Errorf("企业微信自建应用发送失败：等发送配额时超时（每个成员每分钟最多 %d 条）: %w", sendPerMinute, err)
 	}
 	payload := map[string]any{"agentid": cl.cfg.AgentID}
@@ -286,7 +308,8 @@ func truncateRunes(s string, n int) string {
 	return s
 }
 
-// limiterSet 是进程级的令牌桶表，按「应用 + 收件人」分开：热重载重建实例以后照样有效。
+// limiterSet 是进程级的令牌桶表，按「应用 + 成员」或「应用 + 部门、标签」分开：热重载重建实例以后照样有效。
+// 桶只经 wait 使用，取令牌在 mu 里做：一次发送要的几个桶要么都扣一个，要么都不扣。
 type limiterSet struct {
 	mu sync.Mutex
 	m  map[string]*rate.Limiter
@@ -294,18 +317,71 @@ type limiterSet struct {
 
 var limiters = &limiterSet{m: map[string]*rate.Limiter{}}
 
-func (s *limiterSet) get(key string) *rate.Limiter {
+// wait 等到 keys 里每个桶都有令牌，再一起各扣一个。等不到（ctx 取消，或者要等的时间超过 ctx 的时限）时谁的都不扣。
+// 一次发给几个成员时，只要有一个人的配额用完了就整条等：企业微信会把超出的那个人的消息悄悄丢掉，不报错。
+func (s *limiterSet) wait(ctx context.Context, keys []string) error {
+	for {
+		delay := s.take(keys)
+		if delay == 0 {
+			return nil
+		}
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < delay {
+			return fmt.Errorf("要等 %s，超过了时限: %w", delay.Round(time.Second), context.DeadlineExceeded)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
+// take 在每个桶都有令牌时各扣一个、返回 0；否则什么都不扣，返回最慢的那个桶还要等多久。
+func (s *limiterSet) take(keys []string) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if l := s.m[key]; l != nil {
-		return l
+	now := time.Now()
+	s.makeRoom(now, len(keys))
+	ls := make([]*rate.Limiter, 0, len(keys))
+	var delay time.Duration
+	for _, k := range keys {
+		l := s.m[k]
+		if l == nil {
+			l = rate.NewLimiter(rate.Limit(float64(sendPerMinute)/60), sendBurst)
+			s.m[k] = l
+		}
+		ls = append(ls, l)
+		if tokens := l.TokensAt(now); tokens < 1 {
+			if d := time.Duration((1 - tokens) * 60 / sendPerMinute * float64(time.Second)); d > delay {
+				delay = d
+			}
+		}
 	}
-	if len(s.m) >= maxLimiters {
+	if delay > 0 {
+		// 至少等 10 毫秒：算出来的时间四舍五入以后可能是 0，不能空转
+		return max(delay, 10*time.Millisecond)
+	}
+	for _, l := range ls {
+		l.AllowN(now, 1)
+	}
+	return 0
+}
+
+// makeRoom 在表快满时先去掉已经攒满令牌的桶（和新建的一样，去掉不丢状态），还不够时整表重来。
+func (s *limiterSet) makeRoom(now time.Time, need int) {
+	if len(s.m)+need <= maxLimiters {
+		return
+	}
+	for k, l := range s.m {
+		if l.TokensAt(now) >= sendBurst {
+			delete(s.m, k)
+		}
+	}
+	if len(s.m)+need > maxLimiters {
 		s.m = map[string]*rate.Limiter{}
 	}
-	l := rate.NewLimiter(rate.Limit(float64(sendPerMinute)/60), sendBurst)
-	s.m[key] = l
-	return l
 }
 
 func (s *limiterSet) reset() {
