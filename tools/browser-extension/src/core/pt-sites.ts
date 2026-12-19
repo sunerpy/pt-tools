@@ -209,7 +209,6 @@ const NEXUSPHP_DOMAINS: string[] = [
   "tmpt.top",
   "torrenthub.club",
   "torrents.yourexotic.com",
-  "totheglory.im",
   "tp.m-team.cc",
   "u-torrents.ro",
   "u2.dmhy.org",
@@ -357,6 +356,9 @@ const PIGGO_DOMAINS: string[] = ["piggo.me"];
 /** Star-space 自己写的程序 FireFly（页脚「Powered by FireFly.」，2026-11-30 核实；以前列在 NexusPHP 里） */
 const FIREFLY_DOMAINS: string[] = ["star-space.net"];
 
+/** TTG 自己的程序（页面像早年的 TBSource：browse.php、/t/{id}/、signed.php，2026-12-11 核实；以前列在 NexusPHP 里） */
+const TTG_DOMAINS: string[] = ["totheglory.im"];
+
 const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [NEXUSPHP_DOMAINS, "NexusPHP"],
   [UNIT3D_DOMAINS, "Unit3D"],
@@ -364,6 +366,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [IPTORRENTS_DOMAINS, "IPTorrents"],
   [FIREFLY_DOMAINS, "FireFly"],
   [PIGGO_DOMAINS, "PigGo"],
+  [TTG_DOMAINS, "TTG"],
 ];
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
@@ -373,6 +376,7 @@ const ALL_PT_DOMAINS: Set<string> = new Set([
   ...IPTORRENTS_DOMAINS,
   ...FIREFLY_DOMAINS,
   ...PIGGO_DOMAINS,
+  ...TTG_DOMAINS,
 ]);
 
 export function lookupPtDomain(hostname: string): SiteSchema | null {

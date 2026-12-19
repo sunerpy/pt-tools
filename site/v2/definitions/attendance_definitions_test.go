@@ -31,10 +31,12 @@ var attendanceUnsupported = map[string]string{
 	"starspace":    "没有每日签到",
 }
 
-// 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php。
+// 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php，
+// TTG 用页面脚本里的参数 POST signed.php。
 var attendanceAPISites = map[string]bool{
 	"rousipro": true,
 	"hddolby":  true,
+	"ttg":      true,
 }
 
 // 签到要过一关的站点：识别验证码或答题，要用 AI（流程见 site/v2/attendance_challenge.go）。
