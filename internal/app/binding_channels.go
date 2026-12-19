@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gorm.io/gorm"
 
@@ -17,7 +18,7 @@ import (
 )
 
 /*
- * 绑定页的「通道」一栏：每个能收命令的通道（Telegram、QQ、飞书应用机器人）名单里有谁、谁已经绑定、每个账号最近一次和机器人的往来，
+ * 绑定页的「通道」一栏：每个能收命令的通道（Telegram、QQ、飞书应用机器人、企业微信自建应用）名单里有谁、谁已经绑定、每个账号最近一次和机器人的往来，
  * 以及没有指定收件人的通知（每日战报、签到、追剧…）发给谁。
  *
  * 用户（2026-10-28）：「我的 tg 机器人已经和 pt-tools 绑定了，但是却没有显示」。生产上机器人在线、通知照常发到默认 Chat ID，
@@ -35,7 +36,7 @@ var (
 
 // commandChannelTypes 是能收命令的通道类型（只有它们需要绑定）。commandChannel 与 ListChannels 共用这一份，
 // 以后加类型不会漏一处。
-var commandChannelTypes = []string{"telegram", "qq_onebot", "feishu_app"}
+var commandChannelTypes = []string{"telegram", "qq_onebot", "feishu_app", "wecom_app"}
 
 // commandChannel 报告这种通道能不能收命令（只有它们需要绑定）。
 func commandChannel(channelType string) bool {
@@ -92,7 +93,8 @@ type ChannelBindingView struct {
 	ConfigError string `json:"config_error,omitempty"`
 }
 
-// channelLists 是通道配置里的名单与默认 Chat ID（Telegram 的默认 Chat ID、飞书应用机器人的默认会话 ID）。
+// channelLists 是通道配置里的名单与默认 Chat ID（Telegram 的默认 Chat ID、飞书应用机器人的默认会话 ID；
+// 企业微信自建应用是默认收件人的显示：默认成员，没有时「部门 …」「标签 …」）。
 type channelLists struct {
 	admins      []string
 	allowed     []string
@@ -145,8 +147,66 @@ func readChannelLists(row models.NotificationConf) (channelLists, error) {
 			out.allowed = notify.NormalizeIDs(out.allowed)
 			out.defaultChat = strings.TrimSpace(out.defaultChat)
 		}
+	case "wecom_app":
+		return readWeComAppLists(row)
 	}
 	return out, nil
+}
+
+// readWeComAppLists 读企业微信自建应用的名单与默认收件人。UserID 不分大小写，名单统一转成小写
+// （与适配器 wecomapp.parseConfig 同一套规则，入站的 FromUserName 也转成小写，绑定记录才对得上）。
+func readWeComAppLists(row models.NotificationConf) (channelLists, error) {
+	var out channelLists
+	var cfg map[string]json.RawMessage
+	if err := decryptConfigJSON(row.ConfigJSON, &cfg); err != nil {
+		return out, err
+	}
+	users := func(key string) ([]string, error) {
+		raw := cfg[key]
+		if len(raw) == 0 || string(raw) == "null" {
+			return nil, nil
+		}
+		var items []string
+		if err := json.Unmarshal(raw, &items); err != nil {
+			var s string
+			if json.Unmarshal(raw, &s) != nil {
+				return nil, fmt.Errorf("解析 wecom_app %s 失败: 要是字符串数组", key)
+			}
+			items = splitWeComIDs(s)
+		}
+		for i := range items {
+			items[i] = strings.ToLower(items[i])
+		}
+		return notify.NormalizeIDs(items), nil
+	}
+	var err error
+	if out.admins, err = users("admin_users"); err != nil {
+		return out, err
+	}
+	if out.allowed, err = users("allowed_users"); err != nil {
+		return out, err
+	}
+	text := func(key string) string {
+		var s string
+		_ = json.Unmarshal(cfg[key], &s)
+		return strings.Join(splitWeComIDs(s), "|")
+	}
+	switch {
+	case text("to_user") != "":
+		out.defaultChat = text("to_user")
+	case text("to_party") != "":
+		out.defaultChat = "部门 " + text("to_party")
+	case text("to_tag") != "":
+		out.defaultChat = "标签 " + text("to_tag")
+	}
+	return out, nil
+}
+
+// splitWeComIDs 按 |、逗号、分号与空白拆开（与适配器的规则相同），去掉空项、去重。
+func splitWeComIDs(s string) []string {
+	return notify.NormalizeIDs(strings.FieldsFunc(s, func(r rune) bool {
+		return r == '|' || r == ',' || r == '，' || r == ';' || r == '；' || unicode.IsSpace(r)
+	}))
 }
 
 // rolesOf 是账号在名单里的身份。
@@ -219,7 +279,7 @@ func (s *bindingService) ListChannels(ctx context.Context) ([]ChannelBindingView
 			case slices.Contains(lists.admins, target):
 				v.NotifyTarget, v.NotifyVia = target, NotifyViaAdmin
 			case conf.ChannelType == "qq_onebot" && slices.Contains(lists.allowed, target):
-				// 只有 QQ 会退到允许名单（Telegram 与飞书没有管理员时直接用绑定的账号）
+				// 只有 QQ 会退到允许名单（Telegram、飞书与企业微信没有管理员时直接用绑定的账号）
 				v.NotifyTarget, v.NotifyVia = target, NotifyViaAllowed
 			case target != "":
 				v.NotifyTarget, v.NotifyVia = target, NotifyViaBinding
