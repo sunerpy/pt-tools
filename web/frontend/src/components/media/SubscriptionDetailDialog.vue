@@ -309,7 +309,7 @@ function organizeTorrent(t: SubscriptionTorrent) {
       const out = organizeOutcome(await subscribeApi.organizeTorrent(id, t.id));
       ElMessage[out.level](out.text);
     },
-    "重新整理失败",
+    `${organizeLabel(t)}失败`,
   );
 }
 
