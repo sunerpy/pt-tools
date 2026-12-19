@@ -27,15 +27,22 @@ import (
 
 // QbitClient qBittorrent 客户端实现
 type QbitClient struct {
-	name         string
-	baseURL      string
-	username     string
-	password     string
-	autoStart    bool
-	client       requestDoer
+	name      string
+	baseURL   string
+	username  string
+	password  string
+	autoStart bool
+	client    requestDoer
+	// mu 串行化写操作（加种、暂停、删除、改分类……），请求期间一直持有。会话过期时写操作在锁里重新登录，
+	// 所以登录与健康状态另用 stateMu，不能再拿 mu。加锁顺序：mu → reauthMu → stateMu。
 	mu           sync.Mutex
+	reauthMu     sync.Mutex // 串行化收到 403 以后的重新登录，见 reauthAfter
+	stateMu      sync.Mutex // 保护下面五个字段
 	healthy      bool
 	lastActivity time.Time
+	loggedIn     bool   // 登录成功过：Close 时要退出登录
+	closed       bool   // Close 过：再 Close 不再退出登录
+	loginGen     uint64 // 登录成功的次数
 	appVersion   string
 	isV520Plus   bool
 	versionMu    sync.RWMutex
@@ -146,20 +153,63 @@ func (q *QbitClient) GetName() string {
 
 // IsHealthy 检查下载器是否健康可用
 func (q *QbitClient) IsHealthy() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
+	q.stateMu.Lock()
+	defer q.stateMu.Unlock()
 	return q.healthy
 }
 
-// Close 关闭下载器连接
+// logoutTimeout 是 Close 时退出登录最多等多久；下载器不回也不能让 Close 一直卡着。
+var logoutTimeout = 3 * time.Second
+
+// Close 关闭下载器连接：登录过的先尽力退出登录，再关掉连接。重复调用只做一次。
+//
+// qBittorrent 5.3 起 WebUI 的会话数默认最多 15 个（WebUI\SessionsCountLimit），满了删掉最久没活动的。
+// 推送时每次新建一个客户端并登录，用完不退出的话，一小时推送十几次就会把别的客户端（Sonarr、浏览器、
+// pt-tools 常驻的实例）的会话挤掉。退出登录是网络请求，不在锁里做，失败只记 debug 日志。
 func (q *QbitClient) Close() error {
+	// 先等进行中的写操作做完（拿一下 mu），退出登录时不再持有
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.healthy = false
+	q.stateMu.Lock()
+	closed := q.closed
+	loggedIn := q.loggedIn
+	q.closed, q.healthy, q.loggedIn = true, false, false
+	q.stateMu.Unlock()
+	q.mu.Unlock()
+	if closed {
+		return nil
+	}
+
+	if q.client == nil {
+		return nil
+	}
+	if loggedIn {
+		q.logout()
+	}
 	if closer, ok := q.client.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
 	return nil
+}
+
+// logout 尽力退出这次登录的会话（auth/logout，5.x 只认 POST），最多等 logoutTimeout；出错只记 debug 日志。
+func (q *QbitClient) logout() {
+	ctx, cancel := context.WithTimeout(context.Background(), logoutTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.baseURL+"/api/v2/auth/logout", nil)
+	if err != nil {
+		sLogger().Debugf("[qBittorrent] %s 退出登录失败: %v", q.name, err)
+		return
+	}
+	resp, err := q.client.Do(req)
+	if err != nil {
+		sLogger().Debugf("[qBittorrent] %s 退出登录失败: %v", q.name, err)
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		sLogger().Debugf("[qBittorrent] %s 退出登录失败: HTTP %d", q.name, resp.StatusCode)
+	}
 }
 
 // Authenticate 认证连接到 qBittorrent
@@ -178,8 +228,9 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("创建登录请求失败: %w", err)
 	}
+	// 不带 Referer、Origin：qBittorrent 只在请求带了它们时才拿来和 Host 比，都不带就放行；
+	// 反向代理改写了 Host 时，带上 baseURL 做 Referer 反而让登录回 401
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Referer", q.baseURL)
 
 	resp, err := q.client.Do(req)
 	if err != nil {
@@ -198,7 +249,7 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 	}
 
 	if resp.StatusCode == http.StatusNoContent {
-		q.setHealthy(true)
+		q.setLoggedIn()
 		sLogger().Info("Successfully logged in to qBittorrent (204 No Content)")
 		if detectErr := q.detectVersion(ctx); detectErr != nil {
 			if errors.Is(detectErr, errWrongServer) {
@@ -225,7 +276,7 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 		return fmt.Errorf("疑似检测到非 qBittorrent 响应：登录返回了 HTML 页面，请检查下载器 WebUI 地址是否正确（例如错误指向了 pt-tools 自身或反向代理的登录页）")
 	}
 
-	q.setHealthy(true)
+	q.setLoggedIn()
 	sLogger().Info("Successfully logged in to qBittorrent")
 	if detectErr := q.detectVersion(ctx); detectErr != nil {
 		if errors.Is(detectErr, errWrongServer) {
@@ -238,12 +289,48 @@ func (q *QbitClient) AuthenticateWithContext(ctx context.Context) error {
 
 // setHealthy 记下登录的结果（成功时也记下这次活动的时间）。几个请求同时收到 403 时会同时重新登录，这两个字段要在锁里写。
 func (q *QbitClient) setHealthy(ok bool) {
-	q.mu.Lock()
+	q.stateMu.Lock()
 	q.healthy = ok
 	if ok {
 		q.lastActivity = time.Now()
 	}
-	q.mu.Unlock()
+	q.stateMu.Unlock()
+}
+
+// setLoggedIn 记下登录成功：健康、这次活动的时间，以及 Close 时要退出登录。
+func (q *QbitClient) setLoggedIn() {
+	q.stateMu.Lock()
+	q.healthy = true
+	q.loggedIn = true
+	q.loginGen++
+	q.lastActivity = time.Now()
+	q.stateMu.Unlock()
+}
+
+// loginGeneration 返回登录成功过几次。
+func (q *QbitClient) loginGeneration() uint64 {
+	q.stateMu.Lock()
+	defer q.stateMu.Unlock()
+	return q.loginGen
+}
+
+// reauthAfter 在请求收到 403 以后重新登录；sentGen 是发这个请求之前的登录次数。qBittorrent 每登录一次就多一个会话
+// （5.3 起默认最多 15 个），几个请求同时收到 403 时只让第一个去登录：后面的发现自己发出以后已经有人重新登录过，
+// 直接用新会话重发。不然每个请求各登录一次，多出来的会话用不上、Close 也退不掉，反过来去挤别的客户端。
+func (q *QbitClient) reauthAfter(ctx context.Context, sentGen uint64) error {
+	q.reauthMu.Lock()
+	defer q.reauthMu.Unlock()
+	if q.loginGeneration() != sentGen {
+		return nil
+	}
+	return q.AuthenticateWithContext(ctx)
+}
+
+// touch 记下一次成功的请求的时间。
+func (q *QbitClient) touch() {
+	q.stateMu.Lock()
+	q.lastActivity = time.Now()
+	q.stateMu.Unlock()
 }
 
 func (q *QbitClient) detectVersion(ctx context.Context) error {
@@ -273,9 +360,7 @@ func (q *QbitClient) detectVersion(ctx context.Context) error {
 	}
 
 	if looksLikeHTML(body) {
-		q.mu.Lock()
-		q.healthy = false
-		q.mu.Unlock()
+		q.setHealthy(false)
 		return fmt.Errorf("%w: 版本探测返回 HTML 页面", errWrongServer)
 	}
 
@@ -306,13 +391,10 @@ func (q *QbitClient) detectVersion(ctx context.Context) error {
 	return nil
 }
 
+// isSuccessStatus 报告状态码是不是成功（2xx）。5.2 起不少接口成功回 204，旧版成功只回 200，一律认 2xx 不会把旧版的失败当成功；
+// 也不看探测到的版本：版本探测失败时同样要认 204。
 func (q *QbitClient) isSuccessStatus(code int) bool {
-	q.versionMu.RLock()
-	defer q.versionMu.RUnlock()
-	if q.isV520Plus {
-		return code >= 200 && code < 300
-	}
-	return code == http.StatusOK
+	return code >= 200 && code < 300
 }
 
 func (q *QbitClient) wrapConnectionError(err error) error {
@@ -338,44 +420,68 @@ func (q *QbitClient) wrapStatusCodeError(statusCode int) error {
 	case http.StatusNotFound:
 		return fmt.Errorf("API 路径不存在(404)，请检查: 1) URL 是否正确 2) qBittorrent 版本是否过旧")
 	case http.StatusUnauthorized:
-		return fmt.Errorf("认证失败(401)，用户名或密码错误")
+		return fmt.Errorf("认证失败(401)，可能原因: 1) 用户名或密码错误 2) qBittorrent 的 CSRF 或 Host 头校验没通过，" +
+			"例如 Docker 映射的端口与 WebUI 端口不一致、反向代理改写了 Host（可以改用与 WebUI 一致的地址，或在 qBittorrent 的 WebUI 设置里关掉 Host header validation）")
 	default:
 		return fmt.Errorf("登录失败，HTTP 状态码: %d", statusCode)
 	}
 }
 
-// doRequestWithRetry 执行请求并在需要时重试
-func (q *QbitClient) doRequestWithRetry(req *http.Request) (*http.Response, error) {
+// sendWithReauth 发一个请求；回 403（会话过期，或者被 qBittorrent 5.3 起的会话数上限挤掉）时重新登录，再发一次同样的请求。
+// 同时收到 403 的几个请求只重新登录一次（见 reauthAfter）。send 每次调用都要新建请求，重发时 body 从头读。
+// 重新登录也受 ctx 约束。调用方负责关闭返回的 Body。
+func (q *QbitClient) sendWithReauth(ctx context.Context, send func() (*http.Response, error)) (*http.Response, error) {
 	if q.client == nil {
 		return nil, fmt.Errorf("client is closed")
 	}
-	resp, err := q.client.Do(req)
+	gen := q.loginGeneration()
+	resp, err := send()
 	if err != nil {
 		return nil, err
 	}
-
 	if resp.StatusCode == http.StatusForbidden {
 		resp.Body.Close()
-		// 重新登录也受这次请求的 ctx 约束
-		if authErr := q.AuthenticateWithContext(req.Context()); authErr != nil {
+		if authErr := q.reauthAfter(ctx, gen); authErr != nil {
 			return nil, fmt.Errorf("re-authentication failed: %w", authErr)
 		}
-		newReq := req.Clone(req.Context())
-		if req.Body != nil {
-			return nil, fmt.Errorf("cannot retry request with non-rewindable body")
-		}
-		resp, err = q.client.Do(newReq)
-		if err != nil {
+		if resp, err = send(); err != nil {
 			return nil, err
 		}
 	}
-
 	if q.isSuccessStatus(resp.StatusCode) {
-		q.mu.Lock()
-		q.lastActivity = time.Now()
-		q.mu.Unlock()
+		q.touch()
 	}
 	return resp, nil
+}
+
+// sendBody 发一个带 body 的请求（表单或 multipart），403 时重新登录后用同样的 body 与 Content-Type 重发一次。
+func (q *QbitClient) sendBody(ctx context.Context, method, endpoint, contentType string, body []byte) (*http.Response, error) {
+	return q.sendWithReauth(ctx, func() (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, q.baseURL+endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", contentType)
+		return q.client.Do(req)
+	})
+}
+
+// formContentType 是表单请求的 Content-Type。
+const formContentType = "application/x-www-form-urlencoded"
+
+// doRequestWithRetry 发一个不带 body 的请求（GET），403 时重新登录后重发一次。
+func (q *QbitClient) doRequestWithRetry(req *http.Request) (*http.Response, error) {
+	first := true
+	return q.sendWithReauth(req.Context(), func() (*http.Response, error) {
+		if first {
+			first = false
+			return q.client.Do(req)
+		}
+		if req.Body != nil {
+			return nil, fmt.Errorf("cannot retry request with non-rewindable body")
+		}
+		return q.client.Do(req.Clone(req.Context()))
+	})
 }
 
 // GetDiskSpace 获取可用磁盘空间
@@ -389,7 +495,7 @@ func (q *QbitClient) GetDiskSpace(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("failed to create disk space request: %w", err)
 	}
 
-	resp, err := q.client.Do(req)
+	resp, err := q.doRequestWithRetry(req)
 	if err != nil {
 		return 0, fmt.Errorf("disk space request failed: %w", err)
 	}
@@ -450,7 +556,6 @@ func (q *QbitClient) AddTorrentWithPath(fileData []byte, category, tags, downloa
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	uploadURL := fmt.Sprintf("%s/api/v2/torrents/add", q.baseURL)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
@@ -495,13 +600,7 @@ func (q *QbitClient) AddTorrentWithPath(fileData []byte, category, tags, downloa
 		return fmt.Errorf("failed to close multipart writer: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), "POST", uploadURL, body)
-	if err != nil {
-		return fmt.Errorf("failed to create upload request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	resp, err := q.client.Do(req)
+	resp, err := q.sendBody(context.Background(), http.MethodPost, "/api/v2/torrents/add", writer.FormDataContentType(), body.Bytes())
 	if err != nil {
 		return fmt.Errorf("upload request failed: %w", err)
 	}
@@ -731,82 +830,6 @@ func (q *QbitClient) ProcessTorrentDirectory(ctx context.Context, directory, cat
 	return nil
 }
 
-// EnsureTorrentStarted 确保种子已启动（如果配置了自动启动）
-func (q *QbitClient) EnsureTorrentStarted(torrentHash string) error {
-	// 如果没有配置自动启动，直接返回
-	if !q.autoStart {
-		return nil
-	}
-
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	// 获取种子信息
-	infoURL := fmt.Sprintf("%s/api/v2/torrents/info?hashes=%s", q.baseURL, torrentHash)
-	req, err := http.NewRequestWithContext(context.Background(), "GET", infoURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create info request: %w", err)
-	}
-
-	resp, err := q.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("info request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if !q.isSuccessStatus(resp.StatusCode) {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("info request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var torrents []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&torrents); err != nil {
-		return fmt.Errorf("failed to parse torrent info: %w", err)
-	}
-
-	if len(torrents) == 0 {
-		return fmt.Errorf("torrent %s not found", torrentHash)
-	}
-
-	torrent := torrents[0]
-	name, _ := torrent["name"].(string)
-	state, _ := torrent["state"].(string)
-
-	// 检查种子状态，pausedDL 和 pausedUP 表示暂停状态
-	if state == "pausedDL" || state == "pausedUP" {
-		sLogger().Infof("Torrent %s is paused (state: %s), resuming it...", name, state)
-
-		// 恢复种子
-		resumeURL := fmt.Sprintf("%s/api/v2/torrents/resume", q.baseURL)
-		data := url.Values{}
-		data.Set("hashes", torrentHash)
-
-		resumeReq, err := http.NewRequestWithContext(context.Background(), "POST", resumeURL, bytes.NewBufferString(data.Encode()))
-		if err != nil {
-			return fmt.Errorf("failed to create resume request: %w", err)
-		}
-
-		resumeReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-		resumeResp, err := q.client.Do(resumeReq)
-		if err != nil {
-			return fmt.Errorf("resume request failed: %w", err)
-		}
-		defer resumeResp.Body.Close()
-
-		if !q.isSuccessStatus(resumeResp.StatusCode) {
-			body, _ := io.ReadAll(resumeResp.Body)
-			return fmt.Errorf("resume request failed with status %d: %s", resumeResp.StatusCode, string(body))
-		}
-
-		sLogger().Infof("Torrent %s resumed successfully", name)
-	} else {
-		sLogger().Debugf("Torrent %s is already running (state: %s)", name, state)
-	}
-
-	return nil
-}
-
 // ============ 新接口实现 ============
 
 // Ping 检查下载器连接是否正常
@@ -927,18 +950,22 @@ func (q *QbitClient) GetClientFreeSpace(ctx context.Context) (int64, error) {
 // qbitActiveDLStates 计入"待下载累计"的 qBit 原始 state 字符串。
 // 不能依赖 mapQbitState 的归一化，因为它把 forcedDL/stalledDL/metaDL/checkingDL
 // 都折叠到 TorrentDownloading/TorrentChecking 等粗粒度类别，破坏了准确性。
-// 见 internal/disk_budget.go 与 Issue #299。
+// 见 internal/disk_budget.go 与 Issue #299。没下完的种子在 forcedMetaDL（强制取元数据）、moving（改保存位置时
+// 搬文件）、queuedForChecking（4.1 排队等校验）时也要算；下完的种子 amount_left 是 0，算进来也不多占。
 var qbitActiveDLStates = map[string]struct{}{
 	"downloading":        {},
 	"stalledDL":          {},
 	"queuedDL":           {},
 	"forcedDL":           {},
 	"metaDL":             {},
+	"forcedMetaDL":       {},
 	"allocating":         {},
 	"pausedDL":           {},
 	"stoppedDL":          {},
 	"checkingDL":         {},
 	"checkingResumeData": {},
+	"queuedForChecking":  {},
+	"moving":             {},
 }
 
 // GetIncompletePendingBytes 调用 qBit /api/v2/torrents/info 拉取所有种子，
@@ -959,7 +986,7 @@ func (q *QbitClient) IncompletePendingSnapshot(ctx context.Context) (downloader.
 		return downloader.PendingSnapshot{}, fmt.Errorf("构建请求失败: %w", err)
 	}
 
-	resp, err := q.client.Do(req)
+	resp, err := q.doRequestWithRetry(req)
 	if err != nil {
 		return downloader.PendingSnapshot{}, fmt.Errorf("请求 torrents/info 失败: %w", err)
 	}
@@ -1118,14 +1145,9 @@ func (q *QbitClient) mapQbitTorrent(qt map[string]any) downloader.Torrent {
 	return t
 }
 
+// postForm 发一个表单 POST，403 时重新登录后重发一次；非 2xx 报错。
 func (q *QbitClient) postForm(endpoint string, data url.Values) error {
-	req, err := http.NewRequestWithContext(context.Background(), "POST", fmt.Sprintf("%s%s", q.baseURL, endpoint), bytes.NewBufferString(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("failed to create request for %s: %w", endpoint, err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := q.client.Do(req)
+	resp, err := q.sendBody(context.Background(), http.MethodPost, endpoint, formContentType, []byte(data.Encode()))
 	if err != nil {
 		return fmt.Errorf("request failed for %s: %w", endpoint, err)
 	}
@@ -1172,13 +1194,7 @@ func (q *QbitClient) callPauseResumeEndpoints(ids []string, modernEndpoint, lega
 	data := url.Values{}
 	data.Set("hashes", hashes)
 
-	req, err := http.NewRequestWithContext(context.Background(), "POST", fmt.Sprintf("%s%s", q.baseURL, modernEndpoint), bytes.NewBufferString(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("failed to create request for %s: %w", modernEndpoint, err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := q.client.Do(req)
+	resp, err := q.sendBody(context.Background(), http.MethodPost, modernEndpoint, formContentType, []byte(data.Encode()))
 	if err != nil {
 		return fmt.Errorf("request failed for %s: %w", modernEndpoint, err)
 	}
@@ -1196,10 +1212,13 @@ func (q *QbitClient) callPauseResumeEndpoints(ids []string, modernEndpoint, lega
 	return nil
 }
 
-// mapQbitState 将 qBittorrent 状态映射到通用状态
+// mapQbitState 将 qBittorrent 状态映射到通用状态。没下完的种子不能落到 TorrentUnknown（「保护下载中的种子」认不出）：
+// forcedMetaDL 是强制取元数据，allocating（4.1 及以前）是在分配磁盘，都算下载中；moving 是改保存位置时在搬文件，
+// 和校验一样是暂时的、文件不能动的状态，归为 TorrentChecking（保护下载中照样挡着，整理、辅种也等它搬完）；
+// queuedForChecking（4.1 及以前）是排队等校验，同样归为 TorrentChecking。
 func (q *QbitClient) mapQbitState(state string) downloader.TorrentState {
 	switch state {
-	case "downloading", "forcedDL", "metaDL", "stalledDL":
+	case "downloading", "forcedDL", "metaDL", "forcedMetaDL", "stalledDL", "allocating":
 		return downloader.TorrentDownloading
 	case "uploading", "forcedUP", "stalledUP":
 		return downloader.TorrentSeeding
@@ -1209,7 +1228,7 @@ func (q *QbitClient) mapQbitState(state string) downloader.TorrentState {
 		return downloader.TorrentStopped
 	case "queuedDL", "queuedUP":
 		return downloader.TorrentQueued
-	case "checkingDL", "checkingUP", "checkingResumeData":
+	case "checkingDL", "checkingUP", "checkingResumeData", "queuedForChecking", "moving":
 		return downloader.TorrentChecking
 	case "error", "missingFiles":
 		return downloader.TorrentError
@@ -1285,7 +1304,6 @@ func (q *QbitClient) AddTorrentEx(torrentURL string, opt downloader.AddTorrentOp
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	uploadURL := fmt.Sprintf("%s/api/v2/torrents/add", q.baseURL)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
@@ -1303,67 +1321,7 @@ func (q *QbitClient) AddTorrentEx(torrentURL string, opt downloader.AddTorrentOp
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), "POST", uploadURL, body)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	resp, err := q.client.Do(req)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-	defer resp.Body.Close()
-
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-
-	q.versionMu.RLock()
-	isNew := q.isV520Plus
-	q.versionMu.RUnlock()
-
-	if isNew {
-		switch resp.StatusCode {
-		case http.StatusOK, http.StatusAccepted, http.StatusNoContent:
-			var result struct {
-				SuccessCount    int      `json:"success_count"`
-				PendingCount    int      `json:"pending_count"`
-				FailureCount    int      `json:"failure_count"`
-				AddedTorrentIDs []string `json:"added_torrent_ids"`
-			}
-			if len(bodyBytes) > 0 && json.Unmarshal(bodyBytes, &result) == nil {
-				message := fmt.Sprintf("成功 %d, 待定 %d, 失败 %d", result.SuccessCount, result.PendingCount, result.FailureCount)
-				hash := ""
-				if len(result.AddedTorrentIDs) > 0 {
-					hash = result.AddedTorrentIDs[0]
-				}
-				return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
-			}
-			if string(bodyBytes) == "Fails." {
-				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, downloader.AddRejected("add failed")
-			}
-			return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully"}, nil
-		case http.StatusConflict:
-			return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
-		default:
-			return downloader.AddTorrentResult{Success: false, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}, fmt.Errorf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes))
-		}
-	}
-
-	if !q.isSuccessStatus(resp.StatusCode) {
-		return downloader.AddTorrentResult{
-			Success: false,
-			Message: fmt.Sprintf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes)),
-		}, fmt.Errorf("upload failed with status code: %d", resp.StatusCode)
-	}
-	// 5.2 以前 torrents/add 一律回 200：Ok. 是加进去了，Fails. 是一个都没加（种子无效或已经在下载器里）
-	if strings.TrimSpace(string(bodyBytes)) == "Fails." {
-		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, downloader.AddRejected("add failed")
-	}
-
-	return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully"}, nil
+	return q.postAdd(context.Background(), writer.FormDataContentType(), body.Bytes(), "")
 }
 
 // AddTorrentFileEx 添加种子文件到下载器（新接口）
@@ -1382,7 +1340,6 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
 
-	uploadURL := fmt.Sprintf("%s/api/v2/torrents/add", q.baseURL)
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
@@ -1404,13 +1361,12 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 		return downloader.AddTorrentResult{Success: false, Message: closeErr.Error()}, closeErr
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, body)
-	if err != nil {
-		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return q.postAdd(ctx, writer.FormDataContentType(), body.Bytes(), torrentHash)
+}
 
-	resp, err := q.client.Do(req)
+// postAdd 把 multipart 表单发给 torrents/add（403 时重新登录后用同样的 body 重发一次），按 addResult 解释回应。
+func (q *QbitClient) postAdd(ctx context.Context, contentType string, body []byte, fallbackHash string) (downloader.AddTorrentResult, error) {
+	resp, err := q.sendBody(ctx, http.MethodPost, "/api/v2/torrents/add", contentType, body)
 	if err != nil {
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
@@ -1420,55 +1376,44 @@ func (q *QbitClient) AddTorrentFileExContext(ctx context.Context, fileData []byt
 	if err != nil {
 		return downloader.AddTorrentResult{Success: false, Message: err.Error()}, err
 	}
+	return addResult(resp.StatusCode, bodyBytes, fallbackHash)
+}
 
-	q.versionMu.RLock()
-	isNew := q.isV520Plus
-	q.versionMu.RUnlock()
-
-	if isNew {
-		switch resp.StatusCode {
-		case http.StatusOK, http.StatusAccepted, http.StatusNoContent:
-			var result struct {
-				SuccessCount    int      `json:"success_count"`
-				PendingCount    int      `json:"pending_count"`
-				FailureCount    int      `json:"failure_count"`
-				AddedTorrentIDs []string `json:"added_torrent_ids"`
-			}
-			if len(bodyBytes) > 0 && json.Unmarshal(bodyBytes, &result) == nil {
-				message := fmt.Sprintf("成功 %d, 待定 %d, 失败 %d", result.SuccessCount, result.PendingCount, result.FailureCount)
-				hash := torrentHash
-				if len(result.AddedTorrentIDs) > 0 {
-					hash = result.AddedTorrentIDs[0]
-				}
-				return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
-			}
-			if string(bodyBytes) == "Fails." {
-				return downloader.AddTorrentResult{Success: false, Message: "添加失败"}, downloader.AddRejected("add failed")
-			}
-			return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully", Hash: torrentHash}, nil
-		case http.StatusConflict:
-			return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
-		default:
-			return downloader.AddTorrentResult{Success: false, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}, fmt.Errorf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes))
-		}
+// addResult 按状态码与 body 解释 torrents/add 的回应，不看探测到的版本（版本探测失败的 5.2+ 也要认对）：
+//   - 409：种子已经在下载器里（或加不进去），明确没加：Success=false、err=nil，推送据 !Success 写回推送标记
+//   - 其他非 2xx：分不清加没加，报错
+//   - 2xx 且 body 是 Fails.：5.2 以前的回应，一个都没加（种子无效或已经在下载器里），返回 ErrAddRejected
+//   - 2xx 且 body 是 5.2 起的 JSON 结果：按里面的计数，失败数为 0 算成功；202 是还在等（例如磁力链接在取元数据），也算成功
+//   - 其余 2xx（Ok.、空 body）：成功
+//
+// fallbackHash 是 JSON 里没有 added_torrent_ids 时用的 hash：上传种子文件时自己算的，按链接加时为空。
+func addResult(status int, body []byte, fallbackHash string) (downloader.AddTorrentResult, error) {
+	if status == http.StatusConflict {
+		return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
 	}
-
-	if !q.isSuccessStatus(resp.StatusCode) {
-		return downloader.AddTorrentResult{
-			Success: false,
-			Message: fmt.Sprintf("upload failed with status code: %d, response: %s", resp.StatusCode, string(bodyBytes)),
-		}, fmt.Errorf("upload failed with status code: %d", resp.StatusCode)
+	if status < 200 || status >= 300 {
+		return downloader.AddTorrentResult{Success: false, Message: fmt.Sprintf("HTTP %d", status)},
+			fmt.Errorf("upload failed with status code: %d, response: %s", status, string(body))
 	}
-	// 5.2 以前 torrents/add 一律回 200：Ok. 是加进去了，Fails. 是一个都没加（种子无效或已经在下载器里）
-	if strings.TrimSpace(string(bodyBytes)) == "Fails." {
+	trimmed := bytes.TrimSpace(body)
+	if string(trimmed) == "Fails." {
 		return downloader.AddTorrentResult{Success: false, Message: "添加失败（种子无效或已经在下载器里）"}, downloader.AddRejected("add failed")
 	}
-
-	return downloader.AddTorrentResult{
-		Success: true,
-		Message: "Torrent added successfully",
-		Hash:    torrentHash,
-	}, nil
+	var result struct {
+		SuccessCount    int      `json:"success_count"`
+		PendingCount    int      `json:"pending_count"`
+		FailureCount    int      `json:"failure_count"`
+		AddedTorrentIDs []string `json:"added_torrent_ids"`
+	}
+	if len(trimmed) > 0 && trimmed[0] == '{' && json.Unmarshal(trimmed, &result) == nil {
+		message := fmt.Sprintf("成功 %d, 待定 %d, 失败 %d", result.SuccessCount, result.PendingCount, result.FailureCount)
+		hash := fallbackHash
+		if len(result.AddedTorrentIDs) > 0 {
+			hash = result.AddedTorrentIDs[0]
+		}
+		return downloader.AddTorrentResult{Success: result.FailureCount == 0, Message: message, Hash: hash}, nil
+	}
+	return downloader.AddTorrentResult{Success: true, Message: "Torrent added successfully", Hash: fallbackHash}, nil
 }
 
 // writeAddTorrentOptions 写入添加种子的选项到 multipart writer
@@ -1720,7 +1665,9 @@ func parseQbitTrackers(qTrackers []map[string]any) []downloader.TorrentTracker {
 	return trackers
 }
 
-// GetDiskInfo 获取磁盘信息
+// GetDiskInfo 获取磁盘信息：剩余空间取 sync/maindata 的 server_state.free_space_on_disk；路径是默认保存路径，
+// 取 app/preferences 的 save_path（server_state 里没有默认保存路径，任何版本都没有）。
+// 读不到默认保存路径时 Path 为空、不算失败：自动删种的紧急清理只看剩余空间。
 func (q *QbitClient) GetDiskInfo() (downloader.DiskInfo, error) {
 	var responseData map[string]any
 	if err := q.getJSON("/api/v2/sync/maindata", &responseData); err != nil {
@@ -1736,80 +1683,39 @@ func (q *QbitClient) GetDiskInfo() (downloader.DiskInfo, error) {
 	if freeSpace, ok := serverState["free_space_on_disk"].(float64); ok {
 		diskInfo.FreeSpace = int64(freeSpace)
 	}
-	if savePath, ok := serverState["default_save_path"].(string); ok {
-		diskInfo.Path = savePath
+	paths, err := q.GetClientPaths()
+	switch {
+	case err != nil:
+		sLogger().Debugf("[qBittorrent] %s 读取默认保存路径失败: %v", q.name, err)
+	case len(paths) > 0:
+		diskInfo.Path = paths[0]
 	}
 
 	return diskInfo, nil
 }
 
-// GetSpeedLimit 获取全局速度限制
+// GetSpeedLimit 获取全局速度限制。transfer/downloadLimit、uploadLimit 回的是当前生效的限速（开着备用限速时是备用限速），
+// 0 表示不限；有一个方向限了速就算启用了限速。speedLimitsMode 只是备用限速的开关，不能拿来判断限没限速：
+// 只设了全局限速时它是 0，qB 兼容入口据此把限速报成了 0。
 func (q *QbitClient) GetSpeedLimit() (downloader.SpeedLimit, error) {
-	req, err := http.NewRequestWithContext(context.Background(), "GET", fmt.Sprintf("%s/api/v2/transfer/speedLimitsMode", q.baseURL), nil)
+	dl, err := q.getText("/api/v2/transfer/downloadLimit", "download limit")
 	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to create speed mode request: %w", err)
+		return downloader.SpeedLimit{}, err
 	}
-	resp, err := q.doRequestWithRetry(req)
+	ul, err := q.getText("/api/v2/transfer/uploadLimit", "upload limit")
 	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("speed mode request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if !q.isSuccessStatus(resp.StatusCode) {
-		body, _ := io.ReadAll(resp.Body)
-		return downloader.SpeedLimit{}, fmt.Errorf("speed mode request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to read speed mode response: %w", err)
-	}
-	mode := strings.TrimSpace(string(body))
-
-	reqDl, err := http.NewRequestWithContext(context.Background(), "GET", fmt.Sprintf("%s/api/v2/transfer/downloadLimit", q.baseURL), nil)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to create download limit request: %w", err)
-	}
-	respDl, err := q.doRequestWithRetry(reqDl)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("download limit request failed: %w", err)
-	}
-	defer respDl.Body.Close()
-	if !q.isSuccessStatus(respDl.StatusCode) {
-		dlBody, _ := io.ReadAll(respDl.Body)
-		return downloader.SpeedLimit{}, fmt.Errorf("download limit request failed with status %d: %s", respDl.StatusCode, string(dlBody))
-	}
-	dlBody, err := io.ReadAll(respDl.Body)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to read download limit response: %w", err)
-	}
-
-	reqUl, err := http.NewRequestWithContext(context.Background(), "GET", fmt.Sprintf("%s/api/v2/transfer/uploadLimit", q.baseURL), nil)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to create upload limit request: %w", err)
-	}
-	respUl, err := q.doRequestWithRetry(reqUl)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("upload limit request failed: %w", err)
-	}
-	defer respUl.Body.Close()
-	if !q.isSuccessStatus(respUl.StatusCode) {
-		ulBody, _ := io.ReadAll(respUl.Body)
-		return downloader.SpeedLimit{}, fmt.Errorf("upload limit request failed with status %d: %s", respUl.StatusCode, string(ulBody))
-	}
-	ulBody, err := io.ReadAll(respUl.Body)
-	if err != nil {
-		return downloader.SpeedLimit{}, fmt.Errorf("failed to read upload limit response: %w", err)
+		return downloader.SpeedLimit{}, err
 	}
 
 	limit := downloader.SpeedLimit{}
-	_, _ = fmt.Sscanf(strings.TrimSpace(string(dlBody)), "%d", &limit.DownloadLimit)
-	_, _ = fmt.Sscanf(strings.TrimSpace(string(ulBody)), "%d", &limit.UploadLimit)
-	limit.LimitEnabled = mode != "0"
+	_, _ = fmt.Sscanf(dl, "%d", &limit.DownloadLimit)
+	_, _ = fmt.Sscanf(ul, "%d", &limit.UploadLimit)
+	limit.LimitEnabled = limit.DownloadLimit > 0 || limit.UploadLimit > 0
 
 	return limit, nil
 }
 
-// SetSpeedLimit 设置全局速度限制
+// SetSpeedLimit 设置全局速度限制；LimitEnabled 与备用限速开关（speedLimitsMode）不一致时切换备用限速。
 func (q *QbitClient) SetSpeedLimit(limit downloader.SpeedLimit) error {
 	dataDl := url.Values{}
 	dataDl.Set("limit", fmt.Sprintf("%d", limit.DownloadLimit))
@@ -1823,13 +1729,35 @@ func (q *QbitClient) SetSpeedLimit(limit downloader.SpeedLimit) error {
 		return err
 	}
 
-	if current, err := q.GetSpeedLimit(); err == nil && current.LimitEnabled != limit.LimitEnabled {
+	if mode, err := q.getText("/api/v2/transfer/speedLimitsMode", "speed mode"); err == nil && (mode != "0") != limit.LimitEnabled {
 		if err := q.postForm("/api/v2/transfer/toggleSpeedLimitsMode", url.Values{}); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// getText 读一个回纯文本的接口（限速值、备用限速开关），返回去掉首尾空白的内容；what 用在错误信息里。
+func (q *QbitClient) getText(endpoint, what string) (string, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, q.baseURL+endpoint, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to create %s request: %w", what, err)
+	}
+	resp, err := q.doRequestWithRetry(req)
+	if err != nil {
+		return "", fmt.Errorf("%s request failed: %w", what, err)
+	}
+	defer resp.Body.Close()
+	if !q.isSuccessStatus(resp.StatusCode) {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", fmt.Errorf("%s request failed with status %d: %s", what, resp.StatusCode, string(body))
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read %s response: %w", what, err)
+	}
+	return strings.TrimSpace(string(body)), nil
 }
 
 // GetClientPaths 获取下载器配置的保存路径列表

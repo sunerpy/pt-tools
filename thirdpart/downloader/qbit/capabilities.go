@@ -41,14 +41,9 @@ func (q *QbitClient) CreateCategory(name, savePath string) error {
 	data.Set("savePath", savePath)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.baseURL+"/api/v2/torrents/createCategory", strings.NewReader(data.Encode()))
-	if err != nil {
-		return fmt.Errorf("创建请求失败: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	resp, err := q.client.Do(req)
+	resp, err := q.sendBody(ctx, http.MethodPost, "/api/v2/torrents/createCategory", formContentType, []byte(data.Encode()))
 	if err != nil {
 		return fmt.Errorf("建分类失败: %w", err)
 	}
@@ -198,34 +193,5 @@ func (q *QbitClient) SetFilePriority(ctx context.Context, id string, indexes []i
 // postFormContext 发一个受 ctx 约束的表单 POST；会话过期（403）时重新登录后重发一次。
 // 调用方负责关闭返回的 Body。
 func (q *QbitClient) postFormContext(ctx context.Context, endpoint string, form url.Values) (*http.Response, error) {
-	if q.client == nil {
-		return nil, fmt.Errorf("client is closed")
-	}
-	send := func() (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.baseURL+endpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		return q.client.Do(req)
-	}
-	resp, err := send()
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode == http.StatusForbidden {
-		resp.Body.Close()
-		if authErr := q.AuthenticateWithContext(ctx); authErr != nil {
-			return nil, fmt.Errorf("re-authentication failed: %w", authErr)
-		}
-		if resp, err = send(); err != nil {
-			return nil, err
-		}
-	}
-	if q.isSuccessStatus(resp.StatusCode) {
-		q.mu.Lock()
-		q.lastActivity = time.Now()
-		q.mu.Unlock()
-	}
-	return resp, nil
+	return q.sendBody(ctx, http.MethodPost, endpoint, formContentType, []byte(form.Encode()))
 }

@@ -854,6 +854,20 @@ func TestCalcPriority_PausedHigherThanSeeding(t *testing.T) {
 	assert.Greater(t, cm.calcPriority(paused), cm.calcPriority(seeding))
 }
 
+// qBittorrent 5.x 与 Transmission 的停止状态是 TorrentStopped，和 qB 4.x 的暂停一样优先删。
+func TestCalcPriority_StoppedSameAsPaused(t *testing.T) {
+	cm := newTestCleanupMonitor(t)
+
+	base := downloader.Torrent{SeedingTime: 10 * 3600, Ratio: 1.0, TotalSize: 1 << 30}
+	paused, stopped, seeding := base, base, base
+	paused.State = downloader.TorrentPaused
+	stopped.State = downloader.TorrentStopped
+	seeding.State = downloader.TorrentSeeding
+
+	assert.InDelta(t, cm.calcPriority(paused), cm.calcPriority(stopped), 1e-9)
+	assert.Greater(t, cm.calcPriority(stopped), cm.calcPriority(seeding))
+}
+
 func TestCalcPriority_HighRatioHigherPriority(t *testing.T) {
 	cm := newTestCleanupMonitor(t)
 
