@@ -101,7 +101,7 @@
 > - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
 
 > [!NOTE]
-> PT@KEEPFRDS (pt.keepfrds.com), checked against the two captures in issue #1025: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there and no longer requests `attendance.php`. If you turned on automatic sign-in for KEEPFRDS before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
+> PT@KEEPFRDS (pt.keepfrds.com), checked against the capture in issue #1025: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there and no longer requests `attendance.php`. If you turned on automatic sign-in for KEEPFRDS before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
 
 ### Other platforms (8)
 
