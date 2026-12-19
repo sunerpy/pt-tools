@@ -157,13 +157,14 @@ func (s *Service) watchSlow(ctx context.Context, rows []models.MediaSubscription
 	s.goneMu.Unlock()
 }
 
-// noteSlow 把种子现在的情况写进种子行；第一次停了或慢了时记一条运行记录。
+// noteSlow 把种子现在的情况写进种子行；第一次停了或慢了时记一条运行记录。不改种子行的更新时间：7 天的规则从推送
+// （或重新整理）那时算，以前每写一次说明就往后推一次。
 func (s *Service) noteSlow(ctx context.Context, t *models.MediaSubscriptionTorrent, note string, now time.Time) {
 	if note == t.SlowNote {
 		return
 	}
 	db := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscriptionTorrent{})
-	if err := db.Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDownloading).Update("slow_note", note).Error; err != nil {
+	if err := db.Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDownloading).UpdateColumn("slow_note", note).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 记下「%s」下得怎么样失败: %v", t.Title, err)
 		return
 	}
@@ -171,7 +172,7 @@ func (s *Service) noteSlow(ctx context.Context, t *models.MediaSubscriptionTorre
 		return
 	}
 	res := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscriptionTorrent{}).
-		Where("id = ? AND slow_since IS NULL", t.ID).Update("slow_since", now)
+		Where("id = ? AND slow_since IS NULL", t.ID).UpdateColumn("slow_since", now)
 	if res.Error != nil || res.RowsAffected != 1 {
 		return
 	}

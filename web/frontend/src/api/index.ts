@@ -4839,6 +4839,8 @@ export interface SubscriptionEpisode {
   manual_skip?: boolean;
   /** 这一集不受版本锁限制 */
   manual_unlock?: boolean;
+  /** 下载中的这一集的种子在下载器里已经下完、等整理入库（状态仍是 downloading） */
+  downloaded?: boolean;
 }
 
 export interface SubscriptionProgress {
@@ -4851,6 +4853,10 @@ export interface SubscriptionProgress {
   /** 在等锁住的版本的集数（也算在 missing 里） */
   waiting?: number;
   skipped?: number;
+  /** downloading 里种子在下载器里已经下完、等整理入库的集数（电影是 0 或 1） */
+  downloaded?: number;
+  /** 下完、等整理入库的集（剧集，按集号；列表里给格子加标记） */
+  downloaded_episodes?: number[];
   missing?: number[];
   /** 每一集的状态（按集号，列表里画格子用） */
   states?: EpisodeStateKind[];
@@ -4966,10 +4972,12 @@ export interface SubscriptionTorrent {
   message: string;
   /** 下载中的种子下得怎么样：「下载停了 32 分钟」「下载很慢：……还要约 5 小时」，下得动时为空 */
   slow_note?: string;
+  /** 订阅看到这个种子在下载器里下完的时间（暂停、停止了的也算）；下载中又有这个时间时是「已下完、等整理入库」 */
+  downloaded_at?: string;
   created_at: string;
   /** 这个种子整理进媒体库的情况：每个视频文件一条整理记录（还没整理过时为空） */
   files?: SubscriptionTorrentFile[];
-  /** 能重新整理：有整理没成、也不在自动重试的文件，或者种子标成了失败、还没有整理记录 */
+  /** 能重新整理：有整理没成、也不在自动重试的文件，或者还没有整理记录、种子标成了失败或在下载器里已经下完 */
   can_organize?: boolean;
   /** 能重新刮削：有整理好的文件 */
   can_rescrape?: boolean;

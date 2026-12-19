@@ -8,6 +8,7 @@ import type {
   FollowSchedule,
   QualityPref,
   Subscription,
+  SubscriptionEpisode,
   SubscriptionProgress,
   SubscriptionRun,
   SubscriptionRunStep,
@@ -57,16 +58,28 @@ export function subName(s: Pick<Subscription, "title" | "year" | "media_type" | 
   return name;
 }
 
-/** 进度写成一句话：电影是已入库 / 下载中 / 还没下载；剧集是已入库几集、下载中几集、缺几集。 */
+/** 下完、等整理入库（种子在下载器里已经下完，还没有整理进媒体库；集的状态仍是下载中） */
+const DOWNLOADED_LABEL = "已下完 · 等整理入库";
+
+/**
+ * 进度写成一句话：电影是已入库 / 下载中 / 已下完、等整理入库 / 还没下载；剧集是已入库几集、下载中几集（其中下完、
+ * 等整理入库的另外写）、缺几集。
+ */
 export function progressText(kind: string, p: SubscriptionProgress | undefined): string {
   if (!p) return "";
   if (kind === "movie") {
     if (p.in_library > 0) return "已入库";
-    if (p.downloading > 0) return "下载中";
+    if (p.downloading > 0) return p.downloaded ? "已下完，等整理入库" : "下载中";
     return "还没下载";
   }
   const parts = [`已入库 ${p.in_library}/${p.total}`];
-  if (p.downloading > 0) parts.push(`下载中 ${p.downloading}`);
+  if (p.downloading > 0) {
+    parts.push(
+      p.downloaded
+        ? `下载中 ${p.downloading}（已下完 ${p.downloaded}，等整理入库）`
+        : `下载中 ${p.downloading}`,
+    );
+  }
   if (p.missing?.length) {
     // 在等锁住的版本的也算缺
     parts.push(
@@ -103,6 +116,24 @@ export function episodeState(state: string): { label: string; tone: Tone } {
   return EPISODE_STATE[state] ?? { label: state, tone: "neutral" };
 }
 
+/** 一集的标签：下载中、种子已经下完的写「已下完 · 等整理入库」，别的按状态。 */
+export function episodeLabel(
+  e: Pick<SubscriptionEpisode, "state" | "downloaded"> & { number?: number },
+): string {
+  return e.state === "downloading" && e.downloaded ? DOWNLOADED_LABEL : episodeState(e.state).label;
+}
+
+/** 列表里每一集一格：状态（定颜色）、是不是下完等整理（同色加标记）与悬停提示。 */
+export function stripCells(
+  p: SubscriptionProgress | undefined,
+): { state: string; downloaded: boolean; title: string }[] {
+  const done = new Set(p?.downloaded_episodes ?? []);
+  return (p?.states ?? []).map((state, i) => {
+    const downloaded = state === "downloading" && done.has(i + 1);
+    return { state, downloaded, title: `第 ${i + 1} 集 · ${episodeLabel({ state, downloaded })}` };
+  });
+}
+
 const TORRENT_STATUS: Record<SubscriptionTorrent["status"], { label: string; tone: Tone }> = {
   downloading: { label: "下载中", tone: "info" },
   done: { label: "已入库", tone: "ok" },
@@ -125,6 +156,24 @@ export function torrentStatus(status: string): { label: string; tone: Tone } {
   return (
     TORRENT_STATUS[status as SubscriptionTorrent["status"]] ?? { label: status, tone: "neutral" }
   );
+}
+
+/** 订阅下载的种子的状态：下载中、在下载器里已经下完的写「已下完 · 等整理入库」（同下载中的颜色）。 */
+export function subTorrentStatus(t: Pick<SubscriptionTorrent, "status" | "downloaded_at">): {
+  label: string;
+  tone: Tone;
+} {
+  if (t.status === "downloading" && t.downloaded_at)
+    return { label: DOWNLOADED_LABEL, tone: "info" };
+  return torrentStatus(t.status);
+}
+
+/**
+ * 整理按钮的字：下载中、还没有整理记录的（在下载器里下完了、等整理入库）是「整理入库」；有整理没成的文件、
+ * 7 天没下完标成了失败的是「重新整理」。
+ */
+export function organizeLabel(t: Pick<SubscriptionTorrent, "status" | "files">): string {
+  return t.status === "downloading" && !t.files?.length ? "整理入库" : "重新整理";
 }
 
 /** 种子里的集：整季、第 a–b 集、第 n 集；电影为空串。 */

@@ -98,6 +98,9 @@ func TestRepushSkippedEpisodeStillInDownloader(t *testing.T) {
 	e.pushRes = &ptinternal.PushTorrentResult{Success: true, Skipped: true}
 	e.mu.Unlock()
 	calls, pushes := len(e.dl.prioCalls()), len(e.gotPushes())
+	// 上一次下完时记下的时间：再下一次以后要清掉（这一次的集还没下完）
+	require.NoError(t, e.db.Model(&models.MediaSubscriptionTorrent{}).Where("id = ?", e.linkOf(sub.ID, "803").ID).
+		UpdateColumn("downloaded_at", e.Now()).Error)
 
 	msg, err := e.svc.SearchNow(e.ctx, sub.ID)
 	require.NoError(t, err)
@@ -113,6 +116,7 @@ func TestRepushSkippedEpisodeStillInDownloader(t *testing.T) {
 	assert.Equal(t, "[1]", row.CoveredEpisodes)
 	assert.Equal(t, "[]", row.SkippedEpisodes)
 	require.NotNil(t, row.RepushedAt)
+	assert.Nil(t, row.DownloadedAt, "再下一次：上一次下完的时间清掉")
 	assert.Equal(t, "再下一次，补上当时没下的 E01", row.Message)
 	info := e.torrentInfo("mteam", "803")
 	assert.False(t, info.IsCompleted, "改回没下完：下完时再发完成事件")

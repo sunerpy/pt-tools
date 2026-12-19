@@ -342,8 +342,11 @@ type MediaSubscriptionTorrent struct {
 	// SlowSince 是第一次这样的时间（之后又下得动了也留着：同一个种子只提示一次）
 	SlowNote  string     `gorm:"size:256;not null;default:''" json:"slow_note"`
 	SlowSince *time.Time `json:"slow_since,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	// DownloadedAt 是订阅第一次看到这个种子在下载器里下完的时间（进度 100%，暂停、停止了的也算；校验中、出错的不算）：
+	// 下完、还没整理入库的种子订阅自己让整理入库整理，也不按 7 天判失败；之后又没下完了（重新校验缺数据、再下一次补集）时清掉
+	DownloadedAt *time.Time `json:"downloaded_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 func (MediaSubscriptionTorrent) TableName() string { return "media_subscription_torrents" }

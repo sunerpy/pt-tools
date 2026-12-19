@@ -232,6 +232,7 @@ func TestSubscribeReseededOrganized(t *testing.T) {
 	e.org.mu.Lock()
 	assert.Empty(t, e.org.organized, "辅种还没成：不整理")
 	e.org.mu.Unlock()
+	assert.Nil(t, e.linked(sub.ID)[0].DownloadedAt, "辅种还没成：校验的进度不算下完")
 
 	st = ptinternal.PushReseedState{Result: "done", DownloaderID: 9}
 	e.svc.dropVanished(e.ctx, rows)
@@ -321,7 +322,7 @@ func TestSubscribeReseedPackWritesLock(t *testing.T) {
 }
 
 // 认领别的入口（或 IYUU）辅种成了的同一个种子：这一行照改为辅种的算，订阅自己让整理入库整理一次；辅种在别的下载器里的
-// 不算（#933 订阅第二轮评审）。
+// 不算辅种（#933 订阅第二轮评审），可种子在认领的这台下载器里已经下完了，订阅照样整理一次（#1046：下完了的都由订阅整理）。
 func TestSubscribeAdoptsFinishedReseed(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -351,11 +352,7 @@ func TestSubscribeAdoptsFinishedReseed(t *testing.T) {
 			e.org.mu.Lock()
 			n := len(e.org.organized)
 			e.org.mu.Unlock()
-			if tc.reseeded {
-				assert.Equal(t, 1, n, "订阅自己整理一次")
-			} else {
-				assert.Zero(t, n)
-			}
+			assert.Equal(t, 1, n, "订阅自己整理一次")
 		})
 	}
 }

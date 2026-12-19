@@ -3,7 +3,8 @@
  * 订阅详情。剧集（追剧）：每一集的格子（已入库、下载中、缺、等版本、还没播、不追），点一集可以跳过或让它换版本；
  * 集号规则（标题里的集号对不上 TMDB 时）；运行记录（每次搜索找到了什么、为什么没要、推送了哪个），可以立即搜索
  * （推送失败、没找到时重试）；以及订阅下载过的种子（站点、集、分数、状态）与每个文件整理、刮削得怎样：
- * 整理没成的种子能「重新整理」，整理好的能「重新刮削」（整季包与单集一样，一个种子一个按钮）；
+ * 整理没成的种子能「重新整理」，下完了、还没整理的能「整理入库」，整理好的能「重新刮削」（整季包与单集一样，一个种子一个按钮）；
+ * 在下载器里下完、等整理入库的种子与集写「已下完 · 等整理入库」，格子和下载中同色、加斜纹；
  * 站点上下的种子能「不要这个种子」（拉黑，可顺手从下载器删掉、把制作组加进标题排除词）。
  */
 import {
@@ -36,11 +37,13 @@ import {
   CROSS_SEASON_TIP,
   EPISODE_STATES,
   RULE_MODES,
+  episodeLabel,
   episodeState,
   forecastText,
   isFollow,
   keywordLines,
   lockText,
+  organizeLabel,
   progressText,
   ruleSource,
   ruleText,
@@ -51,8 +54,8 @@ import {
   stepKind,
   subName,
   subStatus,
+  subTorrentStatus,
   torrentSpan,
-  torrentStatus,
 } from "@/utils/subscribe";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, ref, watch } from "vue";
@@ -81,6 +84,10 @@ const legend = computed(() =>
     label: episodeState(st).label,
     n: episodes.value.filter((e) => e.state === st).length,
   })).filter((l) => l.n > 0),
+);
+/** 下载中里种子已经下完、等整理入库的集数（图例里另外写一项） */
+const downloadedCount = computed(
+  () => episodes.value.filter((e) => e.state === "downloading" && e.downloaded).length,
 );
 const followLine = computed(() => {
   const d = detail.value;
@@ -122,9 +129,7 @@ function epNo(n: number) {
 }
 
 function epTitle(e: SubscriptionEpisode) {
-  return [epNo(e.number), e.name, e.air_date, episodeState(e.state).label]
-    .filter(Boolean)
-    .join(" · ");
+  return [epNo(e.number), e.name, e.air_date, episodeLabel(e)].filter(Boolean).join(" · ");
 }
 
 async function act(run: () => Promise<unknown>, ok: string) {
@@ -304,7 +309,7 @@ function organizeTorrent(t: SubscriptionTorrent) {
       const out = organizeOutcome(await subscribeApi.organizeTorrent(id, t.id));
       ElMessage[out.level](out.text);
     },
-    "重新整理失败",
+    `${organizeLabel(t)}失败`,
   );
 }
 
@@ -505,7 +510,13 @@ watch(
               :key="e.number"
               type="button"
               class="sdd__cell"
-              :class="[`sdd__cell--${e.state}`, { 'is-selected': selected === e.number }]"
+              :class="[
+                `sdd__cell--${e.state}`,
+                {
+                  'is-selected': selected === e.number,
+                  'is-downloaded': e.state === 'downloading' && e.downloaded,
+                },
+              ]"
               :title="epTitle(e)"
               :aria-label="epTitle(e)"
               :aria-pressed="selected === e.number"
@@ -518,6 +529,10 @@ watch(
             <span v-for="l in legend" :key="l.state" class="sdd__legend-item">
               <i class="sdd__dot" :class="`sdd__cell--${l.state}`" />{{ l.label }} {{ l.n }}
             </span>
+            <span v-if="downloadedCount" class="sdd__legend-item">
+              <i class="sdd__dot sdd__cell--downloading is-downloaded" />已下完、等整理入库
+              {{ downloadedCount }}
+            </span>
           </div>
         </div>
         <div v-if="current" class="sdd__ep" data-testid="sub-ep-detail">
@@ -525,7 +540,7 @@ watch(
             <span class="sdd__epno">{{ epNo(current.number) }}</span>
             <span v-if="current.name">{{ current.name }}</span>
             <PtStatusPill :tone="episodeState(current.state).tone" size="sm">{{
-              episodeState(current.state).label
+              episodeLabel(current)
             }}</PtStatusPill>
           </div>
           <div class="sdd__sub">
@@ -702,9 +717,12 @@ watch(
           <div v-for="t in detail.torrent_list" :key="t.id" class="sdd__torrent">
             <div class="sdd__ttitle">{{ t.title }}</div>
             <div class="sdd__sub">
-              <PtStatusPill :tone="torrentStatus(t.status).tone" size="sm">{{
-                torrentStatus(t.status).label
-              }}</PtStatusPill>
+              <PtStatusPill
+                :tone="subTorrentStatus(t).tone"
+                size="sm"
+                :data-testid="`sub-torrent-status-${t.id}`"
+                >{{ subTorrentStatus(t).label }}</PtStatusPill
+              >
               <PtStatusPill v-if="t.blocked" tone="neutral" size="sm">已拉黑</PtStatusPill>
               <span>{{ t.adopted ? "下载器里已有的" : t.site_name }}</span>
               <span v-if="torrentSpan(t)">{{ torrentSpan(t) }}</span>
@@ -759,7 +777,7 @@ watch(
                 :disabled="Boolean(torrentBusy) && torrentBusy !== `organize-${t.id}`"
                 :data-testid="`sub-torrent-organize-${t.id}`"
                 @click="organizeTorrent(t)"
-                >重新整理</el-button
+                >{{ organizeLabel(t) }}</el-button
               >
               <el-button
                 v-if="t.can_rescrape"
@@ -897,6 +915,23 @@ watch(
 
 .sdd__cell--downloading {
   --c: var(--pt-info);
+}
+
+/* 下完、等整理入库：和下载中同色，加斜纹 */
+.sdd__cell.is-downloaded {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--c) 30%, transparent) 0 4px,
+    color-mix(in srgb, var(--c) 10%, transparent) 4px 8px
+  );
+}
+
+.sdd__dot.is-downloaded {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--c) 0 2px,
+    color-mix(in srgb, var(--c) 35%, transparent) 2px 4px
+  );
 }
 
 .sdd__cell--missing {

@@ -146,7 +146,7 @@ type Service struct {
 	// dls 缓存下载器的种子列表（认领下载器里的种子用）
 	dls dlCache
 	// gone 记下下载中的订阅种子在下载器里第一次看不到的时间（订阅种子的编号 → 时间，见 dropVanished）；
-	// reorg 记下再推过一次的种子上次由订阅让整理入库整理的时间（见 organizeRepushed）。都由 goneMu 保护
+	// reorg 记下下完了的种子上次由订阅让整理入库整理的时间（见 organizeDownloaded）。都由 goneMu 保护
 	// speed 是下载中的订阅种子下得怎么样的采样（订阅种子的编号 → 采样，见 watchSlow），也由 goneMu 保护
 	goneMu sync.Mutex
 	gone   map[uint]time.Time

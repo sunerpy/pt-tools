@@ -104,8 +104,8 @@ func (s *Service) wantFiles(ctx context.Context, dlID uint, hash string, mp *epi
 	return slices.Sorted(maps.Keys(kept)), len(on), nil
 }
 
-// markRepushed 记下再推了一次的订阅种子：又在下载这几集（kept），这一次设成不下载的是 skipped，记下这一次的时间。
-// 只改还是已入库的那条（条件更新）。
+// markRepushed 记下再推了一次的订阅种子：又在下载这几集（kept），这一次设成不下载的是 skipped，记下这一次的时间，
+// 清掉上一次下完的时间。只改还是已入库的那条（条件更新）。
 func (s *Service) markRepushed(ctx context.Context, t *models.MediaSubscriptionTorrent, hash string, dlID uint, kept, skipped []int, now time.Time) {
 	cov, _ := json.Marshal(kept)
 	// 没有设成不下载的集时记空数组：空串会按种子名重新算（见 skippedOf）
@@ -118,7 +118,7 @@ func (s *Service) markRepushed(ctx context.Context, t *models.MediaSubscriptionT
 		Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDone).
 		Updates(map[string]any{
 			"status": models.MediaSubTorrentDownloading, "covered_episodes": string(cov), "skipped_episodes": skip,
-			"info_hash": hash, "downloader_id": dlID, "repushed_at": now, "updated_at": now,
+			"info_hash": hash, "downloader_id": dlID, "repushed_at": now, "downloaded_at": nil, "updated_at": now,
 			"message": truncate("再下一次，补上当时没下的 "+episodeList(kept), 1024),
 		}).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 记下再推的种子 %s 失败: %v", t.Title, err)

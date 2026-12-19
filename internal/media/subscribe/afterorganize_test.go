@@ -172,7 +172,7 @@ func TestOrganizeFailedTorrentRequestCancelled(t *testing.T) {
 			e.enable(nil)
 			tv, tor := followOneEpisode(t, e)
 			e.advance(8 * 24 * time.Hour)
-			e.svc.refresh(e.ctx)
+			e.refreshPastGrace() // 下载器里没有这个种子：连着 10 分钟看不到才判失败
 			require.Equal(t, models.MediaSubTorrentFailed, e.linked(tv.ID)[0].Status)
 			e.svc.Start(e.ctx)
 			t.Cleanup(e.svc.Stop)
