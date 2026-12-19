@@ -476,6 +476,43 @@ func TestInbox_SerialPerUserAndHandoff(t *testing.T) {
 	assert.Equal(t, 1, rec.count())
 }
 
+// 实例在登记了要等的协程以后马上关掉：处理槽与 Done 同时就绪，select 随机选一个。选中处理槽时也不能把消息
+// 交给已经取消的实例，要接着等重建的实例。循环多次：旧代码每一轮都有一半的机会把消息交给关掉的实例。
+func TestInbox_ClosedRightAfterTrackWaitsForReplacement(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t)
+	ts := strconv.FormatInt(sampleNow.Unix(), 10)
+	for i := range 40 {
+		old := newRecorder()
+		a := newReceiver(t, f, 10, receiverConfig(""), old)
+		hooked := make(chan struct{})
+		inbox.setAfterTrack(func(c *Channel) {
+			if c != a {
+				return
+			}
+			// Close 会等这个已经登记的协程，所以放到后台；等到生命周期取消，两个分支就都就绪了
+			go func() { _ = a.Close(context.Background()) }()
+			<-a.lifetime().Done()
+			close(hooked)
+		})
+		id := strconv.Itoa(100 + i)
+		q, b := signedPost(t, a.crypt, textXML("mycreate", "/m"+id, id, sampleNow.Unix()), ts, "r"+id)
+		require.Equal(t, http.StatusOK, call(http.MethodPost, testCallbackKey, q, b).Code)
+		select {
+		case <-hooked:
+		case <-time.After(2 * time.Second):
+			t.Fatal("消息没有交到实例上")
+		}
+
+		next := newRecorder()
+		b2 := newReceiver(t, f, 10, receiverConfig(""), next)
+		m := next.wait(t)
+		require.Equal(t, "/m"+id, m.Text, "第 %d 轮", i)
+		require.Equal(t, 0, old.count(), "第 %d 轮：消息交给了已经关掉的实例", i)
+		require.NoError(t, b2.Close(context.Background()))
+	}
+}
+
 func TestInbox_DroppedWhenNoInstanceComesBack(t *testing.T) {
 	isolate(t)
 	inbox.setWait(100 * time.Millisecond)
