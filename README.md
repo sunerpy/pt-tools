@@ -91,6 +91,7 @@ pt-tools（也写作 PTTools）是自托管的 PT 站点管理工具：刷流任
 - **[刷流任务](https://firlab.app/pt-tools/guide/brush)**：选一个站点和一台下载器就能开始，用站点凭证读种子列表，按优惠、剩余时间、体积和人数挑新种，按做种时长、分享率和平均上传速度删种，不需要 RSS 链接；同时下载数、任务总体积、每天加入的体积都可以限额。
 - **RSS 自动下载（可选）**：定时拉取订阅，用关键词、通配符或正则过滤标题，也可以用来刷流；免费期结束时没下完的种子按每条订阅的设置暂停或删除。
 - **下载器**：可以添加多个 qBittorrent 和 Transmission，按 RSS 订阅、站点、默认下载器的顺序决定推送到哪一个；推送前检查剩余空间和站点做种容量，按做种时长、分享率等条件清理旧种子，并保护 H&R 种子；种子可以[转移](https://firlab.app/pt-tools/guide/torrent-transfer)到另一台下载器继续做种。
+- **[分享率保护](https://firlab.app/pt-tools/guide/ratio-guard)**：站点记下的计费下载量比 pt-tools 推算的多出很多（例如站点把出口 IP 认成盒子、免费种按 100% 计下载），或者分享率异常下降时，停止这个站点的刷流、RSS、等免费、订阅与手动推送等全部新增下载，暂停它在下载的种子并马上通知；确认原因后在网页、App 或 ChatOps 里恢复。默认开启，只看下降速度，分享率低但没有异常下载时不会停刷流。
 - **ChatOps**：在 QQ（OneBot）、Telegram 和[飞书应用机器人](https://firlab.app/pt-tools/guide/chatops-feishu)（扫码就能建好机器人）里查看状态、暂停或删除种子、增删 RSS 订阅、追剧，每条命令都记入操作审计；RSS 上新通知支持静默时段、合并摘要、失败重试和每小时配额。
 - **浏览器扩展**：[PT Tools Helper](tools/browser-extension/README.md) 一键或定时同步站点 Cookie，并采集脱敏后的页面数据，用于申请新增站点。
 - **部署与维护**：Docker 镜像（amd64、arm64）、Linux 与 Windows 二进制和飞牛 fnOS 应用包，1Panel、Unraid、飞牛 fnOS 上有 Docker 应用定义；二进制部署可以在 Web 界面升级；每天定时备份数据库，可以在网页上恢复；访问站点和下载器可以走 HTTP、HTTPS 或 SOCKS5 代理，也可以只让选中的站点走代理。
@@ -179,7 +180,7 @@ Android App 的安装包（大多数手机用 `pt-tools-app-arm64-v8a.apk`）在
 ## 用法
 
 - **Web 界面**：站点、刷流任务、RSS、过滤规则、下载器、媒体库、自动清理和通知都在 Web 界面里配置；手机浏览器里同样的页面以卡片显示。
-- **ChatOps**：QQ、Telegram 和飞书应用机器人支持 `/help`、`/status`、`/version`、`/tasks`、`/sites`、`/torrents`、`/pause`、`/resume`、`/delete`、`/signin`、`/addrss`、`/delrss`，订阅与追剧的 `/sub`、`/follow`、`/subs`、`/runs`、`/today`、`/unlock`，AI 助手的 `/newchat`，以及 `/bind` 和 `/unbind`。通道的两栏名单决定谁能与机器人对话；名单里的账号可以用绑定码绑定，也可以在「ChatOps 绑定」页直接绑定，扫码一键创建飞书应用机器人时扫码的人会被直接绑定。完成绑定的账号都能执行管理命令，所以绑定码只发给信任的人。见 [ChatOps 快速开始](https://firlab.app/pt-tools/guide/chatops-quickstart)。
+- **ChatOps**：QQ、Telegram 和飞书应用机器人支持 `/help`、`/status`、`/version`、`/tasks`、`/sites`、`/torrents`、`/pause`、`/resume`、`/delete`、`/signin`、`/addrss`、`/delrss`，分享率保护的 `/guard`，订阅与追剧的 `/sub`、`/follow`、`/subs`、`/runs`、`/today`、`/unlock`，AI 助手的 `/newchat`，以及 `/bind` 和 `/unbind`。通道的两栏名单决定谁能与机器人对话；名单里的账号可以用绑定码绑定，也可以在「ChatOps 绑定」页直接绑定，扫码一键创建飞书应用机器人时扫码的人会被直接绑定。完成绑定的账号都能执行管理命令，所以绑定码只发给信任的人。见 [ChatOps 快速开始](https://firlab.app/pt-tools/guide/chatops-quickstart)。
 - **命令行**：`pt-tools web` 启动服务，`pt-tools db backup`、`pt-tools db restore` 备份与恢复数据，`pt-tools secret` 导出、导入加密密钥，`pt-tools clean` 预览并清理已轮转的日志、暂存种子和旧备份，`pt-tools mcp` 把 MCP 工具接给只支持 stdio 的客户端，`pt-tools relay serve` 自己运行远程访问的 relay，见[命令行](https://firlab.app/pt-tools/reference/cli)。
 
 ## 文档
@@ -196,6 +197,7 @@ Android App 的安装包（大多数手机用 `pt-tools-app-arm64-v8a.apk`）在
 | [RSS 订阅](https://firlab.app/pt-tools/guide/rss-subscription)                | 订阅、下载器选择、免费结束策略          |
 | [过滤规则与追剧](https://firlab.app/pt-tools/guide/filter-rules-tv-series)    | 关键词、通配符与正则规则                |
 | [自动删种与磁盘保护](https://firlab.app/pt-tools/guide/auto-cleanup)          | 清理条件、H&R 保护与剩余空间检查        |
+| [分享率保护](https://firlab.app/pt-tools/guide/ratio-guard)                   | 计费下载异常时停止新增下载与恢复        |
 | [登录状态与密钥备份](https://firlab.app/pt-tools/guide/site-login-monitoring) | 登录探测、封号提醒、每日签到与密钥备份  |
 | [ChatOps](https://firlab.app/pt-tools/guide/chatops-quickstart)               | QQ、Telegram、飞书、绑定与 RSS 上新通知 |
 | [升级与备份](https://firlab.app/pt-tools/guide/upgrade)                       | 各安装方式的升级、备份与恢复            |

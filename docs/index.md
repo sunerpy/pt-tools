@@ -73,6 +73,14 @@ home:
           kind: code
           text: 列表 50 个、符合条件 4 个、加入 2 个
         link: /guide/brush
+      - icon: download
+        title: 分享率保护
+        status: available
+        body: 站点记下的计费下载量比 pt-tools 推算的多出很多，或者分享率异常下降时，停止这个站点的刷流、RSS、等免费、订阅与手动推送，暂停它在下载的种子并马上通知。只看下降速度，分享率低时照常刷流；确认原因后一键恢复。
+        evidence:
+          kind: code
+          text: 分享率保护已停止加种
+        link: /guide/ratio-guard
       - icon: rss
         title: RSS 自动下载（可选）
         status: available
@@ -99,7 +107,6 @@ home:
         link: /guide/mobile-app
       - icon: sparkles
         title: AI 助手与 MCP
-        wide: true
         status: available
         body: 接一个 OpenAI 兼容的大模型，在网页、手机 App 或 Telegram、QQ、飞书里用自然语言查数据、搜索与推送种子、管理订阅；Claude、Cursor 这类 MCP 客户端也能接进来。改动类操作每次都要你确认。
         evidence:
@@ -149,6 +156,8 @@ home:
           body: 加种之前同样检查磁盘预留与站点做种容量，删种只动这个任务加的种子。
         - title: 收益按周期看
           body: 按日、周、月、季、年看上传与下载，最近 30 天每天一根柱子。
+        - title: 计费异常时停下
+          body: 站点记下的计费下载和 pt-tools 推算的对不上时，分享率保护停止这个站点加种、暂停在下的种子，恢复以后照常刷流。
       guide:
         text: 刷流任务
         link: /guide/brush

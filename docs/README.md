@@ -34,6 +34,7 @@
 - [RSS 订阅配置](guide/rss-subscription.md)：可选。订阅地址、选项、下载模式与故障排查，也可以用 RSS 刷流。
 - [过滤规则与追剧](guide/filter-rules-tv-series.md)：关键词、通配符、正则和组合规则。
 - [自动删种与磁盘保护](guide/auto-cleanup.md)：清理范围、H&R 保护、磁盘门禁、工作目录清理和任务记录清理。
+- [分享率保护](guide/ratio-guard.md)：站点的计费下载量比 pt-tools 预计的多出很多、或分享率异常下降时，停止这个站点的新增下载并暂停它在下载的种子：两种信号与默认阈值、停了哪些入口、怎么恢复、怎么调与限制。
 - [数据统计与每日战报](guide/user-stats.md)：每日快照、增量口径、走势图与每日战报。
 - [下载器助手](guide/downloader-assistant.md)：失效种子、补站点标签、替换 tracker 与失效种子定时扫描。
 - [转移做种](guide/torrent-transfer.md)：把种子搬到另一台下载器继续做种，路径映射与定时规则。
@@ -82,6 +83,7 @@
 - [远程访问协议](design/remote-access.md)：App 与 pt-tools 之间的配对链接、Noise 握手、隧道帧与 relay 的 v1 规范（用法见[远程访问](guide/remote-access.md)）。
 - [AI Agent 设计](design/phase5-agent.md)：内置 AI 助手实现以前的 Agent 设计草稿，写了 Agent 模式、接入路径与非目标；1.0.0 的做法见 [AI 助手](guide/assistant.md)。
 - [免费资格与到期处理全局安全方案](design/free-expiry-safety.md)：免费资格、延迟重推、到期暂停与多 RSS 归属的方案与实施记录，已随 1.0.0 发布。
+- [低分享率提示自动确认](design/low-ratio-notice.md)：NexusPHP 低分享率提示页的调研结论与按站点自动确认的设计，未实施。
 
 > [!NOTE]
 > `docs/design/` 记录设计契约和设计时的取舍：有的已经实现（例如 MCP Server、远程访问协议），有的没有按原设计实施（例如 AI Agent 设计）。当前用户可用能力以文档站、Web UI 与 Release 说明为准。
@@ -96,14 +98,14 @@
 
 下表的站点路径都相对于 `https://firlab.app/pt-tools/`，例如 `/en/` 就是 `https://firlab.app/pt-tools/en/`。
 
-| 本目录中的路径                                                                                                                                                                                                                | 站点路径                      | 说明                                                                                 |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------ |
-| `index.md`、`en/index.md`                                                                                                                                                                                                     | `/`、`/en/`                   | 首页，文字在 frontmatter 里，见下文「首页数据」                                      |
-| `guide/`、`reference/`、`configuration.md`、`faq.md`、`sites.md`                                                                                                                                                              | `/guide/*`、`/reference/*` 等 | 用户文档；`en/` 下同一路径是英文版，两种语言必须同时存在                             |
-| `development.md`、`design/chatops-mcp-agent.md`、`design/phase4-mcp.md`、`design/phase5-agent.md`                                                                                                                             | `/development`、`/design/*`   | 只有中文；英文站同一路径是同步脚本生成的指引页（不收录）                             |
-| `public/screens/`                                                                                                                                                                                                             | `/screens/*.webp`             | 首页与 README 的截图，见下文「截图」                                                 |
-| `guide/images/`                                                                                                                                                                                                               | 随页面发布                    | 页面引用的图片                                                                       |
-| `README.md`、`brand.md`、`design/webui-board-spec.md`、`design/media-hub-board-spec.md`、`design/home-nas-spec.md`、`design/remote-access.md`、`design/free-expiry-safety.md`、`guide/chatops-mcp-agent-design.md`、`readme/` | 不发布                        | 仓库内资料；`readme/` 是根目录 README 的英文版；协议规范从用户文档以 GitHub 链接引用 |
+| 本目录中的路径                                                                                                                                                                                                                                              | 站点路径                      | 说明                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------ |
+| `index.md`、`en/index.md`                                                                                                                                                                                                                                   | `/`、`/en/`                   | 首页，文字在 frontmatter 里，见下文「首页数据」                                      |
+| `guide/`、`reference/`、`configuration.md`、`faq.md`、`sites.md`                                                                                                                                                                                            | `/guide/*`、`/reference/*` 等 | 用户文档；`en/` 下同一路径是英文版，两种语言必须同时存在                             |
+| `development.md`、`design/chatops-mcp-agent.md`、`design/phase4-mcp.md`、`design/phase5-agent.md`                                                                                                                                                           | `/development`、`/design/*`   | 只有中文；英文站同一路径是同步脚本生成的指引页（不收录）                             |
+| `public/screens/`                                                                                                                                                                                                                                           | `/screens/*.webp`             | 首页与 README 的截图，见下文「截图」                                                 |
+| `guide/images/`                                                                                                                                                                                                                                             | 随页面发布                    | 页面引用的图片                                                                       |
+| `README.md`、`brand.md`、`design/webui-board-spec.md`、`design/media-hub-board-spec.md`、`design/home-nas-spec.md`、`design/remote-access.md`、`design/free-expiry-safety.md`、`design/low-ratio-notice.md`、`guide/chatops-mcp-agent-design.md`、`readme/` | 不发布                        | 仓库内资料；`readme/` 是根目录 README 的英文版；协议规范从用户文档以 GitHub 链接引用 |
 
 `web/frontend/public/logo.svg` 与 `web/frontend/public/logo-dark.svg` 也会同步过去：`logo.svg` 是站点图标和浅色主题导航栏里的标志，`logo-dark.svg` 是深色主题导航栏里的标志。只改这两个文件的 PR 同样会触发下面的检查与发布。
 

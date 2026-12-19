@@ -74,6 +74,8 @@ ChatOps 的核心思路和 Hermes / MoviePilot 类似：在你熟悉的 IM 里�
 | `/resume <hash>`        | `/resume <hash>`         | 恢复指定种子                                                                                                     | 管理员 |
 | `/delete <hash>`        | `/delete <hash>`         | 删除种子（带二次确认）                                                                                           | 管理员 |
 | `/signin [站点]`        | `/signin [site]`         | 立即签到；不带站点时签到所有开启了自动签到、当天尚无结果的站点                                                   | 管理员 |
+| `/guard`                | `/guard`                 | 分享率保护的状态与已触发的站点；也可以写 `/分享率保护`，见[分享率保护](ratio-guard.md)                           | 普通   |
+| `/guard resume <站点>`  | `/guard resume <site>`   | 恢复已触发分享率保护的站点，同时开始保护暂停的种子；站点写 ID 或名称                                             | 管理员 |
 | `/bind <code>`          | `/bind <code>`           | 凭 8 字符绑定码将当前账号绑定到 pt-tools                                                                         | 任何人 |
 | `/unbind`               | `/unbind`                | 解除当前账号的绑定                                                                                               | 管理员 |
 | `/addrss`               | `/addrss`                | 互动添加 RSS 订阅（文本向导，或单行 `/addrss 站点 \| 名 \| URL \| 下载器`）                                      | 管理员 |
