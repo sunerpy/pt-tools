@@ -22,6 +22,7 @@ web/
 ├── api_filter_rule.go / api_rss_filter.go
 ├── api_maintenance.go           # Authenticated cleanup preview/confirm
 ├── api_version.go / api_log_level.go / api_favicon.go / api_levels.go
+├── api_wecom_callback.go        # WeCom self-built app callback, no session (signature + encryption in wecomapp)
 ├── api_tokens.go                # API token admin (/api/tokens), session only
 ├── api_qbit_compat.go           # qB-compatible entrance settings (/api/qbit-compat), session only
 ├── qbitcompat/                  # qB WebUI API v2 subset on its own port (M13): SID login with qbit:compat tokens
@@ -38,7 +39,7 @@ web/
 
 `Server` holds `ConfigStore`, `scheduler.Manager`, in-memory browser sessions, optional ChatOps dependencies, a QA hook, and the live `http.Server`.
 
-- `/login`, `/logout`, and `/api/ping` are public; normal APIs use `s.auth`.
+- `/login`, `/logout`, and `/api/ping` are public; normal APIs use `s.auth`. The WeCom self-built app callback `/api/notify/wecom/callback/{key}` (`api_wecom_callback.go`) is the one sessionless route that is meant to be on the internet: everything it accepts is checked in `wecomapp.ServeCallback` (random key, signature, encryption, timestamp, replay), unknown keys get 404, and `logPath` masks the key.
 - Browser sessions are in memory and intentionally expire on restart.
 - Default admin credentials come from `PT_ADMIN_USER`/`PT_ADMIN_PASS`; `PT_ADMIN_RESET=1` performs a startup reset.
 - Extension origins receive narrowly scoped CORS handling in `logMiddleware`.
@@ -79,6 +80,7 @@ Go 1.22+ path patterns and `r.PathValue` are used for some ChatOps routes; do no
 | `/api/v2/torrents/*`, `/api/torrents/*`, `/api/site/*` | Push/download/manage torrents                   |
 | `/api/filter-rules`, `/api/rss/*`                      | Filtering and RSS associations                  |
 | `/api/chatops/*`                                       | Channels, bindings, audit, RSS delivery logs    |
+| `/api/notify/wecom/callback/{key}`                     | WeCom self-built app callback (no session)      |
 | `/api/tokens`, `/api/app/v1/*`, `/mcp`                 | API token admin; App API and MCP for tokens     |
 | `/api/qbit-compat`                                     | qB-compatible entrance settings and status      |
 | `/servarr/radarr/api/v3/*`, `/servarr/sonarr/api/v3/*` | Servarr-compatible entrance for Seerr (tokens)  |

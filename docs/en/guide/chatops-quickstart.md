@@ -1,6 +1,6 @@
 # ChatOps quick start
 
-pt-tools has a built-in ChatOps layer: from a private chat in **QQ**, **Telegram** or **Feishu** you can check download status, control tasks and receive event notifications at any time, without opening a browser.
+pt-tools has a built-in ChatOps layer: from a private chat in **QQ**, **Telegram**, **Feishu** or **WeCom** you can check download status, control tasks and receive event notifications at any time, without opening a browser.
 
 ---
 
@@ -11,7 +11,7 @@ The idea is the same as in Hermes or MoviePilot: you send a command to a bot in 
 Highlights:
 
 - **Built-in commands** covering status queries, torrent control, task management and site sign-in
-- **Linked accounts only**: only linked accounts (with a binding code, with Link (绑定) on the ChatOps binding (ChatOps 绑定) page, or the person who scanned when the Feishu app bot was created with a QR code) can run commands; QQ, Telegram and Feishu app bot channels also check the sender against the channel's allow lists first
+- **Linked accounts only**: only linked accounts (with a binding code, with Link (绑定) on the ChatOps binding (ChatOps 绑定) page, or the person who scanned when the Feishu app bot was created with a QR code) can run commands; QQ, Telegram, Feishu app bot and WeCom self-built app channels also check the sender against the channel's allow lists first
 - **Binding codes**: an 8-character one-time code, valid for 5 minutes by default (from 1 hour up to no expiry if you choose), generated in the web UI and sent to the person whose account you want to link
 - **An audit trail**: the result, latency and sender of every command are recorded in the `action_audit` table
 - **Encryption at rest**: credentials such as the bot token and the access token are stored encrypted with AES-GCM, so a screenshot never shows them in plain text
@@ -21,17 +21,18 @@ Highlights:
 
 ## Supported channels
 
-| Channel                          | Protocol                              | Inbound commands | Outbound notifications | Recommended for                                                                                                                       |
-| -------------------------------- | ------------------------------------- | :--------------: | :--------------------: | ------------------------------------------------------------------------------------------------------------------------------------- |
-| **QQ OneBot**                    | OneBot v11 reverse WebSocket          |        ✅        |           ✅           | People whose everyday chat app is QQ                                                                                                  |
-| **Telegram**                     | Bot API long polling                  |        ✅        |           ✅           | People outside mainland China, or who need notifications over the open internet                                                       |
-| **Feishu app bot**               | Long connection (official SDK)        |        ✅        |           ✅           | People who use Feishu; it can be created by scanning a QR code; see [Feishu app bot](chatops-feishu.md)                               |
-| **WeCom group bot**              | WeCom webhook                         |        ❌        |           ✅           | Outbound notifications (alerts in a group); see [More notification channels](notify-channels.md)                                      |
-| **DingTalk / Feishu group bots** | Webhook (optional signing)            |        ❌        |           ✅           | Outbound notifications; see [More notification channels](notify-channels.md)                                                          |
-| **Bark / ServerChan / ntfy**     | Their push APIs                       |        ❌        |           ✅           | Notifications on your phone; see [More notification channels](notify-channels.md)                                                     |
-| **Generic webhook**              | HTTP (optional HMAC-SHA256 signature) |        ❌        |           ✅           | Your own services, such as n8n, Home Assistant, Discord or Slack; see [More notification channels](notify-channels.md#custom-webhook) |
+| Channel                          | Protocol                              | Inbound commands | Outbound notifications | Recommended for                                                                                                                                                                  |
+| -------------------------------- | ------------------------------------- | :--------------: | :--------------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **QQ OneBot**                    | OneBot v11 reverse WebSocket          |        ✅        |           ✅           | People whose everyday chat app is QQ                                                                                                                                             |
+| **Telegram**                     | Bot API long polling                  |        ✅        |           ✅           | People outside mainland China, or who need notifications over the open internet                                                                                                  |
+| **Feishu app bot**               | Long connection (official SDK)        |        ✅        |           ✅           | People who use Feishu; it can be created by scanning a QR code; see [Feishu app bot](chatops-feishu.md)                                                                          |
+| **WeCom self-built app**         | Server API + message callback         |        ✅        |           ✅           | People who use WeCom; receiving commands needs the callback address on the internet through a reverse proxy, see [WeCom self-built app](notify-channels.md#wecom-self-built-app) |
+| **WeCom group bot**              | WeCom webhook                         |        ❌        |           ✅           | Outbound notifications (alerts in a group); see [More notification channels](notify-channels.md)                                                                                 |
+| **DingTalk / Feishu group bots** | Webhook (optional signing)            |        ❌        |           ✅           | Outbound notifications; see [More notification channels](notify-channels.md)                                                                                                     |
+| **Bark / ServerChan / ntfy**     | Their push APIs                       |        ❌        |           ✅           | Notifications on your phone; see [More notification channels](notify-channels.md)                                                                                                |
+| **Generic webhook**              | HTTP (optional HMAC-SHA256 signature) |        ❌        |           ✅           | Your own services, such as n8n, Home Assistant, Discord or Slack; see [More notification channels](notify-channels.md#custom-webhook)                                            |
 
-> Inbound commands (chat app → pt-tools) need a two-way connection; the webhook channels only push outbound.
+> Inbound commands (chat app → pt-tools) need a two-way connection; the webhook channels only push outbound. For the WeCom self-built app, inbound means WeCom calling an address on pt-tools, which has to be reachable from the internet.
 
 ---
 
@@ -46,12 +47,15 @@ Do you want to send commands to pt-tools from a chat app?
 │        ├── Yes → QQ OneBot (NapCat)  →  docs/en/guide/chatops-qq-napcat.md
 │        └── No → Do you use Feishu?
 │                  ├── Yes → Feishu app bot  →  docs/en/guide/chatops-feishu.md
-│                  └── No → Can you reach Telegram?
-│                            ├── Yes → Telegram bot  →  docs/en/guide/chatops-telegram.md
-│                            └── No → Use Telegram through a proxy
+│                  └── No → Do you use WeCom, and can you put one address on the internet through a reverse proxy?
+│                            ├── Yes → WeCom self-built app  →  docs/en/guide/notify-channels.md
+│                            └── No → Can you reach Telegram?
+│                                      ├── Yes → Telegram bot  →  docs/en/guide/chatops-telegram.md
+│                                      └── No → Use Telegram through a proxy
 │
 └── Only outbound notifications (events pushed to a group)?
      ├── A WeCom, DingTalk or Feishu group → the matching group bot (docs/en/guide/notify-channels.md)
+     ├── Individual members in WeCom → the WeCom self-built app (docs/en/guide/notify-channels.md)
      ├── Your phone → Bark, ServerChan or ntfy (docs/en/guide/notify-channels.md)
      └── Your own service (n8n, Home Assistant and the like) → the generic webhook (docs/en/guide/notify-channels.md)
 ```
@@ -104,6 +108,7 @@ Continue with the guide for the channel you chose:
 - **QQ (NapCat)** → [QQ through OneBot (NapCat)](chatops-qq-napcat.md)
 - **Telegram** → [Telegram bot](chatops-telegram.md)
 - **Feishu app bot** → [Feishu app bot](chatops-feishu.md)
+- **WeCom self-built app** → [WeCom self-built app](notify-channels.md#wecom-self-built-app)
 
 Once it is set up, open the audit log page of the web UI (`/chatops/audit`) to confirm that commands run and are recorded.
 
