@@ -1,0 +1,289 @@
+package wecomaibot
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sunerpy/pt-tools/internal/notify"
+)
+
+const admins = `"admin_users":["zhangsan"],"allowed_users":["lisi"]`
+
+// 单聊文本消息交给 ChatOps：渠道 wecom_aibot、用户是 from.userid、会话是单聊、带回调的 req_id；
+// 回复用回复帧 aibot_respond_msg（req_id 与回调相同），发一条结束了的流式消息。
+func TestInboundTextAndReply(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	ch, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	logs := captureLogs(ch)
+	require.NoError(t, fc.send(textCallback("REQ-1", "MSG-1", "zhangsan", "", " /status ")))
+	in := rec.wait(t)
+	assert.Equal(t, notify.InboundMessage{
+		ChannelType: ChannelType, SourceConfID: 7, ChannelUserID: "zhangsan", Username: "zhangsan",
+		ChatID: "zhangsan", MessageType: "private", Text: "/status", MessageID: "REQ-1",
+	}, in)
+	assert.NotContains(t, allLogs(logs), "/status", "日志不写正文")
+
+	// liveNotifyManager.Reply 发的就是这个样子
+	err := ch.Send(context.Background(), notify.Notification{
+		Text: "运行中", UserID: in.ChannelUserID, OriginalMessageID: in.MessageID,
+		Targets: map[string]string{"chat_id": in.ChatID, "message_type": in.MessageType},
+	})
+	require.NoError(t, err)
+	g := f.waitFrame(t)
+	assert.Equal(t, cmdRespondMsg, g.Cmd)
+	assert.Equal(t, "REQ-1", g.ReqID)
+	content, finish := streamContent(t, g)
+	assert.Equal(t, "运行中", content)
+	assert.True(t, finish)
+
+	// 同一条消息的第二段回复照样用回复帧（流式消息的 id 不同）
+	require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "第二段", OriginalMessageID: "REQ-1", Targets: map[string]string{"chat_id": "zhangsan"}}))
+	g2 := f.waitFrame(t)
+	assert.Equal(t, cmdRespondMsg, g2.Cmd)
+	assert.NotEqual(t, g.Body["stream"].(map[string]any)["id"], g2.Body["stream"].(map[string]any)["id"])
+}
+
+// 回复帧被企业微信拒绝时改用主动推送发到同一个会话。
+func TestReplyFallsBackToPush(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	f.set(func(f *fakeWeCom) {
+		f.ack = func(g gotFrame) (int, string) {
+			if g.Cmd == cmdRespondMsg {
+				return 600039, "reply expired"
+			}
+			return 0, "ok"
+		}
+	})
+	ch, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	require.NoError(t, fc.send(textCallback("REQ-1", "MSG-1", "zhangsan", "", "hi")))
+	in := rec.wait(t)
+	require.NoError(t, ch.Send(context.Background(), notify.Notification{Text: "答复", OriginalMessageID: in.MessageID, Targets: map[string]string{"chat_id": in.ChatID}}))
+	assert.Equal(t, cmdRespondMsg, f.waitFrame(t).Cmd)
+	g := f.waitFrame(t)
+	assert.Equal(t, cmdSendMsg, g.Cmd)
+	assert.Equal(t, "zhangsan", g.Body["chatid"])
+	assert.EqualValues(t, chatTypeSingle, g.Body["chat_type"])
+	assert.Equal(t, "答复", markdownContent(g))
+}
+
+// 群聊：去掉开头的 @机器人，会话是群的 chatid，回复与推送用群聊（chat_type 2）。
+func TestInboundGroup(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	ch, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	require.NoError(t, fc.send(textCallback("REQ-G", "MSG-G", "lisi", "wrkGROUP1", "@pt-tools\u2005/tasks 3")))
+	in := rec.wait(t)
+	assert.Equal(t, "/tasks 3", in.Text)
+	assert.Equal(t, "group", in.MessageType)
+	assert.Equal(t, "wrkGROUP1", in.ChatID)
+	assert.Equal(t, "lisi", in.ChannelUserID)
+
+	require.NoError(t, ch.Send(context.Background(), notify.Notification{Title: "日报", Text: "今天", Targets: map[string]string{"chat_id": "wrkGROUP1"}}))
+	g := f.waitFrame(t)
+	assert.Equal(t, cmdSendMsg, g.Cmd)
+	assert.EqualValues(t, chatTypeGroup, g.Body["chat_type"])
+	assert.Equal(t, "**日报**\n今天", markdownContent(g))
+}
+
+// 图文混排：文字项连起来交给 ChatOps，图片丢掉。
+func TestInboundMixed(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	require.NoError(t, fc.send(map[string]any{
+		"cmd": cmdMsgCallback, "headers": map[string]string{"req_id": "REQ-M"},
+		"body": map[string]any{
+			"msgid": "MSG-M", "aibotid": testBotID, "chatid": "wrkG", "chattype": "group",
+			"from": map[string]string{"userid": "zhangsan"}, "msgtype": "mixed",
+			"mixed": map[string]any{"msg_item": []any{
+				map[string]any{"msgtype": "text", "text": map[string]string{"content": "@机器人 这是今日的测试情况"}},
+				map[string]any{"msgtype": "image", "image": map[string]string{"url": "URL"}},
+				map[string]any{"msgtype": "text", "text": map[string]string{"content": "第二行"}},
+			}},
+		},
+	}))
+	in := rec.wait(t)
+	assert.Equal(t, "这是今日的测试情况\n第二行", in.Text)
+}
+
+// 别的消息类型（图片、语音、文件、视频）回一句不支持，不交给 ChatOps。
+func TestInboundUnsupported(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	for i, typ := range []string{"image", "voice", "file", "video"} {
+		reqID := "REQ-U" + string(rune('0'+i))
+		require.NoError(t, fc.send(map[string]any{
+			"cmd": cmdMsgCallback, "headers": map[string]string{"req_id": reqID},
+			"body": map[string]any{
+				"msgid": "MSG-U" + string(rune('0'+i)), "aibotid": testBotID, "chattype": "single",
+				"from": map[string]string{"userid": "zhangsan"}, "msgtype": typ,
+				typ: map[string]string{"url": "URL", "aeskey": "K", "content": "语音转成的文字"},
+			},
+		}))
+		g := f.waitFrame(t)
+		assert.Equal(t, cmdRespondMsg, g.Cmd, typ)
+		assert.Equal(t, reqID, g.ReqID)
+		content, _ := streamContent(t, g)
+		assert.Equal(t, unsupportedText, content)
+	}
+	rec.none(t, 100*time.Millisecond)
+}
+
+// 名单外的人：单聊回一条带 UserID 的提示（10 分钟一次），群里不回；都不交给 ChatOps。
+func TestInboundNotPermitted(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	require.NoError(t, fc.send(textCallback("REQ-S1", "MSG-S1", "Stranger", "", "/status")))
+	g := f.waitFrame(t)
+	assert.Equal(t, cmdRespondMsg, g.Cmd)
+	content, _ := streamContent(t, g)
+	assert.Contains(t, content, "Stranger")
+	require.NoError(t, fc.send(textCallback("REQ-S2", "MSG-S2", "Stranger", "", "/status")))
+	require.NoError(t, fc.send(textCallback("REQ-S3", "MSG-S3", "Stranger", "wrkG", "@bot /status")))
+	f.noFrame(t, 150*time.Millisecond)
+	rec.none(t, 50*time.Millisecond)
+
+	// 名单区分大小写
+	require.NoError(t, fc.send(textCallback("REQ-S4", "MSG-S4", "ZhangSan", "", "/status")))
+	rec.none(t, 100*time.Millisecond)
+}
+
+// 同一个 msgid 只处理一次；aibotid 不是这个机器人、带 compat_info 的回调不处理。
+func TestInboundDedupeAndForeign(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	for i := 0; i < 3; i++ {
+		require.NoError(t, fc.send(textCallback("REQ-D"+string(rune('0'+i)), "MSG-D", "zhangsan", "", "/help")))
+	}
+	rec.wait(t)
+	rec.none(t, 150*time.Millisecond)
+
+	foreign := textCallback("REQ-F", "MSG-F", "zhangsan", "", "/help")
+	foreign["body"].(map[string]any)["aibotid"] = "other-bot"
+	require.NoError(t, fc.send(foreign))
+	compat := textCallback("REQ-C", "MSG-C", "zhangsan", "", "/help")
+	compat["body"].(map[string]any)["compat_info"] = map[string]string{"source": "ai_assistant"}
+	require.NoError(t, fc.send(compat))
+	rec.none(t, 150*time.Millisecond)
+	f.noFrame(t, 50*time.Millisecond)
+}
+
+// 同一个人的消息一条处理完才处理下一条；不同的人并行。
+func TestInboundSerialPerUser(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	rec.block = make(chan struct{})
+	require.NoError(t, fc.send(textCallback("R1", "M1", "zhangsan", "", "/delete 1")))
+	first := rec.wait(t)
+	assert.Equal(t, "/delete 1", first.Text)
+	require.NoError(t, fc.send(textCallback("R2", "M2", "zhangsan", "", "确认")))
+	rec.none(t, 100*time.Millisecond)
+	require.NoError(t, fc.send(textCallback("R3", "M3", "lisi", "", "/status")))
+	assert.Equal(t, "lisi", rec.wait(t).ChannelUserID, "别人的消息不用等")
+	close(rec.block)
+	assert.Equal(t, "确认", rec.wait(t).Text)
+}
+
+// 热重载交接：排着队、还没开始处理的消息交给重建的实例；正在处理的那条随旧实例取消。
+func TestInboundHandoffOnReload(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	old, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	rec.block = make(chan struct{}) // 一直不收尾，只有 ctx 取消才返回
+	require.NoError(t, fc.send(textCallback("R1", "M1", "zhangsan", "", "第一条")))
+	rec.wait(t)
+	require.NoError(t, fc.send(textCallback("R2", "M2", "zhangsan", "", "第二条")))
+	time.Sleep(50 * time.Millisecond)
+
+	next := newTestChannel(t, f, 7, baseConfig(admins))
+	rec2 := newRecorder()
+	next.OnInbound(rec2.handler)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, old.Close(ctx))
+	f.waitSubscribed(t)
+	got := rec2.wait(t)
+	assert.Equal(t, "第二条", got.Text)
+	assert.Equal(t, "R2", got.MessageID)
+	rec.none(t, 50*time.Millisecond)
+}
+
+// 交接等不到新实例（通道停用）时丢掉并记一条 Warn。
+func TestInboundHandoffTimeout(t *testing.T) {
+	isolate(t)
+	inbox.setWait(100 * time.Millisecond)
+	f := newFakeWeCom(t, false)
+	old, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	rec.block = make(chan struct{})
+	require.NoError(t, fc.send(textCallback("R1", "M1", "zhangsan", "", "第一条")))
+	rec.wait(t)
+	require.NoError(t, fc.send(textCallback("R2", "M2", "zhangsan", "", "第二条")))
+	time.Sleep(30 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, old.Close(ctx))
+	waitFor(t, func() bool {
+		inbox.mu.Lock()
+		defer inbox.mu.Unlock()
+		return len(inbox.queues) == 0
+	}, "丢掉排队的消息")
+	rec.none(t, 50*time.Millisecond)
+}
+
+// 排队满了：回一句发得太快，不交给 ChatOps。
+func TestInboundQueueFull(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	rec.block = make(chan struct{})
+	require.NoError(t, fc.send(textCallback("R0", "M0", "zhangsan", "", "处理中")))
+	rec.wait(t)
+	for i := 1; i <= userQueueSize; i++ {
+		require.NoError(t, fc.send(textCallback("R"+strings.Repeat("x", i), "M"+strings.Repeat("x", i), "zhangsan", "", "排队")))
+	}
+	require.NoError(t, fc.send(textCallback("R-full", "M-full", "zhangsan", "", "满了")))
+	g := f.waitFrame(t)
+	assert.Equal(t, "R-full", g.ReqID)
+	content, _ := streamContent(t, g)
+	assert.Equal(t, busyText, content)
+	// 收尾：排着的 8 条都处理完，不留给下一个测试
+	close(rec.block)
+	for i := 0; i < userQueueSize; i++ {
+		assert.Equal(t, "排队", rec.wait(t).Text)
+	}
+}
+
+// 发出超过 30 分钟的消息（带 create_time 时）不执行。
+func TestInboundExpired(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	_, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	old := textCallback("R1", "M1", "zhangsan", "", "/delete 1")
+	old["body"].(map[string]any)["create_time"] = time.Now().Add(-time.Hour).Unix()
+	require.NoError(t, fc.send(old))
+	rec.none(t, 150*time.Millisecond)
+}
+
+func TestStripMention(t *testing.T) {
+	for in, want := range map[string]string{
+		"@RobotA hello robot": " hello robot",
+		"  @pt\u2005/status":  "\u2005/status",
+		"@机器人 这是今日的测试情况":      " 这是今日的测试情况",
+		"/status":             "/status",
+		"@onlymention":        "",
+		"hello @RobotA":       "hello @RobotA",
+	} {
+		assert.Equal(t, want, stripMention(in), in)
+	}
+}

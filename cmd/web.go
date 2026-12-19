@@ -44,6 +44,7 @@ import (
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/serverchan"
 	telegramadapter "github.com/sunerpy/pt-tools/internal/notify/adapter/telegram"
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecom"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomaibot"
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 )
 
@@ -719,6 +720,8 @@ func bootstrapChatOps(
 	chain.SetLogf(log.Warnf)
 	chain.SetTemplates(liveManager.templates)
 
+	// 企业微信智能机器人只能推送到给它发过消息的会话：会话名单存在 app_meta 表里，重启以后照样认得
+	wecomaibot.SetChatStore(wecomaibot.NewAppMetaStore(db))
 	channels, err := initEnabledChannels(ctx, db, registry, chain.Process, log)
 	if err != nil {
 		return nil, fmt.Errorf("初始化通知通道失败: %w", err)
