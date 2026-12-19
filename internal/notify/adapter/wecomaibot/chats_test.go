@@ -22,7 +22,7 @@ func TestAppMetaStoreRoundTrip(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "meta.db")), &gorm.Config{})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		if sqlDB, err := db.DB(); err == nil {
+		if sqlDB, derr := db.DB(); derr == nil {
 			_ = sqlDB.Close()
 		}
 	})
