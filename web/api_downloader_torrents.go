@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,9 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/events"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 )
@@ -612,6 +615,101 @@ func (s *Server) apiDownloaderTorrentActions(w http.ResponseWriter, r *http.Requ
 
 var errUnsupportedAction = errors.New("不支持的 action")
 
+// 连数据删时只删了种子的说明：确实共用数据，或者读不到文件列表、没法确认（qBittorrent 不建子文件夹的多文件种子）。
+const (
+	sharedDataKeptNote = "数据还被这台下载器里别的种子用着（例如辅种），只删了种子、留下数据"
+	unsureDataKeptNote = "读不到文件列表，没法确认数据有没有被这台下载器里别的种子用着，只删了种子、留下数据"
+)
+
+// splitSharedTargets 把连数据删的一批分成三组：数据确实还被这一批以外的种子用着的（shared）、读不到文件列表没法确认的
+// （unsure），这两组只删种子；以及可以连数据删的（rest，含下载器里已经没有的）。读不到种子列表时返回错误（不删）。
+func splitSharedTargets(dl downloader.Downloader, targets []TorrentActionTarget) (shared, unsure, rest []TorrentActionTarget, err error) {
+	if len(targets) == 0 {
+		return nil, nil, nil, nil
+	}
+	all, err := dl.GetAllTorrents()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	byID := make(map[string]downloader.Torrent, len(all))
+	for _, t := range all {
+		byID[t.ID] = t
+		byID[strings.ToLower(t.InfoHash)] = t
+	}
+	var sel []downloader.Torrent
+	targetOf := map[string]TorrentActionTarget{}
+	deleting := map[string]bool{}
+	for _, tg := range targets {
+		t, ok := byID[tg.TaskID]
+		if !ok {
+			t, ok = byID[strings.ToLower(tg.TaskID)]
+		}
+		if !ok {
+			rest = append(rest, tg)
+			continue
+		}
+		sel = append(sel, t)
+		targetOf[downloader.TorrentKey(t)] = tg
+		deleting[downloader.TorrentKey(t)] = true
+	}
+	ds := downloader.NewDataSharing(all, downloader.FilesOf(dl))
+	withData, keepData := ds.KeepSharedData(sel)
+	for _, t := range keepData {
+		sure, _ := ds.Check(t)
+		if slices.ContainsFunc(sure, func(o downloader.Torrent) bool { return !deleting[downloader.TorrentKey(o)] }) {
+			shared = append(shared, targetOf[downloader.TorrentKey(t)])
+		} else {
+			unsure = append(unsure, targetOf[downloader.TorrentKey(t)])
+		}
+	}
+	for _, t := range withData {
+		rest = append(rest, targetOf[downloader.TorrentKey(t)])
+	}
+	return shared, unsure, rest, nil
+}
+
+// removeTargets 删一批种子（withData 时连数据），整批失败时逐个再删；成功的结果带上 note。
+func removeTargets(dl downloader.Downloader, rec downloaderRecord, targets []TorrentActionTarget, withData bool, note string,
+	resp *BatchTorrentActionResponse,
+) {
+	if len(targets) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(targets))
+	for _, tg := range targets {
+		ids = append(ids, tg.TaskID)
+	}
+	ok := func(tg TorrentActionTarget) {
+		resp.SuccessCount++
+		resp.Results = append(resp.Results, BatchTorrentActionResult{
+			DownloaderID: tg.DownloaderID, DownloaderName: rec.Name, TaskID: tg.TaskID, Success: true, Message: note,
+		})
+	}
+	if dl.RemoveTorrents(ids, withData) == nil {
+		for _, tg := range targets {
+			ok(tg)
+		}
+		return
+	}
+	for _, tg := range targets {
+		if err := dl.RemoveTorrent(tg.TaskID, withData); err != nil {
+			failTargets(rec, []TorrentActionTarget{tg}, err.Error(), resp)
+			continue
+		}
+		ok(tg)
+	}
+}
+
+// failTargets 把一批种子记成没做成，原因是 msg。
+func failTargets(rec downloaderRecord, targets []TorrentActionTarget, msg string, resp *BatchTorrentActionResponse) {
+	for _, tg := range targets {
+		resp.FailedCount++
+		resp.Results = append(resp.Results, BatchTorrentActionResult{
+			DownloaderID: tg.DownloaderID, DownloaderName: rec.Name, TaskID: tg.TaskID, Success: false, Message: msg,
+		})
+	}
+}
+
 // runTorrentActions 对一批种子做同一个操作（暂停、继续、删除、连数据删除、改保存目录、重新校验、保留、取消保留），按下载器分组，
 // 整批失败时逐个重试，返回每个种子的结果。不认识的操作返回 errUnsupportedAction。
 func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRequest) (BatchTorrentActionResponse, error) {
@@ -676,7 +774,18 @@ func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRe
 		switch action {
 		case "keep", "unkeep":
 			keepTorrents(dl, rec, targets, action == "keep", &resp)
-		case "pause", "resume", "delete", "delete_with_files":
+		case "delete_with_files":
+			// 数据还被这台下载器里这一批以外的种子用着（辅种和原种子共用一份数据）：只删种子、留下数据，否则另一个种子就坏了。
+			// 读不到种子列表时不删（没法确认）
+			shared, unsure, rest, err := splitSharedTargets(dl, targets)
+			if err != nil {
+				failTargets(rec, targets, "读不到下载器里的种子，没法确认数据有没有别的种子用着，没有删除: "+err.Error(), &resp)
+				continue
+			}
+			removeTargets(dl, rec, shared, false, sharedDataKeptNote, &resp)
+			removeTargets(dl, rec, unsure, false, unsureDataKeptNote, &resp)
+			removeTargets(dl, rec, rest, true, "", &resp)
+		case "pause", "resume", "delete":
 			var batchErr error
 			switch action {
 			case "pause":
@@ -685,8 +794,6 @@ func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRe
 				batchErr = dl.ResumeTorrents(ids)
 			case "delete":
 				batchErr = dl.RemoveTorrents(ids, false)
-			case "delete_with_files":
-				batchErr = dl.RemoveTorrents(ids, true)
 			}
 
 			if batchErr == nil {
@@ -711,8 +818,6 @@ func (s *Server) runTorrentActions(ctx context.Context, req BatchTorrentActionRe
 					singleErr = dl.ResumeTorrent(target.TaskID)
 				case "delete":
 					singleErr = dl.RemoveTorrent(target.TaskID, false)
-				case "delete_with_files":
-					singleErr = dl.RemoveTorrent(target.TaskID, true)
 				}
 
 				if singleErr != nil {
@@ -853,6 +958,13 @@ func (s *Server) apiAddDownloaderTorrent(w http.ResponseWriter, r *http.Request)
 		source = strings.TrimSpace(req.SourceURL)
 	}
 
+	// 分享率保护：按种子文件的 tracker（种子地址按主机名）认站点，站点已触发时不添加。磁力链接认不出站点，放行
+	site := downloaderAddSite(newDownloaderAddResolver(), torrentBytes, source)
+	if _, tripped := guard.Default().Tripped(site); tripped {
+		http.Error(w, ptinternal.GuardBlockedMessage(site), http.StatusConflict)
+		return
+	}
+
 	resp := AddDownloaderTorrentResponse{Results: make([]AddDownloaderTorrentResult, 0, len(records))}
 	for _, rec := range records {
 		dl, err := acquireDownloader(r.Context(), dm, rec.Name)
@@ -866,55 +978,84 @@ func (s *Server) apiAddDownloaderTorrent(w http.ResponseWriter, r *http.Request)
 			})
 			continue
 		}
-		release, guardErr := reserveDownloaderAddDiskBudget(r.Context(), dl, torrentBytes, source)
-		if guardErr != nil {
-			resp.FailedCount++
-			resp.Results = append(resp.Results, AddDownloaderTorrentResult{
-				DownloaderID:   rec.ID,
-				DownloaderName: rec.Name,
-				Success:        false,
-				Message:        guardErr.Error(),
-			})
-			continue
-		}
-
-		var result downloader.AddTorrentResult
-		if len(torrentBytes) > 0 {
-			result, err = dl.AddTorrentFileEx(torrentBytes, opt)
-		} else {
-			result, err = dl.AddTorrentEx(source, opt)
-		}
-		if err != nil || !result.Success {
-			release()
-		}
-
-		if err != nil {
-			resp.FailedCount++
-			resp.Results = append(resp.Results, AddDownloaderTorrentResult{
-				DownloaderID:   rec.ID,
-				DownloaderName: rec.Name,
-				Success:        false,
-				Message:        err.Error(),
-			})
-			continue
-		}
-
-		if result.Success {
+		item := addToDownloader(r.Context(), dl, rec, site, torrentBytes, source, opt)
+		if item.Success {
 			resp.SuccessCount++
 		} else {
 			resp.FailedCount++
 		}
-		resp.Results = append(resp.Results, AddDownloaderTorrentResult{
-			DownloaderID:   rec.ID,
-			DownloaderName: rec.Name,
-			Success:        result.Success,
-			TaskID:         result.ID,
-			Hash:           result.Hash,
-			Message:        fmt.Sprint(result.Message),
-		})
+		resp.Results = append(resp.Results, item)
 	}
 
 	writeJSON(w, resp)
+}
+
+// newDownloaderAddResolver 是下载器页面直接添加时认站点用的解析器（测试里换成只认测试站点的）。
+var newDownloaderAddResolver = v2.NewTrackerResolver
+
+// downloaderAddSite 认出下载器页面直接添加的种子属于哪个站点（分享率保护按站点拦）：有种子文件时按文件里的 tracker，
+// 否则按种子地址的主机名（站点的下载链接）。磁力链接与认不出的返回空（放行）。
+func downloaderAddSite(resolver *v2.TrackerResolver, torrentBytes []byte, source string) string {
+	if len(torrentBytes) > 0 {
+		parsed, err := v2.ParseTorrent(torrentBytes)
+		if err != nil {
+			return ""
+		}
+		urls := []string{parsed.Announce}
+		for _, tier := range parsed.AnnounceList {
+			urls = append(urls, tier...)
+		}
+		for _, u := range urls {
+			if id, ok := resolver.Resolve(u); ok {
+				return id
+			}
+		}
+		return ""
+	}
+	if source == "" || strings.HasPrefix(strings.ToLower(source), "magnet:") {
+		return ""
+	}
+	if id, ok := resolver.Resolve(source); ok {
+		return id
+	}
+	return ""
+}
+
+// addToDownloader 把种子加进一台下载器：分享率保护（持站点读锁到加入返回）、磁盘保护，再加入。
+// 锁的顺序与推送一样：先保护读锁，再 PushMutex（在 reserveDownloaderAddDiskBudget 里）。
+func addToDownloader(ctx context.Context, dl downloader.Downloader, rec downloaderRecord, site string, torrentBytes []byte, source string,
+	opt downloader.AddTorrentOptions,
+) AddDownloaderTorrentResult {
+	item := AddDownloaderTorrentResult{DownloaderID: rec.ID, DownloaderName: rec.Name}
+	hold, err := guard.Default().Hold(site)
+	if err != nil {
+		item.Message = ptinternal.GuardBlockedMessage(site)
+		return item
+	}
+	defer hold()
+	release, err := reserveDownloaderAddDiskBudget(ctx, dl, torrentBytes, source)
+	if err != nil {
+		item.Message = err.Error()
+		return item
+	}
+
+	var result downloader.AddTorrentResult
+	if len(torrentBytes) > 0 {
+		result, err = dl.AddTorrentFileEx(torrentBytes, opt)
+	} else {
+		result, err = dl.AddTorrentEx(source, opt)
+	}
+	// 推送前辅种缓存的这台下载器的种子列表里没有刚加的这个（报错时也丢：可能其实加进去了，#933 刷流评审）
+	ptinternal.ForgetPushList(rec.ID)
+	if err != nil || !result.Success {
+		release()
+	}
+	if err != nil {
+		item.Message = err.Error()
+		return item
+	}
+	item.Success, item.TaskID, item.Hash, item.Message = result.Success, result.ID, result.Hash, fmt.Sprint(result.Message)
+	return item
 }
 
 // reserveDownloaderAddDiskBudget executes the disk-protect gate for the manual

@@ -3,6 +3,7 @@ package transmission
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -963,6 +964,21 @@ func TestTransmissionClientDoRequestRPCError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "RPC error") {
 		t.Errorf("expected RPC error message, got: %v", err)
+	}
+	// torrent-add 回了失败结果：一个都没加，调用方据此知道这次加入没有发生；别的请求的失败结果不算
+	if !errors.Is(err, downloader.ErrAddRejected) {
+		t.Errorf("torrent-add 的失败结果应当是 ErrAddRejected: %v", err)
+	}
+	if err.Error() != "RPC error: some error occurred" {
+		t.Errorf("错误文字不变: %q", err.Error())
+	}
+	_, err = transClient.doRequest("torrent-get", nil)
+	if err == nil || errors.Is(err, downloader.ErrAddRejected) {
+		t.Errorf("torrent-get 的失败结果不是 ErrAddRejected: %v", err)
+	}
+	_, err = transClient.AddTorrentFileExContext(context.Background(), []byte("d4:infod4:name1:aee"), downloader.AddTorrentOptions{})
+	if !errors.Is(err, downloader.ErrAddRejected) {
+		t.Errorf("加入时下载器回失败结果应当是 ErrAddRejected: %v", err)
 	}
 }
 

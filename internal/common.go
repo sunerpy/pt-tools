@@ -218,8 +218,9 @@ func ProcessTorrentsWithDownloaderByRSS(
 	}
 	result := runPushLoop(ctx, sp, dirPath, filePaths, gl.RetainHours)
 
-	sLogger().Infof("[种子推送完成] 站点=%s, RSS=%s, 总数=%d, 成功=%d, 失败=%d, 暂不推送=%d, 其他 RSS 的=%d, 跳过(过大)=%d, 磁盘满=%v",
-		siteName, rssCfg.Name, len(filePaths), result.success, result.failed, result.held, result.others, result.skippedTooLarge, result.diskFull)
+	sLogger().Infof("[种子推送完成] 站点=%s, RSS=%s, 总数=%d, 成功=%d, 失败=%d, 暂不推送=%d, 其他 RSS 的=%d, 跳过(过大)=%d, 磁盘满=%v, 分享率保护=%v",
+		siteName, rssCfg.Name, len(filePaths), result.success, result.failed, result.held, result.others, result.skippedTooLarge, result.diskFull,
+		result.guardBlocked)
 	return nil
 }
 
@@ -232,10 +233,12 @@ type pushLoopResult struct {
 	skippedTooLarge int
 	diskFull        bool
 	capacityFull    bool
+	// guardBlocked：站点的分享率保护已触发，这一轮停下了（文件都留着）
+	guardBlocked bool
 }
 
 // runPushLoop 遍历暂存目录中的 .torrent 逐个推送，并按磁盘保护语义分类处理：
-// 磁盘整体不足则停止本轮（break），单个种子过大则跳过继续，其余错误计入 failed。
+// 磁盘整体不足、站点容量满了、站点的分享率保护已触发则停止本轮（break），单个种子过大则跳过继续，其余错误计入 failed。
 // defer 的暂存清理注册在循环前，确保正常结束/磁盘满 break/过大 continue
 // 三种退出路径都执行暂存目录兜底清理（只清理本 RSS 的文件）。
 func runPushLoop(ctx context.Context, sp *stagedPush, dirPath string, filePaths []string, retainHours int) pushLoopResult {
@@ -264,6 +267,11 @@ LOOP:
 			// 站点容量满了，同一站点后面的种子也推不进去；文件留在暂存目录，下一轮再试
 			sLogger().Warnf("[站点容量] %s: 已达容量上限，停止本轮推送剩余 %d 个种子", sp.siteName, len(filePaths)-i-1)
 			result.capacityFull = true
+			break LOOP
+		case IsGuardBlocked(err):
+			// 站点的分享率保护已触发：同一站点后面的种子同样会被拦；文件都留在暂存目录，不算失败，恢复保护以后的轮次再推
+			sLogger().Warnf("[分享率保护] %s: 已停止新增下载，停止本轮推送剩余 %d 个种子，暂存文件保留", sp.siteName, len(filePaths)-i-1)
+			result.guardBlocked = true
 			break LOOP
 		default:
 			sLogger().Errorf("处理种子失败: %s, %v", file, err)
@@ -1431,7 +1439,9 @@ func downloadWorker[T models.ResType](
 // 认不出时照旧。info hash 原样当编号时，记录里没有站点的种子编号（FireFly 的链接是 tid=，DetailID 也取不到），推送前重新
 // 验证资格、通知里的下载按钮都没法按编号回站点取。
 // 猪猪的订阅格式也没有核实（订阅页提到 24 小时有效的短链），guid 同样可能是详情页地址或者没有：这两种情况依次从 <link>、
-// 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。别的站点不动。
+// 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。
+// TTG 的订阅格式没有核实（rsstools.php 要提交表单才建得出订阅）：guid 不是纯数字的种子编号时，依次从 guid、<link>、
+// 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
@@ -1464,6 +1474,15 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 			return item.GUID
 		}
 		for _, link := range append(rssItemLinks(item), guid) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaTTG:
+		if rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
 			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
 				return id
 			}

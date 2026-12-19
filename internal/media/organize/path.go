@@ -104,7 +104,7 @@ func (s *Service) buildPathPlan(ctx context.Context, req Request) (*Plan, error)
 		}
 		// 就是下载器里的种子：按种子整理，记录记在种子下（删种时清理入库链接、定期扫描、低空间清理都认得它）
 		treq := req
-		treq.SourcePath, treq.DownloaderID, treq.Hash = "", hit.DownloaderID, hit.TaskID
+		treq.SourcePath, treq.DownloaderID, treq.Hash = "", hit.DownloaderID, hit.Hash
 		tp, perr := s.buildTorrentPlan(ctx, treq)
 		if tp != nil {
 			tp.Notes = append(tp.Notes, fmt.Sprintf("「%s」是下载器「%s」里的种子「%s」：按种子整理（整理记录记在这个种子下，删种时清理入库链接、定期扫描都认得它）",

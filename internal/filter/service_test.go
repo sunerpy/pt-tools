@@ -1791,3 +1791,25 @@ func TestShouldNotifyForRSS(t *testing.T) {
 		assert.False(t, ok)
 	})
 }
+
+// MatchFields：title 只看标题，tag 只看副标题，both、空与不认识的两个都看（#935 P3 与 RSS 过滤规则共用）。
+func TestMatchFields(t *testing.T) {
+	m, err := NewMatcher(PatternKeyword, "fake")
+	require.NoError(t, err)
+	inTitle := MatchInput{Title: "Fake.Movie", Tag: "中字"}
+	inTag := MatchInput{Title: "Other", Tag: "fake 合集"}
+	cases := []struct {
+		field      models.MatchField
+		title, tag bool
+	}{
+		{models.MatchFieldTitle, true, false},
+		{models.MatchFieldTag, false, true},
+		{models.MatchFieldBoth, true, true},
+		{"", true, true},
+		{"weird", true, true},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.title, MatchFields(m, c.field, inTitle), string(c.field))
+		assert.Equal(t, c.tag, MatchFields(m, c.field, inTag), string(c.field))
+	}
+}

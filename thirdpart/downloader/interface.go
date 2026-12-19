@@ -38,7 +38,29 @@ var (
 	// 与 ErrInsufficientSpace 区分：前者"盘还够，只是这个太大"，后者"盘本身不够了"。
 	ErrTorrentTooLarge = errors.New("torrent size exceeds available space")
 	ErrInvalidConfig   = errors.New("invalid configuration")
+	// ErrAddRejected 是加入种子时下载器明确回了一个都没加（qBittorrent 的 Fails.：种子无效或已经在下载器里；Transmission
+	// 的 torrent-add 回了失败结果）：调用方可以当成这次加入没有发生。响应超时、连不上等分不清加没加的不算。
+	ErrAddRejected = errors.New("add rejected by downloader")
 )
+
+// Running 报告种子是不是明确在跑：在下载、做种或排队。停着的（qBittorrent 4 的暂停、5 的停止，Transmission 的停止）之外，
+// 校验、出错（含文件丢失）、移动这些状态会盖住暂停，状态过去以后种子又是停着的；对这些状态调恢复是安全的。
+// 刷流交还暂停过的种子（见 scheduler.BrushRunning）、追剧接管刷流的种子时按它判断要不要先恢复。
+func Running(t Torrent) bool {
+	switch t.State {
+	case TorrentDownloading, TorrentSeeding, TorrentQueued:
+		return true
+	}
+	return false
+}
+
+// AddRejected 是下载器明确拒绝加入时返回的错误：文字是 msg，errors.Is(err, ErrAddRejected) 为真。
+func AddRejected(msg string) error { return addRejectedError{msg: msg} }
+
+type addRejectedError struct{ msg string }
+
+func (e addRejectedError) Error() string        { return e.msg }
+func (e addRejectedError) Is(target error) bool { return target == ErrAddRejected }
 
 type ClientStatus struct {
 	UpSpeed       int64 // 上传速度 (bytes/s)
@@ -132,7 +154,7 @@ type AddTorrentOptions struct {
 	SavePath string
 
 	// ForceSavePath 为真时一定按 SavePath 放：qBittorrent 另外传 autoTMM=false（默认用自动管理时会忽略 SavePath）；
-	// Transmission 本来就按 download-dir。只有「按条目建子目录」设置它
+	// Transmission 本来就按 download-dir。「按条目建子目录」、转移与辅种设置它
 	ForceSavePath bool
 
 	// Category 种子分类（可选）
@@ -154,10 +176,24 @@ type AddTorrentOptions struct {
 	// 0 表示不限制
 	DownloadSpeedLimitKBs int
 
-	// AdvanceOptions 高级选项（可选）
+	// AdvanceOptions 高级选项（可选）。qBittorrent 认 contentLayout（见 ContentLayout*）、rename 等
 	// 用于传递客户端特定的高级配置
 	AdvanceOptions map[string]any
+
+	// SkipHashCheck 为真时让下载器不校验、直接按完整数据加入（libtorrent 的 seed_mode）。只有 qBittorrent 认：
+	// 5.2 及以前叫 skip_checking，5.3 起改名 seedMode（WebAPI 2.16.0，qBittorrent #24724）；Transmission 没有这个选项，忽略。
+	// 只给辅种用：数据就是原种子那一份、文件路径与大小一致、每个文件都下完了（#1033）。转移做种的目标路径是按路径映射换算的，
+	// 要靠校验确认那里确实有这份数据，不要设
+	SkipHashCheck bool
 }
+
+// qBittorrent 加入种子时的内容布局（contentLayout）：原始是按种子里的路径放；创建子文件夹会给单文件种子套一层
+// 与文件同名（去掉扩展名）的文件夹；不创建子文件夹会去掉多文件种子的顶层文件夹。Transmission 一律按原样放。
+const (
+	ContentLayoutOriginal    = "Original"
+	ContentLayoutSubfolder   = "Subfolder"
+	ContentLayoutNoSubfolder = "NoSubfolder"
+)
 
 // EffectiveUploadLimitBytes returns the effective upload speed limit in bytes/second.
 // Priority: UploadSpeedLimitKBs (new) > UploadSpeedLimitMB (deprecated). Returns 0 for unlimited.

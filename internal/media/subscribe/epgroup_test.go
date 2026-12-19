@@ -129,8 +129,14 @@ func TestRegroup(t *testing.T) {
 	assert.Equal(t, meta.Meta{Episode: 10}, got)
 	assert.Equal(t, regrouped{}, res)
 	assert.Nil(t, none.forTorrent(meta.Meta{Season: 2}))
+	// 没选剧集组时也记下种子标题写的季与组（按文件认集时用，见 fileSpan），原来的映射不变
 	plain := newEpisodeMapper(nil, nil)
-	assert.Same(t, plain, plain.forTorrent(meta.Meta{Season: 2}), "没选剧集组时就是原来的映射")
+	cp := plain.forTorrent(meta.Meta{Season: 2, Group: " GRP "})
+	assert.NotSame(t, plain, cp)
+	assert.Equal(t, 2, cp.packSeason)
+	assert.Equal(t, "GRP", cp.packGroup)
+	assert.Zero(t, plain.packSeason)
+	assert.Empty(t, plain.packGroup)
 }
 
 // 文件名里只写了集：按种子标题写的组算（标题只写了集时是第 1 组）。

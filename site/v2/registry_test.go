@@ -189,6 +189,25 @@ func TestSiteRegistry_CreateSite_PigGo(t *testing.T) {
 	assert.Equal(t, v2.SitePigGo, site.Kind())
 }
 
+// TTG 用 Cookie：凭据入口按 Cookie 收，建出来的实例是 TTG 自己的站点类型。
+func TestSiteRegistry_CreateSite_TTG(t *testing.T) {
+	registry := v2.NewSiteRegistry(nil)
+
+	meta, ok := registry.Get("ttg")
+	require.True(t, ok)
+	assert.Equal(t, v2.SiteTTG, meta.Kind)
+	assert.Equal(t, v2.AuthMethodCookie, meta.AuthMethod)
+
+	_, err := registry.CreateSite("ttg", v2.SiteCredentials{}, "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires cookie")
+
+	site, err := registry.CreateSite("ttg", v2.SiteCredentials{Cookie: "uid=1; pass=FAKE"}, "")
+	require.NoError(t, err)
+	assert.Equal(t, "ttg", site.ID())
+	assert.Equal(t, v2.SiteTTG, site.Kind())
+}
+
 func TestSiteRegistry_CreateSite_CustomBaseURL(t *testing.T) {
 	registry := v2.NewSiteRegistry(nil)
 

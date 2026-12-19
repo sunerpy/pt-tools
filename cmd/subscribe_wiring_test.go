@@ -30,7 +30,7 @@ func TestNewSubscribeService(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{},
 		&models.MediaSubscribeSetting{}, &models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
 		&models.MediaTorrentBlock{},
 	))
 	store := core.NewConfigStore(global.GlobalDB)
@@ -69,6 +69,11 @@ func TestChatOpsSubscribeAdapter(t *testing.T) {
 	assert.Equal(t, "已入库 2/6，缺 2（等版本 1），不追 1", progressText(follow))
 	movie := &subscribe.SubscriptionView{MediaSubscription: models.MediaSubscription{MediaType: models.MediaKindMovie}, Progress: &subscribe.Progress{Total: 1, Downloading: 1}}
 	assert.Equal(t, "下载中", progressText(movie))
+	// #1046：下完、等整理入库的写明
+	tvDone := &subscribe.SubscriptionView{MediaSubscription: models.MediaSubscription{MediaType: models.MediaKindTV}, Progress: &subscribe.Progress{Total: 24, Downloading: 6, Downloaded: 6}}
+	assert.Equal(t, "已入库 0/24，下载中 6（已下完 6，等整理入库）", progressText(tvDone))
+	movieDone := &subscribe.SubscriptionView{MediaSubscription: models.MediaSubscription{MediaType: models.MediaKindMovie}, Progress: &subscribe.Progress{Total: 1, Downloading: 1, Downloaded: 1}}
+	assert.Equal(t, "已下完，等整理入库", progressText(movieDone))
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.Local)
 	later, earlier := now.Add(9*time.Hour), now.Add(-time.Minute)
 	assert.Equal(t, "10-21 21:00", nextSearchText(&models.MediaSubscription{Status: models.MediaSubActive, NextSearchAt: &later}, now))
@@ -94,7 +99,7 @@ func TestChatOpsSubscribeAdapterFlow(t *testing.T) {
 		&models.MediaSetting{}, &models.MediaWordRule{}, &models.MediaOverride{}, &models.MediaCache{},
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{},
 		&models.MediaSubscribeSetting{}, &models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
 		&models.MediaTorrentBlock{},
 	))
 	const key = "0123456789abcdef0123456789abcdef"

@@ -186,13 +186,18 @@ func TestFreeEnd_ReconcilesPendingPush(t *testing.T) {
 	pendingAt := time.Now().Add(-3 * time.Minute)
 	hash := "abcdef0123456789abcdef0123456789abcdef01"
 	notPushed := false
+	// 上一份在免费结束时被系统删掉过、以前也下完过：补上记账以后都按这一次新加的算
+	pausedAt, doneAt := time.Now().Add(-48*time.Hour), time.Now().Add(-72*time.Hour)
 	row := models.TorrentInfo{
 		SiteName: "s", TorrentID: "p1", Title: "Tp1", PauseOnFreeEnd: true, IsFree: true, IsPushed: &notPushed,
 		FreeLevel: "free", FreeValidity: "free_until", FreeEndTime: &end, TorrentHash: &hash,
 		DownloaderID: &ds.ID, DownloaderName: "qb1", PushPendingAt: &pendingAt,
+		IsPausedBySystem: true, PausedAt: &pausedAt, PauseReason: "免费期结束，自动删除（未完成）",
+		IsCompleted: true, CompletedAt: &doneAt, Progress: 100, FreeEndFailures: 4, FreeEndAlertedAt: &pausedAt,
 	}
 	require.NoError(t, db.DB.Create(&row).Error)
-	fake.torrents = append(fake.torrents, downloader.Torrent{ID: hash, InfoHash: hash, State: downloader.TorrentPaused})
+	// 任务编号是 Transmission 那样的数字：记账记 info hash
+	fake.torrents = append(fake.torrents, downloader.Torrent{ID: "7", InfoHash: hash, State: downloader.TorrentPaused, DateAdded: time.Now().Unix()})
 
 	goneAt := time.Now().Add(-40 * time.Minute)
 	gone := models.TorrentInfo{
@@ -210,12 +215,48 @@ func TestFreeEnd_ReconcilesPendingPush(t *testing.T) {
 	assert.Equal(t, hash, got.DownloaderTaskID)
 	assert.Nil(t, got.PushPendingAt)
 	require.NotNil(t, got.PausePlannedAt)
+	assert.False(t, got.IsPausedBySystem, "这一次是新加的，不算系统暂停")
+	assert.Nil(t, got.PausedAt)
+	assert.Empty(t, got.PauseReason)
+	assert.False(t, got.IsCompleted, "这一次还没下完")
+	assert.Zero(t, got.Progress)
+	assert.Zero(t, got.FreeEndFailures, "到期处理的失败次数与告警按这一次重新算")
+	assert.Nil(t, got.FreeEndAlertedAt)
 	assert.True(t, m.pending(row.ID), "补上记账以后登记了监控")
 	assert.Empty(t, fake.resumedIDs, "补记账时保持暂停，不自动开始")
 
 	g := reload(t, m, gone.ID)
 	assert.Nil(t, g.PushPendingAt, "下载器里没有、标记也早就过了：加入没发生，清掉标记")
 	assert.False(t, *g.IsPushed)
+	m.Stop()
+}
+
+// 对账找到的任务在推送标记以前就在下载器里（不是这一次加进去的）：补上记账，暂停标记与完成状态不动。
+func TestFreeEnd_ReconcileKeepsFlagsOfEarlierTorrent(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	ds := models.DownloaderSetting{Name: "qb1", Type: "qbittorrent", URL: "http://x", Enabled: true}
+	require.NoError(t, db.DB.Create(&ds).Error)
+	end := time.Now().Add(6 * time.Hour)
+	pendingAt := time.Now().Add(-3 * time.Minute)
+	pausedAt := time.Now().Add(-48 * time.Hour)
+	hash := "abcdef0123456789abcdef0123456789abcdef02"
+	notPushed := false
+	row := models.TorrentInfo{
+		SiteName: "s", TorrentID: "p3", Title: "Tp3", PauseOnFreeEnd: true, IsFree: true, IsPushed: &notPushed,
+		FreeLevel: "free", FreeValidity: "free_until", FreeEndTime: &end, TorrentHash: &hash,
+		DownloaderID: &ds.ID, DownloaderName: "qb1", PushPendingAt: &pendingAt,
+		IsPausedBySystem: true, PausedAt: &pausedAt, PauseReason: "免费期结束",
+	}
+	require.NoError(t, db.DB.Create(&row).Error)
+	for _, added := range []int64{pendingAt.Add(-time.Hour).Unix(), 0} {
+		fake.torrents = []downloader.Torrent{{ID: hash, InfoHash: hash, State: downloader.TorrentPaused, DateAdded: added}}
+		require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Where("id = ?", row.ID).Update("push_pending_at", pendingAt).Error)
+		m.reconcilePendingPushes()
+		got := reload(t, m, row.ID)
+		assert.Nil(t, got.PushPendingAt, "补上了记账")
+		assert.True(t, got.IsPausedBySystem, "加入时间 %d：分不清是不是这一次加的，暂停标记不动", added)
+	}
 	m.Stop()
 }
 
@@ -351,4 +392,132 @@ func TestFreeEnd_AlertWithoutFreeEndTime(t *testing.T) {
 	assert.Equal(t, 3, got.FreeEndFailures)
 	assert.NotNil(t, got.FreeEndAlertedAt, "第 3 次失败发了告警")
 	m.CancelTorrent(row.ID)
+}
+
+// 加入时间和推送标记在同一秒（标记写在确认下载器里没有以后、紧挨着加入）：算这一次加的。
+// 免费结束时间不知道时，以前那一份留下的计划暂停时刻清掉，不会马上按它处理。
+func TestFreeEnd_ReconcileSameSecondAndStalePlan(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	ds := models.DownloaderSetting{Name: "qb1", Type: "qbittorrent", URL: "http://x", Enabled: true}
+	require.NoError(t, db.DB.Create(&ds).Error)
+	pendingAt := time.Now().Add(-3 * time.Minute)
+	stalePlan := time.Now().Add(-47 * time.Hour)
+	pausedAt := time.Now().Add(-48 * time.Hour)
+	hash := "abcdef0123456789abcdef0123456789abcdef04"
+	notPushed := false
+	row := models.TorrentInfo{
+		SiteName: "s", TorrentID: "p4", Title: "Tp4", PauseOnFreeEnd: true, IsPushed: &notPushed, TorrentHash: &hash,
+		DownloaderID: &ds.ID, DownloaderName: "qb1", PushPendingAt: &pendingAt, PausePlannedAt: &stalePlan,
+		IsPausedBySystem: true, PausedAt: &pausedAt, PauseReason: "免费期结束，自动删除（未完成）",
+	}
+	require.NoError(t, db.DB.Create(&row).Error)
+	fake.torrents = []downloader.Torrent{{ID: hash, InfoHash: hash, State: downloader.TorrentPaused, DateAdded: pendingAt.Unix()}}
+
+	m.reconcilePendingPushes()
+	got := reload(t, m, row.ID)
+	assert.False(t, got.IsPausedBySystem, "同一秒加入的算这一次加的")
+	assert.Nil(t, got.PausePlannedAt, "免费结束时间不知道：以前的计划暂停时刻不再用")
+	assert.False(t, m.pending(row.ID), "没有到期时刻，不登记")
+	m.Stop()
+}
+
+// 对账找到的任务在推送标记以前就在下载器里（不是这一次加进去的）：它的计划暂停、失败次数与告警都不动，
+// 免费结束时间读不出来（上一次推送没读到）时照旧按原来的计划暂停。
+func TestFreeEnd_ReconcileKeepsPlanOfEarlierTorrent(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	ds := models.DownloaderSetting{Name: "qb1", Type: "qbittorrent", URL: "http://x", Enabled: true}
+	require.NoError(t, db.DB.Create(&ds).Error)
+	pendingAt := time.Now().Add(-3 * time.Minute)
+	plan := time.Now().Add(2 * time.Hour)
+	alerted := time.Now().Add(-time.Hour)
+	hash := "abcdef0123456789abcdef0123456789abcdef05"
+	pushed := true
+	row := models.TorrentInfo{
+		SiteName: "s", TorrentID: "p5", Title: "Tp5", PauseOnFreeEnd: true, IsPushed: &pushed, TorrentHash: &hash,
+		DownloaderID: &ds.ID, DownloaderName: "qb1", DownloaderTaskID: hash, PushPendingAt: &pendingAt,
+		PausePlannedAt: &plan, FreeEndFailures: 2, FreeEndAlertedAt: &alerted,
+	}
+	require.NoError(t, db.DB.Create(&row).Error)
+	fake.torrents = []downloader.Torrent{{ID: hash, InfoHash: hash, State: downloader.TorrentDownloading, DateAdded: pendingAt.Add(-time.Hour).Unix()}}
+
+	m.reconcilePendingPushes()
+	got := reload(t, m, row.ID)
+	assert.Nil(t, got.PushPendingAt)
+	require.NotNil(t, got.PausePlannedAt, "下载器里本来就有的那一份照旧按原来的计划暂停")
+	assert.True(t, plan.Equal(*got.PausePlannedAt))
+	assert.Equal(t, 2, got.FreeEndFailures)
+	assert.NotNil(t, got.FreeEndAlertedAt)
+	m.Stop()
+}
+
+// 对账找到的任务在推送标记以前就在下载器里、受到期监控、免费期已经过了：结束时间照旧（不按「这一次新加的」丢掉），
+// 计划暂停按它排，免费结束以后不再接着下（#986 第 5 轮评审）。
+func TestFreeEnd_ReconcileKeepsPastFreeEndOfEarlierTorrent(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	t.Cleanup(m.Stop)
+	ds := models.DownloaderSetting{Name: "qb1", Type: "qbittorrent", URL: "http://x", Enabled: true}
+	require.NoError(t, db.DB.Create(&ds).Error)
+	pendingAt := time.Now().Add(-3 * time.Minute)
+	end := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	hash := "abcdef0123456789abcdef0123456789abcdef07"
+	pushed := true
+	row := models.TorrentInfo{
+		SiteName: "s", TorrentID: "p7", Title: "Tp7", PauseOnFreeEnd: true, IsPushed: &pushed, TorrentHash: &hash,
+		DownloaderID: &ds.ID, DownloaderName: "qb1", DownloaderTaskID: hash, PushPendingAt: &pendingAt,
+		IsFree: true, FreeLevel: "free", FreeValidity: "free_until", FreeEndTime: &end,
+	}
+	require.NoError(t, db.DB.Create(&row).Error)
+	fake.torrents = []downloader.Torrent{{ID: hash, InfoHash: hash, State: downloader.TorrentDownloading, DateAdded: pendingAt.Add(-time.Hour).Unix()}}
+
+	m.reconcilePendingPushes()
+	got := reload(t, m, row.ID)
+	assert.Nil(t, got.PushPendingAt)
+	assert.True(t, got.IsFree)
+	require.NotNil(t, got.FreeEndTime, "下载器里本来就有的那一份：结束时间照旧")
+	assert.True(t, end.Equal(*got.FreeEndTime))
+	require.NotNil(t, got.PausePlannedAt, "按原来的结束时间排计划暂停")
+	assert.WithinDuration(t, end.Add(-m.advanceDuration()), *got.PausePlannedAt, time.Second)
+}
+
+// 对账确认是这一次加的：免费结束时间不晚于推送标记的，是以前那一份的，按已经不免费记、不按它算计划暂停；
+// 晚于推送标记的（推送时还在免费期里）照常按它算。
+func TestFreeEnd_ReconcileDropsStaleFreeEnd(t *testing.T) {
+	setup := func(t *testing.T, end time.Time) (*FreeEndMonitor, models.TorrentInfo) {
+		fake := newSchedFakeDownloader("qb1")
+		m, db := newFreeEndMonitorWithFake(t, fake)
+		t.Cleanup(m.Stop)
+		ds := models.DownloaderSetting{Name: "qb1", Type: "qbittorrent", URL: "http://x", Enabled: true}
+		require.NoError(t, db.DB.Create(&ds).Error)
+		pendingAt := time.Now().Add(-3 * time.Minute)
+		hash := "abcdef0123456789abcdef0123456789abcdef06"
+		notPushed := false
+		row := models.TorrentInfo{
+			SiteName: "s", TorrentID: "p6", Title: "Tp6", PauseOnFreeEnd: true, IsPushed: &notPushed, TorrentHash: &hash,
+			DownloaderID: &ds.ID, DownloaderName: "qb1", PushPendingAt: &pendingAt,
+			IsFree: true, FreeLevel: "free", FreeValidity: "free_until", FreeEndTime: &end,
+		}
+		require.NoError(t, db.DB.Create(&row).Error)
+		fake.torrents = []downloader.Torrent{{ID: hash, InfoHash: hash, State: downloader.TorrentPaused, DateAdded: time.Now().Unix()}}
+		m.reconcilePendingPushes()
+		return m, reload(t, m, row.ID)
+	}
+	t.Run("以前那一份的", func(t *testing.T) {
+		m, got := setup(t, time.Now().Add(-48*time.Hour))
+		assert.False(t, got.IsFree)
+		assert.Nil(t, got.FreeEndTime)
+		assert.Equal(t, "not_free", got.FreeValidity)
+		assert.Nil(t, got.PausePlannedAt, "不按以前那一份的结束时间马上暂停或删掉")
+		assert.False(t, m.pending(got.ID))
+	})
+	t.Run("推送时还在免费期里", func(t *testing.T) {
+		end := time.Now().Add(-time.Minute)
+		m, got := setup(t, end)
+		assert.True(t, got.IsFree)
+		require.NotNil(t, got.FreeEndTime)
+		require.NotNil(t, got.PausePlannedAt, "照常按这次的免费期处理")
+		assert.WithinDuration(t, end.Add(-m.advanceDuration()), *got.PausePlannedAt, time.Second)
+	})
 }

@@ -78,7 +78,7 @@ Claude Desktop 这类客户端只会启动一个本地程序，经标准输入�
 | `list_tasks`                      | MCP 读取 | 推送记录：RSS、订阅、App 与 MCP 推过的种子，可以按站点、关键字筛选                   |
 | `list_downloader_torrents`        | MCP 读取 | 下载器里的种子，分页，可以按下载器、状态、关键字筛选与排序                           |
 | `get_downloader_stats`            | MCP 读取 | 各台下载器连不连得上、上传下载速度、累计量与剩余空间                                 |
-| `search_torrents`                 | MCP 读取 | 在已启用的站点上搜索种子；结果带站点与种子编号，不带下载链接                         |
+| `search_torrents`                 | MCP 读取 | 在已启用的站点上搜索种子（M-Team 可搜成人区）；结果带站点与种子编号，不带下载链接    |
 | `get_site_userinfo`               | MCP 读取 | 各站点的上传、计费下载量、分享率、魔力、做种数、未读消息、登录状态与签到结果         |
 | `check_updates`                   | MCP 读取 | 有没有新版本，只看不升级                                                             |
 | `explore_media`                   | MCP 读取 | 按片名在 TMDB 找电影与剧集，或者看本周趋势、热门                                     |

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +54,41 @@ func newCapabilityClient(t *testing.T, url string) *TransmissionClient {
 	dl, err := NewTransmissionClient(NewTransmissionConfig(url, "", ""), "tr")
 	require.NoError(t, err)
 	return dl.(*TransmissionClient)
+}
+
+// Ping 失败时记下不健康，和 IsHealthy 同时用同一个实例时 go test -race 不报数据竞争（#933 第七轮评审）。
+func TestTransmissionPingFailureNoRace(t *testing.T) {
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if r.Header.Get("X-Transmission-Session-Id") != "sid" {
+			w.Header().Set("X-Transmission-Session-Id", "sid")
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": "success", "arguments": map[string]any{}})
+	}))
+	defer srv.Close()
+	c := newCapabilityClient(t, srv.URL)
+	down.Store(true)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ok, _ := c.Ping()
+			assert.False(t, ok)
+		}()
+		go func() {
+			defer wg.Done()
+			_ = c.IsHealthy()
+		}()
+	}
+	wg.Wait()
+	assert.False(t, c.IsHealthy())
 }
 
 // Transmission 4.0 起用 trackerList：整份列表替换，分层（空行分隔）保持不变。

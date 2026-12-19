@@ -272,28 +272,32 @@ func (s *Server) appSubscriptionRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 // AppEpisodeRule 是追剧对一个制作组（空 = 所有组）的集号规则：mode 是 tmdb、period_part（按期号与上下）、date（按播出日期）
-// 或 offset（TMDB 的集号 = 标题里的集号 + offset）。
+// 或 offset（TMDB 的集号 = 标题里的集号 + offset）。cross_season 是这个组跨季接着编号（标题写的是前面的季的种子也按偏移算）。
 type AppEpisodeRule struct {
-	Group     string `json:"group"`
-	Mode      string `json:"mode"`
-	Offset    int    `json:"offset"`
-	Source    string `json:"source"`
-	Note      string `json:"note,omitempty"`
-	UpdatedAt int64  `json:"updated_at"`
+	Group       string `json:"group"`
+	Mode        string `json:"mode"`
+	Offset      int    `json:"offset"`
+	CrossSeason bool   `json:"cross_season"`
+	Source      string `json:"source"`
+	Note        string `json:"note,omitempty"`
+	UpdatedAt   int64  `json:"updated_at"`
 }
 
 // AppEpisodeRuleInput 是 PUT /subscriptions/{id}/episode-rules：同一个制作组已有规则时替换。
 type AppEpisodeRuleInput struct {
-	Group  string `json:"group"`
-	Mode   string `json:"mode"`
-	Offset int    `json:"offset"`
-	Note   string `json:"note"`
+	Group       string `json:"group"`
+	Mode        string `json:"mode"`
+	Offset      int    `json:"offset"`
+	CrossSeason bool   `json:"cross_season"`
+	Note        string `json:"note"`
 }
 
 func appEpisodeRules(rows []models.MediaEpisodeRule) []AppEpisodeRule {
 	out := make([]AppEpisodeRule, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, AppEpisodeRule{Group: r.Group, Mode: r.Mode, Offset: r.Offset, Source: r.Source, Note: r.Note, UpdatedAt: r.UpdatedAt.Unix()})
+		out = append(out, AppEpisodeRule{
+			Group: r.Group, Mode: r.Mode, Offset: r.Offset, CrossSeason: r.CrossSeason, Source: r.Source, Note: r.Note, UpdatedAt: r.UpdatedAt.Unix(),
+		})
 	}
 	return out
 }
@@ -329,7 +333,9 @@ func (s *Server) appEpisodeRuleSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	appSetAuditArgs(r, map[string]any{"group": in.Group, "mode": in.Mode})
-	rows, err := svc.SaveEpisodeRule(r.Context(), id, subscribe.EpisodeRuleInput{Group: in.Group, Mode: in.Mode, Offset: in.Offset, Note: in.Note})
+	rows, err := svc.SaveEpisodeRule(r.Context(), id, subscribe.EpisodeRuleInput{
+		Group: in.Group, Mode: in.Mode, Offset: in.Offset, CrossSeason: in.CrossSeason, Note: in.Note,
+	})
 	if err != nil {
 		appSubscribeError(w, err)
 		return

@@ -203,6 +203,10 @@ func (w *ReseedWorker) loop() {
 	ticker := time.NewTicker(w.cfg.Tick)
 	defer ticker.Stop()
 	for {
+		if w.cfg.Service != nil {
+			// 推送前辅种（#933）：等原种子下完到期、没有人再推的等待记录改成没成
+			w.cfg.Service.ExpirePushWaits(w.root)
+		}
 		if w.cfg.Service != nil && w.cfg.Service.Due(w.root) {
 			_, err := w.start(models.ReseedTriggerSchedule, w.cfg.Service.ContinuePoint, w.cfg.Service.Run)
 			if err != nil && !errors.Is(err, ErrReseedBusy) {

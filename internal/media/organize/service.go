@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/sunerpy/pt-tools/internal/media/douban"
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/fanart"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/metadata"
@@ -106,6 +107,8 @@ type Config struct {
 	SubtitleSites SubtitleSites
 	// CSFHTTP 为空时用 csf.NewHTTPClient（测试里换成 httptest 的）
 	CSFHTTP *http.Client
+	// Prober 实测整理好的文件的画面（probe.Runner，调本机的 mediainfo）；为空时不测
+	Prober Prober
 }
 
 // MediaHint 是订阅（追剧）推送或认领的种子要的条目与媒体库。
@@ -117,6 +120,25 @@ type MediaHint struct {
 	TMDBID    int
 	// EpisodeGroup 是追剧选的 TMDB 剧集组（空串是没选）：文件名里的季集按它换成 TMDB 默认的季集再命名
 	EpisodeGroup string
+	// Follows 是推送或认领了这个种子的这部剧的追剧，季从后往前（接着编号的合集可能跨了两季、两季都在追）：跨季接着编号的组
+	// 写的是前面的季的文件按它们的规则换成那一季的集再命名（见 offset.go）。电影的为空。
+	Follows []FollowSeason
+}
+
+// FollowSeason 是一个追剧的季与集号偏移（见 MediaHint.Follows）。
+type FollowSeason struct {
+	// Season 是追的季，Total 是这一季的总集数（0 是不知道）
+	Season, Total int
+	// Offsets 是这个追剧设的集号偏移（没有时为空；选了剧集组的追剧不跨季，也为空）
+	Offsets epoffset.Rules
+	// Title 是这个追剧推送或认领这个种子时对的标题（站点上的标题；认领的是下载器里的种子名）：规则按它的制作组选，文件名里没写季时
+	// 按它自己写的季（不看副标题），和追剧对种子时一样。为空时按下载器里的种子名。Subtitle 是那时的副标题（只有一个视频的种子
+	// 按标题重算集时一起看，见 titleShift）
+	Title, Subtitle string
+	// Episode、EpisodeEnd 是这个追剧记下的这个种子里的集（这一季的，0 是没记）；Planned 为真时是按种子里的文件认的（整季包、
+	// 只下缺的集、认领），为假时是推送时按标题算的。只有一个视频、按标题算的种子整理时也按标题算（见 titleShift）
+	Episode, EpisodeEnd int
+	Planned             bool
 }
 
 // MediaFor 按下载器里种子的编号找订阅推送或认领的种子，回那个订阅的条目与媒体库。不是订阅的种子 found 为假；
@@ -252,6 +274,8 @@ type Settings struct {
 	WatchIntervalMin int `json:"watch_interval_min"`
 	// WatchRealtime 是实时目录监控：监控目录里有改动时提前扫描那一项（默认开）
 	WatchRealtime bool `json:"watch_realtime"`
+	// ProbeAvailable 报告装没装 mediainfo（整理好的文件按它实测画面，见 probe.go）；只读，保存时不看
+	ProbeAvailable bool `json:"probe_available"`
 }
 
 // SettingsInput 是保存设置的请求（AutoSince 由服务在打开自动整理时记下）。
@@ -330,7 +354,14 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	return viewSettings(row), nil
+	return s.viewSettings(row), nil
+}
+
+// viewSettings 是给界面看的设置，带上装没装 mediainfo。
+func (s *Service) viewSettings(row models.MediaOrganizeSetting) Settings {
+	v := viewSettings(row)
+	v.ProbeAvailable = s.cfg.Prober != nil && s.cfg.Prober.Available()
+	return v
 }
 
 func cleanStrings(in []string, what, sep string) ([]string, error) {
@@ -442,7 +473,7 @@ func (s *Service) SaveSettings(ctx context.Context, in SettingsInput) (Settings,
 	}).Create(&row).Error; err != nil {
 		return Settings{}, fmt.Errorf("保存整理设置失败: %w", err)
 	}
-	return viewSettings(row), nil
+	return s.viewSettings(row), nil
 }
 
 // scope 是自动整理与定期扫描的范围。

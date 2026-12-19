@@ -102,7 +102,7 @@ func TestEmergencyCleanup_SharedData(t *testing.T) {
 	candidates := []downloader.Torrent{marked, markedTwin, sharedBig, plain}
 
 	// 当前 60 GB，还差 60 GB：已选中的 30 GB + 和它共用数据的 0 GB + plain 50 GB
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(all, nil), candidates, []downloader.Torrent{marked}, 60)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(all, nil), candidates, reseedFollowers{}, []downloader.Torrent{marked}, 60)
 	ids := map[string]bool{}
 	for _, r := range result {
 		ids[r.ID] = true
@@ -121,7 +121,7 @@ func TestEmergencyCleanup_PicksSharedGroup(t *testing.T) {
 
 	a := downloader.Torrent{ID: "a", InfoHash: "a", TotalSize: 80 << 30, ContentPath: "/d/A", State: downloader.TorrentPaused, Ratio: 9}
 	b := downloader.Torrent{ID: "b", InfoHash: "b", TotalSize: 80 << 30, ContentPath: "/d/A", State: downloader.TorrentSeeding}
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing([]downloader.Torrent{a, b}, nil), []downloader.Torrent{a, b}, nil, 60)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing([]downloader.Torrent{a, b}, nil), []downloader.Torrent{a, b}, reseedFollowers{}, nil, 60)
 	ids := []string{}
 	for _, r := range result {
 		ids = append(ids, r.ID)
@@ -131,7 +131,7 @@ func TestEmergencyCleanup_PicksSharedGroup(t *testing.T) {
 	// 组里还有一个不在候选里（受保护或不在管理范围）：整组不挑，挑别的
 	keep := downloader.Torrent{ID: "k", InfoHash: "k", TotalSize: 80 << 30, ContentPath: "/d/A"}
 	c := downloader.Torrent{ID: "c", InfoHash: "c", TotalSize: 70 << 30, ContentPath: "/d/C", State: downloader.TorrentSeeding}
-	result = cm.emergencyCleanup(cfg, downloader.NewDataSharing([]downloader.Torrent{a, b, keep, c}, nil), []downloader.Torrent{a, b, c}, nil, 60)
+	result = cm.emergencyCleanup(cfg, downloader.NewDataSharing([]downloader.Torrent{a, b, keep, c}, nil), []downloader.Torrent{a, b, c}, reseedFollowers{}, nil, 60)
 	ids = ids[:0]
 	for _, r := range result {
 		ids = append(ids, r.ID)
@@ -153,7 +153,7 @@ func TestEmergencyCleanup_FlatTorrentsCountedSeparately(t *testing.T) {
 		return []downloader.TorrentFile{{Name: t.ID + ".mkv", Size: t.TotalSize}}, nil
 	}
 	all := []downloader.Torrent{a, b, c}
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(all, files), all, nil, 60)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(all, files), all, reseedFollowers{}, nil, 60)
 	ids := []string{}
 	for _, r := range result {
 		ids = append(ids, r.ID)

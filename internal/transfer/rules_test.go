@@ -101,6 +101,35 @@ func TestRunRule(t *testing.T) {
 	assert.ErrorContains(t, err, "源下载器不可用")
 }
 
+// 定时规则跳过和别的种子共用数据的种子（#933），摘要里写有几个，不占每次的名额。
+func TestRunRuleSkipsSharedData(t *testing.T) {
+	e := newEnv(t)
+	mk := func(name string, added int64, content string) string {
+		h := e.seed(e.src.fakeDL, name, 1<<30, true)
+		e.src.set(h, func(t *downloader.Torrent) {
+			t.DateAdded, t.SeedingTime, t.ContentPath = added, 100*3600, content
+		})
+		return h
+	}
+	mk("A.orig", 1, "/downloads/movies/A")
+	mk("A.reseed", 2, "/downloads/movies/A")
+	b := mk("B.alone", 3, "")
+	c := mk("C.alone", 4, "")
+	rule := models.TransferRule{ID: 6, Name: "r", Enabled: true, SourceDownloaderID: srcID, TargetDownloaderID: dstID, MaxPerRun: 2}
+	res, err := e.svc.RunRule(context.Background(), rule)
+	require.NoError(t, err)
+	assert.Equal(t, 4, res.Matched)
+	assert.Equal(t, 2, res.Created, "共用数据的不占名额")
+	var jobs []models.TorrentTransferJob
+	require.NoError(t, e.db.Where("rule_id = ?", 6).Order("id").Find(&jobs).Error)
+	require.Len(t, jobs, 2)
+	assert.Equal(t, b, jobs[0].InfoHash)
+	assert.Equal(t, c, jobs[1].InfoHash)
+	assert.Empty(t, res.Skipped)
+	assert.Equal(t, 2, res.Shared)
+	assert.Equal(t, "符合条件 4 个，建了 2 个任务，另有 2 个和别的种子共用数据，不单独转", res.Summary())
+}
+
 func TestHasTag(t *testing.T) {
 	assert.True(t, hasTag("a, B ,c", "b"))
 	assert.False(t, hasTag("ab", "a"))

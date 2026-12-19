@@ -167,7 +167,8 @@ func requestOf(r models.MediaTransferHistory) Request {
 	if r.WatchDirID > 0 {
 		return Request{WatchDirID: r.WatchDirID, Entry: r.TorrentName, Mode: r.ChosenMode}
 	}
-	return Request{DownloaderID: r.DownloaderID, Hash: firstNonEmpty(r.TaskID, r.InfoHash), Mode: r.ChosenMode}
+	// 按 info hash 找种子：任务编号在 Transmission 上是会话里的数字，整理按 hash 找种子，按编号找不到
+	return Request{DownloaderID: r.DownloaderID, Hash: firstNonEmpty(r.InfoHash, r.TaskID), Mode: r.ChosenMode}
 }
 
 // Retry 重新整理这条记录所在的种子（按手动整理处理）。之前手动指定过条目的，沿用那个条目。

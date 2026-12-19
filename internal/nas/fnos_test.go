@@ -918,6 +918,32 @@ func TestFnOSCollectPartial(t *testing.T) {
 				assert.Equal(t, Facet{Status: FacetError, Reason: "飞牛的 appcgi.dockermgr.containerList 回了错误：Docker 没有启动（错误码 7）"}, snap.Facets[FacetApps])
 			},
 		},
+		// #992：4 块盘的 ZFS raidz1 存储空间。字段照报告人贴的回应（飞牛 1.2.1202）与飞牛 1.1.31 存储程序的写法：
+		// stor.general 去掉了 fstype 与 md 的成员，stor.state 去掉了 fstype、mountpoint、addDiskCondition
+		{
+			"ZFS raidz1 的存储空间",
+			map[string]fnosFakeReply{fnosReqStorage: {body: fnosZFSGeneralBody}, fnosReqStorState: {body: fnosZFSStateBody(false)}},
+			func(t *testing.T, snap *Snapshot) {
+				yes := true
+				require.Len(t, snap.Pools, 1)
+				assert.Equal(t, Pool{
+					Name: "/vol2", Status: "正常", Healthy: &yes, Size: 46356564934656, Free: 27995850670080,
+					Used: 46356564934656 - 27995850670080, Disks: 4,
+				}, snap.Pools[0])
+				assert.Equal(t, "/vol2", snap.Disks[0].Pool, "成员盘记在这个存储空间")
+			},
+		},
+		{
+			"ZFS raidz1 有一块盘开机时就不在",
+			map[string]fnosFakeReply{fnosReqStorage: {body: fnosZFSGeneralBody}, fnosReqStorState: {body: fnosZFSStateBody(true)}},
+			func(t *testing.T, snap *Snapshot) {
+				no := false
+				require.Len(t, snap.Pools, 1)
+				assert.Equal(t, "降级", snap.Pools[0].Status)
+				assert.Equal(t, &no, snap.Pools[0].Healthy)
+				assert.Equal(t, 3, snap.Pools[0].Disks, "不在的盘没有名字")
+			},
+		},
 		{"不相干的消息不影响", map[string]fnosFakeReply{fnosReqCPU: {body: fnosCPUBody, noise: true}}, func(t *testing.T, snap *Snapshot) {
 			assert.InDelta(t, 23, snap.CPU.Percent, 1e-9)
 		}},
@@ -1118,24 +1144,14 @@ func TestFnOSResume(t *testing.T) {
 }
 
 func TestMDHealth(t *testing.T) {
-	disks := func(states ...string) []struct {
-		Name     string `json:"name"`
-		ArrState string `json:"arrState"`
-	} {
-		out := make([]struct {
-			Name     string `json:"name"`
-			ArrState string `json:"arrState"`
-		}, len(states))
+	disks := func(states ...string) []fnosMember {
+		out := make([]fnosMember, len(states))
 		for i, s := range states {
-			out[i].Name, out[i].ArrState = "sd"+string(rune('a'+i))+"1", s
+			out[i] = fnosMember{Name: "sd" + string(rune('a'+i)) + "1", ArrState: s}
 		}
 		return out
 	}
-	num := func(s string) synoNum {
-		var n synoNum
-		require.NoError(t, n.UnmarshalJSON([]byte(s)))
-		return n
-	}
+	num := fnosNum(t)
 	yes, no := true, false
 	cases := []struct {
 		name string
@@ -1155,17 +1171,57 @@ func TestMDHealth(t *testing.T) {
 		{"已损毁", fnosMD{ArrayState: "broken", Disk: disks("in_sync")}, fnosHealth{"已损毁", &no}},
 		{"没在运行", fnosMD{ArrayState: "inactive"}, fnosHealth{"没在运行", &no}},
 		{"不认得的状态", fnosMD{ArrayState: "readonly", Disk: disks("in_sync")}, fnosHealth{"readonly", nil}},
+		// ZFS 的 vdev（#992）：没有 arrayState、syncAction，level 是 vdev 的类型，成员原样写 zpool status -j 的状态
+		{"ZFS raidz1 成员都在线", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"正常", &yes}},
+		{"ZFS 没写 level 也按成员的状态认", fnosMD{RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"正常", &yes}},
+		{"ZFS 不分大小写", fnosMD{Level: "Mirror", RaidDisks: num("2"), Disk: disks("online", " Online ")}, fnosHealth{"正常", &yes}},
+		{"ZFS 没给 raidDisks", fnosMD{Level: "mirror", Disk: disks("ONLINE", "ONLINE")}, fnosHealth{"正常", &yes}},
+		{"ZFS draid 也认", fnosMD{Level: "draid2", RaidDisks: num("3"), Disk: disks("ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"正常", &yes}},
+		{"ZFS stripe 也认", fnosMD{Level: "stripe", Disk: disks("ONLINE")}, fnosHealth{"正常", &yes}},
+		{"ZFS 文档里的 HEALTHY 也算在线", fnosMD{Level: "raidz2", RaidDisks: num("4"), Disk: disks("HEALTHY", "ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"正常", &yes}},
+		{"ZFS 成员坏了", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "FAULTED")}, fnosHealth{"降级", &no}},
+		{"ZFS 成员错误太多", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "DEGRADED")}, fnosHealth{"降级", &no}},
+		{"ZFS 成员被下线", fnosMD{Level: "raidz3", RaidDisks: num("4"), Disk: disks("ONLINE", "OFFLINE", "ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
+		{"ZFS 成员被拔掉", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "REMOVED", "ONLINE")}, fnosHealth{"降级", &no}},
+		{
+			"ZFS 成员开机时就不在（没有名字，写 CANT_OPEN）",
+			fnosMD{Level: "raidz1", RaidDisks: num("4"), Degraded: num("1"), Disk: append(disks("ONLINE", "ONLINE", "ONLINE"), fnosMember{ArrState: "CANT_OPEN"})},
+			fnosHealth{"降级", &no},
+		},
+		{"ZFS 成员 CLOSED", fnosMD{Level: "mirror", RaidDisks: num("2"), Disk: disks("ONLINE", "CLOSED")}, fnosHealth{"降级", &no}},
+		{"ZFS 成员 UNKNOWN", fnosMD{Level: "mirror", RaidDisks: num("2"), Disk: disks("ONLINE", "UNKNOWN")}, fnosHealth{"降级", &no}},
+		{"ZFS 文本里的 UNAVAIL", fnosMD{RaidDisks: num("2"), Disk: disks("ONLINE", "UNAVAIL")}, fnosHealth{"降级", &no}},
+		{"ZFS 不认得的成员状态算降级", fnosMD{Level: "draid1", RaidDisks: num("2"), Disk: disks("ONLINE", "SPLIT")}, fnosHealth{"降级", &no}},
+		{"ZFS 成员没写状态算降级", fnosMD{Level: "mirror", RaidDisks: num("2"), Disk: disks("ONLINE", " ")}, fnosHealth{"降级", &no}},
+		{"ZFS 成员都打不开", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("CANT_OPEN", "CANT_OPEN", "CANT_OPEN", "CANT_OPEN")}, fnosHealth{"降级", &no}},
+		{"ZFS 飞牛数出来降级", fnosMD{Level: "raidz1", RaidDisks: num("4"), Degraded: num("1"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
+		{
+			"ZFS 飞牛数出坏的盘超过冗余",
+			fnosMD{Level: "raidz1", RaidDisks: num("4"), ArrayState: "broken", Degraded: num("2"), Disk: disks("ONLINE", "ONLINE", "DEGRADED", "FAULTED")},
+			fnosHealth{"已损毁", &no},
+		},
+		{"ZFS 少列了一块盘", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
+		// 换盘、热备盘顶上时新旧两块都列着，raidDisks 把这一对算一块
+		{"ZFS 换盘时旧盘坏着", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "FAULTED", "ONLINE")}, fnosHealth{"降级", &no}},
+		{"ZFS 提前换盘时新旧都在线", fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: disks("ONLINE", "ONLINE", "ONLINE", "ONLINE", "ONLINE")}, fnosHealth{"正常", &yes}},
+		{"ZFS 成员里写热备盘的不算缺", fnosMD{Level: "mirror", Disk: disks("ONLINE", "ONLINE", "hotSpare")}, fnosHealth{"正常", &yes}},
+		{"ZFS 没有成员", fnosMD{Level: "raidz1"}, fnosHealth{"", nil}},
+		{"ZFS 没列成员", fnosMD{Level: "raidz1", RaidDisks: num("4")}, fnosHealth{"", nil}},
+		{"ZFS 没列成员、飞牛数出来降级", fnosMD{Level: "raidz1", RaidDisks: num("4"), Degraded: num("1")}, fnosHealth{"降级", &no}},
+		{"ZFS 只有热备盘", fnosMD{Level: "mirror", Disk: disks("hotSpare")}, fnosHealth{"", nil}},
+		// 软 RAID 照旧：有 arrayState、或者 level 是软 RAID 的写法时按 mdadm 算，成员写 ONLINE 不算同步
+		{"有 arrayState 时成员都写 ONLINE 也按 mdadm 算", fnosMD{RaidDisks: num("2"), ArrayState: "clean", Disk: disks("ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
+		{"mdadm 的成员不认 ONLINE", fnosMD{RaidDisks: num("2"), ArrayState: "clean", Disk: disks("in_sync", "ONLINE")}, fnosHealth{"降级", &no}},
+		{"mdadm 的 level 不当成 ZFS", fnosMD{Level: "raid1", RaidDisks: num("2"), Disk: disks("ONLINE", "ONLINE")}, fnosHealth{"降级", &no}},
+		{"没有 arrayState 的 mdadm 照旧说不出健不健康", fnosMD{Level: "raid1", RaidDisks: num("2"), Disk: disks("in_sync", "in_sync")}, fnosHealth{"", nil}},
+		{"没写 level、没有 arrayState 的 mdadm 也照旧", fnosMD{RaidDisks: num("2"), Disk: disks("in_sync", "in_sync")}, fnosHealth{"", nil}},
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.want, mdHealth(c.md), c.name)
 	}
 
 	// 一个存储空间底下几个阵列：状态取最差的；硬盘按成员盘去重
-	view := fnosPools([]fnosStorage{{Name: "dm-0", Mountpoint: "/vol1"}, {Name: "dm-1"}}, &fnosStorState{State: []struct {
-		Name string   `json:"name"`
-		UUID string   `json:"uuid"`
-		MD   []fnosMD `json:"md"`
-	}{
+	view := fnosPools([]fnosStorage{{Name: "dm-0", Mountpoint: "/vol1"}, {Name: "dm-1"}}, &fnosStorState{State: []fnosStorPool{
 		{Name: "dm-0", MD: []fnosMD{
 			{ArrayState: "clean", Disk: disks("in_sync", "in_sync")},
 			{ArrayState: "active", SyncAction: "resync", Disk: disks("in_sync", "in_sync")},
@@ -1186,20 +1242,170 @@ func TestMDHealth(t *testing.T) {
 	assert.Equal(t, map[string]string{"sda": "/vol1", "sdb": "/vol1"}, view.diskOf, "两个存储空间都有的盘记第一个")
 
 	// 有 uuid 的按 uuid 对；对不上的不写状态
-	view = fnosPools([]fnosStorage{{Name: "dm-0", UUID: "u-1"}}, &fnosStorState{State: []struct {
-		Name string   `json:"name"`
-		UUID string   `json:"uuid"`
-		MD   []fnosMD `json:"md"`
-	}{{Name: "dm-0", UUID: "u-2", MD: []fnosMD{{ArrayState: "clean"}}}}})
+	view = fnosPools([]fnosStorage{{Name: "dm-0", UUID: "u-1"}}, &fnosStorState{State: []fnosStorPool{{Name: "dm-0", UUID: "u-2", MD: []fnosMD{{ArrayState: "clean"}}}}})
 	assert.Empty(t, view.pools[0].Status)
 	// 有状态、却没有阵列
-	view = fnosPools([]fnosStorage{{Name: "dm-0"}}, &fnosStorState{State: []struct {
-		Name string   `json:"name"`
-		UUID string   `json:"uuid"`
-		MD   []fnosMD `json:"md"`
-	}{{Name: "dm-0"}}})
+	view = fnosPools([]fnosStorage{{Name: "dm-0"}}, &fnosStorState{State: []fnosStorPool{{Name: "dm-0"}}})
 	assert.Empty(t, view.pools[0].Status)
 	assert.Nil(t, view.pools[0].Healthy)
+}
+
+// fnosNum 把 JSON 写法的数解成 synoNum（数字或带引号的数字都行）。
+func fnosNum(t *testing.T) func(string) synoNum {
+	return func(s string) synoNum {
+		var n synoNum
+		require.NoError(t, n.UnmarshalJSON([]byte(s)))
+		return n
+	}
+}
+
+// fnosMembers 按「名字、状态」成对写成员盘。
+func fnosMembers(pairs ...string) []fnosMember {
+	out := make([]fnosMember, 0, len(pairs)/2)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		out = append(out, fnosMember{Name: pairs[i], ArrState: pairs[i+1]})
+	}
+	return out
+}
+
+// ZFS 的存储空间（#992）还看存储空间自己的几项：池挂起时写 arrayState broken（成员可能都还在线）、飞牛数出来的 degraded、
+// scrub 与 resilver（scanStats）、写在存储空间 disk 里的单盘顶层 vdev（热备盘也在那里）。软 RAID 的存储空间只认 broken。
+func TestFnosZFSPools(t *testing.T) {
+	num := fnosNum(t)
+	yes, no := true, false
+	online := fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "ONLINE", "sdh", "ONLINE")}
+	faulted := fnosMD{Level: "raidz1", RaidDisks: num("4"), Degraded: num("1"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "FAULTED", "sdh", "ONLINE")}
+	// 换盘：坏的 sdc 与新的 sdi 都列着
+	replacing := fnosMD{Level: "raidz1", RaidDisks: num("4"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "FAULTED", "sdi", "ONLINE", "sdh", "ONLINE")}
+	broken := fnosMD{Level: "raidz1", RaidDisks: num("4"), ArrayState: "broken", Degraded: num("2"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdc", "DEGRADED", "sdh", "FAULTED")}
+	mdadm := fnosMD{Level: "raid1", RaidDisks: num("2"), ArrayState: "clean", SyncAction: "idle", Disk: fnosMembers("sda1", "in_sync", "sdb1", "in_sync")}
+	scan := func(f string) *fnosScanStats { return &fnosScanStats{Function: f} }
+	cases := []struct {
+		name    string
+		pool    fnosStorPool
+		status  string
+		healthy *bool
+		disks   int
+	}{
+		{"成员都在线", fnosStorPool{MD: []fnosMD{online}}, "正常", &yes, 4},
+		{"池挂起时成员都还在线", fnosStorPool{ArrayState: "broken", MD: []fnosMD{online}}, "已损毁", &no, 4},
+		{"飞牛在存储空间上数出来降级", fnosStorPool{Degraded: num("1"), MD: []fnosMD{online}}, "降级", &no, 4},
+		{"健康时在 scrub", fnosStorPool{ScanStats: scan("SCRUB"), MD: []fnosMD{online}}, "校验中", &yes, 4},
+		{"降级时在 scrub 照旧是降级", fnosStorPool{ScanStats: scan("scrub"), MD: []fnosMD{faulted}}, "降级", &no, 4},
+		{"换盘以后在 resilver", fnosStorPool{ScanStats: scan("RESILVER"), MD: []fnosMD{replacing}}, "重建中", &no, 5},
+		{"scan 的写法不分大小写", fnosStorPool{ScanStats: scan(" resilver "), MD: []fnosMD{online}}, "重建中", &no, 4},
+		{"scan 没在做", fnosStorPool{ScanStats: scan("NONE"), MD: []fnosMD{online}}, "正常", &yes, 4},
+		{"vdev 已损毁时在 resilver 照旧是已损毁", fnosStorPool{ScanStats: scan("RESILVER"), MD: []fnosMD{broken, online}}, "已损毁", &no, 4},
+		{"挂起时不写重建中", fnosStorPool{ArrayState: "broken", ScanStats: scan("RESILVER"), MD: []fnosMD{online}}, "已损毁", &no, 4},
+		{"单盘的顶层 vdev", fnosStorPool{Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE", "sdz", "hotSpare")}, "正常", &yes, 2},
+		{"只有单盘 vdev 时也看存储空间上的 degraded", fnosStorPool{Degraded: num("1"), Disk: fnosMembers("sda", "ONLINE", "sdb", "ONLINE")}, "降级", &no, 2},
+		{"单盘的顶层 vdev 坏了", fnosStorPool{Disk: fnosMembers("sda", "ONLINE", "sdb", "FAULTED")}, "降级", &no, 2},
+		{"raidz 加一块单盘、单盘打不开", fnosStorPool{MD: []fnosMD{online}, Disk: fnosMembers("", "CANT_OPEN")}, "降级", &no, 4},
+		// 日志设备（SLOG）坏了 ZFS 把池记成降级：飞牛写在存储空间的 log 里，另数一份 degraded
+		{"日志设备坏了", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "FAULTED"), Degraded: num("1")}}, "降级", &no, 5},
+		{
+			"镜像的日志设备坏了一块",
+			fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{MD: []fnosMD{{Level: "mirror", RaidDisks: num("2"), Disk: fnosMembers("nvme0n1", "ONLINE", "nvme1n1", "FAULTED")}}}},
+			"降级", &no, 6,
+		},
+		{"日志设备坏了、没写 degraded", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "REMOVED")}}, "降级", &no, 5},
+		{"日志设备只写了 degraded", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Degraded: num("1")}}, "降级", &no, 4},
+		{
+			"镜像的日志设备两块都坏了也只是降级",
+			fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Degraded: num("2"), MD: []fnosMD{
+				{Level: "mirror", RaidDisks: num("2"), ArrayState: "broken", Degraded: num("2"), Disk: append(fnosMembers("nvme0n1", "FAULTED"), fnosMember{ArrState: "REMOVED"})},
+			}}},
+			"降级", &no, 5,
+		},
+		{
+			"日志设备坏了、在 resilver",
+			fnosStorPool{ScanStats: scan("RESILVER"), MD: []fnosMD{online}, Log: &fnosStorLog{MD: []fnosMD{
+				{Level: "mirror", RaidDisks: num("2"), ArrayState: "broken", Disk: fnosMembers("nvme0n1", "FAULTED", "nvme1n1", "FAULTED")},
+			}}},
+			"重建中", &no, 6,
+		},
+		{
+			"缓存设备只计数、不判断",
+			fnosStorPool{MD: []fnosMD{online}, Cache: &fnosStorLog{Disk: fnosMembers("nvme2n1", "FAULTED"), Degraded: num("1"), MD: []fnosMD{
+				{Level: "mirror", Disk: fnosMembers("nvme3n1", "ONLINE")},
+			}}},
+			"正常", &yes, 6,
+		},
+		{"日志设备在线", fnosStorPool{MD: []fnosMD{online}, Log: &fnosStorLog{Disk: fnosMembers("nvme0n1", "ONLINE")}}, "正常", &yes, 5},
+		{"热备盘不算", fnosStorPool{MD: []fnosMD{online}, Disk: fnosMembers("sdz", "hotSpare")}, "正常", &yes, 4},
+		{"软 RAID 的存储空间写着 broken 也是已损毁", fnosStorPool{ArrayState: "broken", MD: []fnosMD{mdadm}}, "已损毁", &no, 2},
+		{"软 RAID 不看 degraded 与 scanStats", fnosStorPool{Degraded: num("1"), ScanStats: scan("RESILVER"), MD: []fnosMD{mdadm}}, "正常", &yes, 2},
+		{"软 RAID 存储空间的 disk 不看", fnosStorPool{MD: []fnosMD{mdadm}, Disk: fnosMembers("sdc", "in_sync")}, "正常", &yes, 2},
+		{"vdev 已损毁时存储空间上的 degraded 不改写", fnosStorPool{Degraded: num("2"), MD: []fnosMD{broken}}, "已损毁", &no, 4},
+		{"只写着 broken、没有阵列", fnosStorPool{ArrayState: "broken"}, "已损毁", &no, 0},
+		{"什么都没有", fnosStorPool{}, "", nil, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.pool.UUID = "tank"
+			view := fnosPools([]fnosStorage{{Name: "tank", UUID: "tank", Mountpoint: "/vol2"}}, &fnosStorState{State: []fnosStorPool{c.pool}})
+			require.Len(t, view.pools, 1)
+			p := view.pools[0]
+			assert.Equal(t, c.status, p.Status)
+			assert.Equal(t, c.healthy, p.Healthy)
+			assert.Equal(t, c.disks, p.Disks)
+		})
+	}
+
+	var view fnosStorageView
+	// 存储空间 disk 里的单盘顶层 vdev：每一种不是 ONLINE 的 ZFS 状态都认得、算降级
+	for _, st := range []string{"DEGRADED", "FAULTED", "OFFLINE", "REMOVED", "CANT_OPEN", "CLOSED", "UNKNOWN", "UNAVAIL"} {
+		view = fnosPools([]fnosStorage{{Name: "tank", UUID: "tank", Mountpoint: "/vol2"}}, &fnosStorState{State: []fnosStorPool{
+			{UUID: "tank", Disk: fnosMembers("sda", "ONLINE", "sdb", st)},
+		}})
+		assert.Equal(t, "降级", view.pools[0].Status, st)
+		assert.Equal(t, &no, view.pools[0].Healthy, st)
+		assert.Equal(t, 2, view.pools[0].Disks, st)
+	}
+
+	// 存储空间自己的几项按飞牛的写法解出来
+	var good fnosStorState
+	require.NoError(t, json.Unmarshal([]byte(`{"state":[{"name":"tank","uuid":"tank","arrayState":"broken","brokenFix":2,"degraded":1,
+		"scanStats":{"function":"RESILVER","bytesTotal":10,"bytesCompleted":4},
+		"disk":[{"name":"sdi","arrState":"ONLINE","arrSlot":0},{"name":"sdz","arrState":"hotSpare","vdType":"spare"}],
+		"log":{"disk":[{"name":"nvme0n1","arrState":"FAULTED"}],"degraded":1,"fixNeedDisks":1},"l2cache":{"disk":[{"name":"nvme1n1","arrState":"ONLINE"}]},
+		"md":[{"vdName":"raidz1-0","level":"raidz1","raidDisks":4,"degraded":1,"disk":[{"name":"sda","arrState":"ONLINE"}]}]}]}`), &good))
+	require.Len(t, good.State, 1)
+	gp := good.State[0]
+	assert.Equal(t, "broken", gp.ArrayState)
+	require.NotNil(t, gp.ScanStats)
+	assert.Equal(t, "RESILVER", gp.ScanStats.Function)
+	assert.Equal(t, fnosMembers("sdi", "ONLINE", "sdz", "hotSpare"), gp.Disk)
+	require.NotNil(t, gp.Log)
+	assert.Equal(t, fnosMembers("nvme0n1", "FAULTED"), gp.Log.Disk)
+	require.NotNil(t, gp.Cache)
+	assert.Equal(t, fnosMembers("nvme1n1", "ONLINE"), gp.Cache.Disk)
+	for name, n := range map[string]synoNum{"存储空间": gp.Degraded, "日志设备": gp.Log.Degraded, "md": gp.MD[0].Degraded} {
+		v, ok := n.float()
+		assert.True(t, ok && v == 1, name)
+	}
+	assert.Equal(t, "raidz1", gp.MD[0].Level)
+
+	// 存储空间自己的几项写法对不上时当没有，阵列照常判断（不让整份 stor.state 解析失败）
+	var weird fnosStorState
+	require.NoError(t, json.Unmarshal([]byte(`{"state":[{"name":"dm-0","uuid":"u-1","arrayState":1,"scanStats":"x","disk":["sda"],"log":[],"l2cache":7,"degraded":"2",
+		"md":[{"raidDisks":2,"arrayState":"clean","disk":[{"name":"sda1","arrState":"in_sync"},{"name":"sdb1","arrState":"in_sync"}]}]}]}`), &weird))
+	require.Len(t, weird.State, 1)
+	assert.Empty(t, weird.State[0].ArrayState)
+	assert.Nil(t, weird.State[0].ScanStats)
+	assert.Nil(t, weird.State[0].Log)
+	assert.Nil(t, weird.State[0].Cache)
+	view = fnosPools([]fnosStorage{{Name: "dm-0", UUID: "u-1", Mountpoint: "/vol1"}}, &weird)
+	assert.Equal(t, "正常", view.pools[0].Status)
+	assert.Equal(t, &yes, view.pools[0].Healthy)
+	assert.Equal(t, 2, view.pools[0].Disks)
+	assert.Error(t, json.Unmarshal([]byte(`{"state":[{"name":1}]}`), &weird), "存储空间的名字写法不对照旧报错")
+
+	// 单盘的顶层 vdev 记在这个存储空间里，热备盘不记
+	view = fnosPools([]fnosStorage{{Name: "tank", UUID: "tank", Mountpoint: "/vol2"}}, &fnosStorState{State: []fnosStorPool{
+		{UUID: "tank", Disk: fnosMembers("sda", "ONLINE", "sdz", "hotSpare")},
+	}})
+	assert.Equal(t, map[string]string{"sda": "/vol2"}, view.diskOf)
 }
 
 func TestFnosDiskNames(t *testing.T) {

@@ -3,6 +3,7 @@ import {
   downloadersApi,
   type DownloaderSetting,
   type ExploreItem,
+  type FreeWatchSearchInput,
   freeWatchApi,
   type MediaKind,
   type MediaSearchMember,
@@ -19,14 +20,19 @@ import {
   torrentPushApi,
   type TMDBItem,
   type TorrentPushItem,
+  type TorrentPushReseed,
+  type TorrentPushReseedMode,
 } from "@/api";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
+import BatchWatchDialog from "@/components/search/BatchWatchDialog.vue";
+import FreeWatchSearchEditor from "@/components/freewatch/FreeWatchSearchEditor.vue";
 import PtIcon from "@/components/PtIcon";
 import SubscribeDialog, {
   type FollowTorrent,
   type SubscribeTarget,
 } from "@/components/media/SubscribeDialog.vue";
 import BlockDialog, { type BlockChoice } from "@/components/search/BlockDialog.vue";
+import PushReseedDialog, { type PushReseedChoice } from "@/components/search/PushReseedDialog.vue";
 import EntryCandidates from "@/components/search/EntryCandidates.vue";
 import EntryPoster from "@/components/search/EntryPoster.vue";
 import EntrySearch, { type EntryRef } from "@/components/search/EntrySearch.vue";
@@ -49,6 +55,7 @@ import {
   verdictOfItem,
 } from "@/utils/category";
 import { parsedTags } from "@/utils/entrySearch";
+import { hasBrushSection } from "@/utils/brush";
 import { formatShortDateTime } from "@/utils/format";
 import { mediaKindLabel } from "@/utils/media";
 import {
@@ -68,6 +75,12 @@ import {
   selectedCount,
   toggleFacet,
 } from "@/utils/searchFacets";
+import {
+  effectiveSiteFilters,
+  selectionFromSaved,
+  type SiteFilterSelection,
+  visibleSiteCategories,
+} from "@/utils/siteFilters";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { routeLocationKey, routerKey } from "vue-router";
@@ -86,6 +99,9 @@ const searchKeyword = ref("");
 const searchedKeyword = ref("");
 const selectedSites = ref<string[]>([]);
 const availableSites = ref<string[]>([]);
+/** M-Team 分区（#935）：选了 M-Team 时才显示与生效，默认综合区；只在明确选了成人区时才搜成人区 */
+const mteamSection = ref<"normal" | "adult">("normal");
+const mteamSelected = computed(() => selectedSites.value.some(hasBrushSection));
 
 // 搜索结果
 const searchResults = ref<SearchTorrentItem[]>([]);
@@ -155,6 +171,9 @@ const downloaders = ref<DownloaderSetting[]>([]);
 // 推送对话框
 const pushDialogVisible = ref(false);
 const batchPushDialogVisible = ref(false);
+/** 批量等免费（#935）：选中的种子里有能等免费的站点时才能点 */
+const batchWatchOpen = ref(false);
+const canBatchWatch = computed(() => selectedTorrents.value.some((t) => canWatch(t)));
 const pushLoading = ref(false);
 const currentPushTorrent = ref<SearchTorrentItem | null>(null);
 const pushForm = ref({
@@ -176,6 +195,9 @@ const pushMode = ref<"push" | "watch">("push");
 const watchForm = ref({ downloaderId: undefined as number | undefined, days: 7, hrHours: 0 });
 /** 能等免费的站点（小写）：启用着、读得了种子详情；读不到时都当作不能 */
 const watchSites = ref(new Set<string>());
+/** 等免费最长能等几天、默认几天（#935 P2 起按设置） */
+const watchMaxDays = ref(30);
+const watchDefaultDays = ref(7);
 const pushTargetIds = computed(() =>
   pushMode.value === "watch"
     ? watchForm.value.downloaderId
@@ -186,7 +208,8 @@ const pushTargetIds = computed(() =>
 
 // 站点分类配置
 const siteCategories = ref<Record<string, SiteCategoriesConfig>>({});
-const selectedCategoryFilters = ref<Record<string, Record<string, string | number>>>({});
+/** 分类筛选：用户点过的选择（站点 → 筛选项 → 值）；生效的部分见 effectiveSiteFilters */
+const selectedCategoryFilters = ref<SiteFilterSelection>({});
 
 // 批量下载状态
 const batchDownloading = ref(false);
@@ -277,7 +300,7 @@ function rememberSearch(keyword: string, hits: number, ms: number) {
 
 /**
  * 保存搜索 —— 画板 search-head 的 ha-1。
- * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费」这一组条件，不存结果本体；
+ * 存的是「关键词 + 站点 + 排序 + 方向 + 分类 + 仅免费 + M-Team 分区 + 分类筛选」这一组条件，不存结果本体；
  * 点一下就把条件恢复并重搜。同样只落 localStorage，后端没有这份数据。
  */
 /**
@@ -309,14 +332,54 @@ function saveCurrentSearch() {
     orderDesc: orderDesc.value,
     category: activeCategory.value,
     freeOnly: freeOnly.value,
+    ...sectionParam(),
   };
+  const filters = siteParamsFor(selectedSites.value);
+  if (filters) entry.siteFilters = filters;
   persistSaved(
     [entry, ...savedSearches.value.filter((x) => x.name !== entry.name)].slice(0, SAVED_MAX),
   );
   ElMessage.success("已保存这组搜索条件");
 }
 
-function applySaved(item: SavedSearch) {
+/*
+ * 「定时登记等免费…」（#935 P3）：按现在的关键词、站点、M-Team 分区与这个站点生效的分类筛选建一条搜索订阅。
+ * 一条订阅只搜一个站点，所以只选了一个能等免费的站点时才能点。
+ */
+const searchSubOpen = ref(false);
+const searchSubInit = ref<Partial<FreeWatchSearchInput> | null>(null);
+const searchSubSite = computed(() =>
+  selectedSites.value.length === 1 && watchSites.value.has(selectedSites.value[0].toLowerCase())
+    ? selectedSites.value[0]
+    : "",
+);
+function openSearchSub() {
+  const siteId = searchSubSite.value;
+  if (!siteId) return;
+  const site = siteId.toLowerCase();
+  searchSubInit.value = {
+    site_name: site,
+    keyword: searchKeyword.value.trim(),
+    section: site === "mteam" ? mteamSection.value : "",
+    site_filters:
+      effectiveSiteFilters(
+        selectedCategoryFilters.value,
+        siteCategories.value,
+        [siteId],
+        filterSection(),
+      )[siteId] ?? {},
+  };
+  searchSubOpen.value = true;
+}
+
+async function applySaved(item: SavedSearch) {
+  /* 存的分类筛选要按配置换回选项原样（选择框才认得出），配置还在加载就等它；加载失败时说一声，不悄悄丢掉 */
+  if (item.siteFilters && Object.keys(item.siteFilters).length > 0) {
+    await ensureSiteCategories();
+    if (Object.keys(siteCategories.value).length === 0) {
+      ElMessage.warning("分类筛选的配置没读出来，这次搜索没带保存的分类筛选");
+    }
+  }
   searchKeyword.value = item.keyword;
   selectedSites.value = [...item.sites];
   sortBy.value = item.sortBy as typeof sortBy.value;
@@ -325,7 +388,25 @@ function applySaved(item: SavedSearch) {
      所以这一行对 v1 迁移过来的值和 v2 的值都成立 */
   activeCategory.value = bucketOf(item.category);
   freeOnly.value = item.freeOnly;
+  mteamSection.value = item.section === "adult" ? "adult" : "normal";
+  /* 分类筛选换成这一条存的（没存就清空）：留着页面里的，点同一条保存的搜索会搜出不同的结果 */
+  selectedCategoryFilters.value = selectionFromSaved(item.siteFilters, siteCategories.value);
   doSearch();
+}
+
+/** 请求里的分区：选了 M-Team、选的是成人区时才带上，不选时请求和以前一样 */
+function sectionParam(): { section?: "adult" } {
+  return !entry.value && mteamSelected.value && mteamSection.value === "adult"
+    ? { section: "adult" }
+    : {};
+}
+
+/**
+ * 分类筛选按请求实际带的分区取 M-Team 的类别：按条目搜索时点「最近搜索」不带 section，
+ * 再按页面上选的成人区发成人区的类别，后端会回 400
+ */
+function filterSection(): "normal" | "adult" {
+  return sectionParam().section ?? "normal";
 }
 
 function removeSaved(name: string) {
@@ -357,11 +438,20 @@ function siteHasCategories(siteId: string): boolean {
   return config !== null && config !== undefined && config.categories.length > 0;
 }
 
-// 获取站点的已选筛选数量
+/** 这个站点在当前 M-Team 分区下显示的筛选项 */
+function siteFilterGroups(siteId: string) {
+  return visibleSiteCategories(getSiteCategoriesConfig(siteId), mteamSection.value);
+}
+
+// 站点按钮上的条数：只数会发出去的筛选（与请求同一个算法）
 function getSiteFilterCount(siteId: string): number {
-  const filters = selectedCategoryFilters.value[siteId];
-  if (!filters) return 0;
-  return Object.values(filters).filter((v) => v !== "" && v !== undefined).length;
+  const filters = effectiveSiteFilters(
+    selectedCategoryFilters.value,
+    siteCategories.value,
+    [siteId],
+    filterSection(),
+  )[siteId];
+  return filters ? Object.keys(filters).length : 0;
 }
 
 // 更新指定站点的分类筛选值
@@ -381,25 +471,18 @@ function clearSiteCategoryFilters(siteId: string) {
   selectedCategoryFilters.value[siteId] = {};
 }
 
-// 构建 siteParams 用于搜索请求
-function buildSiteParams(): Record<string, SiteSearchParams> | undefined {
-  const result: Record<string, SiteSearchParams> = {};
-  let hasParams = false;
-
-  for (const [siteId, filters] of Object.entries(selectedCategoryFilters.value)) {
-    const siteFilters: SiteSearchParams = {};
-    for (const [key, value] of Object.entries(filters)) {
-      if (value !== "" && value !== undefined) {
-        siteFilters[key] = String(value);
-        hasParams = true;
-      }
-    }
-    if (Object.keys(siteFilters).length > 0) {
-      result[siteId] = siteFilters;
-    }
-  }
-
-  return hasParams ? result : undefined;
+/**
+ * 请求里的 siteParams：只给明确选中的站点（sites），不选站点、搜全部时不带；
+ * 一项都没有时返回 undefined，请求和以前一样
+ */
+function siteParamsFor(sites: string[]): Record<string, SiteSearchParams> | undefined {
+  const params = effectiveSiteFilters(
+    selectedCategoryFilters.value,
+    siteCategories.value,
+    sites,
+    filterSection(),
+  );
+  return Object.keys(params).length > 0 ? params : undefined;
 }
 
 // 排序
@@ -600,6 +683,7 @@ function saveToCache() {
     totalResults: totalResults.value,
     selectedSites: selectedSites.value,
     categoryFilters: selectedCategoryFilters.value,
+    mteamSection: mteamSection.value,
     timestamp: Date.now(),
   };
   try {
@@ -636,6 +720,7 @@ function loadFromCache() {
     totalResults.value = data.totalResults || 0;
     selectedSites.value = data.selectedSites || [];
     selectedCategoryFilters.value = data.categoryFilters || {};
+    mteamSection.value = data.mteamSection === "adult" ? "adult" : "normal";
     return true;
   } catch {
     return false;
@@ -669,7 +754,7 @@ onMounted(async () => {
   await Promise.all([
     loadAvailableSites(),
     loadDownloaders(),
-    loadSiteCategories(),
+    ensureSiteCategories(),
     loadWatchSites(),
   ]);
   // 尝试从缓存加载
@@ -705,6 +790,16 @@ async function loadSiteCategories() {
   }
 }
 
+/** 正在进行的分类配置加载（页面打开时与点开保存的搜索时共用一次请求）；没读到时下次再读 */
+let categoriesLoading: Promise<void> | null = null;
+function ensureSiteCategories(): Promise<void> {
+  if (Object.keys(siteCategories.value).length > 0) return Promise.resolve();
+  categoriesLoading ??= loadSiteCategories().finally(() => {
+    categoriesLoading = null;
+  });
+  return categoriesLoading;
+}
+
 async function doSearch() {
   if (!searchKeyword.value.trim()) {
     ElMessage.warning("请输入搜索关键词");
@@ -726,12 +821,15 @@ async function doSearch() {
     // 画板 bar-88 的 note 是「8 / 14 站点已返回」，分母得是这次真的问了多少站，
     // 不能拿当前选择去算 —— 搜完再改选择那行字就会跟着变。
     askedSiteCount.value = sitesToSearch.length;
+    /* 分类筛选只发明确选中的站点：不选站点时搜的是全部，页面上也没有筛选按钮 */
+    const siteParams = siteParamsFor(validSelected);
     const req: MultiSiteSearchRequest = {
       keyword: searchKeyword.value.trim(),
       sites: sitesToSearch,
       sortBy: sortBy.value,
       orderDesc: orderDesc.value,
-      siteParams: buildSiteParams(),
+      ...(siteParams ? { siteParams } : {}),
+      ...sectionParam(),
       timeoutSecs: 30, // Set 30 second timeout for search
     };
     return await searchApi.multiSite(req);
@@ -1139,7 +1237,11 @@ function openPushDialog(torrent: SearchTorrentItem, mode: "push" | "watch" = "pu
     itemSubdir: false,
   };
   subdirTouched.value = false;
-  watchForm.value = { downloaderId: defaultDownloader.value?.id, days: 7, hrHours: 0 };
+  watchForm.value = {
+    downloaderId: defaultDownloader.value?.id,
+    days: Math.min(watchDefaultDays.value, watchMaxDays.value),
+    hrHours: 0,
+  };
   pushDialogVisible.value = true;
 }
 
@@ -1161,9 +1263,10 @@ async function applySubdirDefault() {
 
 async function loadWatchSites() {
   try {
-    watchSites.value = new Set(
-      ((await freeWatchApi.sites()).sites ?? []).map((s) => s.toLowerCase()),
-    );
+    const got = await freeWatchApi.sites();
+    watchSites.value = new Set((got.sites ?? []).map((s) => s.toLowerCase()));
+    if (got.max_days) watchMaxDays.value = got.max_days;
+    if (got.default_days) watchDefaultDays.value = got.default_days;
   } catch {
     watchSites.value = new Set();
   }
@@ -1282,8 +1385,20 @@ function openBatchPushDialog() {
   batchPushDialogVisible.value = true;
 }
 
-// 执行单个推送
-async function doPush() {
+/** 推送前辅种（#933）找到的：下载器里已有同一个种子、文件完全相同的种子，或者已在辅种，等用户选 */
+const reseedFound = ref<TorrentPushReseed | null>(null);
+const reseedOpen = ref(false);
+
+// 执行单个推送：先问推送前辅种（没开、没找到时服务端照常推送）
+function doPush() {
+  void pushWith("ask");
+}
+
+function onReseedChoice(choice: PushReseedChoice) {
+  void pushWith(choice);
+}
+
+async function pushWith(mode: TorrentPushReseedMode) {
   if (!currentPushTorrent.value) return;
   if (pushForm.value.downloaderIds.length === 0) {
     ElMessage.warning("请选择下载器");
@@ -1292,7 +1407,17 @@ async function doPush() {
 
   pushLoading.value = true;
   try {
+    // 改为辅种：带回弹窗里的原种子，服务端只核对它（加进的就是弹窗里说的那台）
+    const chosen =
+      mode === "reseed" && reseedFound.value?.sourceHash
+        ? {
+            reseedDownloaderId: reseedFound.value.downloaderId,
+            reseedSourceHash: reseedFound.value.sourceHash,
+          }
+        : {};
     const resp = await torrentPushApi.push({
+      reseed: mode,
+      ...chosen,
       downloadUrl: currentPushTorrent.value.downloadUrl,
       magnetLink: currentPushTorrent.value.magnetLink,
       downloaderIds: pushForm.value.downloaderIds,
@@ -1315,6 +1440,23 @@ async function doPush() {
           }
         : {}),
     });
+
+    if (resp.reseed) {
+      // 找到了：这次没有推送，让用户选改为辅种、照常下载或者取消
+      reseedFound.value = resp.reseed;
+      reseedOpen.value = true;
+      return;
+    }
+    reseedOpen.value = false;
+    if (mode === "reseed") {
+      const first = resp.results[0];
+      const msg = first?.message || resp.message || "";
+      if (!resp.success) ElMessage.error(msg || "没有改为辅种");
+      else if (first?.skipped) ElMessage.warning(msg);
+      else ElMessage.success(msg || "已改为辅种");
+      if (resp.success) pushDialogVisible.value = false;
+      return;
+    }
 
     if (resp.success) {
       // 检查是否所有结果都是跳过的
@@ -1948,6 +2090,23 @@ onUnmounted(() => {
         <el-button v-if="!entry" :disabled="!searchKeyword.trim()" @click="saveCurrentSearch">
           <PtIcon name="bookmark" :size="15" /><span>保存搜索</span>
         </el-button>
+        <el-tooltip
+          v-if="!entry"
+          :content="
+            searchSubSite
+              ? '按这组条件定时搜这个站点，命中的登记成等免费'
+              : '先只选一个能等免费的站点（一条搜索订阅只搜一个站点）'
+          "
+          placement="top">
+          <span class="pt-tip-anchor">
+            <el-button
+              :disabled="!searchSubSite"
+              data-testid="search-sub-btn"
+              @click="openSearchSub">
+              <PtIcon name="calendar-clock" :size="15" /><span>定时登记等免费…</span>
+            </el-button>
+          </span>
+        </el-tooltip>
         <template v-if="entry && !isMobile">
           <span class="pt-band__spacer" />
           <!-- 画板 merge：开关 28×16 在字左 8，默认开 -->
@@ -2004,6 +2163,16 @@ onUnmounted(() => {
             </el-option>
           </el-select>
         </el-tooltip>
+        <!-- M-Team 的综合区与成人区是两张列表（#935）：选了 M-Team 才有，别的站点不受影响 -->
+        <el-select
+          v-if="mteamSelected"
+          v-model="mteamSection"
+          class="tb__ctl tb__ctl--section"
+          aria-label="M-Team 分区"
+          data-testid="search-mteam-section">
+          <el-option label="M-Team 综合区" value="normal" />
+          <el-option label="M-Team 成人区" value="adult" />
+        </el-select>
 
         <!--
           这一排以前还有一组「按站点 + 升序」，和下面工具栏带上的「排序: 站点 + ↑」绑的是同一份状态，
@@ -2144,14 +2313,15 @@ onUnmounted(() => {
               </div>
               <el-form label-position="top" class="pt-form">
                 <el-form-item
-                  v-for="category in getSiteCategoriesConfig(siteId)?.categories || []"
+                  v-for="category in siteFilterGroups(siteId)"
                   :key="category.key"
                   :label="category.name">
                   <el-select
                     :model-value="selectedCategoryFilters[siteId]?.[category.key]"
-                    placeholder="全部"
+                    :placeholder="category.placeholder || '全部'"
                     clearable
                     style="width: 100%"
+                    :aria-label="`${getSiteCategoriesConfig(siteId)?.site_name || siteId} ${category.name}`"
                     @update:model-value="updateSiteCategoryFilter(siteId, category.key, $event)">
                     <el-option
                       v-for="opt in category.options"
@@ -2159,6 +2329,7 @@ onUnmounted(() => {
                       :label="opt.name"
                       :value="opt.value" />
                   </el-select>
+                  <p v-if="category.notes" class="cat__note">{{ category.notes }}</p>
                 </el-form-item>
               </el-form>
             </div>
@@ -2651,6 +2822,13 @@ onUnmounted(() => {
         <el-button :loading="batchDownloading" @click="batchDownloadTorrents">
           <PtIcon v-if="!batchDownloading" name="file-down" :size="15" /><span>打包下载</span>
         </el-button>
+        <el-button
+          :disabled="!canBatchWatch"
+          data-testid="batch-watch-open"
+          :title="canBatchWatch ? '' : '选中的种子所在的站点都不能等免费'"
+          @click="batchWatchOpen = true">
+          <PtIcon name="hourglass" :size="15" /><span>批量等免费</span>
+        </el-button>
         <el-button type="primary" @click="openBatchPushDialog">
           <PtIcon name="upload" :size="15" /><span>批量推送</span>
         </el-button>
@@ -2721,7 +2899,8 @@ onUnmounted(() => {
               <el-button link type="primary" @click="applySaved(item)">{{ item.name }}</el-button>
               <span class="hist__meta">
                 {{ item.sites.length > 0 ? `${item.sites.length} 个站点` : "全部站点" }} ·
-                {{ categoryLabel(item.category) }}{{ item.freeOnly ? " · 仅免费" : "" }}
+                {{ categoryLabel(item.category) }}{{ item.freeOnly ? " · 仅免费" : ""
+                }}{{ item.section === "adult" ? " · M-Team 成人区" : "" }}
               </span>
               <el-button
                 link
@@ -2732,7 +2911,9 @@ onUnmounted(() => {
               </el-button>
             </li>
           </ul>
-          <p class="hist__foot">存的是搜索条件（关键词、站点、排序、分类、仅免费），不含结果。</p>
+          <p class="hist__foot">
+            存的是搜索条件（关键词、站点、排序、分类、仅免费、M-Team 分区、分类筛选），不含结果。
+          </p>
         </PtPanel>
       </div>
     </template>
@@ -2832,14 +3013,17 @@ onUnmounted(() => {
             <el-input-number
               v-model="watchForm.days"
               :min="1"
-              :max="30"
+              :max="watchMaxDays"
               :step="1"
               step-strictly
               controls-position="right"
               data-testid="watch-days" />
             <span>天</span>
           </span>
-          <div class="field-tip">1–30 天；在「等免费」页可以改到期时间或取消</div>
+          <div class="field-tip">
+            1–{{ watchMaxDays }}
+            天；在「等免费」页可以改到期时间或取消，最长天数在那里的「设置」里改
+          </div>
         </el-form-item>
         <el-form-item v-else label="添加后立即开始">
           <span class="sw"><el-switch v-model="pushForm.autoStart" /></span>
@@ -2861,6 +3045,14 @@ onUnmounted(() => {
     </el-dialog>
 
     <!-- 关键字搜索里的「不要」：对所有条目 -->
+    <PushReseedDialog
+      v-model="reseedOpen"
+      :found="reseedFound"
+      :torrent-title="currentPushTorrent?.title ?? ''"
+      :selected-ids="pushForm.downloaderIds"
+      :busy="pushLoading"
+      @choose="onReseedChoice" />
+
     <BlockDialog
       v-model="blockOpen"
       :torrent-title="blockRow?.title ?? ''"
@@ -2868,6 +3060,17 @@ onUnmounted(() => {
       scope="对所有条目生效：哪个订阅都不再选它，关键字搜索里标成已拉黑。"
       :busy="blockBusy"
       @confirm="confirmBlock" />
+
+    <FreeWatchSearchEditor v-model="searchSubOpen" :prefill="searchSubInit" />
+
+    <BatchWatchDialog
+      v-model="batchWatchOpen"
+      :torrents="selectedTorrents"
+      :downloaders="downloaders"
+      :watch-sites="watchSites"
+      :max-days="watchMaxDays"
+      :default-days="watchDefaultDays"
+      @done="clearSelection" />
 
     <!-- 批量推送对话框 -->
     <el-dialog
@@ -2950,6 +3153,11 @@ onUnmounted(() => {
   width: 208px;
 }
 
+/* M-Team 分区：两个选项，放得下「M-Team 成人区」就够 */
+.tb__ctl--section {
+  width: 150px;
+}
+
 .site-head {
   display: flex;
   gap: var(--pt-space-2);
@@ -2998,6 +3206,14 @@ onUnmounted(() => {
   font-size: var(--pt-fz-sm);
   font-weight: 600;
   color: var(--pt-t1);
+}
+
+/* 选择框下面的说明（如「显示断种/活种」不选时按站点设置） */
+.cat__note {
+  margin: 4px 0 0;
+  font-size: var(--pt-fz-label);
+  line-height: 1.4;
+  color: var(--pt-t3);
 }
 
 /* 画板 ha-0：页头那枚 32×32 的历史图标钮（disabled 时 tooltip 需要一个能接事件的宿主） */

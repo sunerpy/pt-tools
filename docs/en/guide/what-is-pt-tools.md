@@ -2,7 +2,7 @@
 
 This page explains what pt-tools is for, how it works and what each page of its web interface does, so you can decide whether it fits your setup.
 
-pt-tools is a self-hosted manager for private trackers (PT sites). It runs on your own server, NAS or computer and brings your trackers, downloaders and chat notifications into one web interface: its brush tasks pick new torrents to seed straight from a site's torrent list, with no RSS setup; it can also fetch RSS feeds on a schedule and push the matching torrents to a downloader, and it cross-seeds and transfers torrents, subscribes to films, follows series and files finished downloads into your media library, and collects every site's statistics and login status. You can check and control it from the mobile app, QQ, Telegram or Feishu, or hand tasks to the built-in AI assistant in plain language.
+pt-tools (also written PTTools) is a self-hosted manager for private trackers (PT sites). It runs on your own server, NAS or computer and brings your trackers, downloaders and chat notifications into one web interface: its brush tasks pick new torrents to seed straight from a site's torrent list, with no RSS setup; it can also fetch RSS feeds on a schedule and push the matching torrents to a downloader, and it cross-seeds and transfers torrents, subscribes to films, follows series and files finished downloads into your media library, and collects every site's statistics and login status. You can check and control it from the mobile app, QQ, Telegram or Feishu, or hand tasks to the built-in AI assistant in plain language.
 
 > [!NOTE]
 > The web interface is in Chinese. These pages give each label in Chinese next to its English name, for example Downloader settings (下载器设置).
@@ -11,7 +11,7 @@ pt-tools is a self-hosted manager for private trackers (PT sites). It runs on yo
 
 pt-tools is a single program: the web interface and the background jobs run in the same process, and the data is kept in a local SQLite database. It depends on no hosted service.
 
-- **Sites**: every site you add is accessed with your own cookie, API key or passkey. 76 sites are built in; see [Supported sites](../sites.md).
+- **Sites**: every site you add is accessed with your own cookie, API key or passkey. 77 sites are built in; see [Supported sites](../sites.md).
 - **Downloaders**: qBittorrent and Transmission, as many as you like. Free space and the site's seeding limit are checked before every push.
 - **Brushing and seeding**: [brush tasks](brush.md) read the torrent list with your site credentials, pick new torrents to seed by your conditions and delete them by rules, with no RSS link needed; [IYUU cross-seeding](reseed.md) seeds the same data on several sites; [torrent transfer](torrent-transfer.md) moves torrents to another downloader.
 - **RSS subscriptions (optional)**: feeds are fetched at the interval you set, filtered by your rules or by freeleech status, and pushed to a downloader; use them to follow particular releases with filter rules, or to brush. See [RSS subscriptions](rss-subscription.md).

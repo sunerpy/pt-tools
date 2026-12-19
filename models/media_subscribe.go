@@ -33,6 +33,9 @@ const (
 	MediaPrefAvoid   = "avoid"
 )
 
+// MediaDVNoP5 是质量档案「杜比视界」的「不要只有杜比视界的（P5）」；这一项另外还有空串（不限）与 MediaPrefAvoid（不要杜比视界）。
+const MediaDVNoP5 = "no_p5"
+
 // 订阅下载的种子的状态。
 const (
 	MediaSubTorrentDownloading = "downloading"
@@ -64,6 +67,8 @@ type MediaQualityProfile struct {
 	HDR         string `gorm:"column:hdr;size:16;not null;default:''" json:"hdr"`
 	ChineseSubs string `gorm:"size:16;not null;default:''" json:"chinese_subs"`
 	Free        string `gorm:"size:16;not null;default:''" json:"free"`
+	// DolbyVision 是杜比视界：空串（不限）、MediaDVNoP5（不要只有杜比视界的，多半是 P5）、MediaPrefAvoid（不要杜比视界）
+	DolbyVision string `gorm:"size:16;not null;default:''" json:"dolby_vision"`
 	// Groups 是偏好的制作组（JSON 数组）
 	Groups string `gorm:"type:text;not null;default:''" json:"-"`
 	// MinSizeGB、MaxSizeGB 是体积区间（0 不限）：电影按整部算，剧集按每集算
@@ -242,13 +247,15 @@ const (
 	MediaRuleFromAI     = "ai"
 )
 
-// MediaEpisodeRule 是一个追剧对一个制作组（空 = 所有组）的集号规则。
+// MediaEpisodeRule 是一个追剧对一个制作组（空 = 所有组）的集号规则。CrossSeason 是这个组把这一季接着前面的季往下编
+// （第 2 季第 1 集写成 S01E171）：标题写的是前面的季的种子也按偏移算作这一季的集，只和小于 0 的集号偏移一起用，追第 1 季时不能用。
 type MediaEpisodeRule struct {
 	ID             uint      `gorm:"primaryKey" json:"id"`
 	SubscriptionID uint      `gorm:"not null;uniqueIndex:idx_media_episode_rule" json:"subscription_id"`
 	Group          string    `gorm:"column:group_name;size:64;not null;default:'';uniqueIndex:idx_media_episode_rule" json:"group"`
 	Mode           string    `gorm:"size:16;not null;default:''" json:"mode"`
 	Offset         int       `gorm:"not null;default:0" json:"offset"`
+	CrossSeason    bool      `gorm:"not null;default:false" json:"cross_season"`
 	Source         string    `gorm:"size:16;not null;default:''" json:"source"`
 	Note           string    `gorm:"size:255;not null;default:''" json:"note"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -325,11 +332,21 @@ type MediaSubscriptionTorrent struct {
 	// HasHR 是推送时知道的 H&R 要求（站点整站有，或者这个种子有）：洗版删旧种子时留着做种
 	HasHR bool `gorm:"not null;default:false" json:"has_hr"`
 	// Adopted 是推送时下载器里已经有这个种子（不是订阅加进去的）：洗版时不删
-	Adopted   bool      `gorm:"not null;default:false" json:"adopted"`
-	Status    string    `gorm:"size:16;not null;default:'';index" json:"status"`
-	Message   string    `gorm:"size:1024;not null;default:''" json:"message"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Adopted bool `gorm:"not null;default:false" json:"adopted"`
+	// Reseeded 是推送前辅种（#933）记下的：种子加进了数据所在的下载器辅种，订阅没有下载。辅种成了以后订阅自己让整理入库
+	// 整理一次（自动整理认不出这样的种子）；辅种没成时这一行删掉，这几集重新算缺的，之后照常推送
+	Reseeded bool   `gorm:"not null;default:false" json:"-"`
+	Status   string `gorm:"size:16;not null;default:'';index" json:"status"`
+	Message  string `gorm:"size:1024;not null;default:''" json:"message"`
+	// SlowNote 是下载中的种子现在下得怎么样（「下载停了 32 分钟」「下载很慢：……还要约 5 小时」），下得动时为空；
+	// SlowSince 是第一次这样的时间（之后又下得动了也留着：同一个种子只提示一次）
+	SlowNote  string     `gorm:"size:256;not null;default:''" json:"slow_note"`
+	SlowSince *time.Time `json:"slow_since,omitempty"`
+	// DownloadedAt 是订阅第一次看到这个种子在下载器里下完的时间（进度 100%，暂停、停止了的也算；校验中、出错的不算）：
+	// 下完、还没整理入库的种子订阅自己让整理入库整理，也不按 7 天判失败；之后又没下完了（重新校验缺数据、再下一次补集）时清掉
+	DownloadedAt *time.Time `json:"downloaded_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 func (MediaSubscriptionTorrent) TableName() string { return "media_subscription_torrents" }

@@ -9,13 +9,18 @@ type SiteCategoryOption struct {
 	Name  string `json:"name"`
 }
 
-// SiteCategory 站点分类配置
+// SiteCategory 站点分类配置。网页搜索的「分类筛选」照它画，接口也照它校验（search_site_filters.go）：
+// Key 是发给站点的筛选项（各驱动的 PrepareSearch 把它换成站点自己的写法），Options 是站点搜索框里有的值。
 type SiteCategory struct {
 	Name    string               `json:"name"`
 	Key     string               `json:"key"`
 	Options []SiteCategoryOption `json:"options"`
-	Cross   bool                 `json:"cross"` // 是否支持多选
+	Cross   bool                 `json:"cross"` // 站点能不能一次选几个值（接口与驱动都认几个值；页面现在每项单选）
 	Notes   string               `json:"notes,omitempty"`
+	// Section 不为空时这一组只用于 M-Team 的这个分区（normal 综合区、adult 成人区）：另一个分区搜索时不显示、不发
+	Section string `json:"section,omitempty"`
+	// Placeholder 是没选时选择框里的字，空的时候页面写「全部」
+	Placeholder string `json:"placeholder,omitempty"`
 }
 
 // SiteCategoriesConfig 站点分类配置集合
@@ -25,23 +30,26 @@ type SiteCategoriesConfig struct {
 	Categories []SiteCategory `json:"categories"`
 }
 
-// 通用 NexusPHP 分类选项
+// 通用 NexusPHP 分类选项。没选的项不发给站点：incldead 不发时按你在站点上的设置（NexusPHP 默认只看活种），
+// 所以 0 写成「活种和断种」；spstate、inclbookmarked 不发和发 0 一样，0 不列出来（上游 torrents.php 只要带了
+// 参数就把它们当 0）。只列站点表单里有的值：超出范围的值上游会改成 0，还会在管理日志里记一笔这个账号在改参数。
 var categoryIncldead = SiteCategory{
 	Name: "显示断种/活种",
 	Key:  "incldead",
 	Options: []SiteCategoryOption{
-		{Value: 0, Name: "全部"},
+		{Value: 0, Name: "活种和断种"},
 		{Value: 1, Name: "仅活种"},
 		{Value: 2, Name: "仅断种"},
 	},
-	Cross: false,
+	Cross:       false,
+	Notes:       "不选时按你在站点上的设置，多数站点默认只看活种",
+	Placeholder: "按站点设置",
 }
 
 var categorySpstate = SiteCategory{
 	Name: "促销种子",
 	Key:  "spstate",
 	Options: []SiteCategoryOption{
-		{Value: 0, Name: "全部"},
 		{Value: 1, Name: "普通"},
 		{Value: 2, Name: "免费"},
 		{Value: 3, Name: "2X"},
@@ -57,7 +65,6 @@ var categoryInclbookmarked = SiteCategory{
 	Name: "显示收藏",
 	Key:  "inclbookmarked",
 	Options: []SiteCategoryOption{
-		{Value: 0, Name: "全部"},
 		{Value: 1, Name: "仅收藏"},
 		{Value: 2, Name: "仅未收藏"},
 	},
@@ -95,8 +102,8 @@ var hdskyCategoriesConfig = SiteCategoriesConfig{
 		{
 			Name: "媒介",
 			Key:  "medium",
+			// 编号 1 先不列：有的资料写它是 UHD Blu-ray、有的写是 Blu-ray（UHD Blu-ray 是 13），等对过站点的搜索框再加
 			Options: []SiteCategoryOption{
-				{Value: 1, Name: "UHD Blu-ray"},
 				{Value: 14, Name: "UHD Blu-ray/DIY"},
 				{Value: 12, Name: "Blu-ray/DIY"},
 				{Value: 3, Name: "Remux"},
@@ -203,7 +210,8 @@ var hdskyCategoriesConfig = SiteCategoriesConfig{
 	},
 }
 
-// HDDolby 站点分类配置
+// HDDolby 站点分类配置。搜索走站点的 JSON 接口（/api/v1/torrent/search），公开的调用方只发 categories（类别编号数组），
+// 没有证据说明接口认媒介、编码这些 NexusPHP 网页上的筛选，所以只给类别。
 var hddolbyCategoriesConfig = SiteCategoriesConfig{
 	SiteID:   "hddolby",
 	SiteName: "UHDDolby",
@@ -226,105 +234,6 @@ var hddolbyCategoriesConfig = SiteCategoriesConfig{
 			},
 			Cross: true,
 		},
-		{
-			Name: "媒介",
-			Key:  "medium",
-			Options: []SiteCategoryOption{
-				{Value: 1, Name: "UHD"},
-				{Value: 2, Name: "Blu-ray"},
-				{Value: 3, Name: "Remux"},
-				{Value: 10, Name: "Encode"},
-				{Value: 6, Name: "WEB-DL"},
-				{Value: 12, Name: "FEED"},
-				{Value: 5, Name: "HDTV"},
-				{Value: 7, Name: "Webrip"},
-				{Value: 4, Name: "HD DVD"},
-				{Value: 8, Name: "DVD"},
-				{Value: 9, Name: "CD"},
-				{Value: 11, Name: "Other"},
-			},
-			Cross: true,
-		},
-		{
-			Name: "编码",
-			Key:  "codec",
-			Options: []SiteCategoryOption{
-				{Value: 1, Name: "H.264/AVC"},
-				{Value: 2, Name: "H.265/HEVC"},
-				{Value: 13, Name: "H.266/VVC"},
-				{Value: 11, Name: "AV1"},
-				{Value: 12, Name: "VP9"},
-				{Value: 14, Name: "AVS3"},
-				{Value: 15, Name: "AVS+"},
-				{Value: 16, Name: "AVS2"},
-				{Value: 5, Name: "VC-1"},
-				{Value: 6, Name: "MPEG-2"},
-				{Value: 7, Name: "Other"},
-			},
-			Cross: true,
-		},
-		{
-			Name: "音频编码",
-			Key:  "audiocodec",
-			Options: []SiteCategoryOption{
-				{Value: 1, Name: "DTS-HD MA"},
-				{Value: 2, Name: "TrueHD"},
-				{Value: 15, Name: "DTS-X"},
-				{Value: 3, Name: "LPCM"},
-				{Value: 4, Name: "DTS"},
-				{Value: 5, Name: "DD/AC3"},
-				{Value: 14, Name: "DDP/EAC3"},
-				{Value: 6, Name: "AAC"},
-				{Value: 13, Name: "Opus"},
-				{Value: 7, Name: "FLAC"},
-				{Value: 8, Name: "APE"},
-				{Value: 9, Name: "WAV"},
-				{Value: 10, Name: "MP3"},
-				{Value: 11, Name: "M4A"},
-				{Value: 16, Name: "AV3A"},
-				{Value: 17, Name: "AVSA"},
-				{Value: 18, Name: "MPEG"},
-				{Value: 12, Name: "Other"},
-			},
-			Cross: true,
-		},
-		{
-			Name: "分辨率",
-			Key:  "standard",
-			Options: []SiteCategoryOption{
-				{Value: 6, Name: "4320/8K"},
-				{Value: 1, Name: "2160p/4K"},
-				{Value: 2, Name: "1080p"},
-				{Value: 3, Name: "1080i"},
-				{Value: 4, Name: "720p"},
-				{Value: 5, Name: "Others"},
-			},
-			Cross: true,
-		},
-		{
-			Name: "制作组",
-			Key:  "team",
-			Options: []SiteCategoryOption{
-				{Value: 1, Name: "Dream"},
-				{Value: 10, Name: "DBTV"},
-				{Value: 12, Name: "QHstudIo"},
-				{Value: 13, Name: "CornerMV"},
-				{Value: 14, Name: "Telesto"},
-				{Value: 2, Name: "MTeam"},
-				{Value: 4, Name: "WiKi"},
-				{Value: 7, Name: "FRDS"},
-				{Value: 9, Name: "HDo"},
-				{Value: 11, Name: "beAst"},
-				{Value: 5, Name: "CHD"},
-				{Value: 6, Name: "CMCT"},
-				{Value: 3, Name: "PTHome"},
-				{Value: 8, Name: "Other"},
-			},
-			Cross: true,
-		},
-		categoryIncldead,
-		categorySpstate,
-		categoryInclbookmarked,
 	},
 }
 
@@ -451,96 +360,123 @@ var springsundayCategoriesConfig = SiteCategoriesConfig{
 	},
 }
 
-// MTeam 站点分类配置
+// MTeam 站点分类配置。搜索走 M-Team 的接口（/api/torrent/search），key 是接口的字段名（见 MTorrentDriver.PrepareSearch）。
+// 编号照 PT-depiler 的 M-Team 定义，与 Jackett、MoviePilot 的类别一致。综合区和成人区的类别是两张表，各自只在
+// 那个分区用。不给优惠（discount）：单种免费的种子本身的优惠不是 FREE，交给服务端筛会漏掉，「仅免费」在本地筛。
+// 视频编码 19、21 先不列：有的资料写 19 是 AV1、21 是 VP8/9，有的正好反过来。
 var mteamCategoriesConfig = SiteCategoriesConfig{
 	SiteID:   "mteam",
-	SiteName: "MTeam",
+	SiteName: "M-Team",
 	Categories: []SiteCategory{
 		{
-			Name: "类别",
-			Key:  "cat",
+			Name:    "类别（综合区）",
+			Key:     "categories",
+			Section: "normal",
 			Options: []SiteCategoryOption{
-				{Value: 401, Name: "Movie(电影)"},
-				{Value: 419, Name: "Movie(电影)/Anime"},
-				{Value: 420, Name: "Movie(电影)/3D"},
-				{Value: 421, Name: "Movie(电影)/4K"},
-				{Value: 439, Name: "Movie(电影)/iPhone"},
-				{Value: 403, Name: "TV Series(电视剧)"},
-				{Value: 402, Name: "TV Series(电视剧)/HK-TW"},
-				{Value: 435, Name: "TV Series(电视剧)/Anime"},
-				{Value: 438, Name: "TV Series(电视剧)/iPad"},
-				{Value: 404, Name: "Documentaries(纪录片)"},
-				{Value: 405, Name: "Animations(动漫)"},
-				{Value: 407, Name: "Sports(体育)"},
-				{Value: 422, Name: "Software(软件)"},
-				{Value: 423, Name: "Game(游戏)"},
-				{Value: 427, Name: "Ebook(电子书)"},
-				{Value: 409, Name: "Misc(其他)"},
-				{Value: 406, Name: "MV(音乐视频)"},
-				{Value: 408, Name: "Music(音乐)"},
+				{Value: "401", Name: "电影/SD"},
+				{Value: "419", Name: "电影/HD"},
+				{Value: "420", Name: "电影/DVDiSo"},
+				{Value: "421", Name: "电影/Blu-Ray"},
+				{Value: "439", Name: "电影/Remux"},
+				{Value: "403", Name: "影剧/综艺/SD"},
+				{Value: "402", Name: "影剧/综艺/HD"},
+				{Value: "438", Name: "影剧/综艺/BD"},
+				{Value: "435", Name: "影剧/综艺/DVDiSo"},
+				{Value: "404", Name: "纪录"},
+				{Value: "434", Name: "Music(无损)"},
+				{Value: "406", Name: "演唱"},
+				{Value: "423", Name: "PC游戏"},
+				{Value: "448", Name: "TV游戏"},
+				{Value: "405", Name: "动画"},
+				{Value: "407", Name: "运动"},
+				{Value: "427", Name: "电子书"},
+				{Value: "422", Name: "软体"},
+				{Value: "442", Name: "有声书"},
+				{Value: "451", Name: "教育影片"},
+				{Value: "409", Name: "Misc(其他)"},
 			},
 			Cross: true,
 		},
 		{
-			Name: "媒介",
-			Key:  "medium",
+			Name:    "类别（成人区）",
+			Key:     "categories_adult",
+			Section: "adult",
 			Options: []SiteCategoryOption{
-				{Value: 1, Name: "Blu-ray"},
-				{Value: 3, Name: "Remux"},
-				{Value: 7, Name: "Encode"},
-				{Value: 5, Name: "HDTV"},
-				{Value: 11, Name: "WEB-DL"},
-				{Value: 6, Name: "DVD"},
-				{Value: 8, Name: "CD"},
-			},
-			Cross: true,
-		},
-		{
-			Name: "编码",
-			Key:  "codec",
-			Options: []SiteCategoryOption{
-				{Value: 1, Name: "H.264"},
-				{Value: 16, Name: "H.265"},
-				{Value: 2, Name: "VC-1"},
-				{Value: 3, Name: "Xvid"},
-				{Value: 4, Name: "MPEG-2"},
-			},
-			Cross: true,
-		},
-		{
-			Name: "音频编码",
-			Key:  "audiocodec",
-			Options: []SiteCategoryOption{
-				{Value: 1, Name: "FLAC"},
-				{Value: 2, Name: "APE"},
-				{Value: 3, Name: "DTS"},
-				{Value: 4, Name: "MP3"},
-				{Value: 6, Name: "AAC"},
-				{Value: 10, Name: "DTS-HD MA"},
-				{Value: 11, Name: "TrueHD"},
-				{Value: 12, Name: "AC3"},
-				{Value: 13, Name: "LPCM"},
-				{Value: 14, Name: "DTS-HD HR"},
-				{Value: 15, Name: "WAV"},
-				{Value: 16, Name: "Atmos"},
-				{Value: 17, Name: "DTS:X"},
+				{Value: "410", Name: "AV(有码)/HD Censored"},
+				{Value: "424", Name: "AV(有码)/SD Censored"},
+				{Value: "437", Name: "AV(有码)/DVDiSo Censored"},
+				{Value: "431", Name: "AV(有码)/Blu-Ray Censored"},
+				{Value: "429", Name: "AV(无码)/HD Uncensored"},
+				{Value: "430", Name: "AV(无码)/SD Uncensored"},
+				{Value: "426", Name: "AV(无码)/DVDiSo Uncensored"},
+				{Value: "432", Name: "AV(无码)/Blu-Ray Uncensored"},
+				{Value: "436", Name: "AV(网站)/0Day"},
+				{Value: "440", Name: "AV(Gay)/HD"},
+				{Value: "425", Name: "IV(写真影集)"},
+				{Value: "433", Name: "IV(写真图集)"},
+				{Value: "411", Name: "H-游戏"},
+				{Value: "412", Name: "H-动画"},
+				{Value: "413", Name: "H-漫画"},
 			},
 			Cross: true,
 		},
 		{
 			Name: "分辨率",
-			Key:  "standard",
+			Key:  "standards",
 			Options: []SiteCategoryOption{
-				{Value: 1, Name: "1080p"},
-				{Value: 2, Name: "1080i"},
-				{Value: 3, Name: "720p"},
-				{Value: 4, Name: "SD"},
-				{Value: 5, Name: "4K"},
+				{Value: "1", Name: "1080p"},
+				{Value: "2", Name: "1080i"},
+				{Value: "3", Name: "720p"},
+				{Value: "5", Name: "SD"},
+				{Value: "6", Name: "4K"},
+				{Value: "7", Name: "8K"},
 			},
 			Cross: true,
 		},
-		categoryIncldead,
-		categorySpstate,
+		{
+			Name: "视频编码",
+			Key:  "videoCodecs",
+			Options: []SiteCategoryOption{
+				{Value: "1", Name: "H.264(x264/AVC)"},
+				{Value: "2", Name: "VC-1"},
+				{Value: "3", Name: "Xvid"},
+				{Value: "4", Name: "MPEG-2"},
+				{Value: "16", Name: "H.265(x265/HEVC)"},
+				{Value: "22", Name: "AVS"},
+			},
+			Cross: true,
+		},
+		{
+			Name: "音频编码",
+			Key:  "audioCodecs",
+			Options: []SiteCategoryOption{
+				{Value: "1", Name: "FLAC"},
+				{Value: "2", Name: "APE"},
+				{Value: "3", Name: "DTS"},
+				{Value: "4", Name: "MP2/3"},
+				{Value: "5", Name: "OGG"},
+				{Value: "6", Name: "AAC"},
+				{Value: "7", Name: "Other"},
+				{Value: "8", Name: "AC3(DD)"},
+				{Value: "9", Name: "TrueHD"},
+				{Value: "10", Name: "TrueHD Atmos"},
+				{Value: "11", Name: "DTS-HD MA"},
+				{Value: "12", Name: "E-AC3(DDP)"},
+				{Value: "13", Name: "E-AC3 Atmos(DDP Atmos)"},
+				{Value: "14", Name: "LPCM/PCM"},
+				{Value: "15", Name: "WAV"},
+			},
+			Cross: true,
+		},
+		{
+			Name: "活种/断种",
+			Key:  "visible",
+			Options: []SiteCategoryOption{
+				{Value: "1", Name: "仅活种"},
+				{Value: "2", Name: "仅断种"},
+			},
+			Cross: false,
+		},
 	},
 }
 

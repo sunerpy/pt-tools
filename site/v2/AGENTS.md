@@ -56,6 +56,7 @@ type Site interface {
 | `IPTorrents` | `SiteIPTorrents` | Cookie                 | Site's own software; driver in `definitions/iptorrents.go`      |
 | `FireFly`    | `SiteFireFly`    | Cookie                 | Star-space's own software; driver in `definitions/starspace.go` |
 | `PigGo`      | `SitePigGo`      | API key (access token) | Site's own software (lab API); driver in `definitions/piggo.go` |
+| `TTG`        | `SiteTTG`        | Cookie                 | Site's own software; driver in `definitions/ttg.go`             |
 
 ## Adding or Updating a Site
 

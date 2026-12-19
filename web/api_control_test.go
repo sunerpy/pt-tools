@@ -14,6 +14,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/apitoken"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -154,4 +155,31 @@ func TestControlRoutes_SessionOnly(t *testing.T) {
 	w := e.do(appReq{method: http.MethodGet, path: "/api/control/status", session: true})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), `"state":"manual"`)
+}
+
+// 分享率保护已触发的站点：RSS 任务状态写明哪些站点的 RSS 每一轮都跳过，带原因与恢复方式；没有时不给这个字段。
+func TestControlStatus_RatioGuardBlocked(t *testing.T) {
+	srv := setupServer(t)
+	seedRSSTaskConfig(t, false)
+	srv.mgr.Start(models.SiteGroup("hdsky"), models.RSSConfig{Name: "free"}, func(ctx context.Context) { <-ctx.Done() })
+	assert.NotContains(t, getRSSTaskStatus(t, srv), "ratio_guard_blocked")
+
+	db := global.GlobalDB.DB
+	at := time.Date(2026, 12, 18, 3, 0, 0, 0, time.UTC)
+	require.NoError(t, db.Create(&models.RatioGuardState{Site: "hdsky", State: models.RatioGuardTripped, Signal: guard.SignalBillable, TrippedAt: &at}).Error)
+	g := guard.New(guard.Config{DB: db})
+	require.NoError(t, g.Load(context.Background()))
+	t.Cleanup(guard.SwapDefault(g))
+
+	st := getRSSTaskStatus(t, srv)
+	assert.Equal(t, "running", st["state"])
+	blocked, ok := st["ratio_guard_blocked"].([]any)
+	require.True(t, ok, "%v", st)
+	require.Len(t, blocked, 1)
+	b := blocked[0].(map[string]any)
+	assert.Equal(t, "hdsky", b["site"])
+	assert.Equal(t, guard.DisplayName("hdsky"), b["name"])
+	assert.EqualValues(t, 1, b["jobs"])
+	assert.Equal(t, guard.BlockedMessage("hdsky"), b["message"])
+	assert.Equal(t, "2026-12-18T03:00:00Z", b["tripped_at"])
 }

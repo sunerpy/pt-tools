@@ -378,6 +378,10 @@ func (j *DailyReportJob) buildReport(ctx context.Context, now time.Time, scope s
 		}
 		fmt.Fprintf(&b, "\n⚠️ %s：%s", prefix, strings.Join(abnormal, "、"))
 	}
+	if line := j.ratioGuardLine(ctx); line != "" {
+		b.WriteString("\n")
+		b.WriteString(line)
+	}
 	if line := j.attendanceLine(ctx, p, enabled); line != "" {
 		b.WriteString("\n")
 		b.WriteString(line)
@@ -437,6 +441,27 @@ func (j *DailyReportJob) abnormalSites(ctx context.Context, enabled map[string]b
 		out = append(out, fmt.Sprintf("%s（%s）", siteDisplayName(st.SiteName), probeStatusText[st.LastProbeStatus]))
 	}
 	return out
+}
+
+// ratioGuardLine 是分享率保护那一行：现在处于已触发的站点（发送时刻的状态，不分统计范围）；没有时为空串。
+func (j *DailyReportJob) ratioGuardLine(ctx context.Context) string {
+	if j.cfg.DB == nil || !j.cfg.DB.Migrator().HasTable(&models.RatioGuardState{}) {
+		return ""
+	}
+	var sites []string
+	if err := j.cfg.DB.WithContext(ctx).Model(&models.RatioGuardState{}).Where("state = ?", models.RatioGuardTripped).
+		Order("site").Pluck("site", &sites).Error; err != nil {
+		j.cfg.Logger.Warnf("每日战报读取分享率保护状态失败: %v", err)
+		return ""
+	}
+	if len(sites) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(sites))
+	for _, s := range sites {
+		names = append(names, siteDisplayName(s))
+	}
+	return "🛡 分享率保护：" + strings.Join(names, "、") + " 已触发"
 }
 
 func (j *DailyReportJob) attendanceLine(ctx context.Context, p reportPeriod, enabled map[string]bool) string {

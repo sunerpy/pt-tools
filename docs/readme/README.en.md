@@ -23,7 +23,7 @@
 
 ---
 
-pt-tools is a self-hosted manager for private trackers. Its brush tasks pick fresh free torrents straight from a site's torrent list to boost your ratio, with no RSS setup, and it can also download from your RSS feeds. It cross-seeds with IYUU, subscribes to films and follows series into your media library, checks in daily and reminds you before an inactive account is disabled, collects every site's statistics, and manages qBittorrent and Transmission in one place; the mobile app, QQ, Telegram, Feishu and the built-in AI assistant can all check on it and act. It supports 76 sites out of the box and runs in Docker, on Linux and on Windows. The full documentation is at **[firlab.app/pt-tools/en](https://firlab.app/pt-tools/en/)**.
+pt-tools (also written PTTools) is a self-hosted manager for private trackers. Its brush tasks pick fresh free torrents straight from a site's torrent list to boost your ratio, with no RSS setup, and it can also download from your RSS feeds. It cross-seeds with IYUU, subscribes to films and follows series into your media library, checks in daily and reminds you before an inactive account is disabled, collects every site's statistics, and manages qBittorrent and Transmission in one place; the mobile app, QQ, Telegram, Feishu and the built-in AI assistant can all check on it and act. It supports 77 sites out of the box and runs in Docker, on Linux and on Windows. The full documentation is at **[firlab.app/pt-tools/en](https://firlab.app/pt-tools/en/)**.
 
 > [!TIP]
 > **Not sure how to set it up, or don't want to fill in every form? Let AI do it.** Give the AI assistant an API key for a model, then tell it which downloader, site, brush task, RSS feed or notification channel to add; it lists the before and after, and saves only when you confirm. Or turn on [MCP](https://firlab.app/pt-tools/en/guide/mcp), tick Config on the token, and let your own agent (WorkBuddy, Qwen Code, Codex, Claude Code, Cursor and others) read and change the pt-tools configuration. See [changing the configuration with the assistant](https://firlab.app/pt-tools/en/guide/assistant#changing-the-configuration).
@@ -89,10 +89,11 @@ Everything that changed is in [What's new in 1.0](https://firlab.app/pt-tools/en
 
 ## Core features
 
-- **Sites and search**: 76 built-in sites on NexusPHP, mTorrent, Gazelle, HDDolby, Rousi and other platforms, signed in with a cookie, an API key or a passkey. One page shows upload, download, ratio, seeding, bonus points and class progress for every site; search several sites at once and push results straight to a downloader, or pick a film or series and search by title.
+- **Sites and search**: 77 built-in sites on NexusPHP, mTorrent, Gazelle, HDDolby, Rousi and other platforms, signed in with a cookie, an API key or a passkey. One page shows upload, download, ratio, seeding, bonus points and class progress for every site; search several sites at once and push results straight to a downloader, or pick a film or series and search by title.
 - **[Brush tasks](https://firlab.app/pt-tools/en/guide/brush)**: pick a site and a downloader and start. A task reads the torrent list with the site credentials, picks new torrents by discount, time left, size and peer counts, and removes them by seeding time, ratio and average upload speed, with no RSS link needed; concurrent downloads, total size and the size added per day can all be capped.
 - **RSS downloads (optional)**: feeds are fetched on a schedule, and filter rules match titles with keywords, wildcards or regular expressions; feeds can be used for brushing too. A torrent still downloading when its free period ends is paused or deleted, as its feed is set.
 - **Downloaders**: add several qBittorrent and Transmission instances; a torrent goes to the one bound to its RSS feed, then its site, then the default. Free space and the site's seeding capacity are checked before every push, old torrents are removed by seeding time, ratio and other conditions with H&R torrents kept, and torrents can be [transferred](https://firlab.app/pt-tools/en/guide/torrent-transfer) to another downloader to keep seeding.
+- **[Ratio guard](https://firlab.app/pt-tools/en/guide/ratio-guard)**: when a site's billed download is far above what pt-tools accounts for (a site taking your IP address for a seedbox and billing free torrents at 100 %, for example), or the ratio falls abnormally, every new download for that site stops, brush tasks, RSS, Wait for free, subscriptions and manual pushes included; its downloading torrents are paused and you are notified at once. Resume on the web, in the app or through ChatOps once you have checked the cause. It is on by default and watches how fast the ratio falls, so a low ratio without unusual download does not stop brushing.
 - **ChatOps**: from QQ (OneBot), Telegram or the [Feishu app bot](https://firlab.app/pt-tools/en/guide/chatops-feishu) (created by scanning one QR code), check status, pause or delete torrents, add or remove RSS feeds and follow shows, with every command in the audit log. New-torrent notifications support quiet hours, digests, retries and an hourly limit.
 - **Browser extension**: [PT Tools Helper](../../tools/browser-extension/README.md) syncs site cookies in one click or on a schedule and collects redacted pages to request support for a new site.
 - **Deployment and upkeep**: a Docker image (amd64 and arm64), binaries for Linux and Windows, an fnOS app package, and Docker app definitions for 1Panel, Unraid and fnOS; the binary upgrades itself from the web interface; the database is backed up daily and can be restored from the web interface; sites and downloaders can be reached through an HTTP, HTTPS or SOCKS5 proxy, for all sites or only the ones you choose.
@@ -165,7 +166,7 @@ Switch to the new image or binary and start it as usual: the database schema is 
 
 ### Build from source
 
-With Go `1.26.11`, Node.js `25.2.0` and pnpm `10.25.0`, run `make build-local`; see the [development guide](../development.md) (in Chinese).
+With Go `1.26.12`, Node.js `25.2.0` and pnpm `10.25.0`, run `make build-local`; see the [development guide](../development.md) (in Chinese).
 
 ## Quick start
 
@@ -181,7 +182,7 @@ The [quick start](https://firlab.app/pt-tools/en/guide/quick-start) on the docum
 ## Usage
 
 - **Web interface**: sites, brush tasks, RSS feeds, filter rules, downloaders, media libraries, auto-delete and notifications are all set up in the web interface; in a phone's browser the same pages are shown as cards.
-- **ChatOps**: QQ, Telegram and the Feishu app bot accept `/help`, `/status`, `/version`, `/tasks`, `/sites`, `/torrents`, `/pause`, `/resume`, `/delete`, `/signin`, `/addrss` and `/delrss`; `/sub`, `/follow`, `/subs`, `/runs`, `/today` and `/unlock` for subscriptions and followed shows; `/newchat` for the AI assistant; and `/bind` and `/unbind`. A channel's two user lists decide who can talk to the bot; an account on the lists is linked with a binding code or with Link (绑定) on the ChatOps binding (ChatOps 绑定) page, and when a Feishu app bot is created by scanning a QR code, the person who scans is linked at once. Every linked account can run the management commands, so give binding codes only to people you trust. See the [ChatOps quick start](https://firlab.app/pt-tools/en/guide/chatops-quickstart).
+- **ChatOps**: QQ, Telegram and the Feishu app bot accept `/help`, `/status`, `/version`, `/tasks`, `/sites`, `/torrents`, `/pause`, `/resume`, `/delete`, `/signin`, `/addrss` and `/delrss`; `/guard` for the ratio guard; `/sub`, `/follow`, `/subs`, `/runs`, `/today` and `/unlock` for subscriptions and followed shows; `/newchat` for the AI assistant; and `/bind` and `/unbind`. A channel's two user lists decide who can talk to the bot; an account on the lists is linked with a binding code or with Link (绑定) on the ChatOps binding (ChatOps 绑定) page, and when a Feishu app bot is created by scanning a QR code, the person who scans is linked at once. Every linked account can run the management commands, so give binding codes only to people you trust. See the [ChatOps quick start](https://firlab.app/pt-tools/en/guide/chatops-quickstart).
 - **Command line**: `pt-tools web` starts the service, `pt-tools db backup` and `pt-tools db restore` back up and restore the data, `pt-tools secret` exports and imports the encryption key, `pt-tools clean` previews and removes rotated logs, staged torrent files and old backups, `pt-tools mcp` connects the MCP tools to clients that only speak stdio, and `pt-tools relay serve` runs your own relay for remote access; see the [command line](https://firlab.app/pt-tools/en/reference/cli) reference.
 
 ## Docs
@@ -198,11 +199,12 @@ The documentation site **[firlab.app/pt-tools/en](https://firlab.app/pt-tools/en
 | [RSS subscriptions](https://firlab.app/pt-tools/en/guide/rss-subscription)                | Feeds, downloader choice, what happens when free ends          |
 | [Filter rules and TV series](https://firlab.app/pt-tools/en/guide/filter-rules-tv-series) | Keyword, wildcard and regular-expression rules                 |
 | [Auto-delete and disk protection](https://firlab.app/pt-tools/en/guide/auto-cleanup)      | Cleanup conditions, H&R protection, free-space checks          |
+| [Ratio guard](https://firlab.app/pt-tools/en/guide/ratio-guard)                           | Stopping new downloads on abnormal billing                     |
 | [Login status and key backup](https://firlab.app/pt-tools/en/guide/site-login-monitoring) | Login checks, inactivity reminders, daily sign-in, key backups |
 | [ChatOps](https://firlab.app/pt-tools/en/guide/chatops-quickstart)                        | QQ, Telegram, Feishu, binding and new-torrent notifications    |
 | [Upgrades and backups](https://firlab.app/pt-tools/en/guide/upgrade)                      | Upgrading, backing up and restoring each install               |
 | [Data and security](https://firlab.app/pt-tools/en/reference/security)                    | Where data lives, encryption, outbound connections             |
-| [Supported sites](https://firlab.app/pt-tools/en/sites)                                   | The 76 built-in sites and how each signs in                    |
+| [Supported sites](https://firlab.app/pt-tools/en/sites)                                   | The 77 built-in sites and how each signs in                    |
 | [Requesting a new site](https://firlab.app/pt-tools/en/guide/request-new-site)            | Collecting and submitting redacted site data                   |
 | [FAQ](https://firlab.app/pt-tools/en/faq)                                                 | Sign-in, RSS, downloader and database problems                 |
 
@@ -210,7 +212,7 @@ Features, fixes and upgrade notes for each version are in [Releases](https://git
 
 ## Development
 
-The repository pins Go `1.26.11`, Node.js `25.2.0` and pnpm `10.25.0`. After cloning, run the full local gate:
+The repository pins Go `1.26.12`, Node.js `25.2.0` and pnpm `10.25.0`. After cloning, run the full local gate:
 
 ```bash
 make check

@@ -94,6 +94,12 @@ class SEn extends S {
   String get brushStepInfo => 'Info';
 
   @override
+  String get brushStepPause => 'Paused';
+
+  @override
+  String get brushStepResume => 'Resumed';
+
+  @override
   String get mobileEnable => 'Enable';
 
   @override
@@ -323,6 +329,61 @@ class SEn extends S {
   @override
   String get seedingNote =>
       'Only torrents whose state is seeding count. A reseed and its original torrent share one copy of the data but count once each here, the same way sites report seeding size, so the total is larger than the disk space actually used.';
+
+  @override
+  String get guardTitle => 'Ratio guard tripped';
+
+  @override
+  String get guardIntro =>
+      'These sites have stopped adding downloads, and their downloading torrents are paused. Find out why the billed download grew before resuming.';
+
+  @override
+  String get guardSignalBillable => 'Unusual billed download';
+
+  @override
+  String get guardSignalRatioDrop => 'Ratio dropping fast';
+
+  @override
+  String guardTrippedAt(String signal, String time) {
+    return '$signal · tripped $time';
+  }
+
+  @override
+  String guardPaused(int count) {
+    return 'Torrents paused by the guard: $count';
+  }
+
+  @override
+  String get guardResume => 'Resume';
+
+  @override
+  String guardResumeTitle(String site) {
+    return 'Resume the ratio guard for $site?';
+  }
+
+  @override
+  String guardResumeBody(String site) {
+    return 'After resuming, brush tasks, RSS, waiting for free, subscriptions and manual pushes can add downloads from $site again, and the guard measures again from the time of the resume. Find out why the billed download grew first.';
+  }
+
+  @override
+  String guardResumeTorrents(int count) {
+    return 'Also start the torrents the guard paused ($count)';
+  }
+
+  @override
+  String get guardResumeKeepNote =>
+      'If unchecked, they stay paused and the guard no longer manages them.';
+
+  @override
+  String get guardReadOnly =>
+      'This device is read-only. Resume it in the web UI under Global settings → Ratio guard.';
+
+  @override
+  String get guardFailed => 'Could not read the ratio guard state';
+
+  @override
+  String get guardResumed => 'Resumed';
 
   @override
   String updatedAt(String time) {
@@ -1018,6 +1079,27 @@ class SEn extends S {
 
   @override
   String get assistantStop => 'Stop';
+
+  @override
+  String get assistantVoiceStart => 'Voice input';
+
+  @override
+  String get assistantVoiceStop => 'Stop recording';
+
+  @override
+  String assistantVoiceRecording(String time) {
+    return 'Recording $time, tap the mic again to stop';
+  }
+
+  @override
+  String get assistantVoiceTranscribing => 'Transcribing…';
+
+  @override
+  String get assistantVoiceNoPermission =>
+      'No microphone access: allow pt-tools to use the microphone in system settings';
+
+  @override
+  String get assistantVoiceEmpty => 'No speech heard';
 
   @override
   String get assistantEmpty =>

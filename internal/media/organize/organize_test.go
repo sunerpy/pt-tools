@@ -884,7 +884,7 @@ func TestOrganizeFollowLibraryNotFollowOrExplicit(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, p.Library)
 	assert.Equal(t, "剧集", p.Library.Name)
-	// 手动整理时指定了条目与库：不问追剧
+	// 指定了条目与库（手动整理、追剧自己的「重新整理」）：照样问追剧（按追剧的剧集组与集号规则换算季集），库用指定的
 	called := false
 	e.svc.SetMediaFor(func(context.Context, uint, string) (MediaHint, bool, error) {
 		called = true
@@ -892,6 +892,6 @@ func TestOrganizeFollowLibraryNotFollowOrExplicit(t *testing.T) {
 	})
 	p, err = e.svc.Preview(e.ctx, Request{DownloaderID: 1, Hash: tlouHash, MediaType: models.MediaKindTV, TMDBID: 100088, LibraryID: lib.ID})
 	require.NoError(t, err)
-	assert.Equal(t, lib.ID, p.Library.ID)
-	assert.False(t, called)
+	assert.Equal(t, lib.ID, p.Library.ID, "指定的库不换成追剧的")
+	assert.True(t, called)
 }

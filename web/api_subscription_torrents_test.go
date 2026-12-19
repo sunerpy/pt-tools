@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -247,4 +248,72 @@ func TestSubscribeAPI_TorrentOrganizeAndScrape(t *testing.T) {
 	w = serveAuthed(bareMux, http.MethodPost, "/api/media/subscriptions/"+strconv.Itoa(int(sid))+"/torrents/"+strconv.Itoa(int(tid))+"/organize", "")
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.True(t, strings.Contains(w.Body.String(), "整理入库没有启动"), w.Body.String())
+}
+
+// #1046：在下载器里下完、还没整理入库的订阅种子。网页的订阅详情与列表带上下完的时间、数出这几集，能「整理入库」；
+// App API 照旧只有契约里的字段（不多出下完的时间与计数，旧版的 App 照常解析），can_organize 跟着为真。
+func TestSubscriptionDownloadedTorrentViews(t *testing.T) {
+	org := &fakeSubOrganizer{}
+	srv, mux := newSubscribeEnv(t, func(c *subscribe.Config) { c.Organizer = org })
+	sid, tid := subscriptionWithTorrent(t, srv)
+	require.NoError(t, global.GlobalDB.DB.Model(&models.MediaSubscriptionTorrent{}).Where("id = ?", tid).
+		UpdateColumn("downloaded_at", time.Now()).Error)
+	id := strconv.Itoa(int(sid))
+	// 重建一次追剧台账（后台刷新每一拍都做）：第 1 集由这个种子下载
+	w := serveAuthed(mux, http.MethodGet, "/api/media/subscriptions/"+id+"/episodes", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w = serveAuthed(mux, http.MethodGet, "/api/media/subscriptions/"+id, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var detail struct {
+		Progress struct {
+			Downloading        int   `json:"downloading"`
+			Downloaded         int   `json:"downloaded"`
+			DownloadedEpisodes []int `json:"downloaded_episodes"`
+			Episodes           []struct {
+				Number     int    `json:"number"`
+				State      string `json:"state"`
+				Downloaded bool   `json:"downloaded"`
+			} `json:"episodes"`
+		} `json:"progress"`
+		TorrentList []struct {
+			DownloadedAt *time.Time `json:"downloaded_at"`
+			CanOrganize  bool       `json:"can_organize"`
+		} `json:"torrent_list"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &detail))
+	assert.Equal(t, 1, detail.Progress.Downloading)
+	assert.Equal(t, 1, detail.Progress.Downloaded)
+	assert.Equal(t, []int{1}, detail.Progress.DownloadedEpisodes)
+	require.NotEmpty(t, detail.Progress.Episodes)
+	assert.Equal(t, models.MediaEpisodeDownloading, detail.Progress.Episodes[0].State)
+	assert.True(t, detail.Progress.Episodes[0].Downloaded)
+	require.Len(t, detail.TorrentList, 1)
+	assert.NotNil(t, detail.TorrentList[0].DownloadedAt)
+	assert.True(t, detail.TorrentList[0].CanOrganize, "下完了、还没有整理记录：能整理入库")
+
+	w = serveAuthed(mux, http.MethodGet, "/api/media/subscriptions", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"downloaded":1`)
+	assert.Contains(t, w.Body.String(), `"downloaded_episodes":[1]`)
+
+	// App API：字段不变（响应按契约校验），can_organize 为真，按订阅的条目整理
+	w = appWithID(t, srv.appSubscriptionDetail, http.MethodGet, "/api/app/v1/subscriptions/"+id, id, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	for _, key := range []string{"downloaded_at", `"downloaded"`, "downloaded_episodes"} {
+		assert.NotContains(t, w.Body.String(), key, "App API 不多出字段")
+	}
+	var app AppSubscriptionDetail
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &app))
+	require.Len(t, app.Torrents, 1)
+	assert.True(t, app.Torrents[0].CanOrganize)
+	assert.Equal(t, 1, app.Progress.Downloading)
+	w = appAs(t, srv.appSubscriptions, http.MethodGet, "/api/app/v1/subscriptions")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "downloaded")
+	torrent := strconv.Itoa(int(tid))
+	w = appWithTorrent(t, srv.appSubscriptionTorrentOrganize, "/api/app/v1/subscriptions/"+id+"/torrents/"+torrent+"/organize", id, torrent)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Len(t, org.organized, 1)
+	assert.Equal(t, organize.Request{DownloaderID: 3, Hash: "abc123", MediaType: models.MediaKindTV, TMDBID: 1001, Auto: true}, org.organized[0])
 }

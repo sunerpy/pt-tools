@@ -1,5 +1,5 @@
 # 参数区分构建环境与基础镜像来源
-ARG BUILD_IMAGE=golang:1.26.11
+ARG BUILD_IMAGE=golang:1.26.12
 ARG BASE_IMAGE=alpine:3.20.3
 ARG NODE_IMAGE=node:25.2.0-alpine
 ARG BUILD_ENV=local
@@ -105,7 +105,8 @@ RUN echo -n "pt-tools-docker-build" > /app/.pt-tools-docker
 ENV GOSU_VERSION=1.17
 RUN set -eux; \
 	\
-	apk add --no-cache tzdata ca-certificates; \
+	# mediainfo：整理入库以后实测文件的分辨率、HDR 与杜比视界 profile（约 6 MB）
+	apk add --no-cache tzdata ca-certificates mediainfo; \
 	\
 	apk add --no-cache --virtual .gosu-deps \
 	dpkg \

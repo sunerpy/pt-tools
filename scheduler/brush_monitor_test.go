@@ -49,6 +49,8 @@ type fakeBrushSite struct {
 	sectionErr   map[string]error
 	// onSearch 在每次搜索时调用（测试用来推进时钟）
 	onSearch func()
+	// onDownload 在每次下载种子文件时调用（测试用来在一轮中途改状态）
+	onDownload func(id string)
 }
 
 func (s *fakeBrushSite) ID() string                                       { return "hdsky" }
@@ -81,6 +83,9 @@ func (s *fakeBrushSite) Download(_ context.Context, id string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.downloads = append(s.downloads, id)
+	if s.onDownload != nil {
+		s.onDownload(id)
+	}
 	data, ok := s.files[id]
 	if !ok {
 		return nil, fmt.Errorf("no file %s", id)
@@ -105,6 +110,12 @@ type brushRig struct {
 
 func newBrushRig(t *testing.T) *brushRig {
 	t.Helper()
+	return newBrushRigAt(t, time.Date(2026, 10, 6, 4, 0, 0, 0, time.UTC))
+}
+
+// newBrushRigAt 同 newBrushRig，时钟从 start 开始（start 的时区就是监控看到的「本地时间」）。
+func newBrushRigAt(t *testing.T, start time.Time) *brushRig {
+	t.Helper()
 	db := setupTestDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })
 	require.NoError(t, db.DB.AutoMigrate(&models.BrushTask{}, &models.BrushTorrent{}, &models.BrushTorrentSample{}, &models.BrushDailyStat{}, &models.BrushRun{}))
@@ -113,7 +124,7 @@ func newBrushRig(t *testing.T) *brushRig {
 		siteName: "hdsky",
 		site:     &fakeBrushSite{files: map[string][]byte{}},
 		dl:       newSchedFakeDownloader("qb"),
-		clock:    sitelogin.NewFakeClock(time.Date(2026, 10, 6, 4, 0, 0, 0, time.UTC)),
+		clock:    sitelogin.NewFakeClock(start),
 	}
 	r.mon = NewBrushMonitor(BrushMonitorConfig{
 		DB: db.DB,
@@ -191,6 +202,8 @@ func TestBrushMonitor_AdmitsWithinLimits(t *testing.T) {
 	assert.Equal(t, 2, res.Added, "同时下载数上限 2")
 	assert.Contains(t, res.Stopped, "达到上限")
 	require.Len(t, r.site.searches, 1, "每个周期只请求一次列表")
+	assert.True(t, res.ListRead, "读完列表以后才到限额：照常写计数")
+	assert.True(t, strings.HasPrefix(res.Summary(), "列表 5 个、符合条件 3 个、加入 2 个"), res.Summary())
 	assert.False(t, r.site.searches[0].FreeOnly, "默认的优惠类型（免费 + 2X 免费）读不带筛选的第一页，在本地挑")
 
 	require.Len(t, r.pushes, 2)
@@ -229,6 +242,8 @@ func TestBrushMonitor_AdmitsWithinLimits(t *testing.T) {
 	assert.Equal(t, 0, res.Added)
 	assert.Len(t, r.site.searches, 1, "限额已满时不请求站点")
 	assert.Equal(t, 2, res.Sampled)
+	assert.False(t, res.ListRead, "开始时就到了限额：没读列表")
+	assert.Equal(t, "同时下载已有 2 个，达到上限，这一轮没读列表", res.Summary())
 }
 
 // 推送过的种子（不论现在是否已被删）不会再加回来；下载器里已经有的也跳过。
@@ -286,6 +301,8 @@ func TestBrushMonitor_SamplesAndRemoves(t *testing.T) {
 	assert.Equal(t, 2, res.Sampled)
 	assert.Contains(t, res.Stopped, "任务已关闭")
 	assert.Empty(t, r.site.searches, "关闭的任务只删种不加种")
+	assert.False(t, res.ListRead)
+	assert.Equal(t, "任务已关闭，不加种，这一轮没读列表，删除 1 个，2 个已不在下载器里", res.Summary(), "不写「列表 0 个」")
 
 	rows, _, err := repo.ListTorrents(task.ID, "", 1, 50)
 	require.NoError(t, err)
@@ -502,6 +519,9 @@ func TestBrushMonitor_DisabledTaskKeepsRemoving(t *testing.T) {
 	r.mon.RunOnce(context.Background())
 	assert.Equal(t, []string{"id1"}, r.dl.removedSingle)
 	assert.Empty(t, r.site.searches, "关闭的任务不加种")
+	first, err := repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "任务已关闭，不加种，这一轮没读列表，删除 1 个", first.LastResult, "上次运行不写「列表 0 个」")
 	n, err := repo.CountActive(task.ID)
 	require.NoError(t, err)
 	assert.Zero(t, n)

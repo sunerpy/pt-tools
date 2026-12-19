@@ -98,12 +98,17 @@ func TestRepushSkippedEpisodeStillInDownloader(t *testing.T) {
 	e.pushRes = &ptinternal.PushTorrentResult{Success: true, Skipped: true}
 	e.mu.Unlock()
 	calls, pushes := len(e.dl.prioCalls()), len(e.gotPushes())
+	// 上一次下完时记下的时间：再下一次以后要清掉（这一次的集还没下完）
+	require.NoError(t, e.db.Model(&models.MediaSubscriptionTorrent{}).Where("id = ?", e.linkOf(sub.ID, "803").ID).
+		UpdateColumn("downloaded_at", e.Now()).Error)
 
 	msg, err := e.svc.SearchNow(e.ctx, sub.ID)
 	require.NoError(t, err)
 	assert.Contains(t, msg, "下载了 "+nhRange+"（再下一次，只下 E01）")
 	require.Len(t, e.gotPushes(), pushes+1)
 	assert.True(t, e.gotPushes()[pushes].AdoptExisting, "下载器里还有：按这次的策略与优惠记账")
+	assert.Equal(t, ptinternal.ReseedCheckOff, e.gotPushes()[pushes].ReseedCheck, "再推的不查推送前辅种（#933）")
+	assert.Equal(t, ptinternal.ReseedCheckAuto, e.gotPushes()[0].ReseedCheck, "第一次推送要求查")
 	assert.Equal(t, []prioCall{{ID: rh, Indexes: []int{0}, Priority: 1}}, e.dl.prioCalls()[calls:])
 	assert.Contains(t, runSteps(e, sub.ID), nhRange+" 还在下载器里：把 E01 的文件改回下载")
 	row := e.linkOf(sub.ID, "803")
@@ -111,6 +116,7 @@ func TestRepushSkippedEpisodeStillInDownloader(t *testing.T) {
 	assert.Equal(t, "[1]", row.CoveredEpisodes)
 	assert.Equal(t, "[]", row.SkippedEpisodes)
 	require.NotNil(t, row.RepushedAt)
+	assert.Nil(t, row.DownloadedAt, "再下一次：上一次下完的时间清掉")
 	assert.Equal(t, "再下一次，补上当时没下的 E01", row.Message)
 	info := e.torrentInfo("mteam", "803")
 	assert.False(t, info.IsCompleted, "改回没下完：下完时再发完成事件")

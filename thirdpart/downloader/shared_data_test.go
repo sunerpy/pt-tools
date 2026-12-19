@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -71,6 +72,83 @@ func TestDataSharingFlat(t *testing.T) {
 	s2 := NewDataSharing([]Torrent{pack, ghost}, lister)
 	assert.True(t, s2.Shares(pack, nil))
 	assert.True(t, NewDataSharing([]Torrent{pack, unrelated}, nil).Shares(pack, nil), "没有 files 时也当作共用")
+
+	// Check 把读不到文件列表的分开：确认共用的、按共用算的；Sharers 两种都有，按下载器列出的顺序
+	s3 := NewDataSharing([]Torrent{ghost, pack, unrelated, packReseed}, lister)
+	shared, unsure := s3.Check(pack)
+	assert.Equal(t, []Torrent{packReseed}, shared)
+	assert.Equal(t, []Torrent{ghost}, unsure)
+	assert.Equal(t, []Torrent{ghost, packReseed}, s3.Sharers(pack))
+	shared, unsure = s3.Check(single)
+	assert.Empty(t, shared)
+	assert.Empty(t, unsure)
+}
+
+// Covers：t 下完了的文件 o 也都下完了才算；文件多的、少的、o 没选的、读不到的都不算。
+func TestDataSharingCovers(t *testing.T) {
+	small := Torrent{ID: "s", InfoHash: "s", SavePath: "/data", ContentPath: "/data/Show"}
+	big := Torrent{ID: "b", InfoHash: "b", SavePath: "/data", ContentPath: "/data/Show"}
+	same := Torrent{ID: "m", InfoHash: "m", SavePath: "/data/", ContentPath: "/data/Show"}
+	ghost := Torrent{ID: "g", InfoHash: "g", SavePath: "/data", ContentPath: "/data/Show"}
+	picked := Torrent{ID: "p", InfoHash: "p", SavePath: "/data", ContentPath: "/data/Show"}
+	files := map[string][]TorrentFile{
+		"s": {{Name: "Show/E01.mkv", Progress: 1}},
+		"b": {{Name: "Show/E01.mkv", Progress: 1}, {Name: "Show/E02.mkv", Progress: 1}},
+		"m": {{Name: "Show/E01.mkv", Progress: 1}},
+		// 季包只选了 E01，E02 没下（进度 0）
+		"p": {{Name: "Show/E01.mkv", Progress: 1}, {Name: "Show/E02.mkv"}},
+	}
+	s := NewDataSharing([]Torrent{small, big, same, ghost}, func(t Torrent) ([]TorrentFile, error) {
+		if fs, ok := files[t.ID]; ok {
+			return fs, nil
+		}
+		return nil, errors.New("读不到")
+	})
+	assert.True(t, s.Covers(big, small), "大的包含小的")
+	assert.False(t, s.Covers(small, big), "小的不包含大的：E02 不在里面")
+	assert.True(t, s.Covers(same, small), "文件一样（保存路径末尾的斜杠不同）")
+	assert.False(t, s.Covers(ghost, small), "读不到文件列表")
+	assert.False(t, s.Covers(small, ghost))
+	assert.False(t, s.Covers(picked, big), "E02 在 picked 的列表里，但它没下")
+	assert.True(t, s.Covers(big, picked), "picked 没下的文件不算它有")
+	assert.True(t, s.Covers(picked, small))
+	assert.True(t, s.Covers(small, picked), "picked 自己没下的文件不用别人有")
+}
+
+// 按数据路径建索引：每次只比同一路径的种子，路径不同的不读文件列表（#974 评审：全部种子两两比较太慢）。
+func TestDataSharingIndex(t *testing.T) {
+	var all []Torrent
+	for i := range 2000 {
+		all = append(all, Torrent{InfoHash: fmt.Sprintf("%040d", i), Name: "M", ContentPath: fmt.Sprintf("/d/M%d", i/2)})
+	}
+	calls := 0
+	s := NewDataSharing(all, func(Torrent) ([]TorrentFile, error) { calls++; return nil, nil })
+	for _, tt := range all {
+		got := s.Sharers(tt)
+		if assert.Len(t, got, 1) {
+			assert.Equal(t, DataPath(tt), DataPath(got[0]))
+		}
+	}
+	assert.Zero(t, calls, "都有自己的文件夹：不读文件列表")
+}
+
+// WithTorrents 换成重新读到的种子列表，沿用已经读到的文件列表：后来加进来的种子照样算，读过的不再读。
+func TestDataSharingWithTorrents(t *testing.T) {
+	pack := Torrent{ID: "p", InfoHash: "p", SavePath: "/data", ContentPath: "/data"}
+	unrelated := Torrent{ID: "u", InfoHash: "u", SavePath: "/data", ContentPath: "/data"}
+	late := Torrent{ID: "l", InfoHash: "l", SavePath: "/data", ContentPath: "/data"}
+	files := map[string][]TorrentFile{
+		"p": {{Name: "a.mkv"}}, "u": {{Name: "x.mkv"}}, "l": {{Name: "a.mkv"}},
+	}
+	calls := map[string]int{}
+	lister := func(t Torrent) ([]TorrentFile, error) { calls[t.ID]++; return files[t.ID], nil }
+	s := NewDataSharing([]Torrent{pack, unrelated}, lister)
+	assert.False(t, s.Shares(pack, nil))
+
+	again := s.WithTorrents([]Torrent{pack, unrelated, late})
+	assert.Equal(t, []Torrent{late}, again.Sharers(pack), "后来加进来的种子也算")
+	assert.Equal(t, map[string]int{"p": 1, "u": 1, "l": 1}, calls, "读过的不再读")
+	assert.False(t, s.WithTorrents([]Torrent{pack}).Shares(pack, nil), "别的种子不在了就不算")
 }
 
 func TestKeepSharedData(t *testing.T) {
@@ -84,4 +162,48 @@ func TestKeepSharedData(t *testing.T) {
 	withData, keep = s.KeepSharedData([]Torrent{a, b})
 	assert.Len(t, withData, 2, "两个一起删：数据可以一起删")
 	assert.Empty(t, keep)
+}
+
+// 改一个种子的保存路径会把它的文件挪走：只有用着同一个文件的种子会坏。分集种子都放在同名的整季文件夹里时，数据路径相同、
+// 文件各是各的，挪一个不碍别的；辅种与原种子文件相同，挪了就坏。读不到文件列表时按会坏算。
+func TestDataSharingFileSharers(t *testing.T) {
+	ep1 := Torrent{ID: "e1", InfoHash: "e1", Name: "Show.S01", SavePath: "/tmp/brush", ContentPath: "/tmp/brush/Show.S01"}
+	ep2 := Torrent{ID: "e2", InfoHash: "e2", Name: "Show.S01", SavePath: "/tmp/brush", ContentPath: "/tmp/brush/Show.S01"}
+	reseed := Torrent{ID: "r1", InfoHash: "r1", Name: "Show.S01", SavePath: "/tmp/brush/", ContentPath: "/tmp/brush/Show.S01/"}
+	ghost := Torrent{ID: "g", InfoHash: "g", Name: "Show.S01", SavePath: "/tmp/brush", ContentPath: "/tmp/brush/Show.S01"}
+	elsewhere := Torrent{ID: "x", InfoHash: "x", Name: "Show.S01", SavePath: "/tv", ContentPath: "/tv/Show.S01"}
+	files := map[string][]TorrentFile{
+		"e1": {{Name: "Show.S01/Show.S01E01.mkv"}},
+		"e2": {{Name: "Show.S01/Show.S01E02.mkv"}},
+		"r1": {{Name: "Show.S01/Show.S01E01.mkv"}},
+		"x":  {{Name: "Show.S01/Show.S01E01.mkv"}},
+	}
+	lister := func(t Torrent) ([]TorrentFile, error) {
+		if fs, ok := files[t.ID]; ok {
+			return fs, nil
+		}
+		return nil, errors.New("读不到")
+	}
+
+	s := NewDataSharing([]Torrent{ep1, ep2, elsewhere}, lister)
+	assert.Equal(t, []Torrent{ep2}, s.Sharers(ep1), "Sharers 按数据路径算：同一个整季文件夹就算共用")
+	assert.Empty(t, s.FileSharers(ep1), "文件各是各的：挪 E01 不碍 E02；别的目录里文件同名的不算")
+
+	s = NewDataSharing([]Torrent{ep1, ep2, reseed}, lister)
+	assert.Equal(t, []Torrent{reseed}, s.FileSharers(ep1), "辅种用着同一个文件")
+
+	s = NewDataSharing([]Torrent{ep1, ghost}, lister)
+	assert.Equal(t, []Torrent{ghost}, s.FileSharers(ep1), "读不到文件列表：按会坏算")
+	assert.Equal(t, []Torrent{ep1}, NewDataSharing([]Torrent{ghost, ep1}, lister).FileSharers(ghost), "自己的文件列表读不到也一样")
+	assert.Empty(t, NewDataSharing([]Torrent{ep1}, lister).FileSharers(ep1), "只有自己")
+}
+
+// 明确在跑的是下载、做种、排队；停着的与校验、出错、移动这些盖住暂停的状态都不算。
+func TestRunning(t *testing.T) {
+	for state, want := range map[TorrentState]bool{
+		TorrentDownloading: true, TorrentSeeding: true, TorrentQueued: true,
+		TorrentPaused: false, TorrentStopped: false, TorrentChecking: false, TorrentError: false, TorrentUnknown: false,
+	} {
+		assert.Equal(t, want, Running(Torrent{State: state}), string(state))
+	}
 }

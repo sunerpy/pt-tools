@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sunerpy/pt-tools/internal/app"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -22,6 +23,10 @@ type selection struct {
 	torrents []downloader.Torrent
 	// denied 是没打开完全控制时跳过的、不是经兼容入口加的种子个数
 	denied int
+	// all 是下载器里的全部种子（按 hash）：连数据删时看数据还有没有别的种子用着
+	all map[string]downloader.Torrent
+	// held 是开始种子时跳过的、分享率保护暂停着的种子（hash → 站点），见 dropRatioGuardHeld
+	held map[string]string
 }
 
 // selectTargets 解析 hashes（| 分隔；all 是全部），按设置挑出能动的种子：完全控制打开时不限，否则只要经兼容入口加进这台下载器的
@@ -38,7 +43,7 @@ func (s *Server) selectTargets(ctx context.Context, b *backend, param string) (s
 			return selection{}, err
 		}
 	}
-	var sel selection
+	sel := selection{all: byHash}
 	pick := func(h string) {
 		t, ok := byHash[h]
 		if !ok {
@@ -65,6 +70,14 @@ func (s *Server) selectTargets(ctx context.Context, b *backend, param string) (s
 // mutate 是改种子的写接口的共同流程：挑出能动的种子、执行、记审计。成功时回空的 200（qB 的行为），
 // 有被跳过的种子时审计记 denied:not_compat；下载器报错时回 500 并写明原因。
 func (s *Server) mutate(w http.ResponseWriter, r *http.Request, c *call, op string, extra map[string]any, do func(b *backend, sel selection) error) {
+	s.mutateWith(w, r, c, op, extra, nil, do)
+}
+
+// mutateWith 同 mutate，执行前先用 filter 去掉这次不能动的种子（开始种子时去掉分享率保护暂停着的）。
+// filter 报错时不执行，回 503；有种子被 filter 跳过时审计记 denied:ratio_guard（优先于 denied:not_compat，跳过的个数都在参数里）。
+func (s *Server) mutateWith(w http.ResponseWriter, r *http.Request, c *call, op string, extra map[string]any,
+	filter func(ctx context.Context, b *backend, sel *selection) error, do func(b *backend, sel selection) error,
+) {
 	if err := r.ParseForm(); err != nil {
 		text(w, http.StatusBadRequest, "Bad Request")
 		return
@@ -78,6 +91,12 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, c *call, op stri
 		text(w, http.StatusServiceUnavailable, redact(err.Error()))
 		return
 	}
+	if filter != nil {
+		if err := filter(r.Context(), b, &sel); err != nil {
+			text(w, http.StatusServiceUnavailable, redact(err.Error()))
+			return
+		}
+	}
 	if len(sel.ids) > 0 {
 		defer s.invalidate(b.setting.ID)
 		if err := do(b, sel); err != nil {
@@ -87,11 +106,36 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, c *call, op stri
 		}
 	}
 	result := "success"
-	if sel.denied > 0 {
+	switch {
+	case len(sel.held) > 0:
+		result = "denied:ratio_guard"
+	case sel.denied > 0:
 		result = "denied:not_compat"
 	}
 	s.recordWrite(r, c, op, result, sel, extra)
 	text(w, http.StatusOK, "")
+}
+
+// dropRatioGuardHeld 去掉分享率保护暂停着的种子（站点已触发、暂停表里是 pausing 或 paused）：外部程序（Sonarr 等）
+// 经兼容入口开始种子属于自动化，不算用户手动开始，种子保持暂停，恢复保护时由保护一并开始。暂停表读不出来时报错（不开始）。
+func dropRatioGuardHeld(ctx context.Context, b *backend, sel *selection) error {
+	held, err := guard.Default().HeldTripped(ctx, b.setting.ID)
+	if err != nil {
+		return err
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	keep := selection{denied: sel.denied, all: sel.all, held: map[string]string{}}
+	for i, h := range sel.hashes {
+		if site, ok := held[h]; ok {
+			keep.held[h] = site
+			continue
+		}
+		keep.ids, keep.hashes, keep.torrents = append(keep.ids, sel.ids[i]), append(keep.hashes, h), append(keep.torrents, sel.torrents[i])
+	}
+	*sel = keep
+	return nil
 }
 
 // recordWrite 记一条写操作的审计：令牌编号、种子个数（20 个以内连 hash 一起）、跳过的个数。
@@ -100,6 +144,21 @@ func (s *Server) recordWrite(r *http.Request, c *call, op, result string, sel se
 	args := map[string]any{"name": c.token.Name, "username": c.username, "count": len(sel.ids), "denied": sel.denied}
 	if len(sel.hashes) <= 20 {
 		args["hashes"] = sel.hashes
+	}
+	if len(sel.held) > 0 {
+		// 分享率保护暂停着、这次没开始的种子：个数、20 个以内连 hash，与各站点的统一文字
+		args["ratio_guard_held"] = len(sel.held)
+		hashes := slices.Sorted(maps.Keys(sel.held))
+		if len(hashes) <= 20 {
+			args["ratio_guard_hashes"] = hashes
+		}
+		var reasons []string
+		for _, site := range slices.Sorted(maps.Values(sel.held)) {
+			if msg := guard.BlockedMessage(site); !slices.Contains(reasons, msg) {
+				reasons = append(reasons, msg)
+			}
+		}
+		args["reasons"] = reasons
 	}
 	maps.Copy(args, extra)
 	s.record(r, app.AuditEntry{
@@ -113,22 +172,49 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request, c *call) {
 	s.mutate(w, r, c, "torrents/pause", nil, func(b *backend, sel selection) error { return b.dl.PauseTorrents(sel.ids) })
 }
 
-// resume 是 torrents/resume 与 torrents/start。
+// resume 是 torrents/resume 与 torrents/start。分享率保护暂停着的种子跳过不开始（见 dropRatioGuardHeld），按 qB 的语义仍回 200。
 func (s *Server) resume(w http.ResponseWriter, r *http.Request, c *call) {
-	s.mutate(w, r, c, "torrents/resume", nil, func(b *backend, sel selection) error { return b.dl.ResumeTorrents(sel.ids) })
+	s.mutateWith(w, r, c, "torrents/resume", nil, dropRatioGuardHeld, func(b *backend, sel selection) error { return b.dl.ResumeTorrents(sel.ids) })
 }
 
-// deleteTorrents 是 torrents/delete（deleteFiles=true 时连数据一起删）。
+// deleteTorrents 是 torrents/delete（deleteFiles=true 时连数据一起删）。连数据删时，数据还被这一批以外的种子用着的
+// （辅种和原种子共用一份数据）只删种子、留下数据，否则另一个种子就坏了；审计里记下留了几个（kept_data）。
 func (s *Server) deleteTorrents(w http.ResponseWriter, r *http.Request, c *call) {
 	_ = r.ParseForm()
 	withFiles := formBool(r.Form.Get("deleteFiles"))
-	s.mutate(w, r, c, "torrents/delete", map[string]any{"delete_files": withFiles}, func(b *backend, sel selection) error {
-		if err := b.dl.RemoveTorrents(sel.ids, withFiles); err != nil {
-			return err
+	extra := map[string]any{"delete_files": withFiles}
+	s.mutate(w, r, c, "torrents/delete", extra, func(b *backend, sel selection) error {
+		ids, keep := sel.ids, []string(nil)
+		if withFiles {
+			all := slices.Collect(maps.Values(sel.all))
+			withData, keepData := downloader.NewDataSharing(all, downloader.FilesOf(b.dl)).KeepSharedData(sel.torrents)
+			ids, keep = torrentIDs(withData), torrentIDs(keepData)
+			if len(keep) > 0 {
+				extra["kept_data"] = len(keep)
+			}
+		}
+		if len(keep) > 0 {
+			if err := b.dl.RemoveTorrents(keep, false); err != nil {
+				return err
+			}
+		}
+		if len(ids) > 0 {
+			if err := b.dl.RemoveTorrents(ids, withFiles); err != nil {
+				return err
+			}
 		}
 		// 删掉了就不再归兼容入口：之后同一个种子从别处加回来，没有完全控制时动不了它
 		return s.disown(r.Context(), b.setting.ID, sel.hashes)
 	})
+}
+
+// torrentIDs 是种子在下载器里的编号。
+func torrentIDs(ts []downloader.Torrent) []string {
+	out := make([]string, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, t.ID)
+	}
+	return out
 }
 
 // setCategory 是 torrents/setCategory（category 为空时去掉分类）。qB 要求分类已经存在：后端是 qB 时先建一下（已经有了不算失败）。

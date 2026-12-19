@@ -257,10 +257,12 @@ func protectWhy(p Protection, t downloader.Torrent) string {
 	return p.Text
 }
 
-// ShareRef 是和一个种子共用数据的种子（同一台下载器）。
+// ShareRef 是和一个种子共用数据的种子（同一台下载器）。Unsure 是读不到文件列表、没法确认是不是共用（qBittorrent
+// 不建子文件夹的多文件种子要比对文件）：照样按共用算，只删种子、留下数据，弹窗与结果写明没法确认。
 type ShareRef struct {
-	Hash string `json:"hash"`
-	Name string `json:"name"`
+	Hash   string `json:"hash"`
+	Name   string `json:"name"`
+	Unsure bool   `json:"unsure,omitempty"`
 }
 
 // deleteScope 是选的范围里的订阅与关联的种子（剧集只看这一季的订阅）。
@@ -345,8 +347,12 @@ func (s *Service) PreviewDelete(ctx context.Context, in DeleteSelector) (*Delete
 			v.Version = versionLabel(s.parse(ctx, v.Title, ""))
 			dt := DeleteTorrent{ItemTorrent: v, Rule: p.Rule, Why: protectWhy(p, t), Shares: []ShareRef{}}
 			dt.CoversMore, dt.More = sel.coversMore(r)
-			for _, o := range live.sharing.Sharers(t) {
+			sure, unsure := live.sharing.Check(t)
+			for _, o := range sure {
 				dt.Shares = append(dt.Shares, ShareRef{Hash: strings.ToLower(o.InfoHash), Name: o.Name})
+			}
+			for _, o := range unsure {
+				dt.Shares = append(dt.Shares, ShareRef{Hash: strings.ToLower(o.InfoHash), Name: o.Name, Unsure: true})
 			}
 			out.Torrents = append(out.Torrents, dt)
 		}
@@ -727,9 +733,12 @@ func (s *Service) deleteOnDownloader(ctx context.Context, id uint, list []Delete
 // 删掉的订阅种子还没入库的改成失败：「保留，继续追」时这几集马上重新算缺的。
 func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTorrent, deleting map[string]bool, keepIDs []uint, keepWhy string) DeleteStep {
 	st := DeleteStep{Kind: DeleteStepTorrent, Target: d.title, DownloaderID: d.req.DownloaderID, Hash: d.req.Hash}
-	withData, shared := d.req.DeleteData, false
+	withData, shared, unsure := d.req.DeleteData, false, false
 	if withData && live.sharing.Shares(d.t, deleting) {
-		withData, shared = false, true
+		// 这次不删的种子里有确实共用的就写共用；只有读不到文件列表、没法确认的写没法确认（照样只删种子）
+		sure, _ := live.sharing.Check(d.t)
+		shared = slices.ContainsFunc(sure, func(o downloader.Torrent) bool { return !deleting[downloader.TorrentKey(o)] })
+		withData, unsure = false, !shared
 	}
 	if withData && keepWhy != "" {
 		withData = false
@@ -751,6 +760,8 @@ func (s *Service) removeTorrent(ctx context.Context, live *liveList, d doomedTor
 		msg = "连数据删了"
 	case shared:
 		msg = "只删了种子：数据还有别的种子在用，留着"
+	case unsure:
+		msg = "只删了种子：读不到文件列表，没法确认数据有没有别的种子在用，留着"
 	case keepWhy != "" && d.req.DeleteData:
 		msg = "只删了种子：" + keepWhy + "，数据留着"
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 func TestSettingsValidation(t *testing.T) {
@@ -50,6 +51,8 @@ func TestProfilesCRUD(t *testing.T) {
 		{Name: ""},
 		{Name: "x", Resolutions: []string{"8K"}},
 		{Name: "x", ChineseSubs: models.MediaPrefAvoid},
+		{Name: "x", DolbyVision: models.MediaPrefRequire},
+		{Name: "x", DolbyVision: "p5"},
 		{Name: "x", MinSizeGB: 10, MaxSizeGB: 5},
 		{Name: "x", MinSeeders: -1},
 		{Name: "4K"},
@@ -57,10 +60,11 @@ func TestProfilesCRUD(t *testing.T) {
 		_, perr := e.svc.SaveProfile(e.ctx, 0, bad)
 		require.ErrorIs(t, perr, ErrInvalid, bad)
 	}
-	p2, err := e.svc.SaveProfile(e.ctx, p.ID, ProfileInput{Name: "4K HDR", HDR: models.MediaPrefRequire})
+	p2, err := e.svc.SaveProfile(e.ctx, p.ID, ProfileInput{Name: "4K HDR", HDR: models.MediaPrefRequire, DolbyVision: models.MediaDVNoP5})
 	require.NoError(t, err)
 	assert.Equal(t, p.ID, p2.ID)
 	assert.Empty(t, p2.Resolutions)
+	assert.Equal(t, models.MediaDVNoP5, p2.DolbyVision, "杜比视界的设置存下来、读得回")
 
 	e.sub(SubscriptionInput{MediaType: models.MediaKindMovie, TMDBID: 693134, ProfileID: p.ID})
 	require.ErrorIs(t, e.svc.DeleteProfile(e.ctx, p.ID), ErrInvalid, "订阅在用")
@@ -134,13 +138,20 @@ func TestSubscriptionCRUD(t *testing.T) {
 
 func TestKeywords(t *testing.T) {
 	movie := &models.MediaSubscription{MediaType: models.MediaKindMovie, Title: "沙丘2", OriginalTitle: "Dune: Part Two", Year: 2024}
-	assert.Equal(t, []string{"Dune  Part Two 2024", "沙丘2"}, keywords(movie))
+	assert.Equal(t, []string{"Dune  Part Two 2024", "沙丘2"}, keywords(movie, false))
+	assert.Equal(t, []string{"Dune  Part Two 2024", "沙丘2"}, keywords(movie, true), "电影不看跨季")
 	tv := &models.MediaSubscription{MediaType: models.MediaKindTV, Title: "葬送的芙莉莲", OriginalTitle: "葬送のフリーレン", Season: 1, Aliases: encodeList([]string{"Sousou no Frieren"})}
-	assert.Equal(t, []string{"Sousou no Frieren S01", "葬送的芙莉莲"}, keywords(tv), "原名不是拉丁字母时用英文别名；中文名不加季")
+	assert.Equal(t, []string{"Sousou no Frieren S01", "葬送的芙莉莲"}, keywords(tv, false), "原名不是拉丁字母时用英文别名；中文名不加季")
 	same := &models.MediaSubscription{MediaType: models.MediaKindMovie, Title: "Heat", OriginalTitle: "Heat", Year: 1995}
-	assert.Equal(t, []string{"Heat 1995"}, keywords(same))
-	tv.Season, tv.EpisodeGroupID = 2, "5b11ba820e0a265a53000ce9"
-	assert.Equal(t, []string{"Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv), "选了剧集组时不加季：种子按剧集组写季集")
+	assert.Equal(t, []string{"Heat 1995"}, keywords(same, false))
+	tv.Season = 2
+	assert.Equal(t, []string{"Sousou no Frieren S02", "Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv, true),
+		"跨季接着编号：种子写的是前面的季，英文名再搜一次不加季的")
+	latin := &models.MediaSubscription{MediaType: models.MediaKindTV, Title: "The Last of Us", OriginalTitle: "The Last of Us", Season: 2}
+	assert.Equal(t, []string{"The Last of Us S02", "The Last of Us"}, keywords(latin, true))
+	tv.EpisodeGroupID = "5b11ba820e0a265a53000ce9"
+	assert.Equal(t, []string{"Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv, false), "选了剧集组时不加季：种子按剧集组写季集")
+	assert.Equal(t, []string{"Sousou no Frieren", "葬送的芙莉莲"}, keywords(tv, true))
 }
 
 // 电影：搜到的种子里挑档案里分最高的推送，记下；下载过以后不再推（没开洗版）
@@ -346,6 +357,11 @@ func TestUpgradeMovie(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "洗版：上一个版本还在下载", msg)
 
+	// 下载器里列得出两个种子（删旧种子以前要看它和别的种子是不是共用数据）
+	e.dl.setTorrents(
+		downloader.Torrent{ID: e.hashOf("61"), InfoHash: e.hashOf("61"), Name: "Dune.1080p", SavePath: "/dl", ContentPath: "/dl/Dune.1080p"},
+		downloader.Torrent{ID: e.hashOf("63"), InfoHash: e.hashOf("63"), Name: "Dune.2160p", SavePath: "/dl", ContentPath: "/dl/Dune.2160p"},
+	)
 	e.organized(e.hashOf("63"), models.MediaKindMovie, 693134, 0, 0, "/lib/dune2/2160p.mkv")
 	e.svc.refresh(e.ctx)
 	assert.Equal(t, []uint{old.ID}, e.org.retired, "旧版本的库文件删掉")
@@ -461,7 +477,7 @@ func TestStuckTorrentFails(t *testing.T) {
 	_, err := e.svc.SearchNow(e.ctx, tv.ID)
 	require.NoError(t, err)
 	e.advance(8 * 24 * time.Hour)
-	e.svc.refresh(e.ctx)
+	e.refreshPastGrace() // 下载器里没有这个种子：连着 10 分钟看不到才判失败
 	links := e.linked(tv.ID)
 	assert.Equal(t, models.MediaSubTorrentFailed, links[0].Status)
 	p, err := e.svc.progress(e.ctx, tv, false)

@@ -70,6 +70,43 @@ func TestPush_RecheckAfterGatesRejectsAndReleases(t *testing.T) {
 }
 
 // 承诺到期暂停、结束时间可信：先暂停加入、登记监控，记账成功后才开始；记账失败时保持暂停并如实返回。
+// 推送往下载器里加了种子以后，推送前辅种丢掉那台下载器的种子列表缓存，下一次检查（例如紧接着的另一个刷流任务）现读，
+// 看得到刚加的这份数据；加入报错时也丢（响应超时但其实加进去了）。门禁拒绝、预检就发现已经有了时没有加入，不丢（#933 刷流评审）。
+func TestPush_ForgetsPushReseedListAfterAdd(t *testing.T) {
+	r := pushRig(t)
+	f := &forgetReseeder{}
+	withReseeder(t, f)
+	req := func(id string) PushTorrentRequest {
+		return PushTorrentRequest{
+			SiteID: "springsunday", TorrentID: id, TorrentData: roundTorrentBytes(id), DownloaderID: r.dlID("qb"),
+			Policy: AdmissionPolicy{SourceKind: SourceKindManual},
+		}
+	}
+	res, err := PushTorrentToDownloader(context.Background(), req("fl1"))
+	require.NoError(t, err)
+	require.Equal(t, PushStatusPushed, res.Status)
+	assert.Equal(t, []uint{r.dlID("qb")}, f.forgot)
+
+	res, err = PushTorrentToDownloader(context.Background(), req("fl1"))
+	require.NoError(t, err)
+	require.Equal(t, PushStatusDuplicate, res.Status)
+	assert.Len(t, f.forgot, 1, "预检就发现已经有了：没有加入")
+
+	t.Cleanup(SwapPushDownloaderFactory(func(s models.DownloaderSetting) (downloader.Downloader, error) {
+		return &addTimeoutDL{fakeDL: r.dls[s.Name]}, nil
+	}))
+	_, err = PushTorrentToDownloader(context.Background(), req("fl2"))
+	require.ErrorContains(t, err, "推送种子失败")
+	assert.Equal(t, []uint{r.dlID("qb"), r.dlID("qb")}, f.forgot, "加入报错也丢")
+}
+
+// addTimeoutDL 加入时报超时（下载器可能其实收下了）。
+type addTimeoutDL struct{ *fakeDL }
+
+func (d *addTimeoutDL) AddTorrentFileEx([]byte, downloader.AddTorrentOptions) (downloader.AddTorrentResult, error) {
+	return downloader.AddTorrentResult{}, context.DeadlineExceeded
+}
+
 func TestPush_PausePromisedBookkeeping(t *testing.T) {
 	t.Run("记账成功后开始", func(t *testing.T) {
 		r := pushRig(t)
@@ -166,13 +203,15 @@ func TestPush_AdoptExisting(t *testing.T) {
 		markAfterAdd time.Duration
 		resumes      int
 		untilEnd     time.Duration // 免费还剩多久；为零时 3 小时
+		// ours 是这个任务是上一次自己加的：记账按新加的写（不算系统暂停、还没下完）
+		ours bool
 	}{
-		{"上次加入、记账没写成", true, -time.Second, 1, 0},
-		{"下载器里原本就有", false, 0, 0, 0},
-		{"旧标记、任务早就在了", true, 10 * time.Minute, 0, 0},
-		{"旧标记、任务在标记前半分钟加入", true, 30 * time.Second, 0, 0},
-		{"任务与标记在同一秒、分不清先后", true, sameSecondLater, 0, 0},
-		{"上次加入、记账没写成，计划暂停时刻马上就到", true, -time.Second, 0, 30 * time.Second},
+		{"上次加入、记账没写成", true, -time.Second, 1, 0, true},
+		{"下载器里原本就有", false, 0, 0, 0, false},
+		{"旧标记、任务早就在了", true, 10 * time.Minute, 0, 0, false},
+		{"旧标记、任务在标记前半分钟加入", true, 30 * time.Second, 0, 0, false},
+		{"任务与标记在同一秒、分不清先后", true, sameSecondLater, 0, 0, false},
+		{"上次加入、记账没写成，计划暂停时刻马上就到", true, -time.Second, 0, 30 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := pushRig(t)
@@ -183,7 +222,11 @@ func TestPush_AdoptExisting(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.True(t, res.Success)
-			cols := map[string]any{"is_pushed": false, "downloader_task_id": ""}
+			// 上一份在免费结束时被系统暂停过、告警过：标记都还在
+			cols := map[string]any{
+				"is_pushed": false, "downloader_task_id": "", "is_paused_by_system": true, "pause_reason": "免费期结束",
+				"is_completed": true, "free_end_alerted_at": time.Now().Add(-time.Hour),
+			}
 			if tc.pending {
 				h := hashOfBytes(t, data)
 				at := r.dls["qb"].addedAt[h]
@@ -214,6 +257,14 @@ func TestPush_AdoptExisting(t *testing.T) {
 			assert.True(t, pushedOf(ti))
 			assert.Nil(t, ti.PushPendingAt)
 			assert.True(t, ti.PauseOnFreeEnd)
+			assert.Nil(t, ti.FreeEndAlertedAt, "重新登记到期处理：告警重新算")
+			if tc.ours {
+				assert.False(t, ti.IsPausedBySystem, "上一次自己加的：和新加的一样，免费结束的监控看它")
+				assert.False(t, ti.IsCompleted)
+				return
+			}
+			assert.True(t, ti.IsPausedBySystem, "下载器里原本就有的：暂停标记不动")
+			assert.True(t, ti.IsCompleted)
 		})
 	}
 }
@@ -376,4 +427,105 @@ func TestStagedPolicy_FreeEndDelete(t *testing.T) {
 		assert.Equal(t, c.pause, p.PauseOnFreeEnd)
 		assert.Equal(t, c.want, p.FreeEndDelete, "pause=%v del=%v", c.pause, c.del)
 	}
+}
+
+// 刷流推送被门禁拒绝（这里是同一个种子在另一个下载器里受到期监控）：原因不写进同一个站内编号的记录（那是别的入口的），
+// 别的入口照旧写（#933 刷流评审）。
+func TestPush_BrushRejectionKeepsOtherRecord(t *testing.T) {
+	r := pushRig(t, "qb-a", "qb-b")
+	idA, idB := r.dlID("qb-a"), r.dlID("qb-b")
+	data := roundTorrentBytes("bp1")
+	now := time.Now()
+	_, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idA,
+		Policy:   AdmissionPolicy{PauseOnFreeEnd: true, SourceKind: SourceKindFreeWatch, AttemptStart: now},
+		Snapshot: untilSnap(now, now.Add(3*time.Hour)),
+	})
+	require.NoError(t, err)
+	require.Len(t, r.dls["qb-a"].addCalls(), 1)
+
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idB,
+		Policy: AdmissionPolicy{SourceKind: SourceKindBrush}, ReseedCheck: ReseedCheckSkip,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedPlacement, res.Status)
+	assert.Empty(t, r.record("88").LastError, "刷流不写别的入口的记录")
+
+	res, err = PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "88", TorrentData: data, DownloaderID: idB,
+		Policy: AdmissionPolicy{SourceKind: SourceKindManual},
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedPlacement, res.Status)
+	assert.Equal(t, res.Message, r.record("88").LastError, "别的入口照旧写")
+}
+
+// 目标下载器本身推不了（没有这台、没启用、连不上）的错误认得出来（网页改为辅种据此换下一台）；推送前辅种出错不算。
+func TestIsPushTargetError(t *testing.T) {
+	r := pushRig(t, "qb", "off")
+	require.NoError(t, r.db.DB.Model(&models.DownloaderSetting{}).Where("id = ?", r.dlID("off")).Update("enabled", false).Error)
+	req := func(id uint) PushTorrentRequest {
+		return PushTorrentRequest{
+			SiteID: "springsunday", TorrentID: "te1", TorrentData: roundTorrentBytes("te1"), DownloaderID: id,
+			Policy: AdmissionPolicy{SourceKind: SourceKindManual}, ReseedCheck: ReseedCheckForce,
+		}
+	}
+	for name, id := range map[string]uint{"没有这台": 9999, "没启用": r.dlID("off")} {
+		_, err := PushTorrentToDownloader(context.Background(), req(id))
+		require.Error(t, err, name)
+		assert.True(t, IsPushTargetError(err), name)
+	}
+	t.Cleanup(SwapPushDownloaderFactory(func(models.DownloaderSetting) (downloader.Downloader, error) {
+		return nil, errors.New("login failed")
+	}))
+	_, err := PushTorrentToDownloader(context.Background(), req(r.dlID("qb")))
+	require.ErrorContains(t, err, "创建下载器实例失败: login failed")
+	assert.True(t, IsPushTargetError(err), "连不上")
+
+	t.Cleanup(SwapPushDownloaderFactory(func(s models.DownloaderSetting) (downloader.Downloader, error) { return r.dls[s.Name], nil }))
+	withReseeder(t, &fakeReseeder{err: errors.New("读不到设置")})
+	_, err = PushTorrentToDownloader(context.Background(), req(r.dlID("qb")))
+	require.ErrorContains(t, err, "推送前辅种失败")
+	assert.False(t, IsPushTargetError(err), "推送前辅种出错不算")
+}
+
+// 刷流推送写了自己的种子记录以后才被拒绝（加入前复查免费跨过了边界）：原因照常写进这条记录（是刷流自己的，#933 刷流评审）。
+func TestPush_BrushRecheckRejectWritesOwnRecord(t *testing.T) {
+	r := pushRig(t)
+	require.NoError(t, core.NewConfigStore(r.db).SaveGlobalSettings(models.SettingsGlobal{
+		DownloadDir: r.base, DefaultIntervalMinutes: 10, CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 10,
+	}))
+	start := time.Now()
+	clock := &stepClock{now: start, step: 2 * time.Minute}
+	end := start.Add(6 * time.Minute)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "rc2", TorrentData: roundTorrentBytes("rc2"), DownloaderID: r.dlID("qb"),
+		Policy:      AdmissionPolicy{RequireFree: true, SafetyMargin: 5 * time.Minute, SourceKind: SourceKindBrush, AttemptStart: start, Clock: clock.Now},
+		Snapshot:    untilSnap(start, end),
+		ReseedCheck: ReseedCheckSkip,
+	})
+	require.NoError(t, err)
+	require.Equal(t, PushStatusRejectedExpired, res.Status)
+	assert.Equal(t, res.Message, r.record("rc2").LastError)
+}
+
+// 承诺到期暂停、这次没有资格快照的推送先写推送标记：加入以前不动资格列（加入时下载器可能说本来就有，那一份还要靠它受监控），
+// 已经过去的免费结束时间等对账确认是这一次加的以后再丢掉（见 StaleFreeColumns）。
+func TestPush_PendingMarkerKeepsFreeColumns(t *testing.T) {
+	r := pushRig(t)
+	ended := time.Now().Add(-48 * time.Hour)
+	require.NoError(t, r.db.DB.Create(&models.TorrentInfo{SiteName: "springsunday", TorrentID: "pfe", IsFree: true, FreeEndTime: &ended}).Error)
+	failBookkeeping(t, r.db.DB)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "pfe", TorrentData: roundTorrentBytes("pfe"), DownloaderID: r.dlID("qb"),
+		Policy: AdmissionPolicy{PauseOnFreeEnd: true, SourceKind: SourceKindManual},
+	})
+	require.NoError(t, err)
+	require.True(t, res.Success, res.Message)
+	ti := r.record("pfe")
+	assert.NotNil(t, ti.PushPendingAt, "记账没写成，标记留给对账")
+	require.NotNil(t, ti.FreeEndTime, "加入以前不动")
+	assert.True(t, ended.Equal(*ti.FreeEndTime))
+	assert.True(t, ti.IsFree)
 }

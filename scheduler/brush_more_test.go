@@ -240,10 +240,50 @@ func TestBrushMonitor_RemovesLowSpeed(t *testing.T) {
 		AddedAt: r.clock.Now().Add(-2 * time.Hour), State: models.BrushTorrentActive, DownloaderID: 1,
 	}
 	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
-	require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: r.clock.Now().Add(-40 * time.Minute), Uploaded: 1 << 20}, 1, 1, 3600, time.UTC))
+	// 每 10 分钟采一次、一直在做种（窗口里的采样要连续、记着在传，见 brushWindowUpload）
+	for _, m := range []int{40, 30, 20, 10} {
+		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: r.clock.Now().Add(-time.Duration(m) * time.Minute), Uploaded: 1 << 20, Active: activePtr(true)}, 1, 1, 3600, time.UTC))
+	}
 	r.dl.torrents = []downloader.Torrent{{
 		ID: "id1", InfoHash: "h1", Tags: models.BrushTaskTag(task.ID), Progress: 1, State: downloader.TorrentSeeding,
 		TotalUploaded: 2 << 20, SeedingTime: 7200,
+	}}
+
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Removed, res.Errors)
+	ended, _, err := repo.ListTorrents(task.ID, models.BrushTorrentRemoved, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, ended, 1)
+	assert.Contains(t, ended[0].RemoveReason, "最近 30 分钟平均上传")
+}
+
+// 时钟是东八区的本地时间（生产就是这样）：前 8 小时上传很快、最近 40 分钟几乎不动，30 分钟窗口按实际时刻取起点，
+// 平均速度低于阈值就删（#934 §4.1：以前按文本比较，窗口起点会提前约 8 小时，平均值被早先的高速上传抬高）。
+func TestBrushMonitor_RemovesLowSpeedWithLocalClock(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	r := newBrushRigAt(t, time.Date(2026, 10, 6, 20, 0, 0, 0, cst))
+	task := r.task(t, func(bt *models.BrushTask) { bt.RemoveLowSpeedKBs = 100; bt.RemoveLowSpeedWindowMin = 30 })
+	repo := models.NewBrushRepository(r.db.DB)
+	now := r.clock.Now()
+	bt := &models.BrushTorrent{
+		TaskID: task.ID, InfoHash: "h1", SiteName: "hdsky", TorrentID: "old", Title: "old",
+		AddedAt: now.Add(-9 * time.Hour), State: models.BrushTorrentActive, DownloaderID: 1,
+	}
+	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
+	const mib = int64(1 << 20)
+	// 前 8 小时每 10 分钟多传 600 MiB（约 1 MiB/s），之后 40 分钟几乎不动
+	var up int64
+	for at := now.Add(-8*time.Hour - 40*time.Minute); !at.After(now.Add(-40 * time.Minute)); at = at.Add(10 * time.Minute) {
+		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: at, Uploaded: up, Active: activePtr(true)}, 1, 1, 3600, cst))
+		up += 600 * mib
+	}
+	for _, m := range []int{30, 20, 10} {
+		require.NoError(t, repo.RecordSample(bt, models.BrushTorrentSample{At: now.Add(-time.Duration(m) * time.Minute), Uploaded: up - 600*mib, Active: activePtr(true)}, 1, 1, 3600, cst))
+	}
+	r.dl.torrents = []downloader.Torrent{{
+		ID: "id1", InfoHash: "h1", Tags: models.BrushTaskTag(task.ID), Progress: 1, State: downloader.TorrentSeeding,
+		TotalUploaded: up - 600*mib + 100*1024, SeedingTime: 8 * 3600,
 	}}
 
 	res, err := r.mon.RunTask(context.Background(), task.ID)
@@ -287,8 +327,31 @@ func (h *hashSite) DownloadWithHash(_ context.Context, id, hash string) ([]byte,
 }
 
 func TestBrushRunResultSummary(t *testing.T) {
-	s := BrushRunResult{Listed: 3, Eligible: 2, Added: 1, Removed: 2, Gone: 1, Stopped: "限额已满"}.Summary()
+	s := BrushRunResult{ListRead: true, Listed: 3, Eligible: 2, Added: 1, Removed: 2, Gone: 1, Stopped: "限额已满"}.Summary()
 	assert.Equal(t, "列表 3 个、符合条件 2 个、加入 1 个，删除 2 个，1 个已不在下载器里，限额已满", s)
+}
+
+// 没读列表的一轮（关闭的任务手动运行、不在运行时段、开始时就到了限额，或者读列表以前出错）不写「列表 0 个」：
+// 停止原因在前，写明这一轮没读列表，再写处理已加入的种子的计数（有才写）。
+func TestBrushRunResultSummaryWithoutList(t *testing.T) {
+	for _, c := range []struct {
+		res  BrushRunResult
+		want string
+	}{
+		{BrushRunResult{Stopped: "任务已关闭，不加种", Removed: 2}, "任务已关闭，不加种，这一轮没读列表，删除 2 个"},
+		{BrushRunResult{Stopped: "同时下载已有 3 个，达到上限"}, "同时下载已有 3 个，达到上限，这一轮没读列表"},
+		{BrushRunResult{Stopped: "暂停加种，07:00 起恢复", Paused: 2}, "暂停加种，07:00 起恢复，这一轮没读列表，暂停 2 个没下完的"},
+		{BrushRunResult{Removed: 1, Gone: 2, Resumed: 3}, "这一轮没读列表，删除 1 个，2 个已不在下载器里，恢复 3 个"},
+		{BrushRunResult{Scope: "M-Team 综合区第 1 页", Stopped: "任务已关闭，不加种"}, "任务已关闭，不加种，这一轮没读列表"},
+	} {
+		assert.Equal(t, c.want, c.res.Summary())
+	}
+}
+
+// #941：一个都不符合、主要原因是普通种不在允许范围时，提示勾上「无优惠」。
+func TestBrushRunResultSummaryHintsNone(t *testing.T) {
+	s := BrushRunResult{ListRead: true, Listed: 40, Rejected: []BrushReject{{Reason: "优惠类型 无优惠 不在允许范围", Count: 38}, {Reason: "有 H&R", Count: 2}}}.Summary()
+	assert.Equal(t, "列表 40 个、符合条件 0 个、加入 0 个，不符合的原因：优惠类型 无优惠 不在允许范围 38 个、有 H&R 2 个（要收没有优惠的普通种，把「无优惠」加进优惠类型，手机上填 NONE）", s)
 }
 
 func TestWithProgress(t *testing.T) {

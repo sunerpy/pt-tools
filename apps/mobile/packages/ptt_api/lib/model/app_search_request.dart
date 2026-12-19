@@ -18,6 +18,7 @@ class AppSearchRequest {
     this.category,
     this.freeOnly,
     this.minSeeders,
+    this.section,
   });
 
   String keyword;
@@ -49,13 +50,23 @@ class AppSearchRequest {
   ///
   int? minSeeders;
 
+  /// 只对 M-Team：normal 综合区、adult 成人区，空着等于 normal；别的站点忽略
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  String? section;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppSearchRequest &&
     other.keyword == keyword &&
     _deepEquality.equals(other.sites, sites) &&
     other.category == category &&
     other.freeOnly == freeOnly &&
-    other.minSeeders == minSeeders;
+    other.minSeeders == minSeeders &&
+    other.section == section;
 
   @override
   int get hashCode =>
@@ -64,10 +75,11 @@ class AppSearchRequest {
     (sites.hashCode) +
     (category == null ? 0 : category!.hashCode) +
     (freeOnly == null ? 0 : freeOnly!.hashCode) +
-    (minSeeders == null ? 0 : minSeeders!.hashCode);
+    (minSeeders == null ? 0 : minSeeders!.hashCode) +
+    (section == null ? 0 : section!.hashCode);
 
   @override
-  String toString() => 'AppSearchRequest[keyword=$keyword, sites=$sites, category=$category, freeOnly=$freeOnly, minSeeders=$minSeeders]';
+  String toString() => 'AppSearchRequest[keyword=$keyword, sites=$sites, category=$category, freeOnly=$freeOnly, minSeeders=$minSeeders, section=$section]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -87,6 +99,11 @@ class AppSearchRequest {
       json[r'min_seeders'] = this.minSeeders;
     } else {
       json[r'min_seeders'] = null;
+    }
+    if (this.section != null) {
+      json[r'section'] = this.section;
+    } else {
+      json[r'section'] = null;
     }
     return json;
   }
@@ -115,6 +132,7 @@ class AppSearchRequest {
         category: mapValueOfType<String>(json, r'category'),
         freeOnly: mapValueOfType<bool>(json, r'free_only'),
         minSeeders: mapValueOfType<int>(json, r'min_seeders'),
+        section: mapValueOfType<String>(json, r'section'),
       );
     }
     return null;

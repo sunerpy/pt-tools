@@ -94,6 +94,12 @@ class SZh extends S {
   String get brushStepInfo => '说明';
 
   @override
+  String get brushStepPause => '暂停';
+
+  @override
+  String get brushStepResume => '恢复';
+
+  @override
   String get mobileEnable => '启用';
 
   @override
@@ -318,6 +324,58 @@ class SZh extends S {
   @override
   String get seedingNote =>
       '只算状态是做种的种子。辅种和原种子共用一份数据，这里各算一次（站点上报的做种体积也是这样算的），所以合计比硬盘上实际占用的多。';
+
+  @override
+  String get guardTitle => '分享率保护已触发';
+
+  @override
+  String get guardIntro => '下面的站点已停止新增下载，在下载的种子已暂停。确认计费下载增加的原因后再恢复。';
+
+  @override
+  String get guardSignalBillable => '计费下载异常';
+
+  @override
+  String get guardSignalRatioDrop => '分享率异常下降';
+
+  @override
+  String guardTrippedAt(String signal, String time) {
+    return '$signal · $time 触发';
+  }
+
+  @override
+  String guardPaused(int count) {
+    return '保护暂停的种子：$count 个';
+  }
+
+  @override
+  String get guardResume => '恢复';
+
+  @override
+  String guardResumeTitle(String site) {
+    return '恢复 $site 的分享率保护？';
+  }
+
+  @override
+  String guardResumeBody(String site) {
+    return '恢复以后，$site 的刷流、RSS、等免费、订阅和手动推送可以重新新增下载，检测从恢复时重新计算。请先确认计费下载增加的原因。';
+  }
+
+  @override
+  String guardResumeTorrents(int count) {
+    return '同时开始保护暂停的 $count 个种子';
+  }
+
+  @override
+  String get guardResumeKeepNote => '不勾选时这些种子保持暂停，保护不再管它们。';
+
+  @override
+  String get guardReadOnly => '这台设备只读，不能恢复。请在网页的「全局设置 → 分享率保护」里恢复。';
+
+  @override
+  String get guardFailed => '读取分享率保护的状态失败';
+
+  @override
+  String get guardResumed => '已恢复';
 
   @override
   String updatedAt(String time) {
@@ -1004,6 +1062,26 @@ class SZh extends S {
 
   @override
   String get assistantStop => '停止';
+
+  @override
+  String get assistantVoiceStart => '说话输入';
+
+  @override
+  String get assistantVoiceStop => '停止录音';
+
+  @override
+  String assistantVoiceRecording(String time) {
+    return '正在录音 $time，再点一下话筒停下';
+  }
+
+  @override
+  String get assistantVoiceTranscribing => '正在识别…';
+
+  @override
+  String get assistantVoiceNoPermission => '没有麦克风权限：在系统设置里允许 pt-tools 使用麦克风';
+
+  @override
+  String get assistantVoiceEmpty => '没有听到说话';
 
   @override
   String get assistantEmpty => '可以问：「我的站点数据怎么样」「下载器现在有多少在下载」「搜一下 沙丘 2160p」';

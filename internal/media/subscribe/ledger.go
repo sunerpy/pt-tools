@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/cachectl"
 	"github.com/sunerpy/pt-tools/internal/media/serverindex"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
@@ -35,10 +36,14 @@ type ledger struct {
 	rows          []models.MediaSubscriptionEpisode
 	// required 是必需集（起始集以后、没有跳过的），missing 是其中已播、不在库也不在下载的（含等版本的）
 	required, missing []int
+	// forecast 是按前几集的发布时间算的预测（按播出时间排下次搜索时用，见 forecast.go）；只有 withForecast 带上
+	forecast releaseForecast
 	// aired 是必需集里已经播出的集数
 	aired int
 	// listErr 不为空时读不到下载器里的种子：这一轮不推缺的集，免得重复下载正在下载的集
 	listErr string
+	// downloaded 是下载中、在下载器里已经下完的订阅种子（编号，进度里数「下完、等整理」的集用）；重建时带上，读台账时为空
+	downloaded map[uint]bool
 }
 
 func (lg *ledger) row(n int) *models.MediaSubscriptionEpisode {
@@ -50,6 +55,42 @@ func (lg *ledger) row(n int) *models.MediaSubscriptionEpisode {
 		return nil
 	}
 	return &lg.rows[i]
+}
+
+// addReleasedEarly 把站点上已经有、TMDB 列出了却还没写播出日期的集加进这一轮缺的集，返回加了哪几集。台账里这样的集是
+// 「还没播」，追剧不去补：国产剧平台常常先上线，TMDB 的日期跟不上（2026-12-09《此刻的生活》TMDB 只给前 12 集写了日期，
+// 站点上已经有 E13、E14，追剧一直显示 12/12）。只看这一轮过了档案、标题写明集号的候选（整季包不算）；写了日期、日期还没到的
+// 集照旧等。
+func (lg *ledger) addReleasedEarly(ok []scored) []int {
+	if lg == nil {
+		return nil
+	}
+	have := make(map[int]bool, len(lg.missing))
+	for _, n := range lg.missing {
+		have[n] = true
+	}
+	var added []int
+	for _, r := range lg.rows {
+		n := r.Episode
+		if r.State != models.MediaEpisodeUpcoming || r.AirDate != "" || have[n] {
+			continue
+		}
+		if !slices.ContainsFunc(ok, func(o scored) bool { return !o.sp.Whole && o.sp.covers(n) }) {
+			continue
+		}
+		have[n] = true
+		added = append(added, n)
+	}
+	if len(added) > 0 {
+		lg.missing = append(lg.missing, added...)
+		slices.Sort(lg.missing)
+	}
+	return added
+}
+
+// airedOn 报告写了播出日期的集到 today 是不是播出了。
+func airedOn(airDate, today string) bool {
+	return airDate != "" && airDate <= today
 }
 
 // requiredAired 报告必需集是不是都播出了，而且 TMDB 已经列出了全部的集（有效总集数大于列出的集数时还有没列出的）。
@@ -113,6 +154,16 @@ func (s *Service) mapperFor(ctx context.Context, sub *models.MediaSubscription, 
 		}
 		mp = newEpisodeMapper(newEpisodeIndex(season, s.genresFor(ctx, sub)), rules)
 		mp.today = s.cfg.Now().In(time.Local).Format(time.DateOnly)
+		mp.season, mp.total = sub.Season, sub.TotalEpisodes
+		if mp.total <= 0 {
+			for n := range mp.index.numbers {
+				mp.total = max(mp.total, n)
+			}
+		}
+		// 追第 3 季以后、有跨季接着编号的规则时才要各季的集数（见 epoffset.Cross）
+		if sub.Season >= 3 && mp.crossRule() {
+			mp.counts = s.seasonCounts(ctx, sub)
+		}
 	}
 	if sub.EpisodeGroupID != "" {
 		if mp == nil {
@@ -129,6 +180,26 @@ func (s *Service) mapperFor(ctx context.Context, sub *models.MediaSubscription, 
 		mp.group = g
 	}
 	return mp
+}
+
+// seasonCounts 是 TMDB 上这部剧各季的集数（季号 → 集数；剧集详情的季列表，有缓存）。取不到时为空（跨季接着编号时不按集数挡）。
+func (s *Service) seasonCounts(ctx context.Context, sub *models.MediaSubscription) map[int]int {
+	c, err := s.cfg.Recognizer.TMDB(ctx)
+	if err != nil {
+		return nil
+	}
+	list, err := c.Seasons(ctx, sub.TMDBID)
+	if err != nil {
+		s.cfg.Logger.Warnf("[订阅] 读取「%s」的季列表失败: %v", sub.Title, err)
+		return nil
+	}
+	out := map[int]int{}
+	for _, ss := range list {
+		if ss.EpisodeCount > 0 {
+			out[ss.Number] = ss.EpisodeCount
+		}
+	}
+	return out
 }
 
 // libraryRows 是整理记录里这一季已入库的集（一集有几个文件时取最新的那条）。
@@ -286,6 +357,21 @@ func (s *Service) brushPushed(ctx context.Context, hash string) bool {
 	return n > 0
 }
 
+// brushReseed 报告下载器 dlID 里的这个种子（小写 info hash）是刷流种子的辅种：辅种记录（links，见 ptinternal.ReseedLinks）
+// 里它的原种子是刷流推的（这台下载器上刷流在管，或者种子记录的来源是刷流，原种子删了也算）。读不出来时当作是（不认领）。
+func (s *Service) brushReseed(ctx context.Context, dlID uint, hash string, links map[string]string) bool {
+	src := links[hash]
+	if src == "" {
+		return false
+	}
+	held, err := models.NewBrushRepository(s.cfg.DB.WithContext(ctx)).HoldsOn(dlID, src)
+	if err != nil {
+		s.cfg.Logger.Warnf("[订阅] 查辅种的原种子是不是刷流在管失败: %v", err)
+		return true
+	}
+	return held || s.brushPushed(ctx, src)
+}
+
 // adoptedSite 是认领的下载器里的种子记在订阅种子表里的站点名。
 func adoptedSite(downloaderID uint) string {
 	return models.MediaAdoptedSitePrefix + strconv.FormatUint(uint64(downloaderID), 10)
@@ -319,6 +405,8 @@ func (s *Service) adopt(ctx context.Context, sub *models.MediaSubscription, set 
 	profile := s.profileFor(ctx, sub, set)
 	// taken 是这一轮已经认领的种子里有的集（两个种子都有同一集时只认领先加的）
 	taken := map[int]bool{}
+	// links 是这台下载器的辅种记录（辅种 → 原种子），用到时才读
+	var links map[string]string
 	still := func(n int) bool { return need(n) && !taken[n] }
 	var out []models.MediaSubscriptionTorrent
 	for _, t := range list {
@@ -346,6 +434,18 @@ func (s *Service) adopt(ctx context.Context, sub *models.MediaSubscription, set 
 		// （2026-11-04 刷流的季包被认领成第 44 集的来源，几小时后删了，这一集一直没下）
 		if s.brushPushed(ctx, hash) {
 			step(ctx, stepInfo, "%s 是刷流下的种子，刷流会按自己的规则删掉，不认领", t.Name)
+			continue
+		}
+		// 刷流种子的辅种：数据在刷流的目录里（原种子删了也还在那里），整理入库看不到、自动整理的分类也对不上，认领了要等 7 天
+		// 才算失败（2026-12-02 织梦的辅种被认领成《风生水起》E15–E16）。辅种记录用到时才读，一轮读一次
+		if links == nil {
+			if links, err = ptinternal.ReseedLinks(s.cfg.DB.WithContext(ctx), dlID); err != nil {
+				s.cfg.Logger.Warnf("[订阅] 读取辅种记录失败，这一轮不再认领: %v", err)
+				return out, nil
+			}
+		}
+		if s.brushReseed(ctx, dlID, hash, links) {
+			step(ctx, stepInfo, "%s 是刷流种子的辅种，数据在刷流的目录里，不认领", t.Name)
 			continue
 		}
 		eps, sure := s.selectedEpisodes(ctx, mp.forTorrent(m), dl, t, sp)
@@ -475,6 +575,12 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 		}
 		linked = append(linked, adopted...)
 	}
+	lg.downloaded = map[uint]bool{}
+	for _, t := range linked {
+		if t.Status == models.MediaSubTorrentDownloading && t.DownloadedAt != nil {
+			lg.downloaded[t.ID] = true
+		}
+	}
 	today := s.cfg.Now().In(time.Local).Format(time.DateOnly)
 	now := s.cfg.Now()
 	lockG, lockR, locked := lockOf(sub)
@@ -491,10 +597,12 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 			r.AirDate, r.Name = e.AirDate, truncate(e.Name, 255)
 		}
 		r.Source, r.Ref, r.VersionGroup, r.VersionResolution = "", "", "", ""
-		aired := r.AirDate != "" && r.AirDate <= today
 		h, inLib := lib[n]
 		hit, inServer := onServer[n]
 		t := downloadingAt(n)
+		// TMDB 没写播出日期、已经入库或在下载的集也算播出了（站点上先有了，见 addReleasedEarly），进度照样数上；
+		// 写了以后日期的集提前入库了也不算（Sonarr 的百分比到 100 为止）
+		aired := airedOn(r.AirDate, today) || (r.AirDate == "" && (inLib || inServer || t != nil))
 		switch {
 		case inLib:
 			r.State, r.Source, r.Ref = models.MediaEpisodeLibrary, models.MediaEpisodeFromLibrary, strconv.FormatUint(uint64(h.ID), 10)
@@ -611,7 +719,7 @@ func (s *Service) ledgerRows(ctx context.Context, sub *models.MediaSubscription)
 			continue
 		}
 		lg.required = append(lg.required, r.Episode)
-		if r.AirDate != "" && r.AirDate <= today {
+		if airedOn(r.AirDate, today) || (r.AirDate == "" && (r.State == models.MediaEpisodeLibrary || r.State == models.MediaEpisodeDownloading)) {
 			lg.aired++
 		}
 		if r.State == models.MediaEpisodeMissing || r.State == models.MediaEpisodeWaitingVersion {

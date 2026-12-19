@@ -2,11 +2,13 @@
 import {
   type BrushDeleteResult,
   type BrushDeleteTorrents,
+  type BrushRunWindow,
   type BrushStatsResponse,
   type BrushTask,
   type BrushTaskConfig,
   type BrushTorrent,
   type BrushTorrentState,
+  type BrushWindowMode,
   brushApi,
   type DownloaderSetting,
   downloadersApi,
@@ -27,21 +29,49 @@ import PtTag from "@/components/ui/PtTag.vue";
 import PtToolbar from "@/components/ui/PtToolbar.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
+import { ratioGuardTrippedIds, refreshRatioGuardIfStale } from "@/composables/useRatioGuard";
 import {
+  allowsPaidDiscounts,
   BRUSH_DISCOUNTS,
   BRUSH_SECTIONS,
   brushDeletedText,
   brushDeleteFailure,
+  brushGuardReason,
+  brushPausedReason,
   brushSectionFor,
+  type BrushTaskForm,
   configOf,
+  dayPreviewText,
+  type DaySpan,
   defaultBrushConfig,
+  defaultLowYieldRule,
   discountLabel,
   hasBrushSection,
   limitSummary,
+  LOW_YIELD_PROGRESS,
+  lowYieldProblem,
+  lowYieldSummary,
+  MAX_LOW_YIELD_RULES,
+  MAX_PAUSE_DATES,
+  MAX_RUN_WINDOWS,
   nextRunAt,
+  pauseDatesProblem,
+  pauseRangeText,
   removalSummary,
   runMessage,
+  serializePauseDates,
+  serializeWindows,
   taskDiscounts,
+  WEEKDAY_PRESETS,
+  WEEKDAYS,
+  DAY_TYPES,
+  calendarNote,
+  usesCalendar,
+  weekPreview,
+  windowEndTag,
+  windowModeOf,
+  windowProblem,
+  windowRows,
 } from "@/utils/brush";
 import {
   BRUSH_PERIODS,
@@ -53,7 +83,7 @@ import {
   saveBrushPeriod,
 } from "@/utils/brushPeriods";
 import { formatBytes, formatRatio, formatShortDateTime } from "@/utils/format";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 
 /*
@@ -193,7 +223,15 @@ async function loadAll() {
   sideFailed.value = data.failed;
 }
 
-onMounted(() => void loadAll());
+onMounted(() => {
+  void loadAll();
+  refreshRatioGuardIfStale();
+});
+
+/* 任务的站点处于分享率保护触发状态：列表与行卡写明「分享率保护已停止加种」（状态来自外壳轮询的 GET /api/ratio-guard） */
+function guardReason(t: BrushTask): string {
+  return brushGuardReason(t, ratioGuardTrippedIds.value);
+}
 
 /* ------------------------------------------------------------------ KPI 与收益 */
 
@@ -348,6 +386,7 @@ async function runNow(task: BrushTask) {
   try {
     // 跑完了回 200（个别种子的错误在 result.errors 里）；这一轮没跑完时接口回 502，走下面的 catch
     const res = await brushApi.run(task.id);
+    // 关闭的任务只处理已加入的种子、不读列表：runMessage 按这一轮的停止原因给黄色提示
     const msg = runMessage(res.result);
     if (msg.tone === "error") ElMessage.error(`${task.name}：${msg.text}`);
     else if (msg.tone === "warn") ElMessage.warning(`${task.name}：${msg.text}`);
@@ -394,6 +433,8 @@ const deleteOpen = ref(false);
 const deleteTarget = ref<BrushTask | null>(null);
 const deleteChoice = ref<BrushDeleteTorrents>("handover");
 const deleteFailure = ref<BrushDeleteResult | null>(null);
+/** 失败的那次删除选的是哪种：交给自动删种时失败是恢复不了刷流暂停的种子（#932 P3） */
+const deleteFailedChoice = ref<BrushDeleteTorrents>("handover");
 const deleting = ref(false);
 const deleteCount = computed(() => deleteTarget.value?.active_count ?? 0);
 
@@ -423,7 +464,10 @@ async function confirmRemove() {
     const failure = brushDeleteFailure(e);
     if (failure) {
       // 加上了标签的那些已经交还给你：任务名下的在做数变了，刷新列表，对话框里的个数也跟着换
-      if (same()) deleteFailure.value = failure;
+      if (same()) {
+        deleteFailure.value = failure;
+        deleteFailedChoice.value = choice;
+      }
       void loadAll().then(() => {
         const fresh = tasks.value.find((t) => t.id === task.id);
         if (fresh && same()) deleteTarget.value = fresh;
@@ -449,12 +493,27 @@ function nextRunText(t: BrushTask): string {
   return formatShortDateTime(at);
 }
 
+/* 手机卡片的状态：开着、运行时段里现在不能加种时写「暂停加种」（#932）；站点的分享率保护触发时写「保护已停止」 */
+function cardStatus(t: BrushTask): string {
+  if (!t.enabled) return "已关闭";
+  if (guardReason(t)) return "保护已停止";
+  return brushPausedReason(t) ? "暂停加种" : "已开启";
+}
+
+function cardTone(t: BrushTask): "ok" | "warn" | "dang" | "neutral" {
+  if (!t.enabled) return "neutral";
+  if (guardReason(t)) return "dang";
+  return brushPausedReason(t) ? "warn" : "ok";
+}
+
 /* ------------------------------------------------------------------ 编辑对话框 */
 
 const showDialog = ref(false);
 const editingId = ref<number | null>(null);
-const form = ref<BrushTaskConfig>(defaultBrushConfig());
+const form = ref<BrushTaskForm>(defaultBrushConfig());
 const formDiscounts = ref<string[]>(taskDiscounts(form.value.discounts));
+/** 勾了非免费的优惠类型（含「无优惠」）：推送不要求免费，下载量按种子的优惠计入账号（#941） */
+const formAllowsPaid = computed(() => allowsPaidDiscounts(formDiscounts.value));
 // 分区下拉：老任务存的空值按综合区显示（下拉把空值当成没选）
 const formSection = computed({
   get: () => brushSectionFor(form.value.site_name, form.value.section),
@@ -463,6 +522,154 @@ const formSection = computed({
   },
 });
 const saving = ref(false);
+
+/*
+ * 运行时段（#932）：每段一行，星期按周一到周日排；「每天」在编辑框里是 7 天都选中，保存时写回空数组。
+ * 和优惠类型一样另放一份，保存时再合进请求。
+ */
+const formWindows = ref<BrushRunWindow[]>([]);
+const formWindowMode = ref<BrushWindowMode>("inside");
+const formPreview = computed(() => weekPreview(formWindows.value, formWindowMode.value));
+const copyFrom = ref<number>();
+/** 能从中复制运行时段的任务：别的、有时段的任务 */
+const copySources = computed(() =>
+  tasks.value.filter((t) => t.id !== editingId.value && (t.run_windows?.length ?? 0) > 0),
+);
+
+function addWindow() {
+  if (formWindows.value.length >= MAX_RUN_WINDOWS) return;
+  formWindows.value.push({ days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "08:00" });
+}
+
+/* 按什么选日子（#932 P2）：按星期，或者按内置的节假日日历（工作日、周末、工作日里的法定假日）。
+   单选框不认空值：按星期在界面上写成 weekday，存的时候没有 day_type */
+function dayTypeChoice(w: BrushRunWindow): string {
+  return w.day_type ?? "weekday";
+}
+function setDayType(w: BrushRunWindow, v: string) {
+  // 选了日子类型时星期留在表单里（保存时不带），切回「按星期」还是原来选的；从服务器读来的按类型的段没有星期，补成每天
+  if (v === "workday" || v === "weekend" || v === "holiday") {
+    w.day_type = v;
+    return;
+  }
+  delete w.day_type;
+  if (!w.days.length) w.days = [0, 1, 2, 3, 4, 5, 6];
+}
+
+/* 节假日日历内置了哪几年：有段按日子类型选时读一次，读不到时说明里不写年份 */
+const calendarYears = ref<number[]>([]);
+let calendarAsked = false;
+const formUsesCalendar = computed(() => usesCalendar(formWindows.value));
+watch(formUsesCalendar, (on) => {
+  if (!on || calendarAsked) return;
+  calendarAsked = true;
+  brushApi
+    .calendar()
+    .then((c) => (calendarYears.value = c.years ?? []))
+    .catch(() => {
+      calendarAsked = false;
+    });
+});
+
+/* 停刷日期（#932 P1）：直接编辑在 form.pause_dates 上；「复制到其他任务」把这里的日期写进选中的任务（各自保存） */
+function addPauseDate() {
+  if (form.value.pause_dates.length >= MAX_PAUSE_DATES) return;
+  const today = new Date();
+  const d = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  form.value.pause_dates.push({ from: d, to: d });
+}
+
+/** 能把停刷日期复制过去的任务：除了正在编辑的这一个 */
+const pauseCopyTargets = computed(() => tasks.value.filter((t) => t.id !== editingId.value));
+const pauseCopyTo = ref<number[]>([]);
+const pauseCopying = ref(false);
+
+async function copyPauseDatesTo() {
+  const wrong = pauseDatesProblem(form.value.pause_dates);
+  if (wrong) {
+    ElMessage.warning(wrong);
+    return;
+  }
+  const dates = serializePauseDates(form.value.pause_dates);
+  const targets = pauseCopyTargets.value.filter((t) => pauseCopyTo.value.includes(t.id));
+  if (!targets.length || pauseCopying.value) return;
+  /* 选了「删除」的任务：停刷日期一生效就会删掉它没下完的种子，先确认（选项可能因为没有时段一直藏着） */
+  const removing = dates.length ? targets.filter((t) => t.off_hours_incomplete === "remove") : [];
+  if (removing.length) {
+    const names = removing
+      .map((t) =>
+        t.downloading_count ? `${t.name}（现在有 ${t.downloading_count} 个在下载）` : t.name,
+      )
+      .join("、");
+    try {
+      await ElMessageBox.confirm(
+        `${names} 选了在不加种的时段里删除没下完的种子：复制以后，停刷日期里会删掉它们没下完的种子，已经下载的量白费。`,
+        "复制停刷日期",
+        { type: "warning", confirmButtonText: "确定复制", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
+  }
+  pauseCopying.value = true;
+  const failed: string[] = [];
+  try {
+    for (const t of targets) {
+      try {
+        // 按最新的配置写：列表是打开页面时读的，别处（手机、AI 助手）改过的不能被它盖回去
+        const fresh = await brushApi.get(t.id);
+        await brushApi.update(t.id, { ...configOf(fresh), pause_dates: dates });
+      } catch (e: unknown) {
+        failed.push(`${t.name}：${(e as Error).message || "保存失败"}`);
+      }
+    }
+  } finally {
+    pauseCopying.value = false;
+  }
+  pauseCopyTo.value = [];
+  if (failed.length) ElMessage.error(`有 ${failed.length} 个任务没复制成：${failed.join("；")}`);
+  else ElMessage.success(`已把停刷日期复制到 ${targets.length} 个任务`);
+  await loadAll();
+}
+
+/** 「不加种的时段里没下完的种子」的单选：继续下载存成空串，单选框不认空串，换成 keep 显示 */
+const offHoursChoice = computed({
+  get: () => form.value.off_hours_incomplete || "keep",
+  set: (v: string) => {
+    form.value.off_hours_incomplete = v === "remove" || v === "pause" ? v : "";
+  },
+});
+
+function copyWindowsFrom(id: number | undefined) {
+  const src = tasks.value.find((t) => t.id === id);
+  copyFrom.value = undefined;
+  if (!src) return;
+  formWindows.value = windowRows(src.run_windows ?? []);
+  formWindowMode.value = windowModeOf(src.run_window_mode);
+  ElMessage.success(`已复制「${src.name}」的运行时段`);
+}
+
+/* 低收益规则组（#934）：默认收起；规则直接编辑在 form.low_yield_rules 上（configOf 已经整份复制） */
+const showLowYield = ref(false);
+
+function addLowYieldRule() {
+  if (form.value.low_yield_rules.length >= MAX_LOW_YIELD_RULES) return;
+  form.value.low_yield_rules.push(defaultLowYieldRule());
+}
+
+/** 进度下拉框：「不限」存成空串，下拉框把空串当成没选，换成 any 显示 */
+function lowYieldProgress(r: { progress: string }): string {
+  return r.progress || "any";
+}
+
+function setLowYieldProgress(r: { progress: string }, v: string) {
+  r.progress = v === "any" ? "" : v;
+}
+
+/** 预览里一段的位置：一天 1440 分钟占满一行 */
+function spanStyle(x: DaySpan): Record<string, string> {
+  return { left: `${(x.from / 1440) * 100}%`, width: `${((x.to - x.from) / 1440) * 100}%` };
+}
 
 function openCreate() {
   editingId.value = null;
@@ -475,6 +682,10 @@ function openCreate() {
   if (dl?.id) form.value.downloader_id = dl.id;
   form.value.name = firstSite ? `${firstSite.name} 刷流` : "";
   formDiscounts.value = taskDiscounts(form.value.discounts);
+  formWindows.value = [];
+  formWindowMode.value = "inside";
+  pauseCopyTo.value = [];
+  showLowYield.value = false;
   showDialog.value = true;
 }
 
@@ -482,6 +693,10 @@ function openEdit(task: BrushTask) {
   editingId.value = task.id;
   form.value = configOf(task);
   formDiscounts.value = taskDiscounts(form.value.discounts);
+  formWindows.value = windowRows(form.value.run_windows ?? []);
+  formWindowMode.value = windowModeOf(form.value.run_window_mode);
+  pauseCopyTo.value = [];
+  showLowYield.value = false;
   showDialog.value = true;
 }
 
@@ -491,6 +706,9 @@ async function saveTask() {
     ...form.value,
     section: brushSectionFor(form.value.site_name, form.value.section),
     discounts: formDiscounts.value.join(","),
+    run_windows: serializeWindows(formWindows.value),
+    run_window_mode: formWindowMode.value,
+    pause_dates: serializePauseDates(form.value.pause_dates),
   };
   if (!body.name.trim()) {
     ElMessage.warning("填一个任务名称");
@@ -503,6 +721,42 @@ async function saveTask() {
   if (!formDiscounts.value.length) {
     ElMessage.warning("至少选一种优惠类型");
     return;
+  }
+  const windowsWrong = windowProblem(formWindows.value);
+  if (windowsWrong) {
+    ElMessage.warning(windowsWrong);
+    return;
+  }
+  const lowYieldWrong = lowYieldProblem(body.low_yield_rules ?? []);
+  if (lowYieldWrong) {
+    showLowYield.value = true;
+    ElMessage.warning(lowYieldWrong);
+    return;
+  }
+  const pauseWrong = pauseDatesProblem(form.value.pause_dates);
+  if (pauseWrong) {
+    ElMessage.warning(pauseWrong);
+    return;
+  }
+  /* 改成「删除」时先确认：进入不加种的时段时这个任务没下完的种子会被删 */
+  const editing = tasks.value.find((t) => t.id === editingId.value);
+  const scheduled = (body.run_windows?.length ?? 0) + (body.pause_dates?.length ?? 0) > 0;
+  if (
+    body.off_hours_incomplete === "remove" &&
+    editing?.off_hours_incomplete !== "remove" &&
+    scheduled
+  ) {
+    const n = editing?.downloading_count ?? 0;
+    try {
+      await ElMessageBox.confirm(
+        `进入不加种的时段时，这个任务没下完的种子会被删除${n ? `（现在有 ${n} 个在下载）` : ""}，已经下载的量白费；` +
+          "H&R 没做满的、带保留或保护标签的不删。",
+        "删除没下完的种子",
+        { type: "warning", confirmButtonText: "确定删除", cancelButtonText: "取消" },
+      );
+    } catch {
+      return;
+    }
   }
   saving.value = true;
   try {
@@ -521,7 +775,10 @@ async function saveTask() {
   }
 }
 
-const formRemoval = computed(() => removalSummary({ ...form.value }));
+/* 编辑中的运行时段在 formWindows 里（保存时才合进请求）：删种摘要按它判断有没有不加种的时段 */
+const formRemoval = computed(() =>
+  removalSummary({ ...form.value, run_windows: serializeWindows(formWindows.value) }),
+);
 
 /* ------------------------------------------------------------------ 种子抽屉 */
 
@@ -663,6 +920,20 @@ function progressText(t: BrushTorrent): string {
               {{ row.site_name
               }}<span v-if="!row.site_enabled" class="brush-warn"> · 站点未启用</span>
             </div>
+            <div
+              v-if="guardReason(row)"
+              class="brush-sub brush-guard brush-1line"
+              :title="`${guardReason(row)}：站点 ${row.site_name} 的分享率保护已触发，到「全局设置 → 分享率保护」恢复`"
+              data-testid="brush-guard">
+              {{ guardReason(row) }}
+            </div>
+            <div
+              v-if="brushPausedReason(row)"
+              class="brush-sub brush-warn brush-1line"
+              :title="brushPausedReason(row)"
+              data-testid="brush-paused">
+              {{ brushPausedReason(row) }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="下载器" width="120" class-name="pt-cell-1line">
@@ -799,13 +1070,22 @@ function progressText(t: BrushTorrent): string {
             <span>在做 {{ task.downloading_count }} / {{ task.active_count }}</span>
             <span>{{ period.current }} {{ taskPeriodShort(task) }}</span>
             <span>上次 {{ lastRunText(task) }}</span>
+            <span
+              v-if="guardReason(task)"
+              class="brush-guard brush-row-full"
+              data-testid="brush-guard-card"
+              >{{ guardReason(task) }}：到「全局设置 → 分享率保护」恢复</span
+            >
+            <span v-if="brushPausedReason(task)" class="brush-warn brush-row-full">{{
+              brushPausedReason(task)
+            }}</span>
             <span v-if="task.last_error" class="brush-err brush-row-full">{{
               task.last_error
             }}</span>
           </template>
           <template #status>
-            <PtStatusPill dot :tone="task.enabled ? 'ok' : 'neutral'" size="sm">
-              {{ task.enabled ? "已开启" : "已关闭" }}
+            <PtStatusPill dot :tone="cardTone(task)" size="sm">
+              {{ cardStatus(task) }}
             </PtStatusPill>
           </template>
           <template #actions>
@@ -1008,7 +1288,13 @@ function progressText(t: BrushTorrent): string {
           </el-checkbox-group>
           <div class="field-tip">
             按搜索结果里的优惠类型判断。M-Team 的列表会混入普通种，同样在这里拦下；M-Team
-            的单种免费、覆盖到这个种子的促销也算免费
+            的单种免费、覆盖到这个种子的促销也算免费。「无优惠」是没有任何优惠的普通种
+          </div>
+          <div v-if="formAllowsPaid" class="field-tip field-tip--warn" data-testid="brush-paid-tip">
+            勾了非免费的类型：推送不再要求免费，下载量按种子的优惠计入账号（普通种全额计入），建议设好「每天加入」和「任务总体积」。整站
+            H&R 的站点要关掉「排除 H&R」，并且要有 H&R
+            做种要求。「优惠剩余不少于」和「免费在下一轮检查前到期、尚未下完的删掉」仍对带结束时间的优惠种起作用，想让它们到期后当普通种继续下，把前者设成
+            0、关掉后者
           </div>
         </el-form-item>
         <div class="field-row field-row--3">
@@ -1103,6 +1389,275 @@ function progressText(t: BrushTorrent): string {
             <div class="field-tip">0 = 不限</div>
           </el-form-item>
         </div>
+        <el-form-item label="择优刷流">
+          <el-checkbox
+            v-model="form.smart_replace"
+            :disabled="!form.max_total_size_gb && !form.smart_replace"
+            data-testid="brush-smart"
+            >任务总体积满了、又有新种子时，换掉上传效率最低的已下完种子</el-checkbox
+          >
+          <div class="field-tip">
+            {{
+              form.max_total_size_gb
+                ? "一轮最多换 2 个；只换做种满下面的时长、H&R 已做满、最近 24 小时上传效率低于下面的值的。保留与保护标签、有辅种任务在用的不换。"
+                : "要先设上面的「任务总体积」。"
+            }}
+          </div>
+        </el-form-item>
+        <div
+          v-if="form.smart_replace"
+          class="field-row field-row--3"
+          data-testid="brush-smart-fields">
+          <el-form-item label="至少做种（小时）">
+            <el-input-number
+              v-model="form.smart_min_keep_h"
+              :min="0"
+              :max="720"
+              :precision="0"
+              style="width: 100%" />
+            <div class="field-tip">0 按 24 小时</div>
+          </el-form-item>
+          <el-form-item label="上传效率低于（MB/GB·h）">
+            <el-input-number
+              v-model="form.smart_max_mb_per_gb_h"
+              :min="0"
+              :max="100000"
+              :precision="0"
+              :step="10"
+              style="width: 100%" />
+            <div class="field-tip">每 GB 体积每小时上传多少 MB；0 按 50</div>
+          </el-form-item>
+        </div>
+
+        <div class="field-head">运行时段</div>
+        <el-form-item label="模式">
+          <el-radio-group v-model="formWindowMode" data-testid="brush-window-mode">
+            <el-radio value="inside">时段内加种</el-radio>
+            <el-radio value="outside">时段内不加种</el-radio>
+          </el-radio-group>
+          <div class="field-tip">
+            只管加种：不加种的时段里，采样和删种照常，任务开关不会被改；没下完的种子怎么办见下面。不填时段时全天都能加种。按服务器时区（运行
+            pt-tools 的机器或容器）判断
+          </div>
+        </el-form-item>
+        <div class="brush-windows" data-testid="brush-windows">
+          <div
+            v-for="(w, i) in formWindows"
+            :key="i"
+            class="brush-window"
+            data-testid="brush-window">
+            <div class="brush-window__days">
+              <el-select
+                :model-value="dayTypeChoice(w)"
+                size="small"
+                class="brush-window__daytype"
+                :aria-label="`第 ${i + 1} 段按什么选日子`"
+                data-testid="brush-window-daytype"
+                @update:model-value="(v: string) => setDayType(w, v)">
+                <el-option
+                  v-for="o in DAY_TYPES"
+                  :key="o.value"
+                  :label="o.label"
+                  :value="o.value" />
+              </el-select>
+              <el-checkbox-group
+                v-if="!w.day_type"
+                v-model="w.days"
+                size="small"
+                :aria-label="`第 ${i + 1} 段的星期`">
+                <el-checkbox-button v-for="d in WEEKDAYS" :key="d.value" :value="d.value">{{
+                  d.label
+                }}</el-checkbox-button>
+              </el-checkbox-group>
+              <span v-if="!w.day_type" class="brush-window__presets">
+                <el-button
+                  v-for="pre in WEEKDAY_PRESETS"
+                  :key="pre.label"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="w.days = [...pre.days]"
+                  >{{ pre.label }}</el-button
+                >
+              </span>
+              <el-button
+                link
+                type="danger"
+                size="small"
+                class="brush-window__del"
+                :aria-label="`删除第 ${i + 1} 段`"
+                @click="formWindows.splice(i, 1)">
+                <PtIcon name="trash-2" :size="14" />
+              </el-button>
+            </div>
+            <div class="brush-window__time">
+              <el-input
+                v-model="w.start"
+                type="time"
+                size="small"
+                class="brush-window__clock"
+                :aria-label="`第 ${i + 1} 段的开始时间`" />
+              <span class="brush-sub">到</span>
+              <el-input
+                v-model="w.end"
+                type="time"
+                size="small"
+                class="brush-window__clock"
+                :aria-label="`第 ${i + 1} 段的结束时间`" />
+              <PtTag v-if="windowEndTag(w)" data-testid="brush-window-tag">{{
+                windowEndTag(w)
+              }}</PtTag>
+            </div>
+          </div>
+          <div class="brush-windows__acts">
+            <el-button
+              size="small"
+              :disabled="formWindows.length >= MAX_RUN_WINDOWS"
+              data-testid="brush-window-add"
+              @click="addWindow">
+              <PtIcon name="plus" :size="14" /><span>添加时段</span>
+            </el-button>
+            <el-select
+              v-if="copySources.length"
+              v-model="copyFrom"
+              size="small"
+              placeholder="从别的任务复制"
+              aria-label="从别的任务复制运行时段"
+              class="brush-windows__copy"
+              data-testid="brush-window-copy"
+              @change="copyWindowsFrom">
+              <el-option
+                v-for="src in copySources"
+                :key="src.id"
+                :label="src.name"
+                :value="src.id" />
+            </el-select>
+            <span v-if="formWindows.length >= MAX_RUN_WINDOWS" class="brush-sub"
+              >最多 {{ MAX_RUN_WINDOWS }} 段</span
+            >
+          </div>
+          <div class="field-tip">
+            结束不晚于开始表示到次日，跨零点的部分算在开始的那天；开始等于结束是整整 24 小时
+          </div>
+        </div>
+        <div v-if="formWindows.length" class="brush-week" data-testid="brush-week">
+          <div v-for="row in formPreview" :key="row.day" class="brush-week__row">
+            <span class="brush-week__day">周{{ row.label }}</span>
+            <div
+              class="brush-week__bar"
+              role="img"
+              :aria-label="dayPreviewText(row.label, row.spans)">
+              <span
+                v-for="(x, j) in row.spans"
+                :key="j"
+                class="brush-week__on"
+                :style="spanStyle(x)"
+                :data-span="`${x.from}-${x.to}`" />
+            </div>
+          </div>
+          <div class="brush-week__axis" aria-hidden="true">
+            <span>0</span><span>6</span><span>12</span><span>18</span><span>24</span>
+          </div>
+          <div class="brush-week__legend">
+            <span><i class="brush-week__key brush-week__key--on" />能加种</span>
+            <span><i class="brush-week__key" />暂停加种</span>
+          </div>
+          <div v-if="formUsesCalendar" class="field-tip" data-testid="brush-calendar-note">
+            {{ calendarNote(calendarYears) }}
+          </div>
+        </div>
+        <el-form-item label="停刷日期">
+          <div class="brush-pause" data-testid="brush-pause">
+            <div
+              v-for="(d, i) in form.pause_dates"
+              :key="i"
+              class="brush-pause__row"
+              data-testid="brush-pause-row">
+              <el-input
+                v-model="d.from"
+                type="date"
+                size="small"
+                class="brush-pause__date"
+                :aria-label="`第 ${i + 1} 段停刷日期的开始`" />
+              <span class="brush-sub">到</span>
+              <el-input
+                v-model="d.to"
+                type="date"
+                size="small"
+                class="brush-pause__date"
+                :aria-label="`第 ${i + 1} 段停刷日期的结束`" />
+              <el-button
+                link
+                type="danger"
+                size="small"
+                :aria-label="`删除第 ${i + 1} 段停刷日期`"
+                @click="form.pause_dates.splice(i, 1)">
+                <PtIcon name="trash-2" :size="14" />
+              </el-button>
+            </div>
+            <div class="brush-windows__acts">
+              <el-button
+                size="small"
+                :disabled="form.pause_dates.length >= MAX_PAUSE_DATES"
+                data-testid="brush-pause-add"
+                @click="addPauseDate">
+                <PtIcon name="plus" :size="14" /><span>添加停刷日期</span>
+              </el-button>
+              <el-popover
+                v-if="form.pause_dates.length && pauseCopyTargets.length"
+                trigger="click"
+                placement="bottom-start"
+                :width="260">
+                <template #reference>
+                  <el-button size="small" data-testid="brush-pause-copy">复制到其他任务</el-button>
+                </template>
+                <div class="brush-pause__copy" data-testid="brush-pause-copy-panel">
+                  <el-checkbox-group v-model="pauseCopyTo" aria-label="把停刷日期复制到哪些任务">
+                    <el-checkbox v-for="t in pauseCopyTargets" :key="t.id" :value="t.id">{{
+                      t.name
+                    }}</el-checkbox>
+                  </el-checkbox-group>
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :disabled="!pauseCopyTo.length"
+                    :loading="pauseCopying"
+                    data-testid="brush-pause-copy-go"
+                    @click="copyPauseDatesTo"
+                    >复制</el-button
+                  >
+                  <div class="field-tip">选中的任务的停刷日期会换成这里的，各自马上保存</div>
+                </div>
+              </el-popover>
+              <span v-if="form.pause_dates.length >= MAX_PAUSE_DATES" class="brush-sub"
+                >最多 {{ MAX_PAUSE_DATES }} 段</span
+              >
+            </div>
+            <div class="field-tip">
+              这几天整天不加种（含首尾两天，按服务器时区），优先于上面的运行时段<template
+                v-if="form.pause_dates.length"
+                >：{{ form.pause_dates.map((d) => pauseRangeText(d)).join("、") }}</template
+              >
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item
+          v-if="formWindows.length || form.pause_dates.length"
+          label="不加种的时段里没下完的种子">
+          <el-radio-group v-model="offHoursChoice" data-testid="brush-offhours">
+            <el-radio value="keep">继续下载</el-radio>
+            <el-radio value="pause">暂停，可以加种时恢复</el-radio>
+            <el-radio value="remove">删除</el-radio>
+          </el-radio-group>
+          <div v-if="offHoursChoice === 'pause'" class="field-tip">
+            只暂停这个任务加的、正在下载或排队的种子，做种的不动；可以加种时只恢复刷流暂停过的，你自己暂停的不动。暂停着的仍占同时下载数的名额，「没有活动」从恢复时重新算。手动恢复的下一轮会再停，要它在这段时间下载，在「下载器」页的种子列表里点「保留」交还给自己。停刷日期很长时，暂停的
+            H&amp;R 种子可能拖过站点的考核期
+          </div>
+          <div v-else class="field-tip">
+            删除时 H&amp;R
+            没做满的、带保留或保护标签的不删，数据被别的种子用着时只删种子；已经下载的量白费，任务允许非免费优惠时这部分下载照样计费
+          </div>
+        </el-form-item>
 
         <div class="field-head">删种规则（任一条满足即删）</div>
         <div class="field-row field-row--3">
@@ -1157,6 +1712,130 @@ function progressText(t: BrushTorrent): string {
             >删种时连数据一起删（关掉则只从下载器移除）</el-checkbox
           >
         </el-form-item>
+        <div class="brush-ly" data-testid="brush-ly">
+          <button
+            type="button"
+            class="brush-ly__toggle"
+            :aria-expanded="showLowYield"
+            data-testid="brush-ly-toggle"
+            @click="showLowYield = !showLowYield">
+            <PtIcon :name="showLowYield ? 'chevron-down' : 'chevron-right'" :size="14" />
+            <span>低收益规则组（高级）</span>
+            <span class="brush-sub">{{
+              form.low_yield_rules.length ? `已设 ${form.low_yield_rules.length} 组` : "没有设"
+            }}</span>
+          </button>
+          <ul
+            v-if="!showLowYield && form.low_yield_rules.length"
+            class="brush-ly__list"
+            data-testid="brush-ly-list">
+            <li v-for="(r, i) in form.low_yield_rules" :key="i">
+              {{ r.name || `第 ${i + 1} 组` }}：{{ lowYieldSummary(r) }}
+            </li>
+          </ul>
+          <div v-if="showLowYield" class="brush-ly__body">
+            <div class="field-tip">
+              组内的条件都满足才删；组与组之间、和上面的单条规则之间任一满足即删。只判正在下载或做种的种子，下载中的种子加入下载器满一个时间窗以后才判断；删下载中的种子会浪费已经下载的量，任务允许非免费优惠时这部分下载照样计费。做种人数取时间窗里采样到的最大值。H&amp;R
+              没做满的不删
+            </div>
+            <div
+              v-for="(r, i) in form.low_yield_rules"
+              :key="i"
+              class="brush-ly__rule"
+              data-testid="brush-ly-rule">
+              <div class="brush-ly__head">
+                <el-input
+                  v-model="r.name"
+                  size="small"
+                  maxlength="20"
+                  class="brush-ly__name"
+                  :placeholder="`第 ${i + 1} 组`"
+                  :aria-label="`第 ${i + 1} 组的名称`" />
+                <el-button
+                  link
+                  type="danger"
+                  size="small"
+                  :aria-label="`删除第 ${i + 1} 组`"
+                  @click="form.low_yield_rules.splice(i, 1)">
+                  <PtIcon name="trash-2" :size="14" />
+                </el-button>
+              </div>
+              <div class="field-row field-row--3">
+                <el-form-item label="时间窗（分钟）">
+                  <el-input-number
+                    v-model="r.window_min"
+                    :min="5"
+                    :max="1440"
+                    :precision="0"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组：时间窗（分钟）`" />
+                </el-form-item>
+                <el-form-item label="平均上传低于（KB/s）">
+                  <!-- 不设 min 1、不取整：接口只要求大于 0，别的入口存的 0.3 一展开就会被改成 1、删得更多 -->
+                  <el-input-number
+                    v-model="r.max_upload_kbs"
+                    :min="0"
+                    :step="10"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组：平均上传低于（KB/s）`" />
+                </el-form-item>
+                <el-form-item label="进度">
+                  <el-select
+                    :model-value="lowYieldProgress(r)"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组：进度`"
+                    @update:model-value="(v: string) => setLowYieldProgress(r, v)">
+                    <el-option
+                      v-for="opt in LOW_YIELD_PROGRESS"
+                      :key="opt.label"
+                      :label="opt.label"
+                      :value="opt.value || 'any'" />
+                  </el-select>
+                </el-form-item>
+              </div>
+              <div class="field-row field-row--3">
+                <el-form-item label="做种人数不少于">
+                  <el-input-number
+                    v-model="r.min_seeds"
+                    :min="0"
+                    :precision="0"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组：做种人数不少于`" />
+                  <div class="field-tip">0 = 不看人数</div>
+                </el-form-item>
+                <el-form-item label="最小体积（GB）">
+                  <el-input-number
+                    v-model="r.min_size_gb"
+                    :min="0"
+                    :precision="1"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组：最小体积（GB）`" />
+                </el-form-item>
+                <el-form-item label="最大体积（GB）">
+                  <el-input-number
+                    v-model="r.max_size_gb"
+                    :min="0"
+                    :precision="1"
+                    style="width: 100%"
+                    :aria-label="`第 ${i + 1} 组：最大体积（GB）`" />
+                  <div class="field-tip">0 = 不限</div>
+                </el-form-item>
+              </div>
+            </div>
+            <div class="brush-ly__acts">
+              <el-button
+                size="small"
+                :disabled="form.low_yield_rules.length >= MAX_LOW_YIELD_RULES"
+                data-testid="brush-ly-add"
+                @click="addLowYieldRule">
+                <PtIcon name="plus" :size="14" /><span>添加一组</span>
+              </el-button>
+              <span v-if="form.low_yield_rules.length >= MAX_LOW_YIELD_RULES" class="brush-sub"
+                >最多 {{ MAX_LOW_YIELD_RULES }} 组</span
+              >
+            </div>
+          </div>
+        </div>
         <div class="pt-note brush-summary">
           <PtIcon name="info" :size="14" class="pt-note__icon" />
           <span
@@ -1211,11 +1890,16 @@ function progressText(t: BrushTorrent): string {
         data-testid="brush-delete-failed">
         <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
         <div>
-          <p class="brush-del-failed__lead">
+          <p v-if="deleteFailedChoice === 'handover'" class="brush-del-failed__lead">
+            有
+            {{ deleteFailure.failed?.length ?? 0 }}
+            个刷流暂停的种子没能恢复下载，任务没有删除：交给自动删种以后刷流不再管它们，停着的会一直停着。按每一条的原因处理以后再试：下载器没启用的，启用它，或者在设置里删掉这台下载器；连不上的，等连上以后再试；恢复出错的，稍后再试。
+          </p>
+          <p v-else class="brush-del-failed__lead">
             有 {{ deleteFailure.failed?.length ?? 0 }} 个种子保留失败，任务没有删除。<template
               v-if="deleteFailure.kept"
               >已经加上保留标签的 {{ deleteFailure.kept }} 个保持保留，不再归这个任务管。</template
-            >可以稍后再试，或者改选「交给自动删种」。
+            >可以稍后再试，或者改选「交给自动删种」（刷流暂停着的种子也要先恢复下载，下载器连不上或没启用时同样删不了）。
           </p>
           <ul class="brush-del-failed__list">
             <li v-for="f in deleteFailure.failed" :key="`${f.downloader_id}-${f.info_hash}`">
@@ -1270,6 +1954,12 @@ function progressText(t: BrushTorrent): string {
               <span>分享率 {{ formatRatio(t.ratio) }}</span>
               <span>↑{{ formatBytes(t.uploaded) }}</span>
               <span>加入 {{ formatShortDateTime(t.added_at) }}</span>
+              <span
+                v-if="t.state === 'active' && t.paused_at"
+                class="brush-titem__paused"
+                data-testid="brush-torrent-paused"
+                >刷流暂停于 {{ formatShortDateTime(t.paused_at) }}，可以加种时恢复</span
+              >
               <span v-if="t.state !== 'active'"
                 >{{ formatShortDateTime(t.removed_at) }} · {{ t.remove_reason }}</span
               >
@@ -1391,6 +2081,11 @@ function progressText(t: BrushTorrent): string {
   color: var(--pt-warn);
 }
 
+/* 分享率保护停了加种：比运行时段的「暂停加种」更要紧，用危险色 */
+.brush-guard {
+  color: var(--pt-dang);
+}
+
 .brush-run {
   display: flex;
   gap: var(--pt-space-2);
@@ -1434,6 +2129,214 @@ function progressText(t: BrushTorrent): string {
 .brush-row-full {
   flex: 1 1 100%;
   white-space: normal;
+}
+
+/* 运行时段（#932）：每段一个框，星期按钮与快捷选择一行，开始、结束一行；窄的时候各自折行 */
+.brush-windows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  margin-bottom: var(--pt-space-3);
+}
+
+.brush-window {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2) var(--pt-space-4);
+  align-items: center;
+  padding: var(--pt-space-2) var(--pt-space-3);
+  border: 1px solid var(--pt-border);
+  border-radius: var(--pt-r-sm);
+}
+
+.brush-window__days,
+.brush-window__time,
+.brush-windows__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.brush-window__days {
+  flex: 1 1 100%;
+}
+
+.brush-window__presets .el-button,
+.brush-windows__acts .el-button {
+  margin: 0;
+}
+
+.brush-window__daytype {
+  width: 168px;
+}
+
+.brush-window__clock {
+  width: 116px;
+}
+
+.brush-window__del {
+  margin-left: auto;
+}
+
+/* 停刷日期（#932 P1）：每段一行，开始到结束 */
+.brush-pause {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  width: 100%;
+}
+
+.brush-pause__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pt-space-2);
+}
+
+.brush-pause__date {
+  width: 150px;
+}
+
+.brush-pause__copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pt-space-2);
+}
+
+.brush-windows__copy {
+  width: 180px;
+}
+
+/* 低收益规则组（#934）：默认收起的一块，每组一个框 */
+.brush-ly {
+  margin: 0 0 var(--pt-space-3);
+}
+
+.brush-ly__toggle {
+  display: inline-flex;
+  gap: var(--pt-space-2);
+  align-items: center;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--pt-t1);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.brush-ly__toggle .brush-sub {
+  font-weight: 400;
+}
+
+.brush-ly__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  margin-top: var(--pt-space-2);
+}
+
+.brush-ly__rule {
+  padding: var(--pt-space-2) var(--pt-space-3) 0;
+  border: 1px solid var(--pt-border);
+  border-radius: var(--pt-r-sm);
+}
+
+.brush-ly__head {
+  display: flex;
+  gap: var(--pt-space-2);
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--pt-space-2);
+}
+
+.brush-ly__name {
+  max-width: 240px;
+}
+
+.brush-ly__list {
+  padding-left: 22px;
+  margin: var(--pt-space-1) 0 0;
+  font-size: var(--pt-fz-label);
+  color: var(--pt-t2);
+}
+
+.brush-ly__acts {
+  display: flex;
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+/* 一周预览：一行一天，一天 1440 分钟占满一行，绿色是能加种的时间 */
+.brush-week {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--pt-space-3);
+  margin-bottom: var(--pt-space-4);
+  background: var(--pt-bg-surface-muted);
+  border-radius: var(--pt-r-sm);
+}
+
+.brush-week__row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.brush-week__day,
+.brush-week__axis,
+.brush-week__legend {
+  font-size: var(--pt-fz-label);
+  color: var(--pt-t3);
+}
+
+.brush-week__bar {
+  position: relative;
+  height: 10px;
+  overflow: hidden;
+  background: var(--pt-border-strong);
+  border-radius: 3px;
+}
+
+.brush-week__on {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--pt-ok);
+}
+
+.brush-week__axis {
+  display: flex;
+  justify-content: space-between;
+  margin-left: calc(36px + var(--pt-space-2));
+}
+
+.brush-week__legend {
+  display: flex;
+  gap: var(--pt-space-4);
+  margin-top: var(--pt-space-1);
+}
+
+.brush-week__legend > span {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.brush-week__key {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  background: var(--pt-border-strong);
+  border-radius: 2px;
+}
+
+.brush-week__key--on {
+  background: var(--pt-ok);
 }
 
 .brush-cards {
@@ -1580,6 +2483,10 @@ function progressText(t: BrushTorrent): string {
   color: var(--pt-t3);
 }
 
+.brush-titem__paused {
+  color: var(--pt-warn);
+}
+
 /* 删除任务的对话框：两个选项竖着排，各自的后果写在选项下面 */
 .brush-del-text {
   margin: 0 0 var(--pt-space-3);
@@ -1667,5 +2574,10 @@ function progressText(t: BrushTorrent): string {
   .brush-dialog .pt-form .field-row--3 {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 运行时段的原生时间框：应用没有设 color-scheme，深色主题下选择器的图标要跟着变浅 */
+html.dark .brush-window__clock input {
+  color-scheme: dark;
 }
 </style>

@@ -139,6 +139,7 @@ These options are on the System → Global settings (系统 → 全局设置) pa
 | **Minimum free time in minutes (最短免费时间（分钟）)**     | Torrents with less freeleech time left than this are skipped                                                                                 | 30          | 20-60 minutes                    |
 | **Start RSS tasks automatically (自动启动 RSS 任务)**       | Whether RSS tasks run when the program starts, including after a container restart; see the next section                                     | No          | Yes                              |
 | **Site proxy (站点代理)**                                   | Sends the selected sites through a proxy and takes effect when you save; see [Site proxy in Global settings](#site-proxy-in-global-settings) | Off         | On when a site cannot be reached |
+| **Ratio guard (分享率保护)**                                | Stops new downloads and pauses downloading torrents for a site whose billed download looks wrong; see [Ratio guard](guide/ratio-guard.md)    | On          | Keep it on                       |
 
 ### Starting and stopping RSS tasks
 

@@ -206,13 +206,14 @@ func TestIsSuccessStatus(t *testing.T) {
 			},
 		},
 		{
+			// 旧版成功只回 200，一律认 2xx 不会把旧版的失败当成功；版本探测失败的 5.2+ 回 204 也要认
 			name:       "legacy",
 			isV520Plus: false,
 			codes: map[int]bool{
 				http.StatusOK:                  true,
-				http.StatusAccepted:            false,
-				http.StatusNoContent:           false,
-				299:                            false,
+				http.StatusAccepted:            true,
+				http.StatusNoContent:           true,
+				299:                            true,
 				300:                            false,
 				http.StatusBadRequest:          false,
 				http.StatusInternalServerError: false,

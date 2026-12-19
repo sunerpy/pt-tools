@@ -1,0 +1,26 @@
+{
+  "creatingLibrary": {
+    "name": "MediaInfoLib",
+    "version": "24.04",
+    "url": "https://mediaarea.net/MediaInfo"
+  },
+  "media": {
+    "track": [
+      {
+        "@type": "General",
+        "Format": "Matroska"
+      },
+      {
+        "@type": "Video",
+        "Format": "HEVC",
+        "Format_Profile": "Main 10",
+        "CodecID": "V_MPEGH/ISO/HEVC",
+        "Width": "3840",
+        "Height": "2160",
+        "BitDepth": "10",
+        "colour_primaries": "BT.2020",
+        "transfer_characteristics": "HLG"
+      }
+    ]
+  }
+}

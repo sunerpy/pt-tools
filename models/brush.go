@@ -1,14 +1,19 @@
 package models
 
 import (
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"github.com/sunerpy/pt-tools/internal/schedule"
 )
 
 // 刷流种子的状态。active 之外都是终态。
@@ -46,6 +51,17 @@ type BrushTask struct {
 	// Section 是读哪个分区的种子列表，只对 M-Team：normal 综合区、adult 成人区、all 两个都读；空值等于 normal。
 	// 别的站点保存为空。
 	Section string `gorm:"size:16;default:''" json:"section"`
+	// RunWindows 是运行时段（#932）：按服务器时区，空表示全天都能加种。只管加种：采样、删种不看它，
+	// 调度器也从不改 Enabled。RunWindowMode 是 inside（时段内加种，空值同）或 outside（时段内不加种）。
+	RunWindows    BrushRunWindows `gorm:"type:text;default:''" json:"run_windows"`
+	RunWindowMode string          `gorm:"size:16;default:''" json:"run_window_mode"`
+	// PauseDates 是停刷日期（#932 P1）：这几天整天不加种（含首尾两天，按服务器时区），优先于运行时段。
+	PauseDates BrushPauseDates `gorm:"type:text;default:''" json:"pause_dates"`
+	// OffHoursIncomplete 是不加种的时段（运行时段与停刷日期）里没下完的种子怎么办：空是继续下载，
+	// remove 是删除（H&R 没做满的、带保留或保护标签的不删），pause 是暂停、可以加种时恢复（#932 P3）。
+	// 只在任务开着、时段设置读得出来时才删或暂停；任务关着或改成继续下载时，刷流暂停过的种子会恢复，
+	// 不加种的时段里改成删除时按删除处理（删不了的恢复）。
+	OffHoursIncomplete string `gorm:"size:16;default:''" json:"off_hours_incomplete"`
 
 	// 入场条件
 	// Discounts 是允许的优惠类型（逗号分隔的 DiscountLevel，如 FREE,2XFREE）；为空时只收免费（FREE、2XFREE）。
@@ -75,12 +91,247 @@ type BrushTask struct {
 	RemoveInactiveH             float64 `gorm:"not null;default:0" json:"remove_inactive_h"`
 	RemoveFreeExpiredIncomplete bool    `gorm:"not null;default:false" json:"remove_free_expired_incomplete"`
 	RemoveWithData              bool    `gorm:"not null;default:false" json:"remove_with_data"`
+	// 择优刷流（默认关）：任务总体积到上限、又有新种子因为它进不来时，删掉上传效率最低的已下完种子换进新种子，一轮最多
+	// BrushSmartMaxPerRound 个。只换做种满 SmartMinKeepH 小时、H&R 已做满、最近 24 小时上传效率（每 GB 体积每小时上传多少 MB）
+	// 低于 SmartMaxMBPerGBH、采样完整的；保留与保护标签、有进行中辅种任务的照旧不删。要先设任务总体积上限
+	SmartReplace     bool    `gorm:"not null;default:false" json:"smart_replace"`
+	SmartMinKeepH    float64 `gorm:"not null;default:0" json:"smart_min_keep_h"`
+	SmartMaxMBPerGBH float64 `gorm:"not null;default:0" json:"smart_max_mb_per_gb_h"`
+	// LowYieldRules 是低收益规则组（#934）：组内的条件都满足才删，组与组之间、组与上面的单条规则之间任一满足即删。
+	// 默认为空（不按组删），最多 MaxBrushLowYieldRules 组；库里存成 JSON 文本，见 BrushLowYieldRules。
+	LowYieldRules BrushLowYieldRules `gorm:"type:text;default:''" json:"low_yield_rules"`
 
 	LastRunAt  *time.Time `json:"last_run_at,omitempty"`
 	LastError  string     `gorm:"size:1024;default:''" json:"last_error"`
 	LastResult string     `gorm:"size:512;default:''" json:"last_result"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// 运行时段的模式。
+const (
+	BrushWindowInside  = "inside"
+	BrushWindowOutside = "outside"
+	// BrushOffHoursRemove 是 OffHoursIncomplete 的「删除」；空值是继续下载
+	BrushOffHoursRemove = "remove"
+	// BrushOffHoursPause 是 OffHoursIncomplete 的「暂停，可以加种时恢复」（#932 P3）
+	BrushOffHoursPause = "pause"
+)
+
+// BrushRunWindows 是刷流任务的运行时段，库里存成 JSON 文本（没有时段时是空串），接口里是数组（没有时是 []）。
+type BrushRunWindows []schedule.Window
+
+// Value 写库：没有时段时写空串。
+func (w BrushRunWindows) Value() (driver.Value, error) {
+	if len(w) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal([]schedule.Window(w))
+	if err != nil {
+		return nil, fmt.Errorf("运行时段写不进库: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan 读库：空串、NULL 是没有时段。
+func (w *BrushRunWindows) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case nil:
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return fmt.Errorf("运行时段的列类型不对: %T", src)
+	}
+	if strings.TrimSpace(text) == "" {
+		*w = nil
+		return nil
+	}
+	var out []schedule.Window
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		// 读不出来（手改过库等）时不让整张任务表都读不出来（那样所有任务的采样、删种都会停）：
+		// 换成一段写不对的时段，加种闸门见到它就不加种（scheduler.BrushAddGate），页面上提示重新设置
+		*w = BrushRunWindows{{Start: BrokenWindowClock, End: BrokenWindowClock}}
+		return nil
+	}
+	*w = out
+	return nil
+}
+
+// BrokenWindowClock 是库里的运行时段读不出来时换上的钟点：不是 HH:MM，校验不过，加种闸门按「读不出来」处理。
+const BrokenWindowClock = "??:??"
+
+// BrushPauseDates 是刷流任务的停刷日期，库里存成 JSON 文本（没有时是空串），接口里是数组（没有时是 []）。
+type BrushPauseDates []schedule.DateRange
+
+// Value 写库：没有停刷日期时写空串。
+func (d BrushPauseDates) Value() (driver.Value, error) {
+	if len(d) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal([]schedule.DateRange(d))
+	if err != nil {
+		return nil, fmt.Errorf("停刷日期写不进库: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan 读库：空串、NULL 是没有停刷日期；读不出来时换成一段写不对的日期（加种闸门按「读不出来」不加种），
+// 不让整张任务表读不出来。
+func (d *BrushPauseDates) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case nil:
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return fmt.Errorf("停刷日期的列类型不对: %T", src)
+	}
+	if strings.TrimSpace(text) == "" {
+		*d = nil
+		return nil
+	}
+	var out []schedule.DateRange
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		*d = BrushPauseDates{{From: BrokenPauseDate, To: BrokenPauseDate}}
+		return nil
+	}
+	*d = out
+	return nil
+}
+
+// BrokenPauseDate 是库里的停刷日期读不出来时换上的日期：不是 YYYY-MM-DD，校验不过。
+const BrokenPauseDate = "????-??-??"
+
+// MarshalJSON 没有停刷日期时写 []，不写 null（配置网关整份提交时形状要一致）。
+func (d BrushPauseDates) MarshalJSON() ([]byte, error) {
+	if d == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]schedule.DateRange(d))
+}
+
+// MarshalJSON 没有时段时写 []，不写 null：配置网关按列表接口的值整份提交，形状要和请求一样。
+func (w BrushRunWindows) MarshalJSON() ([]byte, error) {
+	if w == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]schedule.Window(w))
+}
+
+// BrushLowYieldRule 是一组低收益删种条件（#934），组内的条件都满足才删。平均上传是必填的：
+// 只按体积或做种人数的一组会把整类种子全删掉。做种人数取窗口里采样到的最大值（种子群的人数，不只是连上的）。
+type BrushLowYieldRule struct {
+	Name string `json:"name"`
+	// WindowMin 是看最近多少分钟（5–1440）；MaxUploadKBs 是这段时间的平均上传低于多少 KB/s（大于 0）。
+	WindowMin    int     `json:"window_min"`
+	MaxUploadKBs float64 `json:"max_upload_kbs"`
+	// MinSeeds 是窗口里做种人数的最大值不少于多少，0 不看人数。
+	MinSeeds int `json:"min_seeds"`
+	// MinSizeGB、MaxSizeGB 是体积范围（GB，按 1024³ 算，含两头），0 不限。
+	MinSizeGB float64 `json:"min_size_gb"`
+	MaxSizeGB float64 `json:"max_size_gb"`
+	// Progress 是只看哪些种子：空（不限）、downloading（下载中）、completed（已下完）。
+	Progress string `json:"progress"`
+}
+
+// 低收益规则组的进度条件与上限。
+const (
+	BrushProgressAny         = ""
+	BrushProgressDownloading = "downloading"
+	BrushProgressCompleted   = "completed"
+	MaxBrushLowYieldRules    = 5
+	// BrushSmartMaxPerRound 是择优刷流一轮最多换掉几个种子；DefaultBrushSmartMinKeepH、DefaultBrushSmartMaxMBPerGBH 是两项设置的默认值
+	BrushSmartMaxPerRound        = 2
+	DefaultBrushSmartMinKeepH    = 24
+	DefaultBrushSmartMaxMBPerGBH = 50
+	maxBrushLowYieldName         = 20
+)
+
+// BrushLowYieldRules 是刷流任务的低收益规则组，库里存成 JSON 文本（没有时是空串），接口里是数组（没有时是 []）。
+type BrushLowYieldRules []BrushLowYieldRule
+
+// Value 写库：没有规则组时写空串。
+func (r BrushLowYieldRules) Value() (driver.Value, error) {
+	if len(r) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal([]BrushLowYieldRule(r))
+	if err != nil {
+		return nil, fmt.Errorf("低收益规则组写不进库: %w", err)
+	}
+	return string(b), nil
+}
+
+// Scan 读库：空串、NULL 是没有规则组。
+func (r *BrushLowYieldRules) Scan(src any) error {
+	var text string
+	switch v := src.(type) {
+	case nil:
+	case string:
+		text = v
+	case []byte:
+		text = string(v)
+	default:
+		return fmt.Errorf("低收益规则组的列类型不对: %T", src)
+	}
+	if strings.TrimSpace(text) == "" {
+		*r = nil
+		return nil
+	}
+	var out []BrushLowYieldRule
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		// 读不出来（手改过库等）时不让整张任务表都读不出来：当作没有规则组，只少删、不多删
+		*r = nil
+		return nil
+	}
+	*r = out
+	return nil
+}
+
+// MarshalJSON 没有规则组时写 []，不写 null：配置网关按列表接口的值整份提交，形状要和请求一样。
+func (r BrushLowYieldRules) MarshalJSON() ([]byte, error) {
+	if r == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]BrushLowYieldRule(r))
+}
+
+// NormalizeLowYieldRules 检查并规整低收益规则组：去掉名称两头的空白、进度写成小写；
+// 每组要有时间窗（5–1440 分钟）和平均上传条件（大于 0），体积、人数不能是负数，最小体积不能大于最大体积。
+func NormalizeLowYieldRules(rules []BrushLowYieldRule) ([]BrushLowYieldRule, error) {
+	if len(rules) > MaxBrushLowYieldRules {
+		return nil, fmt.Errorf("低收益规则组最多 %d 组", MaxBrushLowYieldRules)
+	}
+	out := make([]BrushLowYieldRule, 0, len(rules))
+	for i, r := range rules {
+		n := i + 1
+		r.Name = strings.TrimSpace(r.Name)
+		r.Progress = strings.ToLower(strings.TrimSpace(r.Progress))
+		switch {
+		case utf8.RuneCountInString(r.Name) > maxBrushLowYieldName:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的名称不能超过 %d 个字", n, maxBrushLowYieldName)
+		case r.WindowMin < 5 || r.WindowMin > 1440:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的时间窗应为 5–1440 分钟", n)
+		case !(r.MaxUploadKBs > 0):
+			return nil, fmt.Errorf("低收益规则组第 %d 组要填平均上传低于多少 KB/s（大于 0）：只按体积或人数删会把整类种子都删掉", n)
+		case r.MinSeeds < 0 || r.MinSizeGB < 0 || r.MaxSizeGB < 0:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的体积和做种人数不能是负数", n)
+		case r.MaxSizeGB > 0 && r.MinSizeGB > r.MaxSizeGB:
+			return nil, fmt.Errorf("低收益规则组第 %d 组的最小体积不能大于最大体积", n)
+		}
+		switch r.Progress {
+		case BrushProgressAny, BrushProgressDownloading, BrushProgressCompleted:
+		default:
+			return nil, fmt.Errorf("低收益规则组第 %d 组不认识的进度 %s（downloading 下载中、completed 已下完，空是不限）", n, r.Progress)
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // TagList 返回推送时给种子打的全部标签：站点名、pt-tools-brush、任务标签，再加用户标签（去重、保持顺序）。
@@ -134,16 +385,27 @@ type BrushTorrent struct {
 	SeedingTimeSec int64      `gorm:"not null;default:0" json:"seeding_time_sec"`
 	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
 	LastSampleAt   *time.Time `json:"last_sample_at,omitempty"`
+	// PausedAt 是刷流在不加种的时段里暂停这个种子的时刻（#932 P3），刷流恢复它以后清空；为空表示刷流没暂停它
+	// （用户自己暂停的不算，刷流也不会去恢复）。暂停前先写下来：接口出错时种子也可能已经停了，记录在就不会忘了恢复。
+	PausedAt *time.Time `json:"paused_at,omitempty"`
+	// ResumedAt 是刷流最近一次恢复它的时刻：「没有活动 N 小时」从这时重新起算，停了一夜的种子不会一恢复就被当成不活跃删掉
+	ResumedAt *time.Time `json:"resumed_at,omitempty"`
 }
 
 // BrushTorrentSample 是一次采样：种子在下载器里的累计上传、下载量。只为算「最近 N 分钟的平均上传速度」保留，
 // 超过最长窗口的旧行定期删掉。
 type BrushTorrentSample struct {
-	ID             uint      `gorm:"primaryKey" json:"id"`
-	BrushTorrentID uint      `gorm:"not null;index:idx_brush_sample_torrent_at,priority:1" json:"brush_torrent_id"`
-	At             time.Time `gorm:"not null;index:idx_brush_sample_torrent_at,priority:2;index" json:"at"`
+	ID uint `gorm:"primaryKey" json:"id"`
+	// idx_brush_sample_torrent_jd 给按 julianday(at) 比较、排序的查询用（SamplesSince）：时间按时刻比较，见那里
+	BrushTorrentID uint      `gorm:"not null;index:idx_brush_sample_torrent_at,priority:1;index:idx_brush_sample_torrent_jd,priority:1" json:"brush_torrent_id"`
+	At             time.Time `gorm:"not null;index:idx_brush_sample_torrent_at,priority:2;index;index:idx_brush_sample_torrent_jd,priority:2,expression:julianday(at)" json:"at"`
 	Uploaded       int64     `gorm:"not null" json:"uploaded"`
 	Downloaded     int64     `gorm:"not null" json:"downloaded"`
+	// Seeds 是采样时种子群的做种人数（#934 低收益规则组用）；没读（任务没有按人数的组）或读不到时为空
+	Seeds *int `json:"seeds,omitempty"`
+	// Active 是采样时种子在不在下载或做种（#934）：排队、暂停、校验时上传不会涨，窗口里有这样的采样就不按平均上传判。
+	// 升级前的采样为空，当作不知道（等攒满新的一个窗口）
+	Active *bool `json:"active,omitempty"`
 }
 
 // BrushDailyStat 是刷流任务每天的收益：(task_id, day) 唯一；上传、下载是当天采样差值的累加。
@@ -336,6 +598,65 @@ func (r *BrushRepository) ActiveHashesOn(dlID uint) (map[string]bool, error) {
 	return out, nil
 }
 
+// HoldsOn 报告下载器 dlID 上刷流任务是不是正在管这个种子（info hash 不区分大小写）：交还了（保留、摘标签、删任务）的不算。
+func (r *BrushRepository) HoldsOn(dlID uint, hash string) (bool, error) {
+	var n int64
+	if err := r.activeOn(dlID).Where("LOWER(brush_torrents.info_hash) = ?", strings.ToLower(strings.TrimSpace(hash))).
+		Count(&n).Error; err != nil {
+		return false, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	return n > 0, nil
+}
+
+// MarkPaused 记下刷流在 at 暂停了这个种子（#932 P3）：只给仍在做的记录写，记过的保留第一次的时刻。返回记录是不是仍在做：
+// 已经交还、删掉的不写，返回 false，调用方就不暂停（交还以后刷流不再管它，停住了就没人恢复）。
+func (r *BrushRepository) MarkPaused(bt *BrushTorrent, at time.Time) (bool, error) {
+	at = at.UTC()
+	res := r.db.Model(&BrushTorrent{}).Where("id = ? AND state = ?", bt.ID, BrushTorrentActive).
+		Update("paused_at", gorm.Expr("COALESCE(paused_at, ?)", at))
+	if res.Error != nil {
+		return false, fmt.Errorf("记录刷流暂停失败: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return false, nil
+	}
+	if bt.PausedAt == nil {
+		bt.PausedAt = &at
+	}
+	return true, nil
+}
+
+// MarkResumed 记下刷流在 at 恢复了这个种子（或者它已经不是暂停的了）：清掉暂停时刻，「没有活动 N 小时」从 at 重新起算。
+func (r *BrushRepository) MarkResumed(bt *BrushTorrent, at time.Time) error {
+	at = at.UTC()
+	if err := r.db.Model(&BrushTorrent{}).Where("id = ?", bt.ID).
+		Updates(map[string]any{"paused_at": nil, "resumed_at": at}).Error; err != nil {
+		return fmt.Errorf("记录刷流恢复失败: %w", err)
+	}
+	bt.PausedAt, bt.ResumedAt = nil, &at
+	return nil
+}
+
+// PausedTorrents 是任务名下仍在做、被刷流暂停着的种子（删除任务前要先恢复它们）。
+func (r *BrushRepository) PausedTorrents(taskID uint) ([]BrushTorrent, error) {
+	var rows []BrushTorrent
+	if err := r.db.Where("task_id = ? AND state = ? AND paused_at IS NOT NULL", taskID, BrushTorrentActive).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取刷流暂停的种子失败: %w", err)
+	}
+	return rows, nil
+}
+
+// PausedByHash 报告下载器 dlID 上这个种子有没有仍在做、被刷流暂停着的记录（交还给用户前要先恢复它）。
+func (r *BrushRepository) PausedByHash(dlID uint, hash string) (bool, error) {
+	var n int64
+	if err := r.activeOn(dlID).Where("LOWER(brush_torrents.info_hash) = ? AND brush_torrents.paused_at IS NOT NULL", strings.ToLower(hash)).
+		Count(&n).Error; err != nil {
+		return false, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	return n > 0, nil
+}
+
 // IsActive 报告这条刷流记录现在是不是仍在做：刷流删种在删除锁里用它复查，一轮开头读进内存的记录可能已经被交还。
 func (r *BrushRepository) IsActive(id uint) (bool, error) {
 	var n int64
@@ -360,6 +681,51 @@ func (r *BrushRepository) EndActiveByHash(dlID uint, hash, reason string, at tim
 		}
 	}
 	return len(rows), nil
+}
+
+// ActiveByHash 是下载器 dlID 上这个种子仍在做的刷流记录（info hash 不区分大小写）：追剧接管刷流的种子时用它写明是哪个任务在管。
+func (r *BrushRepository) ActiveByHash(dlID uint, hash string) ([]BrushTorrent, error) {
+	var rows []BrushTorrent
+	if err := r.activeOn(dlID).Where("LOWER(brush_torrents.info_hash) = ?", strings.ToLower(strings.TrimSpace(hash))).
+		Select("brush_torrents.*").Order("brush_torrents.id").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	return rows, nil
+}
+
+// RemovedSince 报告下载器 dlID 上的这个种子（info hash 不区分大小写）是不是在 since 以后被刷流任务删掉的（removed）：
+// 订阅记下的种子从下载器里没了，是刷流删的就不当成用户不要它（见 subscribe 的 releaseBrushRemoved）。交还（gone）的不算。
+// 时间读出来按时刻比：订阅的时间存成本地时区，刷流的是 UTC，按文本比会差几个小时。
+func (r *BrushRepository) RemovedSince(dlID uint, hash string, since time.Time) (bool, error) {
+	var at []*time.Time
+	if err := r.db.Model(&BrushTorrent{}).
+		Joins("LEFT JOIN brush_tasks ON brush_tasks.id = brush_torrents.task_id").
+		Where("brush_torrents.state = ? AND LOWER(brush_torrents.info_hash) = ?", BrushTorrentRemoved, strings.ToLower(strings.TrimSpace(hash))).
+		Where("brush_torrents.downloader_id = ? OR (brush_torrents.downloader_id = 0 AND brush_tasks.downloader_id = ?)", dlID, dlID).
+		Pluck("brush_torrents.removed_at", &at).Error; err != nil {
+		return false, fmt.Errorf("读取刷流种子失败: %w", err)
+	}
+	for _, t := range at {
+		if t != nil && !t.Before(since) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// IsBrushTag 报告这个标签是不是刷流加的、用来认刷流种子的标签：BrushTagAll 或某个任务的 BrushTaskTag（大小写不敏感）。
+// 追剧接管刷流的种子时去掉它们；站点名与用户自己填的标签不算。
+func IsBrushTag(tag string) bool {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	if tag == BrushTagAll {
+		return true
+	}
+	n, ok := strings.CutPrefix(tag, "pt-brush-")
+	if !ok || n == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(n, 10, 64)
+	return err == nil
 }
 
 // CountActive 返回任务名下仍在做的种子数。
@@ -455,6 +821,8 @@ func (r *BrushRepository) RecordSample(bt *BrushTorrent, sample BrushTorrentSamp
 		}
 		sample.BrushTorrentID = bt.ID
 		sample.ID = 0
+		// 按 UTC 存，和这张表的其他时间列一致；查询按 julianday 比较，升级前按本地时区存下的旧行也按实际时刻算
+		sample.At = sample.At.UTC()
 		if err := tx.Create(&sample).Error; err != nil {
 			return fmt.Errorf("写刷流采样失败: %w", err)
 		}
@@ -548,14 +916,17 @@ func (r *BrushRepository) MarkEnded(bt *BrushTorrent, state, reason string, at t
 }
 
 // SamplesSince 返回种子在 since 及之后的采样（按时间升序），外加 since 之前最近的一条（作为窗口起点）。
+// 时间按时刻比较（julianday），不按文本：1.2.0 及以前的版本把采样按本地时区存，文本比较会让东八区的窗口起点提前约 8 小时（#934）。
 func (r *BrushRepository) SamplesSince(brushTorrentID uint, since time.Time) ([]BrushTorrentSample, error) {
 	var before BrushTorrentSample
-	err := r.db.Where("brush_torrent_id = ? AND at < ?", brushTorrentID, since.UTC()).Order("at DESC").First(&before).Error
+	err := r.db.Where("brush_torrent_id = ? AND julianday(at) < julianday(?)", brushTorrentID, since.UTC()).
+		Order("julianday(at) DESC").First(&before).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 	var rows []BrushTorrentSample
-	if err := r.db.Where("brush_torrent_id = ? AND at >= ?", brushTorrentID, since.UTC()).Order("at ASC").Find(&rows).Error; err != nil {
+	if err := r.db.Where("brush_torrent_id = ? AND julianday(at) >= julianday(?)", brushTorrentID, since.UTC()).
+		Order("julianday(at) ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	if before.ID != 0 {
@@ -564,9 +935,9 @@ func (r *BrushRepository) SamplesSince(brushTorrentID uint, since time.Time) ([]
 	return rows, nil
 }
 
-// PruneSamples 删掉 before 之前的采样；返回删掉的行数。
+// PruneSamples 删掉 before 之前的采样；返回删掉的行数。时间按时刻比较（julianday），见 SamplesSince。
 func (r *BrushRepository) PruneSamples(before time.Time) (int64, error) {
-	res := r.db.Where("at < ?", before.UTC()).Delete(&BrushTorrentSample{})
+	res := r.db.Where("julianday(at) < julianday(?)", before.UTC()).Delete(&BrushTorrentSample{})
 	return res.RowsAffected, res.Error
 }
 

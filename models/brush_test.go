@@ -1,6 +1,8 @@
 package models
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,6 +207,76 @@ func TestBrushRepository_RecordSampleSplitsAcrossMidnight(t *testing.T) {
 	assert.EqualValues(t, 300, stats[1].Uploaded)
 }
 
+// 采样时间按本地时区（东八区）给出：窗口与清理按实际时刻算，不按文本比较（#934 §4.1）。
+// 以前东八区的 30 分钟窗口会从 8 个半小时前取起，早先的高速上传把平均值抬高。
+func TestBrushRepository_SamplesWindowWithLocalTimes(t *testing.T) {
+	repo := NewBrushRepository(newBrushTestDB(t))
+	cst := time.FixedZone("CST", 8*3600)
+	t0 := time.Date(2026, 10, 6, 9, 0, 0, 0, cst)
+	bt := &BrushTorrent{TaskID: 1, InfoHash: "abc", SiteName: "hdsky", TorrentID: "11", AddedAt: t0, State: BrushTorrentActive}
+	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
+	// 10 小时里每 10 分钟采样一次，共 61 条
+	for i := 0; i <= 60; i++ {
+		at := t0.Add(time.Duration(i) * 10 * time.Minute)
+		require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: at, Uploaded: int64(i) << 20}, 1, 1, int64(i*600), cst))
+	}
+	now := t0.Add(10 * time.Hour)
+
+	samples, err := repo.SamplesSince(bt.ID, now.Add(-30*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, samples, 5, "窗口起点之前最近的一条，加窗口里的 4 条")
+	assert.True(t, samples[0].At.Equal(now.Add(-40*time.Minute)), "窗口起点是 %s", samples[0].At)
+	assert.True(t, samples[4].At.Equal(now))
+
+	var raw string
+	require.NoError(t, repo.db.Raw("SELECT at FROM brush_torrent_samples ORDER BY id DESC LIMIT 1").Scan(&raw).Error)
+	assert.NotContains(t, raw, "+08:00", "新写的采样按 UTC 存")
+
+	n, err := repo.PruneSamples(now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.EqualValues(t, 54, n, "一小时以前的 54 条")
+}
+
+// 升级前按 +08:00 写下的旧行与之后按 UTC 写的新行混在一起：窗口、排序与清理都按实际时刻（#934 §4.1）。
+func TestBrushRepository_SamplesMixedOffsets(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	cst := time.FixedZone("CST", 8*3600)
+	t0 := time.Date(2026, 10, 6, 9, 0, 0, 0, cst)
+	bt := &BrushTorrent{TaskID: 1, InfoHash: "abc", SiteName: "hdsky", TorrentID: "11", AddedAt: t0, State: BrushTorrentActive}
+	require.NoError(t, repo.RecordAdded(bt, "2026-10-06"))
+	// 旧版本把东八区时间原样写进表里
+	for i := 0; i < 3; i++ {
+		require.NoError(t, db.Create(&BrushTorrentSample{BrushTorrentID: bt.ID, At: t0.Add(time.Duration(i) * 10 * time.Minute), Uploaded: int64(i)}).Error)
+	}
+	for i := 3; i < 5; i++ {
+		require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: t0.Add(time.Duration(i) * 10 * time.Minute), Uploaded: int64(i)}, 1, 1, 0, cst))
+	}
+	uploads := func(rows []BrushTorrentSample) []int64 {
+		out := make([]int64, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, r.Uploaded)
+		}
+		return out
+	}
+
+	samples, err := repo.SamplesSince(bt.ID, t0.Add(15*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1, 2, 3, 4}, uploads(samples), "起点是 09:10 的旧行，之后新旧行按时刻排")
+	// 窗口起点之前新旧行都有：取时刻上最近的 09:40 新行。按文本倒序取的话，东八区的旧行排在所有 UTC 新行前面，
+	// 会把 09:20 的旧行当成起点，窗口一直拉长到旧行被清理
+	samples, err = repo.SamplesSince(bt.ID, t0.Add(45*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{4}, uploads(samples), "起点是时刻上最近的 09:40 新行，不是文本最大的旧行")
+
+	n, err := repo.PruneSamples(t0.Add(25 * time.Minute))
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, n)
+	samples, err = repo.SamplesSince(bt.ID, t0)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{3, 4}, uploads(samples))
+}
+
 func TestSplitByDay(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	from := time.Date(2026, 10, 6, 23, 0, 0, 0, loc)
@@ -401,4 +473,269 @@ func TestBrushRepository_PruneRuns(t *testing.T) {
 	_, total, err = repo.ListRuns(b.ID, 10, 0)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, total)
+}
+
+// 运行时段（#932）：存成 JSON 文本、读回原样；没有时段时库里是空串、接口里是 []；整行更新时照样写。
+func TestBrushTask_RunWindowsRoundTrip(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "w", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	var raw string
+	require.NoError(t, db.Raw("SELECT run_windows FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "没有时段时存空串")
+	got, err := repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.RunWindows)
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"run_windows":[]`, "接口里没有时段是 []，不是 null")
+
+	task.RunWindows = BrushRunWindows{{Days: []int{1, 2, 3, 4, 5}, Start: "17:30", End: "02:00"}, {Start: "09:00", End: "09:00"}}
+	task.RunWindowMode = BrushWindowOutside
+	require.NoError(t, repo.SaveTask(task))
+	got, err = repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, task.RunWindows, got.RunWindows)
+	assert.Equal(t, BrushWindowOutside, got.RunWindowMode)
+	require.NoError(t, db.Raw("SELECT run_windows FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.JSONEq(t, `[{"days":[1,2,3,4,5],"start":"17:30","end":"02:00"},{"days":null,"start":"09:00","end":"09:00"}]`, raw)
+
+	task.RunWindows = nil
+	require.NoError(t, repo.SaveTask(task))
+	require.NoError(t, db.Raw("SELECT run_windows FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "清空时段写回空串")
+}
+
+// 库里的 run_windows 读不出来（手改过库等）：整张任务表照样读得出来，这一行换成一段写不对的时段（加种闸门见到它就不加种）
+func TestBrushTask_RunWindowsCorruptedRow(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	ok := &BrushTask{Name: "ok", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	bad := &BrushTask{Name: "bad", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(ok))
+	require.NoError(t, repo.SaveTask(bad))
+	require.NoError(t, db.Exec("UPDATE brush_tasks SET run_windows = ? WHERE id = ?", `{"days":[1]}`, bad.ID).Error)
+	tasks, err := repo.ListTasks()
+	require.NoError(t, err, "一行坏了不让整张表读不出来")
+	require.Len(t, tasks, 2)
+	assert.Empty(t, tasks[0].RunWindows)
+	assert.Equal(t, BrushRunWindows{{Start: BrokenWindowClock, End: BrokenWindowClock}}, tasks[1].RunWindows)
+	got, err := repo.GetTask(bad.ID)
+	require.NoError(t, err, "读得出来才改得回去")
+	assert.Len(t, got.RunWindows, 1)
+}
+
+// #934：低收益规则组随任务存成 JSON 文本，读回原样；没有时存空串、接口里是 []
+func TestBrushTask_LowYieldRulesRoundTrip(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "l", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	var raw string
+	require.NoError(t, db.Raw("SELECT low_yield_rules FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "没有规则组时存空串")
+	got, err := repo.GetTask(task.ID)
+	require.NoError(t, err)
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"low_yield_rules":[]`)
+
+	task.LowYieldRules = BrushLowYieldRules{
+		{Name: "大包慢种", WindowMin: 20, MaxUploadKBs: 1024, MinSizeGB: 40},
+		{Name: "人多", WindowMin: 30, MaxUploadKBs: 50, MinSeeds: 10, Progress: BrushProgressDownloading},
+	}
+	require.NoError(t, repo.SaveTask(task))
+	got, err = repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, task.LowYieldRules, got.LowYieldRules)
+
+	task.LowYieldRules = nil
+	require.NoError(t, repo.SaveTask(task))
+	require.NoError(t, db.Raw("SELECT low_yield_rules FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "清空写回空串")
+}
+
+func TestNormalizeLowYieldRules(t *testing.T) {
+	ok := BrushLowYieldRule{Name: " 慢种 ", WindowMin: 30, MaxUploadKBs: 50, Progress: " Completed "}
+	got, err := NormalizeLowYieldRules([]BrushLowYieldRule{ok})
+	require.NoError(t, err)
+	assert.Equal(t, "慢种", got[0].Name)
+	assert.Equal(t, BrushProgressCompleted, got[0].Progress)
+
+	for name, tc := range map[string]struct {
+		rule BrushLowYieldRule
+		want string
+	}{
+		"没有平均上传": {BrushLowYieldRule{WindowMin: 30, MinSizeGB: 40}, "要填平均上传"},
+		"时间窗太短":  {BrushLowYieldRule{WindowMin: 4, MaxUploadKBs: 1}, "5–1440"},
+		"时间窗太长":  {BrushLowYieldRule{WindowMin: 1441, MaxUploadKBs: 1}, "5–1440"},
+		"负数人数":   {BrushLowYieldRule{WindowMin: 30, MaxUploadKBs: 1, MinSeeds: -1}, "负数"},
+		"体积反了":   {BrushLowYieldRule{WindowMin: 30, MaxUploadKBs: 1, MinSizeGB: 50, MaxSizeGB: 40}, "最小体积"},
+		"不认识的进度": {BrushLowYieldRule{WindowMin: 30, MaxUploadKBs: 1, Progress: "paused"}, "不认识的进度"},
+		"名称太长":   {BrushLowYieldRule{Name: strings.Repeat("长", 21), WindowMin: 30, MaxUploadKBs: 1}, "名称不能超过"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, verr := NormalizeLowYieldRules([]BrushLowYieldRule{ok, tc.rule})
+			require.Error(t, verr)
+			assert.Contains(t, verr.Error(), "第 2 组")
+			assert.Contains(t, verr.Error(), tc.want)
+		})
+	}
+	six := make([]BrushLowYieldRule, MaxBrushLowYieldRules+1)
+	for i := range six {
+		six[i] = ok
+	}
+	_, err = NormalizeLowYieldRules(six)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "最多 5 组")
+}
+
+// 采样的做种人数：读到 0 存 0（不被默认值顶掉），没读时为空；按 julianday 查采样走表达式索引
+func TestBrushRepository_SampleSeedsAndIndex(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	bt := &BrushTorrent{TaskID: 1, InfoHash: "h1", SiteName: "hdsky", TorrentID: "1", DownloaderID: 1, State: BrushTorrentActive, AddedAt: time.Now()}
+	require.NoError(t, db.Create(bt).Error)
+	zero, nine := 0, 9
+	now := time.Now()
+	require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: now.Add(-20 * time.Minute), Seeds: &zero}, 0, 0, 0, time.UTC))
+	require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: now.Add(-10 * time.Minute)}, 0, 0, 0, time.UTC))
+	require.NoError(t, repo.RecordSample(bt, BrushTorrentSample{At: now, Seeds: &nine}, 0, 0, 0, time.UTC))
+	rows, err := repo.SamplesSince(bt.ID, now.Add(-30*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	require.NotNil(t, rows[0].Seeds)
+	assert.Equal(t, 0, *rows[0].Seeds)
+	assert.Nil(t, rows[1].Seeds)
+	assert.Equal(t, 9, *rows[2].Seeds)
+
+	var plan []struct{ Detail string }
+	require.NoError(t, db.Raw("EXPLAIN QUERY PLAN SELECT * FROM brush_torrent_samples WHERE brush_torrent_id = ? AND julianday(at) >= julianday(?) ORDER BY julianday(at) ASC", bt.ID, now.UTC()).Scan(&plan).Error)
+	var details []string
+	for _, p := range plan {
+		details = append(details, p.Detail)
+	}
+	assert.Contains(t, strings.Join(details, "\n"), "idx_brush_sample_torrent_jd")
+}
+
+// 升级：AutoMigrate 给已有的采样表加上 seeds 列（旧行为空）和 julianday 表达式索引，任务表加上 low_yield_rules 列
+func TestBrushSamples_UpgradeAddsSeedsAndIndex(t *testing.T) {
+	db := newMemDB(t)
+	type oldSample struct {
+		ID             uint      `gorm:"primaryKey"`
+		BrushTorrentID uint      `gorm:"not null;index:idx_brush_sample_torrent_at,priority:1"`
+		At             time.Time `gorm:"not null;index:idx_brush_sample_torrent_at,priority:2;index"`
+		Uploaded       int64     `gorm:"not null"`
+		Downloaded     int64     `gorm:"not null"`
+	}
+	require.NoError(t, db.Table("brush_torrent_samples").AutoMigrate(&oldSample{}))
+	require.NoError(t, db.Table("brush_torrent_samples").Create(&oldSample{BrushTorrentID: 1, At: time.Now().UTC(), Uploaded: 5}).Error)
+	require.False(t, db.Migrator().HasIndex(&BrushTorrentSample{}, "idx_brush_sample_torrent_jd"))
+
+	require.NoError(t, db.AutoMigrate(&BrushTorrentSample{}, &BrushTask{}))
+	assert.True(t, db.Migrator().HasColumn(&BrushTorrentSample{}, "seeds"))
+	assert.True(t, db.Migrator().HasIndex(&BrushTorrentSample{}, "idx_brush_sample_torrent_jd"))
+	assert.True(t, db.Migrator().HasColumn(&BrushTask{}, "low_yield_rules"))
+	var rows []BrushTorrentSample
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Nil(t, rows[0].Seeds, "升级前的采样没有做种人数")
+	assert.Equal(t, int64(5), rows[0].Uploaded)
+}
+
+// 库里的 low_yield_rules 读不出来：整张表照样读得出来，这一行当作没有规则组（只少删、不多删）
+func TestBrushTask_LowYieldRulesCorruptedRow(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "x", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	require.NoError(t, db.Exec("UPDATE brush_tasks SET low_yield_rules = ? WHERE id = ?", `{"name":1}`, task.ID).Error)
+	tasks, err := repo.ListTasks()
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	assert.Empty(t, tasks[0].LowYieldRules)
+}
+
+// #932 P1：停刷日期随任务存成 JSON 文本，读回原样；没有时存空串、接口里是 []；读不出来时换成写不对的一段
+func TestBrushTask_PauseDatesRoundTrip(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "p", SiteName: "hdsky", DownloaderID: 1, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	var raw string
+	require.NoError(t, db.Raw("SELECT pause_dates FROM brush_tasks WHERE id = ?", task.ID).Scan(&raw).Error)
+	assert.Empty(t, raw, "没有停刷日期时存空串")
+	got, err := repo.GetTask(task.ID)
+	require.NoError(t, err)
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"pause_dates":[]`)
+	assert.Contains(t, string(b), `"off_hours_incomplete":""`)
+
+	task.PauseDates = BrushPauseDates{{From: "2026-12-24", To: "2026-12-26"}}
+	task.OffHoursIncomplete = BrushOffHoursRemove
+	require.NoError(t, repo.SaveTask(task))
+	got, err = repo.GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, task.PauseDates, got.PauseDates)
+	assert.Equal(t, BrushOffHoursRemove, got.OffHoursIncomplete)
+
+	require.NoError(t, db.Exec("UPDATE brush_tasks SET pause_dates = ? WHERE id = ?", `{"from":1}`, task.ID).Error)
+	tasks, err := repo.ListTasks()
+	require.NoError(t, err, "一行坏了不让整张表读不出来")
+	require.Len(t, tasks, 1)
+	assert.Equal(t, BrushPauseDates{{From: BrokenPauseDate, To: BrokenPauseDate}}, tasks[0].PauseDates)
+}
+
+// 刷流暂停与恢复的记录（#932 P3）：暂停时刻按第一次的算，已经结束的不记；恢复清掉暂停时刻、记下恢复时刻；
+// 删除任务前按任务、交还前按下载器与 hash 找暂停着的。
+func TestBrushRepository_PauseMarks(t *testing.T) {
+	db := newBrushTestDB(t)
+	repo := NewBrushRepository(db)
+	task := &BrushTask{Name: "t", SiteName: "s", DownloaderID: 3, IntervalMin: 10}
+	require.NoError(t, repo.SaveTask(task))
+	now := time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
+	a := &BrushTorrent{TaskID: task.ID, InfoHash: "AbC", SiteName: "s", TorrentID: "1", AddedAt: now, State: BrushTorrentActive}
+	ended := &BrushTorrent{TaskID: task.ID, InfoHash: "def", SiteName: "s", TorrentID: "2", AddedAt: now, State: BrushTorrentActive}
+	require.NoError(t, repo.RecordAdded(a, "2026-12-07"))
+	require.NoError(t, repo.RecordAdded(ended, "2026-12-07"))
+	require.NoError(t, repo.MarkEnded(ended, BrushTorrentGone, "交还", now, ""))
+
+	for _, c := range []struct {
+		bt   *BrushTorrent
+		at   time.Time
+		want bool
+	}{{a, now, true}, {a, now.Add(time.Hour), true}, {ended, now, false}} {
+		ok, err := repo.MarkPaused(c.bt, c.at)
+		require.NoError(t, err)
+		assert.Equal(t, c.want, ok, "仍在做的返回 true（记过的也是），已经结束的不记、返回 false")
+	}
+	var endedRow BrushTorrent
+	require.NoError(t, db.First(&endedRow, ended.ID).Error)
+	assert.Nil(t, endedRow.PausedAt)
+	paused, err := repo.PausedTorrents(task.ID)
+	require.NoError(t, err)
+	require.Len(t, paused, 1)
+	require.NotNil(t, paused[0].PausedAt)
+	assert.True(t, paused[0].PausedAt.Equal(now), "按第一次暂停的时刻")
+
+	ok, err := repo.PausedByHash(3, "abc")
+	require.NoError(t, err)
+	assert.True(t, ok, "hash 不分大小写；下载器编号为 0 的记录按任务的下载器")
+	ok, err = repo.PausedByHash(4, "abc")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	later := now.Add(10 * time.Hour)
+	require.NoError(t, repo.MarkResumed(a, later))
+	assert.Nil(t, a.PausedAt)
+	var row BrushTorrent
+	require.NoError(t, db.First(&row, a.ID).Error)
+	assert.Nil(t, row.PausedAt)
+	require.NotNil(t, row.ResumedAt)
+	assert.True(t, row.ResumedAt.Equal(later))
+	paused, err = repo.PausedTorrents(task.ID)
+	require.NoError(t, err)
+	assert.Empty(t, paused)
 }

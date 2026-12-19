@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -199,7 +200,7 @@ func testCsptSearch(t *testing.T) {
 	require.False(t, free.DiscountEndTime.IsZero(), "discount end time should be parsed")
 	assert.Equal(t, "2026-07-31 12:00:00", free.DiscountEndTime.Format("2006-01-02 15:04:05"))
 	// 发布时间来自 div.torrent-info-text-added 的 span[title]
-	assert.Equal(t, int64(1785161262), free.UploadedAt)
+	assert.Equal(t, time.Date(2026, 7, 27, 14, 7, 42, 0, v2.CSTLocation).Unix(), free.UploadedAt)
 
 	normal := items[1]
 	assert.Equal(t, "88802", normal.ID)

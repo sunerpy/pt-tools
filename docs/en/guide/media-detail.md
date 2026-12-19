@@ -139,7 +139,7 @@ When the library or the torrents change after the search (for example another ep
 
 **Torrents**: torrents that belong to this season (or film) and are still in a downloader, one row per torrent per downloader. The same torrent on two downloaders is two rows, judged separately.
 
-- Torrents that can be deleted are ticked; on the right choose Delete with data (连数据一起删, the default) or Torrent only (只删种子). When another torrent on the same downloader that is not being deleted uses the same data, only the torrent is deleted and the data stays; the row names that torrent, and the choice cannot be changed.
+- Torrents that can be deleted are ticked; on the right choose Delete with data (连数据一起删, the default) or Torrent only (只删种子). When another torrent on the same downloader that is not being deleted uses the same data, only the torrent is deleted and the data stays; the row names that torrent, and the choice cannot be changed. When the file lists cannot be read and pt-tools cannot tell whether another torrent uses the data (a qBittorrent multi-file torrent without its own folder), only the torrent is deleted too, and the row says it could not be confirmed.
 - Protected torrents (see the protection rules above) show the reason and are not ticked; to delete one, tick Delete anyway (仍然删除) on its right. Each protected torrent needs its own tick.
 - A torrent that also holds episodes you did not select (for example a season pack when you delete a few episodes) is not ticked, and the row says which episodes.
 

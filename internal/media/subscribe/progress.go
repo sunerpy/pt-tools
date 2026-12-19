@@ -18,14 +18,18 @@ import (
 // Progress 是订阅的进度。电影：Total 为 1，入了库 InLibrary 为 1。剧集按追剧台账算：Total 是有效总集数，
 // Required 是要追的集（起始集以后、没有跳过的），Missing 是其中已播、不在库也不在下载的（含等版本的）。
 type Progress struct {
-	Total       int   `json:"total"`
-	Required    int   `json:"required"`
-	Aired       int   `json:"aired"`
-	InLibrary   int   `json:"in_library"`
-	Downloading int   `json:"downloading"`
-	Waiting     int   `json:"waiting"`
-	Skipped     int   `json:"skipped"`
-	Missing     []int `json:"missing,omitempty"`
+	Total       int `json:"total"`
+	Required    int `json:"required"`
+	Aired       int `json:"aired"`
+	InLibrary   int `json:"in_library"`
+	Downloading int `json:"downloading"`
+	Waiting     int `json:"waiting"`
+	Skipped     int `json:"skipped"`
+	// Downloaded 是 Downloading 里种子在下载器里已经下完、等整理入库的集数（电影是 0 或 1），DownloadedEpisodes 是这几集
+	// （剧集，按集号）。这几集的状态仍是下载中：集的状态不加新的取值（旧版的 App 不认识）
+	Downloaded         int   `json:"downloaded"`
+	DownloadedEpisodes []int `json:"downloaded_episodes,omitempty"`
+	Missing            []int `json:"missing,omitempty"`
 	// States 是每一集的状态（按集号，剧集才有）：列表里画格子用，不用另读详情
 	States []string `json:"states,omitempty"`
 	// Episodes 是每一集的情况（详情里才有）
@@ -44,6 +48,8 @@ type EpisodeState struct {
 	Version      string `json:"version,omitempty"`
 	ManualSkip   bool   `json:"manual_skip,omitempty"`
 	ManualUnlock bool   `json:"manual_unlock,omitempty"`
+	// Downloaded 是下载中的这一集的种子在下载器里已经下完、等整理入库
+	Downloaded bool `json:"downloaded,omitempty"`
 }
 
 // 一集的情况。
@@ -108,6 +114,9 @@ func (s *Service) progress(ctx context.Context, sub *models.MediaSubscription, d
 			p.InLibrary = 1
 		case len(downloading) > 0:
 			p.Downloading = 1
+			if slices.ContainsFunc(downloading, func(t models.MediaSubscriptionTorrent) bool { return t.DownloadedAt != nil }) {
+				p.Downloaded = 1
+			}
 		default:
 			p.Missing = []int{1}
 		}
@@ -116,6 +125,11 @@ func (s *Service) progress(ctx context.Context, sub *models.MediaSubscription, d
 	lg, err := s.ledgerRows(ctx, sub)
 	if err != nil {
 		return nil, err
+	}
+	if lg.downloaded == nil {
+		if lg.downloaded, err = s.downloadedIDs(ctx, sub.ID); err != nil {
+			return nil, err
+		}
 	}
 	return progressOf(lg, detail), nil
 }
@@ -138,8 +152,17 @@ func progressOf(lg *ledger, detail bool) *Progress {
 		case models.MediaEpisodeSkipped:
 			p.Skipped++
 		}
+		// 下载中的集记的是订阅种子的编号（Ref）：种子在下载器里已经下完、等整理入库
+		downloaded := r.State == models.MediaEpisodeDownloading && lg.downloaded[uint(refID(r.Ref))]
+		if downloaded {
+			p.Downloaded++
+			p.DownloadedEpisodes = append(p.DownloadedEpisodes, r.Episode)
+		}
 		if detail {
-			e := EpisodeState{Number: r.Episode, Name: r.Name, AirDate: r.AirDate, State: r.State, Source: r.Source, ManualSkip: r.ManualSkip, ManualUnlock: r.ManualUnlock}
+			e := EpisodeState{
+				Number: r.Episode, Name: r.Name, AirDate: r.AirDate, State: r.State, Source: r.Source, ManualSkip: r.ManualSkip, ManualUnlock: r.ManualUnlock,
+				Downloaded: downloaded,
+			}
 			e.Version = strings.TrimSpace(r.VersionGroup + " " + r.VersionResolution)
 			p.Episodes = append(p.Episodes, e)
 		}
@@ -148,10 +171,11 @@ func progressOf(lg *ledger, detail bool) *Progress {
 	return p
 }
 
-// stuckAfter 是订阅下载的种子过了多久还没整理入库就算失败（这些集重新算缺的，之后的搜索会再找）。
+// stuckAfter 是订阅下载的种子过了多久还没下完、也没整理入库就算失败（这些集重新算缺的，之后的搜索会再找）。
+// 在下载器里已经下完的不算（订阅自己让整理入库整理，见 downloaded.go）。
 const stuckAfter = 7 * 24 * time.Hour
 
-// refresh 更新订阅下载的种子与订阅的状态：入库了的种子标成完成（洗版时替换旧版本），太久没入库的标成失败；
+// refresh 更新订阅下载的种子与订阅的状态：入库了的种子标成完成（洗版时替换旧版本），太久没下完的标成失败；
 // 电影入了库、剧集这一季都入了库的订阅标成完成（洗版要达到目标质量）。
 func (s *Service) refresh(ctx context.Context) {
 	set, err := s.Settings(ctx)
@@ -167,6 +191,7 @@ func (s *Service) refresh(ctx context.Context) {
 		s.refreshTorrent(ctx, &rows[i], set)
 	}
 	s.dropVanished(ctx, rows)
+	s.watchSlow(ctx, rows)
 	var subs []models.MediaSubscription
 	if err = s.cfg.DB.WithContext(ctx).Where("status = ?", models.MediaSubActive).Find(&subs).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 读取订阅失败: %v", err)
@@ -233,7 +258,7 @@ func (s *Service) historyOf(ctx context.Context, hash string) ([]models.MediaTra
 }
 
 // refreshTorrent 看订阅下载的一个种子整理得怎样：有文件入了库、别的文件也不再自动重试时标成已入库
-// （洗版时接着换掉旧版本）；过了 7 天还没入库的标成失败。还要重试的：记录里有重试时间，或者整理服务说它排上队了。
+// （洗版时接着换掉旧版本）；过了 7 天还没下完、也没入库的标成失败。还要重试的：记录里有重试时间，或者整理服务说它排上队了。
 // 返回这次是不是由它把种子标成了已入库：后台刷新、整理完成的回调与「重新整理」可能同时看同一个种子，
 // 标成已入库是按读到的状态做的条件更新（见 claimTorrent），只有一方成功，洗版替换也只跑一次。
 func (s *Service) refreshTorrent(ctx context.Context, t *models.MediaSubscriptionTorrent, set Settings) bool {
@@ -312,11 +337,37 @@ func (s *Service) refreshTorrent(ctx context.Context, t *models.MediaSubscriptio
 		}
 		return true
 	}
-	// 7 天从推送（或者手动重新整理）那时算：手动重新整理会把种子改回等整理、记下更新时间
-	if s.cfg.Now().Sub(laterOf(t.CreatedAt, t.UpdatedAt)) > stuckAfter {
-		msg := "7 天还没整理入库，这些集重新算缺的"
+	// 7 天从推送（或者手动重新整理）那时算：手动重新整理会把种子改回等整理、记下更新时间。下载器里已经下完的不判：
+	// 订阅自己让整理入库整理，说明里写着在等什么（见 watchDownloaded）
+	if s.cfg.Now().Sub(laterOf(t.CreatedAt, t.UpdatedAt)) > stuckAfter && t.DownloadedAt == nil {
+		what := "7 天仍未整理入库"
+		if s.cfg.Downloaders != nil && t.InfoHash != "" && t.DownloaderID != 0 {
+			finished, known, missing := s.finishedState(ctx, t)
+			if finished {
+				return false
+			}
+			// 这一拍看不出下没下完（下载器读不到、校验中、出错、推送前辅种还没成）：不判失败，等看得出的那一拍。
+			// 列表里没有这个种子（包括空列表，下载器刚重启时会这样）：连着 vanishGrace 都看不到才判失败，
+			// 期间恢复了的照常处理（第一次看不到的时间和 dropVanished 记在同一处）
+			wait := !known && !missing
+			if wait {
+				s.forgetGone(t.ID) // 看不出来的这一拍不算「看不到」（辅种还在进行、校验中、出错）
+			}
+			if missing {
+				now := s.cfg.Now()
+				wait = now.Sub(s.noteGone(t.ID, now)) < vanishGrace
+			}
+			if wait {
+				if t.Message != noteStuckUnknown {
+					s.noteDownloaded(ctx, t, noteStuckUnknown)
+				}
+				return false
+			}
+			what = "7 天仍未下完"
+		}
+		msg := what + "，这些集重新算缺的"
 		if t.Adopted && strings.HasPrefix(t.SiteName, models.MediaAdoptedSitePrefix) {
-			msg = "认领的下载器里的种子 7 天还没整理入库（不是订阅推送的：可以手动整理，或在整理入库里打开定期扫描），这些集重新算缺的"
+			msg = "认领的下载器里的种子" + what + "，这些集重新算缺的"
 		}
 		s.setTorrent(ctx, t.ID, models.MediaSubTorrentFailed, msg)
 	}
@@ -488,7 +539,8 @@ func (s *Service) replaceOlder(ctx context.Context, sub *models.MediaSubscriptio
 	score := s.versionPoints(ctx, prof, t.Title, t.Subtitle)
 	got := map[int]bool{}
 	for _, h := range hist {
-		if h.Status == models.MediaTransferDone {
+		// 只算这一季的：跨季接着编号的种子里可能有前面那一季自己的集，整理进的是那一季
+		if h.Status == models.MediaTransferDone && (sub.MediaType != models.MediaKindTV || h.Season == sub.Season) {
 			for n := h.Episode; n > 0 && n <= max(h.EpisodeEnd, h.Episode); n++ {
 				got[n] = true
 			}
@@ -547,7 +599,9 @@ func (s *Service) replaceOlder(ctx context.Context, sub *models.MediaSubscriptio
 }
 
 // deleteOld 按设置删掉洗版换下来的旧种子（连数据）。拿不准时不删：下载器里原来就有的（不是订阅加进去的）、
-// 推送时知道有 H&R 要求的、种子记录里写着有 H&R 的、读不到或找不到种子记录的都留着。返回结果说明。
+// 推送时知道有 H&R 要求的、种子记录里写着有 H&R 的、读不到或找不到种子记录的都留着。同一台下载器里还有别的种子用着
+// 这份数据时（辅种与原种子；推送前辅种加进来的订阅种子就是这样，#933）只删种子、数据留着，读不到下载器里的种子时不删。
+// 返回结果说明。
 func (s *Service) deleteOld(ctx context.Context, p *models.MediaSubscriptionTorrent) string {
 	if p.Adopted {
 		return "旧种子不是订阅加进下载器的，留着"
@@ -572,7 +626,38 @@ func (s *Service) deleteOld(ctx context.Context, p *models.MediaSubscriptionTorr
 	if err != nil {
 		return "旧种子没有删（下载器连不上）"
 	}
-	if err := dl.RemoveTorrent(p.InfoHash, true); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
+	all, err := dl.GetAllTorrents()
+	if err != nil || len(all) == 0 {
+		return "旧种子没有删（读不到下载器里的种子，没法确认是不是和别的种子共用数据）"
+	}
+	var cur *downloader.Torrent
+	for i := range all {
+		if strings.EqualFold(all[i].InfoHash, p.InfoHash) {
+			cur = &all[i]
+			break
+		}
+	}
+	if cur == nil {
+		return "旧种子已经不在下载器里了"
+	}
+	if shared, unsure := downloader.NewDataSharing(all, downloader.FilesOf(dl)).Check(*cur); len(shared)+len(unsure) > 0 {
+		if err := dl.RemoveTorrent(cur.ID, false); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
+			return fmt.Sprintf("删除旧种子失败：%v", err)
+		}
+		etc := func(n int) string {
+			if n > 1 {
+				return "等"
+			}
+			return ""
+		}
+		if len(shared) == 0 {
+			// 读不到文件列表（qBittorrent 不建子文件夹的多文件种子要比对文件）：没法确认，按共用算
+			return fmt.Sprintf("读不到文件列表，没法确认旧种子是不是和下载器里的 %d 个种子（「%s」%s）共用数据：只删了种子，数据留着",
+				len(unsure), unsure[0].Name, etc(len(unsure)))
+		}
+		return fmt.Sprintf("旧种子和下载器里的 %d 个种子（「%s」%s）共用数据：只删了种子，数据留着", len(shared), shared[0].Name, etc(len(shared)))
+	}
+	if err := dl.RemoveTorrent(cur.ID, true); err != nil && !errors.Is(err, downloader.ErrTorrentNotFound) {
 		return fmt.Sprintf("删除旧种子失败：%v", err)
 	}
 	return "旧种子连数据删掉了"

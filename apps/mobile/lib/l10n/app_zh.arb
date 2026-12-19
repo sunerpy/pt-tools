@@ -28,6 +28,8 @@
   "brushStepStop": "停下",
   "brushStepError": "出错",
   "brushStepInfo": "说明",
+  "brushStepPause": "暂停",
+  "brushStepResume": "恢复",
   "mobileEnable": "启用",
   "mobileDisable": "停用",
   "mobileDeleteBrush": "删除这个刷流任务？",
@@ -197,6 +199,58 @@
   },
   "seedingFailed": "没取到下载器的做种情况",
   "seedingNote": "只算状态是做种的种子。辅种和原种子共用一份数据，这里各算一次（站点上报的做种体积也是这样算的），所以合计比硬盘上实际占用的多。",
+  "guardTitle": "分享率保护已触发",
+  "guardIntro": "下面的站点已停止新增下载，在下载的种子已暂停。确认计费下载增加的原因后再恢复。",
+  "guardSignalBillable": "计费下载异常",
+  "guardSignalRatioDrop": "分享率异常下降",
+  "guardTrippedAt": "{signal} · {time} 触发",
+  "@guardTrippedAt": {
+    "placeholders": {
+      "signal": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "guardPaused": "保护暂停的种子：{count} 个",
+  "@guardPaused": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "guardResume": "恢复",
+  "guardResumeTitle": "恢复 {site} 的分享率保护？",
+  "@guardResumeTitle": {
+    "placeholders": {
+      "site": {
+        "type": "String"
+      }
+    }
+  },
+  "guardResumeBody": "恢复以后，{site} 的刷流、RSS、等免费、订阅和手动推送可以重新新增下载，检测从恢复时重新计算。请先确认计费下载增加的原因。",
+  "@guardResumeBody": {
+    "placeholders": {
+      "site": {
+        "type": "String"
+      }
+    }
+  },
+  "guardResumeTorrents": "同时开始保护暂停的 {count} 个种子",
+  "@guardResumeTorrents": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "guardResumeKeepNote": "不勾选时这些种子保持暂停，保护不再管它们。",
+  "guardReadOnly": "这台设备只读，不能恢复。请在网页的「全局设置 → 分享率保护」里恢复。",
+  "guardFailed": "读取分享率保护的状态失败",
+  "guardResumed": "已恢复",
   "updatedAt": "站点数据更新于 {time}",
   "@updatedAt": {
     "placeholders": {
@@ -715,6 +769,19 @@
   "assistantHint": "问点什么",
   "assistantSend": "发送",
   "assistantStop": "停止",
+  "assistantVoiceStart": "说话输入",
+  "assistantVoiceStop": "停止录音",
+  "assistantVoiceRecording": "正在录音 {time}，再点一下话筒停下",
+  "@assistantVoiceRecording": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "assistantVoiceTranscribing": "正在识别…",
+  "assistantVoiceNoPermission": "没有麦克风权限：在系统设置里允许 pt-tools 使用麦克风",
+  "assistantVoiceEmpty": "没有听到说话",
   "assistantEmpty": "可以问：「我的站点数据怎么样」「下载器现在有多少在下载」「搜一下 沙丘 2160p」",
   "assistantDisabled": "AI 助手没有启用：在 pt-tools 网页的「系统 → AI 助手设置」里打开。",
   "assistantThinking": "正在思考…",

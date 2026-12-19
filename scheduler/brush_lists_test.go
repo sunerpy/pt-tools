@@ -46,6 +46,10 @@ func TestBrushListPlan(t *testing.T) {
 			"有一种没有筛选值：读全部列表、在本地挑", "FREE,PERCENT_50", v2.SiteNexusPHP, hdskyLists,
 			[]brushList{{name: "全部种子列表", local: true, pageable: true}},
 		},
+		{
+			"勾了无优惠：站点没有「只看普通种」的筛选，读全部列表、在本地挑", "FREE,2XFREE,NONE", v2.SiteNexusPHP, hdskyLists,
+			[]brushList{{name: "全部种子列表", local: true, pageable: true}},
+		},
 		{"只能翻页的站点：全部列表", "", v2.SiteNexusPHP, pagingOnly, []brushList{{name: "全部种子列表", local: true, pageable: true}}},
 		{
 			"只能翻页的站点只勾免费：免费列表", "FREE", v2.SiteNexusPHP, pagingOnly,
@@ -479,7 +483,7 @@ func TestBrushMonitor_ListErrorKeepsOtherLists(t *testing.T) {
 	assert.Equal(t, "读取 hdsky 的种子列表失败（免费列表第 1 页: HTTP 502），这一轮只用读到的列表", res.Errors[0])
 }
 
-// 每张列表都读不到：这一轮失败，错误里写明每张列表第几页。
+// 每张列表都读不到：这一轮失败，错误里写明每张列表第几页；运行结果写「这一轮没读列表」，不写「列表 0 个」。
 func TestBrushMonitor_AllListReadsFail(t *testing.T) {
 	r, ls, _ := listRig(t, hdskyLists)
 	task := r.task(t, nil)
@@ -490,7 +494,12 @@ func TestBrushMonitor_AllListReadsFail(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "读取 hdsky 的种子列表失败: 免费列表第 1 页: HTTP 502；2x 免费列表第 1 页: HTTP 500", err.Error())
 	assert.Empty(t, r.pushes)
-	assert.Equal(t, models.BrushRunFailed, onlyRun(t, r, task.ID).Status)
+	run := onlyRun(t, r, task.ID)
+	assert.Equal(t, models.BrushRunFailed, run.Status)
+	assert.Equal(t, "这一轮没读列表", run.Summary, "一张列表都没读到：不写「列表 0 个」")
+	got, err := models.NewBrushRepository(r.db.DB).GetTask(task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "这一轮没读列表", got.LastResult)
 }
 
 // 两次读列表之间按站点的间隔等：从上一次读完算起，等待经注入的 Sleep（测试里只推进假时钟）。

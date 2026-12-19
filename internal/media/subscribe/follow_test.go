@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
+	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/internal/schedule"
@@ -73,6 +74,9 @@ func (e *env) noticesOf(kind string) []Notice {
 func off() *bool { v := false; return &v }
 
 // sameTime 按时刻比较（库里读出来的时间与测试里的时区不同）。
+// first 是两个返回值里的第一个。
+func first[A, B any](a A, _ B) A { return a }
+
 func sameTime(t *testing.T, want, got time.Time, msg ...any) {
 	t.Helper()
 	assert.True(t, want.Equal(got), "want %s, got %s %v", want, got, msg)
@@ -233,30 +237,30 @@ func TestNextSearch(t *testing.T) {
 		return l
 	}
 	tomorrow := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming, AirDate: day(1)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, tomorrow, now), "播出在一天以后：先按每天一次看 TMDB")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, tomorrow, now)), "播出在一天以后：先按每天一次看 TMDB")
 	soonAt := local.Add(3 * time.Hour)
 	airing := &models.MediaSubscription{MediaType: models.MediaKindTV, ScheduleKind: models.MediaScheduleAirtime, ScheduleAt: soonAt.Format("15:04")}
 	later := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming, AirDate: soonAt.Format(time.DateOnly)})
 	ta, ok := airTime(airing, soonAt.Format(time.DateOnly))
 	require.True(t, ok)
 	sameTime(t, soonAt.Truncate(time.Minute), ta, "播出时刻按订阅的钟点")
-	sameTime(t, now.Add(5*time.Hour), airtimeNext(airing, later, now), "还没播的：播出时刻加 2 小时")
+	sameTime(t, now.Add(5*time.Hour), first(airtimeNext(airing, later, now)), "还没播的：播出时刻加 2 小时")
 	yesterday := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-1)})
-	sameTime(t, now.Add(6*time.Hour), airtimeNext(sub, yesterday, now), "播出以后 7 天里：隔 6 小时再搜")
+	sameTime(t, now.Add(6*time.Hour), first(airtimeNext(sub, yesterday, now)), "播出以后 7 天里：隔 6 小时再搜")
 	old := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-10)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, old, now), "更早的每天一次")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, old, now)), "更早的每天一次")
 	undated := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, undated, now))
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, undated, now)))
 	have := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeLibrary, AirDate: day(-1)}, models.MediaSubscriptionEpisode{State: models.MediaEpisodeDownloading, AirDate: day(-1)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(sub, have, now), "都有了也每天看一次 TMDB")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(sub, have, now)), "都有了也每天看一次 TMDB")
 	both := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-10)}, models.MediaSubscriptionEpisode{State: models.MediaEpisodeUpcoming, AirDate: soonAt.Format(time.DateOnly)})
-	sameTime(t, now.Add(5*time.Hour), airtimeNext(airing, both, now), "取最早的")
+	sameTime(t, now.Add(5*time.Hour), first(airtimeNext(airing, both, now)), "取最早的")
 
 	custom := &models.MediaSubscription{MediaType: models.MediaKindTV, ScheduleKind: models.MediaScheduleAirtime, ScheduleAt: soonAt.Format("15:04"), AirDelayHours: 1, AirRetryHours: 3, AirWindowDays: 2}
-	sameTime(t, now.Add(4*time.Hour), airtimeNext(custom, later, now))
-	sameTime(t, now.Add(3*time.Hour), airtimeNext(custom, yesterday, now))
+	sameTime(t, now.Add(4*time.Hour), first(airtimeNext(custom, later, now)))
+	sameTime(t, now.Add(3*time.Hour), first(airtimeNext(custom, yesterday, now)))
 	threeDays := lg(models.MediaSubscriptionEpisode{State: models.MediaEpisodeMissing, AirDate: day(-3)})
-	sameTime(t, now.Add(24*time.Hour), airtimeNext(custom, threeDays, now), "集中重试只有 2 天")
+	sameTime(t, now.Add(24*time.Hour), first(airtimeNext(custom, threeDays, now)), "集中重试只有 2 天")
 
 	// 今天的这一集再过 10 分钟就到「播出时刻加 2 小时」：下次搜索按 30 分钟算
 	soon := &models.MediaSubscription{MediaType: models.MediaKindTV, ScheduleKind: models.MediaScheduleAirtime, ScheduleAt: local.Add(-110 * time.Minute).Format("15:04")}
@@ -1065,7 +1069,13 @@ func TestMediaFor(t *testing.T) {
 	assert.Equal(t, ptinternal.PushMedia{Type: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season}, *pushes[0].Media)
 
 	hash := e.hashOf("971")
-	want := organize.MediaHint{LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID}
+	want := organize.MediaHint{
+		LibraryID: lib.ID, MediaType: sub.MediaType, TMDBID: sub.TMDBID,
+		Follows: []organize.FollowSeason{{
+			Season: sub.Season, Total: e.subRow(sub.ID).TotalEpisodes, Title: "Natural.High.S04E01.2023.2160p.TX.WEB-DL.H.265.DDP2.0-HHWEB",
+			Episode: 1, EpisodeEnd: 1,
+		}},
+	}
 	hint, found, err := e.svc.MediaFor(e.ctx, 1, strings.ToUpper(hash))
 	require.NoError(t, err)
 	assert.True(t, found)
@@ -1091,7 +1101,26 @@ func TestMediaFor(t *testing.T) {
 	hint, found, err = e.svc.MediaFor(e.ctx, 1, e.hashOf("972"))
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.Equal(t, organize.MediaHint{MediaType: models.MediaKindTV, TMDBID: 100088}, hint)
+	assert.Equal(t, organize.MediaHint{
+		MediaType: models.MediaKindTV, TMDBID: 100088,
+		Follows: []organize.FollowSeason{{Season: 2, Total: 3, Title: "The.Last.of.Us.S02E01.2160p.WEB-DL.H.265-HHWEB", Episode: 1, EpisodeEnd: 1}},
+	}, hint)
+
+	// 追剧的集号规则一起回（整理入库按偏移换算文件名里的集号）：别的方式的规则偏移是 0，这个组就不用所有组的偏移
+	for _, in := range []EpisodeRuleInput{
+		{Mode: models.MediaEpisodeRuleOffset, Offset: -9, CrossSeason: true},
+		{Group: "HHWEB", Mode: models.MediaEpisodeRuleOffset, Offset: 1},
+		{Group: "CMCT", Mode: models.MediaEpisodeRuleTMDB},
+	} {
+		_, err = e.svc.SaveEpisodeRule(e.ctx, sub2.ID, in)
+		require.NoError(t, err)
+	}
+	hint, found, err = e.svc.MediaFor(e.ctx, 1, e.hashOf("972"))
+	require.NoError(t, err)
+	assert.True(t, found)
+	require.Len(t, hint.Follows, 1)
+	assert.Equal(t, epoffset.Rules{"": {Offset: -9, Cross: true}, "hhweb": {Offset: 1}, "cmct": {}}, hint.Follows[0].Offsets)
+	assert.Equal(t, 2, hint.Follows[0].Season)
 }
 
 // 只改定时：按新的定时排下次搜索，不马上搜；一样的再存一次什么都不变；改了版本锁马上搜

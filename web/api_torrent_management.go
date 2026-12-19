@@ -9,9 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"gorm.io/gorm"
-
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal/taskrecord"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -52,12 +51,16 @@ type DeleteTasksRequest struct {
 	IDs []uint `json:"ids"` // 任务 ID 列表
 }
 
-// DeleteTasksResponse 批量删除任务响应
+// DeleteTasksResponse 批量删除任务响应。Failed 是留着没删的记录（每条的原因在 FailedErrors，按原因的合计在 Kept）。
 type DeleteTasksResponse struct {
-	Success      int      `json:"success"`       // 成功删除数量
-	Failed       int      `json:"failed"`        // 失败数量
-	FailedIDs    []uint   `json:"failed_ids"`    // 失败的任务 ID
-	FailedErrors []string `json:"failed_errors"` // 失败原因
+	Success      int      `json:"success"`       // 删掉的记录数
+	Failed       int      `json:"failed"`        // 留着的记录数
+	FailedIDs    []uint   `json:"failed_ids"`    // 留着的记录 ID
+	FailedErrors []string `json:"failed_errors"` // 「标题: 原因」
+	// Kept 是留着的条数，按原因
+	Kept []taskrecord.KeptCount `json:"kept"`
+	// DownloaderErrors 是读不出种子列表的下载器：有它们时已推送的记录都留着
+	DownloaderErrors []taskrecord.DownloaderError `json:"downloader_errors"`
 }
 
 // ArchiveTorrentResponse 归档种子响应结构
@@ -251,8 +254,14 @@ func (s *Server) apiDeletePausedTorrents(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// apiDeleteTasks 批量删除任务记录
+// maxDeleteTaskIDs 是一次最多勾选删除多少条记录。
+const maxDeleteTaskIDs = 5000
+
+// apiDeleteTasks 批量删除任务记录（只删 pt-tools 里的记录，不碰下载器里的种子与文件）
 // POST /api/tasks/batch-delete
+//
+// 规则见 internal/taskrecord：没推送过的直接删；已推送的读一遍启用的下载器，种子已经不在了才删，还在、读不出、停用了的留着，
+// 原因写进 failed_errors。不带编号时删全部没推送过的记录（旧接口的语义，已推送的不在范围里）。
 func (s *Server) apiDeleteTasks(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -264,61 +273,35 @@ func (s *Server) apiDeleteTasks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-
-	db := global.GlobalDB.DB
-
-	// 查询要删除的任务（只删除未推送的记录）
-	var torrents []models.TorrentInfo
-	tx := db.Where("is_pushed IS NULL OR is_pushed != ?", true) // 安全检查: 只删除未被推送的记录（含 NULL）
-	if len(req.IDs) > 0 {
-		tx = tx.Where("id IN ?", req.IDs)
-	}
-	if err := tx.Find(&torrents).Error; err != nil {
-		http.Error(w, "查询失败: "+err.Error(), http.StatusInternalServerError)
+	if len(req.IDs) > maxDeleteTaskIDs {
+		http.Error(w, fmt.Sprintf("一次最多删 %d 条记录", maxDeleteTaskIDs), http.StatusBadRequest)
 		return
 	}
 
-	if len(torrents) == 0 {
-		writeJSON(w, DeleteTasksResponse{Success: 0, Failed: 0})
-		return
+	opts := taskrecord.Options{IDs: req.IDs}
+	if len(req.IDs) == 0 {
+		opts = taskrecord.Options{AllUnpushed: true}
 	}
-
-	var success, failed int
-	var failedIDs []uint
-	var failedErrors []string
-
-	// 使用事务删除记录
-	err := db.Transaction(func(tx *gorm.DB) error {
-		for _, t := range torrents {
-			// 安全检查: 只删除未推送的记录
-			if t.IsPushed != nil && *t.IsPushed {
-				failed++
-				failedIDs = append(failedIDs, t.ID)
-				failedErrors = append(failedErrors, t.Title+": 已推送的记录无法删除")
-				continue
-			}
-
-			// 从数据库删除记录
-			if delErr := tx.Delete(&t).Error; delErr != nil {
-				return fmt.Errorf("删除失败: %w", delErr)
-			}
-
-			success++
-			global.GetSlogger().Infof("已删除任务记录: %s (ID:%d)", t.Title, t.ID)
-		}
-		return nil
-	})
+	rep, err := s.taskRecordCleaner().Run(r.Context(), opts)
 	if err != nil {
-		http.Error(w, "事务处理失败: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "删除任务记录失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.cancelFreeEndTimers(rep.DeletedActiveIDs)
 
-	writeJSON(w, DeleteTasksResponse{
-		Success:      success,
-		Failed:       failed,
-		FailedIDs:    failedIDs,
-		FailedErrors: failedErrors,
-	})
+	resp := DeleteTasksResponse{
+		Success:          rep.Active.Total(),
+		Failed:           rep.KeptTotal(),
+		Kept:             rep.KeptList(),
+		DownloaderErrors: rep.DownloaderErrors,
+	}
+	for _, it := range rep.Items {
+		if !it.Deleted {
+			resp.FailedIDs = append(resp.FailedIDs, it.ID)
+			resp.FailedErrors = append(resp.FailedErrors, it.Title+": "+it.Reason.Text())
+		}
+	}
+	writeJSON(w, resp)
 }
 
 // apiArchiveTorrents 获取归档种子列表

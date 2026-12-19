@@ -31,11 +31,11 @@ type CDPSession struct {
 // timeout. The returned session must be Close()d.
 //
 // header 不为 nil 表示 cdpURL 是经 Manager 转发的地址（见 ProfileLaunchResult.CdpHeader）：原样连接，
-// 不去查 /json/version（那个请求带不上令牌），握手带上 header。
+// 不去查 /json/version（那个请求带不上令牌；Manager 的转发地址有自己的路径，chromedp 0.24.8 起不会改这种地址），握手带上 header。
 func NewCDPSession(parent context.Context, cdpURL string, header http.Header) (*CDPSession, error) {
 	var opts []remote.Option
 	if header != nil {
-		opts = append(opts, remote.NoModifyURL, remote.WithDialHTTPHeader(header))
+		opts = append(opts, remote.WithDialHTTPHeader(header))
 	}
 	allocCtx, allocCancel := remote.NewAllocator(parent, cdpURL, opts...)
 	taskCtx, taskCancel := chromedp.NewContext(allocCtx)

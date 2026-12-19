@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,11 +12,13 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/events"
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/internal/redact"
+	"github.com/sunerpy/pt-tools/internal/taskrecord"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -1036,7 +1039,8 @@ func (m *FreeEndMonitor) reconcilePendingPushes() {
 }
 
 func (m *FreeEndMonitor) finishPendingPush(row models.TorrentInfo, info downloader.Torrent) {
-	taskID := info.ID
+	// 任务编号记 info hash（同推送记账）：Transmission 的任务编号是会话里的数字，按它查不到种子，进度巡检会当成已删除
+	taskID := strings.ToLower(info.InfoHash)
 	if taskID == "" {
 		taskID = *row.TorrentHash
 	}
@@ -1047,6 +1051,18 @@ func (m *FreeEndMonitor) finishPendingPush(row models.TorrentInfo, info download
 		"downloader_task_id": taskID,
 		"push_pending_at":    nil,
 		"last_error":         "加入下载器以后的记账由对账补上：任务保持暂停，需要时请手动开始",
+	}
+	// 任务的加入时间不早于推送标记所在的那一秒：是这一次推送加进去的（标记在确认下载器里没有以后才写），还没下完、
+	// 不算系统暂停（见 internal.FreshAddColumns），用户手动开始以后免费结束的监控照常看它；到期处理的计划与告警按这一次
+	// 重新算（同推送记账），以前那一份留下的免费结束时间不再用（见 internal.StaleFreeColumns）。
+	// 更早加入的、下载器没给加入时间的按下载器里本来就有的算：它的计划暂停与告警都不动
+	if row.PushPendingAt != nil && info.DateAdded > 0 && info.DateAdded >= row.PushPendingAt.Unix() {
+		maps.Copy(cols, ptinternal.FreshAddColumns())
+		cols["pause_planned_at"], cols["free_end_failures"], cols["free_end_alerted_at"] = nil, 0, nil
+		if stale := ptinternal.StaleFreeColumns(row); stale != nil {
+			maps.Copy(cols, stale)
+			row.IsFree, row.FreeEndTime = false, nil
+		}
 	}
 	if row.PauseOnFreeEnd && row.IsFree && row.FreeEndTime != nil {
 		cols["pause_planned_at"] = dbTime(row.FreeEndTime.Add(-m.advanceDuration()))
@@ -1110,6 +1126,7 @@ func (m *FreeEndMonitor) periodicArchive() {
 	defer m.wg.Done()
 
 	m.archiveOldTorrents()
+	m.cleanTaskRecords()
 
 	ticker := time.NewTicker(archiveCheckInterval)
 	defer ticker.Stop()
@@ -1120,7 +1137,44 @@ func (m *FreeEndMonitor) periodicArchive() {
 			return
 		case <-ticker.C:
 			m.archiveOldTorrents()
+			m.cleanTaskRecords()
 		}
+	}
+}
+
+// cleanTaskRecords 是任务记录的自动清理（任务列表与归档，规则见 internal/taskrecord）：没推送过的、种子已经不在任何启用的
+// 下载器里的记录，最后一次变动早于全局设置的保留天数就删掉；保留天数为 0 时不清。删掉的记录还排着的免费结束计时一并取消。
+func (m *FreeEndMonitor) cleanTaskRecords() {
+	settings, err := core.NewConfigStore(&models.TorrentDB{DB: m.db}).TaskCleanupSettings()
+	if err != nil {
+		global.GetSlogger().Warnf("[任务记录清理] 读取保留天数失败，这次不清理: %v", err)
+		return
+	}
+	if settings.RetentionDays <= 0 {
+		return
+	}
+	var dls taskrecord.Downloaders
+	if m.downloaderMgr != nil {
+		dls = m.downloaderMgr
+	}
+	cleaner := taskrecord.New(taskrecord.Config{DB: m.db, Presence: taskrecord.DownloaderPresence(m.db, dls)})
+	started := time.Now()
+	rep, err := cleaner.Run(m.ctx, taskrecord.Options{
+		OlderThan: time.Duration(settings.RetentionDays) * 24 * time.Hour,
+		Archive:   true,
+	})
+	if rep != nil {
+		for _, id := range rep.DeletedActiveIDs {
+			m.CancelTorrent(id)
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return // 停止时被打断：不当成一次结果
+	}
+	// 网页「清理记录」里写明上次自动清理的时间与条数
+	taskrecord.SetLastAutoRun(taskrecord.AutoRunOf(started, settings.RetentionDays, rep, err))
+	if err != nil {
+		global.GetSlogger().Errorf("[任务记录清理] 自动清理失败: %v", err)
 	}
 }
 
@@ -1133,11 +1187,18 @@ func (m *FreeEndMonitor) archiveOldTorrents() {
 	// 2. 被系统暂停的任务
 	// 3. 被跳过且未下载的任务
 	// 4. 已推送但无法追踪的任务（downloader_task_id 为空）
-	// 以上都需要超过保留期
-	err := m.db.Where(
+	// 以上都需要超过保留期。分享率保护暂停着的（暂停表里是 pausing、paused、resuming）不归档：那是没下完、恢复保护时
+	// 要接着下的种子，归档以后免费结束监控与「暂停任务」页都看不到它了
+	q := m.db.Where(
 		"(is_completed = ? OR is_paused_by_system = ? OR (is_skipped = ? AND is_downloaded = ?) OR (is_pushed = ? AND downloader_task_id = '')) AND created_at < ?",
 		true, true, true, false, true, cutoff,
-	).Find(&torrentsToArchive).Error
+	)
+	if m.db.Migrator().HasTable(&models.RatioGuardPaused{}) {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM ratio_guard_paused AS p WHERE p.downloader_id = torrent_infos.downloader_id "+
+			"AND p.info_hash = LOWER(torrent_infos.torrent_hash) AND p.state IN ?)",
+			[]string{models.RatioGuardRowPausing, models.RatioGuardRowPaused, models.RatioGuardRowResuming})
+	}
+	err := q.Find(&torrentsToArchive).Error
 	if err != nil {
 		global.GetSlogger().Errorf("查询待归档种子失败: %v", err)
 		return

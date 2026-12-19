@@ -286,6 +286,16 @@ func (t *TransmissionClient) createRequestWithContext(ctx context.Context, metho
 	return req, nil
 }
 
+// rpcResultError 是请求送到了、Transmission 回了失败结果（result 不是 success）。torrent-add 的失败结果说明这次一个都没加
+// （种子无效等；已经有的会回 torrent-duplicate），errors.Is(err, downloader.ErrAddRejected) 为真。
+type rpcResultError struct{ method, result string }
+
+func (e rpcResultError) Error() string { return "RPC error: " + e.result }
+
+func (e rpcResultError) Is(target error) bool {
+	return target == downloader.ErrAddRejected && e.method == "torrent-add"
+}
+
 // doRequest 执行 RPC 请求
 func (t *TransmissionClient) doRequest(method string, args any) (*rpcResponse, error) {
 	return t.doRequestContext(context.Background(), method, args)
@@ -340,7 +350,7 @@ func (t *TransmissionClient) doRequestContext(ctx context.Context, method string
 	}
 
 	if rpcResp.Result != "success" {
-		return nil, fmt.Errorf("RPC error: %s", rpcResp.Result)
+		return nil, rpcResultError{method: method, result: rpcResp.Result}
 	}
 
 	t.lastActivity = time.Now()
@@ -554,11 +564,11 @@ func (t *TransmissionClient) EnsureTorrentStarted(torrentHash string) error {
 func (t *TransmissionClient) Ping() (bool, error) {
 	resp, err := t.doRequest("session-get", nil)
 	if err != nil {
-		t.healthy = false
+		t.setUnhealthy()
 		return false, err
 	}
 	if resp.Result != "success" {
-		t.healthy = false
+		t.setUnhealthy()
 		return false, nil
 	}
 	t.mu.Lock()
@@ -566,6 +576,13 @@ func (t *TransmissionClient) Ping() (bool, error) {
 	t.lastActivity = time.Now()
 	t.mu.Unlock()
 	return true, nil
+}
+
+// setUnhealthy 记下连不上：Ping 和别处的 IsHealthy 可能同时用同一个实例，要在锁里写。
+func (t *TransmissionClient) setUnhealthy() {
+	t.mu.Lock()
+	t.healthy = false
+	t.mu.Unlock()
 }
 
 // GetClientVersion 获取下载器版本

@@ -61,6 +61,17 @@ export default {
   "collect.createIssue": "🐙 Create Issue",
   "collect.processing": "Processing...",
 
+  "leak.title": "Possible credentials found before export",
+  "leak.desc":
+    "These spots look like a passkey or key that sanitizing did not catch. Export only if you are sure they are not credentials; if they are, reset your passkey on the site first, then delete this collection and collect again.",
+  "leak.kindLabelled": "long string after passkey / key",
+  "leak.kindDlPath": "long string in a download path",
+  "leak.kindParam": "credential parameter value",
+  "leak.length": "({0} chars)",
+  "leak.more": "{0} more",
+  "leak.cancel": "Cancel export",
+  "leak.exportAnyway": "Not credentials, export anyway",
+
   "settings.title": "Global Settings",
   "settings.connection": "Connect to pt-tools",
   "settings.ptToolsUrl": "pt-tools URL",

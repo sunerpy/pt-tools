@@ -114,3 +114,35 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// WrittenSeason 按 Parse 的认法取写明的季；第 0 季也算写了，没写季的 ok 为假。
+func TestWrittenSeason(t *testing.T) {
+	cases := []struct {
+		s      string
+		season int
+		ok     bool
+	}{
+		{"The.Last.of.Us.S02E05.1080p.WEB-DL-GRP", 2, true},
+		{"The.Last.of.Us.S01-S02.1080p", 1, true},
+		{"The.Last.of.Us.S02.1080p", 2, true},
+		{"The.Last.of.Us.Season.2.1080p", 2, true},
+		{"最后生还者 第二季 第5集", 2, true},
+		{"The.Last.of.Us.S00E10.mkv", 0, true},
+		{"The.Last.of.Us.S00.EP10.1080p", 0, true},
+		{"The Last of Us S00 - E10", 0, true},
+		{"The.Last.of.Us.Season.0.E10", 0, true},
+		{"最后生还者 第0季 第10集", 0, true},
+		{"[GRP] The Last of Us - 10 [1080p]", 0, false},
+		{"The.Last.of.Us.E10.1080p.mkv", 0, false},
+		{"最后生还者 第10集", 0, false},
+		{"Show.2026.DS00E1.1080p", 0, false},
+	}
+	for _, c := range cases {
+		season, ok := WrittenSeason(c.s)
+		assert.Equal(t, c.ok, ok, c.s)
+		assert.Equal(t, c.season, season, c.s)
+		if ok && season > 0 {
+			assert.Equal(t, season, Parse(c.s, "").Season, "和 Parse 认的季一样：%s", c.s)
+		}
+	}
+}

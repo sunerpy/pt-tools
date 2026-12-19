@@ -183,7 +183,7 @@ describe("自动删种：预览与上次运行", () => {
     );
     expect(api.saveGlobal).not.toHaveBeenCalled();
   });
-  it("预览写明下载器里共几个、刷流任务的几个，并列出受保护的种子与原因", async () => {
+  it("预览写明下载器里共几个、刷流任务的几个、跟着原种子的辅种几个，并列出受保护的种子与原因", async () => {
     api.status.mockResolvedValue({ enabled: true, interval_min: 30 });
     api.preview.mockResolvedValue({
       results: [
@@ -192,8 +192,9 @@ describe("自动删种：预览与上次运行", () => {
           total: 9,
           managed: 8,
           protected: 2,
-          candidates: 6,
+          candidates: 5,
           brush: 1,
+          reseed: 1,
           deleted: 0,
           items: [],
           protected_items: [
@@ -236,12 +237,14 @@ describe("自动删种：预览与上次运行", () => {
     const box = q("ac-pv-qb")!.textContent ?? "";
     expect(box).toContain("下载器里共 9 个，管理范围里 8 个，受保护 2 个，会删 0 个");
     expect(box).toContain("1 个刷流任务的种子按刷流任务的规则删");
+    expect(box).toContain("1 个辅种跟着原种子：原种子还在就不删，原种子删的时候一起删");
     const prot = q("ac-pv-protected-qb")!;
     expect(prot.textContent).toContain("受保护、这一轮不删的 2 个");
     expect(prot.textContent).toContain("Young.Movie");
     expect(prot.textContent).toContain("还差 20.0 小时");
     expect(prot.textContent).toContain("H&R：要求做种 72 小时，已做 10.0 小时");
     expect(q("ac-pv-tr")!.textContent).toContain("下载器连不上");
+    expect(q("ac-pv-tr")!.textContent).not.toContain("辅种跟着原种子");
     expect(q("ac-preview-sum")!.textContent).toContain("共会删 0 个");
     expect(q("ac-preview-sum")!.textContent).not.toContain("暂停");
     expect(document.querySelector(".el-dialog__title")?.textContent).toBe("按现在的规则会删这些");
@@ -264,5 +267,19 @@ describe("自动删种：预览与上次运行", () => {
     expect(slow).toContain("做种超过 3 小时、分享率仍低于 0.5 的已完成种子会被删除");
     expect(slow).toContain("加进下载器不满 24 小时的受「最短保种时间」保护，不删");
     expect(document.body.textContent).toContain("做种中的种子连续这么久没有上传或下载就删");
+  });
+
+  it("写明辅种跟着原种子：最短保种时间与「保护下载中」挡不住跟着原种子删的辅种", async () => {
+    api.status.mockResolvedValue({ enabled: true, interval_min: 30 });
+    await mountPage();
+    await vi.waitFor(() => expect(q("ac-rules")).not.toBeNull());
+    expect(q("ac-rules")!.textContent).toContain(
+      "辅种跟着原种子：原种子还在就不单独删，自动删种删原种子的时候一起删，不看辅种的最短保种时间与「保护下载中」。",
+    );
+    const body = document.body.textContent ?? "";
+    expect(body).toContain("正在下载或校验中的种子不会被删（跟着原种子删的辅种除外）");
+    expect(body).toContain(
+      "加进下载器还不够这么久的种子不删，删除条件对上了也不删（跟着原种子删的辅种除外）",
+    );
   });
 });

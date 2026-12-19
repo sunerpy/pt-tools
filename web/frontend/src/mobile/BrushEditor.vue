@@ -28,7 +28,7 @@ const form = ref<BrushTaskConfig>({
   tags: "",
   interval_min: 30,
   section: "normal",
-  discounts: "FREE",
+  discounts: "FREE,2XFREE",
   min_free_remain_min: 0,
   min_size_gb: 0,
   max_size_gb: 0,
@@ -48,6 +48,9 @@ const form = ref<BrushTaskConfig>({
   remove_inactive_h: 0,
   remove_free_expired_incomplete: false,
   remove_with_data: false,
+  smart_replace: false,
+  smart_min_keep_h: 24,
+  smart_max_mb_per_gb_h: 50,
 });
 const numericFields: {
   key: keyof BrushTaskConfig;
@@ -97,6 +100,21 @@ const numericFields: {
     zh: "每日下载上限（GB，0 不限）",
     en: "Daily download limit (GB, 0 = unlimited)",
     min: 0,
+  },
+  {
+    key: "smart_min_keep_h",
+    zh: "择优刷流：至少做种（小时，0 按 24）",
+    en: "Smart brushing: minimum seeding (hours, 0 = 24)",
+    min: 0,
+    max: 720,
+    integer: true,
+  },
+  {
+    key: "smart_max_mb_per_gb_h",
+    zh: "择优刷流：上传效率低于（MB/GB·h，0 按 50）",
+    en: "Smart brushing: efficiency below (MB/GB·h, 0 = 50)",
+    min: 0,
+    max: 100000,
   },
   {
     key: "remove_seed_time_h",
@@ -260,8 +278,16 @@ onMounted(() => void load());
       <section class="mobile-section">
         <h2>{{ t("选种条件", "Selection rules") }}</h2>
         <el-form-item :label="t('优惠类型（逗号分隔）', 'Discounts (comma separated)')"
-          ><el-input v-model="form.discounts" placeholder="FREE"
+          ><el-input v-model="form.discounts" placeholder="FREE,2XFREE"
         /></el-form-item>
+        <p class="mobile-note" data-testid="mobile-brush-discounts-tip">
+          {{
+            t(
+              "可填 FREE、2XFREE、2X50、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、NONE（无优惠，没有优惠的普通种）；空着等于 FREE,2XFREE",
+              "FREE, 2XFREE, 2X50, PERCENT_50, PERCENT_30, PERCENT_70, 2XUP or NONE (no discount); empty means FREE,2XFREE",
+            )
+          }}
+        </p>
         <el-form-item
           :label="t('M-Team 分区（其他站点忽略）', 'M-Team section (ignored for other sites)')"
           ><el-select v-model="form.section"
@@ -300,6 +326,17 @@ onMounted(() => void load());
           <el-checkbox v-model="form.remove_with_data">{{
             t("删种时连数据一起删除", "Delete data when removing torrents")
           }}</el-checkbox>
+          <el-checkbox
+            v-model="form.smart_replace"
+            :disabled="!form.max_total_size_gb && !form.smart_replace"
+            data-testid="mobile-brush-smart"
+            >{{
+              t(
+                "择优刷流：总体积满了时换掉上传效率最低的已下完种子",
+                "Smart brushing: replace the least efficient finished torrents when the size limit is full",
+              )
+            }}</el-checkbox
+          >
           <p v-if="form.remove_with_data" role="alert" class="mobile-note">
             {{
               t(

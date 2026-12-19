@@ -307,7 +307,7 @@ func (s *Service) watchTorrent(ctx context.Context, path, entry string) (string,
 type torrentHit struct {
 	DownloaderID   uint
 	DownloaderName string
-	TaskID         string // 种子在下载器里的编号（t.ID，空时用 InfoHash）
+	Hash           string // 整理找这个种子用的：info hash，没有时用任务编号（Transmission 的任务编号是会话里的数字，按它找不到）
 	Name           string // 种子名
 	Exact          bool   // 种子的内容就是这个路径（字面相同，或解开软链接后相同）
 	ByName         bool   // 种子的路径在 pt-tools 里找不到，按名字认的
@@ -340,7 +340,7 @@ func (s *Service) torrentAt(ctx context.Context, path, entry string) (*torrentHi
 			if content == "" {
 				content = strings.TrimRight(t.SavePath, `/\`) + "/" + t.Name
 			}
-			hit := &torrentHit{DownloaderID: ds.ID, DownloaderName: ds.Name, TaskID: firstNonEmpty(t.ID, t.InfoHash), Name: t.Name}
+			hit := &torrentHit{DownloaderID: ds.ID, DownloaderName: ds.Name, Hash: firstNonEmpty(t.InfoHash, t.ID), Name: t.Name}
 			local, mapped := models.MapTransferPath(maps, content)
 			if !mapped {
 				if _, err := os.Lstat(local); err != nil {

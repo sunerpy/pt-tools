@@ -599,6 +599,9 @@ async function executeClean() {
               <li>
                 带 {{ KEEP_TAG }} 或保护标签的种子、H&amp;R 没做满的种子，哪个自动功能都不删。
               </li>
+              <li>
+                辅种跟着原种子：原种子还在就不单独删，自动删种删原种子的时候一起删，不看辅种的最短保种时间与「保护下载中」。
+              </li>
             </ul>
           </div>
 
@@ -858,7 +861,9 @@ async function executeClean() {
               <div class="settings-body">
                 <el-form-item>
                   <el-checkbox v-model="form.cleanup_protect_dl">保护下载中的种子</el-checkbox>
-                  <div class="field-tip">正在下载或校验中的种子不会被删</div>
+                  <div class="field-tip">
+                    正在下载或校验中的种子不会被删（跟着原种子删的辅种除外）
+                  </div>
                 </el-form-item>
 
                 <el-form-item>
@@ -872,7 +877,7 @@ async function executeClean() {
                   <el-form-item label="最短保种时间（小时）">
                     <el-input-number v-model="form.cleanup_min_retain_h" :min="0" />
                     <div class="field-tip">
-                      加进下载器还不够这么久的种子不删，删除条件对上了也不删
+                      加进下载器还不够这么久的种子不删，删除条件对上了也不删（跟着原种子删的辅种除外）
                     </div>
                   </el-form-item>
                   <el-form-item label="保护标签">
@@ -954,6 +959,9 @@ async function executeClean() {
           </div>
           <div v-if="r.brush" class="pt-foot-note">
             {{ r.brush }} 个刷流任务的种子按刷流任务的规则删
+          </div>
+          <div v-if="r.reseed" class="pt-foot-note">
+            {{ r.reseed }} 个辅种跟着原种子：原种子还在就不删，原种子删的时候一起删
           </div>
           <div v-if="r.emergency" class="pt-note pt-note--warn">
             <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />

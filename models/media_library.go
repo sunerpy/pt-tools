@@ -316,9 +316,21 @@ type MediaTransferHistory struct {
 	MatchSource string `gorm:"size:16;not null;default:''" json:"match_source"`
 	// KeepLinks 是在条目详情里删除时选了留着库里的文件、种子连数据删掉了：打开了「删种时一并删除入库链接」也不删这条的入库链接。
 	// 同一个源文件重新整理时清掉
-	KeepLinks bool      `gorm:"not null;default:false" json:"-"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	KeepLinks bool `gorm:"not null;default:false" json:"-"`
+	// 实测的画面（mediainfo，见 internal/media/probe）：整理成以后后台读一次库里的文件。ProbeHDR 是逗号分开的
+	// DV、HDR10+、HDR10、HLG、HDR Vivid（SDR 为空），ProbeDVProfile 是杜比视界的 profile（5、8.1……），ProbeSummary 是给人看的一句话。
+	// ProbedAt 为空是还没测；ProbeNote 是没测成的原因（一天以后再试）。重新整理同一个源文件时不清（同一个文件）
+	ProbeWidth     int        `gorm:"not null;default:0" json:"probe_width"`
+	ProbeHeight    int        `gorm:"not null;default:0" json:"probe_height"`
+	ProbeCodec     string     `gorm:"size:16;not null;default:''" json:"probe_codec"`
+	ProbeBitDepth  int        `gorm:"not null;default:0" json:"probe_bit_depth"`
+	ProbeHDR       string     `gorm:"size:64;not null;default:''" json:"probe_hdr"`
+	ProbeDVProfile string     `gorm:"size:8;not null;default:''" json:"probe_dv_profile"`
+	ProbeSummary   string     `gorm:"size:128;not null;default:''" json:"probe_summary"`
+	ProbeNote      string     `gorm:"size:256;not null;default:''" json:"probe_note"`
+	ProbedAt       *time.Time `json:"probed_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 func (MediaTransferHistory) TableName() string { return "media_transfer_histories" }

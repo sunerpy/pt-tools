@@ -323,6 +323,103 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppPushResult" }
         default: { $ref: "#/components/responses/Error" }
+  /free-watches:
+    get:
+      operationId: listFreeWatches
+      tags: [App]
+      summary: 等免费的记录（新建的在前）与各状态的条数；`/meta` 的 features 含 free_watch 时才有
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [watching, pushed, expired, canceled, failed] }
+        - name: source
+          in: query
+          description: 登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API、search 搜索订阅
+          schema: { type: string, enum: [manual, batch, app, search] }
+        - name: site
+          in: query
+          description: 站点（不分大小写）
+          schema: { type: string }
+        - name: torrent_id
+          in: query
+          schema: { type: string }
+        - $ref: "#/components/parameters/Q"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize100"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFreeWatchPage" }
+        default: { $ref: "#/components/responses/Error" }
+  /free-watches/batch:
+    post:
+      operationId: createFreeWatchBatch
+      tags: [App]
+      summary: 批量登记等免费（dry_run 只算不写）：只写记录，从不推送，免费了由后台检查照常过免费门禁与推送闸门再推
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppFreeWatchBatchRequest" }
+      responses:
+        "200":
+          description: OK（逐条结果与汇总；有条目跳过时也是 200）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFreeWatchBatchResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /free-watches/{id}/cancel:
+    post:
+      operationId: cancelFreeWatch
+      tags: [App]
+      summary: 取消一条在等的；已经不在等了回 409
+      parameters:
+        - $ref: "#/components/parameters/FreeWatchID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppFreeWatchCancel" }
+      responses:
+        "200":
+          description: OK（取消以后的样子）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppFreeWatch" }
+        default: { $ref: "#/components/responses/Error" }
+  /guard:
+    get:
+      operationId: getRatioGuard
+      tags: [App]
+      summary: 分享率保护：各站点的状态（已触发的在前）；`/meta` 的 features 含 ratio_guard 时才有
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppGuardStatus" }
+        default: { $ref: "#/components/responses/Error" }
+  /guard/{site}/resume:
+    post:
+      operationId: resumeRatioGuard
+      tags: [App]
+      summary: 手动恢复一个已触发的站点（可选同时开始保护暂停的种子）；没触发回 409
+      parameters:
+        - $ref: "#/components/parameters/Site"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppGuardResume" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppGuardResumeResult" }
+        default: { $ref: "#/components/responses/Error" }
   /tasks:
     get:
       operationId: listTasks
@@ -896,6 +993,32 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppAssistantStatus" }
         default: { $ref: "#/components/responses/Error" }
+  /assistant/transcribe:
+    post:
+      operationId: transcribeAssistantVoice
+      tags: [App]
+      summary: 把一段录音交给服务端配的 Voltip 识别成文字（状态里 voice 为真时才有用；Voltip 的地址与令牌只在服务端）
+      description: >-
+        请求体是 16 kHz 单声道 16 位的 WAV，最多 20 MB；经远程中继时一次请求最多 16 MB，App 最长录 5 分钟（约 9.6 MB）。
+        没配语音输入回 409 voice_disabled；不是 WAV 或识别语言不对回 400；太大回 413 too_large；Voltip 连不上或出错回 502 upstream。
+      parameters:
+        - name: language
+          in: query
+          required: false
+          description: 识别语言（zh、en 这样的代码，或者 auto）；不给时用服务端设置里的
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          audio/wav:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: 识别出的文字（录音里没有说话时是空串）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppTranscript" }
+        default: { $ref: "#/components/responses/Error" }
   /assistant/conversations:
     get:
       operationId: listAssistantConversations
@@ -1335,6 +1458,11 @@ components:
       in: path
       required: true
       schema: { type: integer, minimum: 1 }
+    FreeWatchID:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
     SubscriptionTorrentID:
       name: tid
       in: path
@@ -1401,7 +1529,7 @@ components:
       properties:
         error:
           type: string
-          description: invalid_body、invalid_argument、unauthorized、forbidden、not_found、method_not_allowed、busy、conflict、rate_limited、internal、search_failed、download_failed、attend_failed、upstream、unavailable、timeout、assistant_disabled、decided、too_many 等
+          description: invalid_body、invalid_argument、unauthorized、forbidden、not_found、method_not_allowed、busy、conflict、rate_limited、internal、search_failed、download_failed、attend_failed、upstream、unavailable、timeout、assistant_disabled、decided、too_many、voice_disabled、too_large 等
         message: { type: string }
     AppOK:
       type: object
@@ -1994,6 +2122,9 @@ components:
         category: { type: string }
         free_only: { type: boolean }
         min_seeders: { type: integer, minimum: 0 }
+        section:
+          type: string
+          description: 只对 M-Team：normal 综合区、adult 成人区，空着等于 normal；别的站点忽略
     AppSearchResult:
       type: object
       required: [items, total, sites, errors, duration_ms]
@@ -2061,6 +2192,297 @@ components:
         info_hash: { type: string }
         downloader_id: { type: integer }
         downloader: { type: string }
+    AppFreeWatch:
+      type: object
+      required:
+        [
+          id,
+          site,
+          torrent_id,
+          title,
+          size,
+          has_hr,
+          downloader_id,
+          downloader,
+          status,
+          source,
+          check_count,
+          failures,
+          expires_at,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        id: { type: integer }
+        site: { type: string }
+        torrent_id: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        size: { type: integer, format: int64, description: 字节；0 是不知道 }
+        has_hr: { type: boolean }
+        hr_seed_time_h: { type: integer }
+        downloader_id: { type: integer }
+        downloader: { type: string }
+        save_path: { type: string }
+        category: { type: string }
+        tags: { type: string }
+        media_type: { type: string }
+        tmdb_id: { type: integer }
+        season: { type: integer }
+        status: { type: string, enum: [watching, pushed, expired, canceled, failed] }
+        source:
+          type: string
+          enum: [manual, batch, app, search]
+          description: 登记来源（search 是网页上的搜索订阅登记的）；以前没有来源的记录写 manual
+        end_reason:
+          type: string
+          enum: [pushed, duplicate, elsewhere, expired, failed, user, blocked, replaced]
+          description: 不再等的原因（在等的没有）；pushed 等到免费推送了、duplicate 推送时下载器里已有、elsewhere 已经从别处下载、expired 到期、failed 连续读不到、user 用户取消、blocked 拉黑了、replaced 被同一搜索订阅的新版本换掉了
+        last_discount:
+          type: string
+          description: 最近一次读到的优惠（NONE、FREE、2XFREE、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、2X50）；没读过时没有
+        last_discount_end_at:
+          { type: integer, format: int64, description: Unix 秒；优惠的结束时间，没有时没有 }
+        first_free_at: { type: integer, format: int64, description: Unix 秒；第一次读到免费的时间 }
+        message: { type: string, description: 最近一次检查的结果说明 }
+        check_count: { type: integer }
+        failures: { type: integer, description: 连续读不到的次数 }
+        next_check_at: { type: integer, format: int64, description: Unix 秒；不在等时没有 }
+        last_check_at: { type: integer, format: int64 }
+        expires_at: { type: integer, format: int64 }
+        info_hash: { type: string, description: 推送成功以后的种子哈希 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    AppFreeWatchPage:
+      type: object
+      required: [items, total, page, page_size, counts]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AppFreeWatch" }
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+        counts:
+          type: object
+          description: 各状态的条数（不受筛选影响）
+          additionalProperties: { type: integer, format: int64 }
+    AppFreeWatchBatchRequest:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        dry_run: { type: boolean, description: 为真时只算不写 }
+        downloader_id: { type: integer, description: 0 是默认下载器（同 /push） }
+        save_path: { type: string, maxLength: 1024 }
+        category: { type: string, maxLength: 128 }
+        tags: { type: string, maxLength: 255 }
+        days:
+          {
+            type: integer,
+            minimum: 0,
+            maximum: 365,
+            description: 等多久（天），1 到设置里的最长天数（默认 30，最多 365）；0 是设置里的默认等待天数（默认 7）,
+          }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { $ref: "#/components/schemas/AppFreeWatchBatchItem" }
+    AppFreeWatchBatchItem:
+      type: object
+      required: [site, torrent_id]
+      additionalProperties: false
+      properties:
+        site: { type: string, maxLength: 64 }
+        torrent_id: { type: string, description: "只能是字母、数字与 ._-，最多 128 个字符" }
+        title: { type: string }
+        subtitle: { type: string }
+        size:
+          {
+            type: integer,
+            format: int64,
+            description: 字节；不知道时不带，最近搜索过的按搜索结果补,
+          }
+        has_hr: { type: boolean }
+        info_hash:
+          { type: string, description: 40 或 64 位十六进制；种子记录里推送过同一个哈希时跳过 }
+    AppFreeWatchBatchResult:
+      type: object
+      required:
+        [
+          dry_run,
+          total,
+          created,
+          skipped,
+          total_size,
+          unknown_size,
+          watching,
+          limit,
+          downloader_id,
+          downloader,
+          items,
+        ]
+      properties:
+        dry_run: { type: boolean }
+        total: { type: integer }
+        created: { type: integer, description: 登记了几条（dry_run 时是会登记几条） }
+        skipped:
+          type: object
+          description: 按原因数的跳过条数
+          additionalProperties: { type: integer }
+        total_size: { type: integer, format: int64, description: 登记（或会登记）的合计体积 }
+        unknown_size: { type: integer, description: 其中体积不明的个数 }
+        watching:
+          { type: integer, format: int64, description: 登记以后在等的条数（dry_run 时是登记以前） }
+        limit: { type: integer, description: 最多同时在等几条 }
+        downloader_id: { type: integer }
+        downloader: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AppFreeWatchBatchItemResult" }
+    AppFreeWatchBatchItemResult:
+      type: object
+      required: [site, torrent_id, result]
+      properties:
+        site: { type: string }
+        torrent_id: { type: string }
+        result: { type: string, enum: [created, would_create, skipped] }
+        reason:
+          type: string
+          enum: [invalid, duplicate, site_unsupported, exists, pushed, blocked, limit]
+          description: >-
+            跳过的原因：invalid 站点或编号不对、duplicate 同一批里重复、site_unsupported 站点不能等免费、
+            exists 已经有一条记录（不论状态）、pushed 种子记录里推送过、blocked 拉黑了、limit 在等的满了
+        message: { type: string }
+        id: { type: integer, description: 新记录的编号；exists 时是已有的那条 }
+    AppFreeWatchCancel:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: { type: string, maxLength: 100, description: 写进说明，例如「已入库」 }
+    AppGuardStatus:
+      type: object
+      required: [enabled, tripped, sites]
+      properties:
+        enabled:
+          {
+            type: boolean,
+            description: 分享率保护的总开关（关着时不再检测，已触发的站点照样要手动恢复）,
+          }
+        tripped: { type: integer, description: 已触发的站点数 }
+        sites:
+          type: array
+          description: 启用的站点与已触发的站点，已触发的在前
+          items: { $ref: "#/components/schemas/AppGuardSite" }
+    AppGuardSite:
+      type: object
+      required: [site, name, state, disabled, active, paused, pause_pending, resume_pending]
+      properties:
+        site: { type: string, description: 站点 ID（小写） }
+        name: { type: string, description: 显示名 }
+        state: { type: string, enum: [ok, tripped] }
+        signal:
+          type: string
+          enum: [billable, ratio_drop]
+          description: 触发的信号（只在 tripped 时有）：billable 计费下载异常、ratio_drop 分享率异常下降
+        signal_label: { type: string, description: 信号的中文名 }
+        reason: { type: string, description: 触发的原因（中文，带窗口、增量与阈值） }
+        tripped_at: { type: integer, format: int64, description: Unix 秒；只在 tripped 时有 }
+        metrics: { $ref: "#/components/schemas/AppGuardMetrics" }
+        resumed_at: { type: integer, format: int64, description: Unix 秒；最近一次手动恢复的时间 }
+        resumed_by:
+          type: string
+          description: 最近一次经哪个通道恢复：web、api_token、remote_device，或 ChatOps 的通道名（不含用户名与编号）
+        disabled: { type: boolean, description: 站点设置里关掉了保护 }
+        active:
+          {
+            type: boolean,
+            description: 有下载入口（启用的刷流、RSS、等免费或订阅），按检测间隔刷新并判断,
+          }
+        paused: { type: integer, description: 保护暂停着的种子数 }
+        pause_pending:
+          { type: integer, description: 尚未暂停成功的种子数（下载器连不上等，之后重试） }
+        resume_pending: { type: integer, description: 恢复以后尚未成功开始的种子数（之后重试） }
+        last_sample_at: { type: integer, format: int64, description: Unix 秒；最近一个样本的时间 }
+        last_check: { $ref: "#/components/schemas/AppGuardCheck" }
+    AppGuardMetrics:
+      type: object
+      description: 一次评估的数据：站点的 metrics 是触发时的（只在 tripped 时有），last_check 里的是最近一次检测的
+      required:
+        [
+          window_hours,
+          at,
+          billed_bytes,
+          expected_bytes,
+          unexplained_bytes,
+          ratio_before,
+          ratio_now,
+          ratio_adjusted,
+          drop_pct,
+          threshold_bytes,
+          threshold_pct,
+          ledger_partial,
+          partial_judged,
+        ]
+      properties:
+        window_hours: { type: integer }
+        baseline_at:
+          { type: integer, format: int64, description: Unix 秒；基线样本的时间，没有基线时没有 }
+        at: { type: integer, format: int64, description: Unix 秒；这次样本的时间 }
+        billed_bytes: { type: integer, format: int64, description: 窗口内站点计费下载的增量 }
+        expected_bytes:
+          { type: integer, format: int64, description: 窗口内 pt-tools 预计的计费下载增量 }
+        unexplained_bytes:
+          { type: integer, format: int64, description: 两者之差（无法解释的计费下载） }
+        ratio_before: { type: number, description: 基线分享率；下载量为 0 时是 -1 }
+        ratio_now: { type: number, description: 现在的分享率；下载量为 0 时是 -1 }
+        ratio_adjusted:
+          { type: number, description: 扣掉 pt-tools 可解释的下载以后的分享率；下载量为 0 时是 -1 }
+        drop_pct: { type: number, description: 扣掉可解释部分以后分享率的降幅（%） }
+        threshold_bytes: { type: integer, format: int64, description: 计费下载异常的阈值 }
+        threshold_pct: { type: number, description: 分享率下降的阈值（%） }
+        ledger_partial:
+          { type: boolean, description: 这次有下载器没读到，pt-tools 预计的计费下载可能偏小 }
+        missing:
+          type: array
+          description: 没读到的下载器的名字
+          items: { type: string }
+        partial_judged:
+          { type: boolean, description: 有下载器连续 6 小时没读到，已按读到的数据判断 }
+    AppGuardCheck:
+      type: object
+      required: [at, evaluated]
+      properties:
+        at: { type: integer, format: int64, description: Unix 秒 }
+        evaluated: { type: boolean, description: 这次判断了没有 }
+        skip:
+          {
+            type: string,
+            description: 没判断的原因，例如「数据不足 6 小时，还不判断」「有下载器没读到，这次不判断」,
+          }
+        signal: { type: string, enum: [billable, ratio_drop] }
+        reason: { type: string }
+        metrics: { $ref: "#/components/schemas/AppGuardMetrics" }
+    AppGuardResume:
+      type: object
+      additionalProperties: false
+      properties:
+        resume_torrents:
+          type: boolean
+          description: 同时开始保护暂停的种子（不给时是 true）；false 时这些种子保持暂停，保护不再管它们
+    AppGuardResumeResult:
+      type: object
+      required: [site, resume_torrents, resumed, pending, gone, kept, message]
+      properties:
+        site: { type: string }
+        resume_torrents: { type: boolean }
+        resumed: { type: integer, description: 读回确认已开始的种子数 }
+        pending:
+          { type: integer, description: 尚未成功开始的种子数（下载器连不上等，之后自动重试） }
+        gone: { type: integer, description: 已不在下载器里的种子数 }
+        kept: { type: integer, description: 选了不恢复、保持暂停的种子数 }
+        message: { type: string, description: 一句话的结果 }
     AppTaskPage:
       type: object
       required: [items, total, page, page_size]
@@ -2165,6 +2587,9 @@ components:
         active_size: { type: integer, format: int64 }
         today: { $ref: "#/components/schemas/AppBrushStat" }
         total: { $ref: "#/components/schemas/AppBrushStat" }
+        add_paused:
+          type: string
+          description: 运行时段或停刷日期让任务暂停加种时的说明（例如「暂停加种，17:30 起恢复」）；能加种、两样都没有或任务关着时不给
     AppMediaHistoryPage:
       type: object
       required: [items, total, page, page_size]
@@ -3010,13 +3435,16 @@ components:
         page_size: { type: integer }
     AppEpisodeRule:
       type: object
-      required: [group, mode, offset, source, updated_at]
+      required: [group, mode, offset, cross_season, source, updated_at]
       properties:
         group: { type: string, description: "制作组；空的对所有组" }
         mode:
           type: string
           description: "tmdb（按 TMDB 的集号）、period_part（按第几期与上下）、date（按播出日期）或 offset（TMDB 的集号 = 标题里的集号 + offset）"
         offset: { type: integer }
+        cross_season:
+          type: boolean
+          description: "这个组跨季接着编号：标题写的是前面的季的种子按 offset 算作这一季的集，写成这一季的按正常编号（只和小于 0 的 offset 一起用；追第 1 季、选了剧集组的追剧不能用）"
         source: { type: string, description: "manual、ai 或 auto" }
         note: { type: string }
         updated_at: { type: integer, format: int64 }
@@ -3034,6 +3462,9 @@ components:
             maximum: 2000,
             description: "mode 是 offset 时用，不能是 0",
           }
+        cross_season:
+          type: boolean
+          description: "mode 是 offset 时用：这个组跨季接着编号（例如第 2 季第 1 集写成 S01E171），offset 要小于 0，追第 1 季、选了剧集组的追剧不能用；不给是否"
         note: { type: string, maxLength: 255 }
     AppSubscriptionStatus:
       type: object
@@ -3073,6 +3504,14 @@ components:
         model: { type: string, description: "没启用时为空" }
         can_confirm: { type: boolean, description: "调用者能不能确认改动类操作（有 app:write）" }
         chatops: { type: boolean, description: "通知渠道里的非命令消息交不交给助手" }
+        voice:
+          type: boolean
+          description: "服务端配了语音输入（Voltip）：App 显示话筒，录音交给 transcribeAssistantVoice。没配、或者服务端版本还不支持时没有这一项"
+    AppTranscript:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
     AppAssistantConversation:
       type: object
       required: [id, title, entry, running, created_at, updated_at]
@@ -3564,6 +4003,75 @@ components:
         remove_inactive_h: { type: number }
         remove_free_expired_incomplete: { type: boolean }
         remove_with_data: { type: boolean }
+        smart_replace:
+          {
+            type: boolean,
+            description: "择优刷流：任务总体积到上限、又有新种子进不来时，换掉上传效率最低的已下完种子（一轮最多 2 个，要先设任务总体积上限）",
+          }
+        smart_min_keep_h: { type: number, description: "择优刷流只换做种满这么多小时的（0 按 24）" }
+        smart_max_mb_per_gb_h:
+          {
+            type: number,
+            description: "择优刷流只换最近 24 小时上传效率低于这个的（每 GB 每小时上传多少 MB，0 按 50）",
+          }
+        run_windows:
+          type: array
+          description: 运行时段（按主机时区）；空数组是全天都能加种
+          items: { $ref: "#/components/schemas/AppBrushWindow" }
+        run_window_mode:
+          type: string
+          description: inside 时段内加种（空值同）、outside 时段内不加种
+        low_yield_rules:
+          type: array
+          description: 低收益规则组（最多 5 组）：组内条件都满足才删，组与组之间、和单条删种规则之间任一满足即删；空数组是不按组删
+          items: { $ref: "#/components/schemas/AppBrushLowYieldRule" }
+        pause_dates:
+          type: array
+          description: 停刷日期（按主机时区，含首尾两天）：这几天整天不加种，优先于运行时段；空数组是没有
+          items: { $ref: "#/components/schemas/AppBrushDateRange" }
+        off_hours_incomplete:
+          type: string
+          description: 不加种的时段（运行时段与停刷日期）里没下完的种子：空继续下载，remove 删除，pause 暂停、可以加种时恢复
+    AppBrushDateRange:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, description: "开始日期，YYYY-MM-DD" }
+        to: { type: string, description: "结束日期，YYYY-MM-DD（含这一天）" }
+    AppBrushLowYieldRule:
+      type: object
+      required: [window_min, max_upload_kbs]
+      properties:
+        name: { type: string, description: "组名，最多 20 个字；空的时候运行记录里写「第几组」" }
+        window_min: { type: integer, minimum: 5, maximum: 1440, description: "看最近多少分钟" }
+        max_upload_kbs:
+          type: number
+          description: "这段时间的平均上传低于多少 KB/s（必填，大于 0）"
+        min_seeds:
+          type: integer
+          minimum: 0
+          description: "窗口里种子群做种人数的最大值不少于它，0 不看人数"
+        min_size_gb: { type: number, minimum: 0, description: "体积下限（GB），0 不限" }
+        max_size_gb: { type: number, minimum: 0, description: "体积上限（GB），0 不限" }
+        progress:
+          type: string
+          description: "只看哪些种子：空不限、downloading 下载中、completed 已下完"
+    AppBrushWindow:
+      type: object
+      required: [days, start, end]
+      properties:
+        days:
+          type: array
+          description: 星期几（0 是星期日）；空数组是每天。按日子类型选日子时留空
+          items: { type: integer, minimum: 0, maximum: 6 }
+        day_type:
+          type: string
+          enum: [workday, weekend, holiday]
+          description: 按主机内置的节假日日历选日子（不给是按星期）：workday 工作日（含调休上班）、weekend 周末、holiday 工作日里的法定假日
+        start: { type: string, description: "开始，HH:MM" }
+        end:
+          type: string
+          description: "结束，HH:MM；不晚于开始时表示到次日，等于开始是 24 小时"
     AppBrushStatus:
       type: object
       required: [enabled]
@@ -3710,3 +4218,40 @@ components:
         remove_inactive_h: { type: number }
         remove_free_expired_incomplete: { type: boolean }
         remove_with_data: { type: boolean }
+        smart_replace:
+          {
+            type: boolean,
+            description: "择优刷流：任务总体积到上限、又有新种子进不来时，换掉上传效率最低的已下完种子（一轮最多 2 个，要先设任务总体积上限）",
+          }
+        smart_min_keep_h: { type: number, description: "择优刷流只换做种满这么多小时的（0 按 24）" }
+        smart_max_mb_per_gb_h:
+          {
+            type: number,
+            description: "择优刷流只换最近 24 小时上传效率低于这个的（每 GB 每小时上传多少 MB，0 按 50）",
+          }
+        run_windows:
+          type: array
+          nullable: true
+          maxItems: 14
+          description: 运行时段（按主机时区）；空数组是全天都能加种，不给或 null 不变（生成的客户端没设时发 null）
+          items: { $ref: "#/components/schemas/AppBrushWindow" }
+        run_window_mode:
+          type: string
+          nullable: true
+          description: inside 时段内加种、outside 时段内不加种；不给或 null 不变
+        low_yield_rules:
+          type: array
+          nullable: true
+          maxItems: 5
+          description: 低收益规则组；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
+          items: { $ref: "#/components/schemas/AppBrushLowYieldRule" }
+        pause_dates:
+          type: array
+          nullable: true
+          maxItems: 20
+          description: 停刷日期；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
+          items: { $ref: "#/components/schemas/AppBrushDateRange" }
+        off_hours_incomplete:
+          type: string
+          nullable: true
+          description: 空继续下载、remove 删除、pause 暂停（可以加种时恢复）；不给或 null 不变

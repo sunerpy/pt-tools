@@ -42,6 +42,14 @@ class AppBrushInput {
     this.removeInactiveH,
     this.removeFreeExpiredIncomplete,
     this.removeWithData,
+    this.smartReplace,
+    this.smartMinKeepH,
+    this.smartMaxMbPerGbH,
+    this.runWindows,
+    this.runWindowMode,
+    this.lowYieldRules,
+    this.pauseDates,
+    this.offHoursIncomplete,
   });
 
   ///
@@ -276,6 +284,48 @@ class AppBrushInput {
   ///
   bool? removeWithData;
 
+  /// 择优刷流：任务总体积到上限、又有新种子进不来时，换掉上传效率最低的已下完种子（一轮最多 2 个，要先设任务总体积上限）
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  bool? smartReplace;
+
+  /// 择优刷流只换做种满这么多小时的（0 按 24）
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  num? smartMinKeepH;
+
+  /// 择优刷流只换最近 24 小时上传效率低于这个的（每 GB 每小时上传多少 MB，0 按 50）
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  num? smartMaxMbPerGbH;
+
+  /// 运行时段（按主机时区）；空数组是全天都能加种，不给或 null 不变（生成的客户端没设时发 null）
+  List<AppBrushWindow>? runWindows;
+
+  /// inside 时段内加种、outside 时段内不加种；不给或 null 不变
+  String? runWindowMode;
+
+  /// 低收益规则组；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
+  List<AppBrushLowYieldRule>? lowYieldRules;
+
+  /// 停刷日期；空数组是清空，不给或 null 不变（生成的客户端没设时发 null）
+  List<AppBrushDateRange>? pauseDates;
+
+  /// 空继续下载、remove 删除、pause 暂停（可以加种时恢复）；不给或 null 不变
+  String? offHoursIncomplete;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppBrushInput &&
     other.name == name &&
@@ -306,7 +356,15 @@ class AppBrushInput {
     other.removeLowSpeedWindowMin == removeLowSpeedWindowMin &&
     other.removeInactiveH == removeInactiveH &&
     other.removeFreeExpiredIncomplete == removeFreeExpiredIncomplete &&
-    other.removeWithData == removeWithData;
+    other.removeWithData == removeWithData &&
+    other.smartReplace == smartReplace &&
+    other.smartMinKeepH == smartMinKeepH &&
+    other.smartMaxMbPerGbH == smartMaxMbPerGbH &&
+    _deepEquality.equals(other.runWindows, runWindows) &&
+    other.runWindowMode == runWindowMode &&
+    _deepEquality.equals(other.lowYieldRules, lowYieldRules) &&
+    _deepEquality.equals(other.pauseDates, pauseDates) &&
+    other.offHoursIncomplete == offHoursIncomplete;
 
   @override
   int get hashCode =>
@@ -339,10 +397,18 @@ class AppBrushInput {
     (removeLowSpeedWindowMin == null ? 0 : removeLowSpeedWindowMin!.hashCode) +
     (removeInactiveH == null ? 0 : removeInactiveH!.hashCode) +
     (removeFreeExpiredIncomplete == null ? 0 : removeFreeExpiredIncomplete!.hashCode) +
-    (removeWithData == null ? 0 : removeWithData!.hashCode);
+    (removeWithData == null ? 0 : removeWithData!.hashCode) +
+    (smartReplace == null ? 0 : smartReplace!.hashCode) +
+    (smartMinKeepH == null ? 0 : smartMinKeepH!.hashCode) +
+    (smartMaxMbPerGbH == null ? 0 : smartMaxMbPerGbH!.hashCode) +
+    (runWindows == null ? 0 : runWindows!.hashCode) +
+    (runWindowMode == null ? 0 : runWindowMode!.hashCode) +
+    (lowYieldRules == null ? 0 : lowYieldRules!.hashCode) +
+    (pauseDates == null ? 0 : pauseDates!.hashCode) +
+    (offHoursIncomplete == null ? 0 : offHoursIncomplete!.hashCode);
 
   @override
-  String toString() => 'AppBrushInput[name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData]';
+  String toString() => 'AppBrushInput[name=$name, enabled=$enabled, siteName=$siteName, downloaderId=$downloaderId, savePath=$savePath, category=$category, tags=$tags, intervalMin=$intervalMin, section=$section, discounts=$discounts, minFreeRemainMin=$minFreeRemainMin, minSizeGb=$minSizeGb, maxSizeGb=$maxSizeGb, maxSeeders=$maxSeeders, minLeechers=$minLeechers, maxPublishAgeMin=$maxPublishAgeMin, excludeHr=$excludeHr, includeKeywords=$includeKeywords, excludeKeywords=$excludeKeywords, maxDownloading=$maxDownloading, maxTotalSizeGb=$maxTotalSizeGb, maxDailyDownloadGb=$maxDailyDownloadGb, removeSeedTimeH=$removeSeedTimeH, removeRatio=$removeRatio, removeLowSpeedKbs=$removeLowSpeedKbs, removeLowSpeedWindowMin=$removeLowSpeedWindowMin, removeInactiveH=$removeInactiveH, removeFreeExpiredIncomplete=$removeFreeExpiredIncomplete, removeWithData=$removeWithData, smartReplace=$smartReplace, smartMinKeepH=$smartMinKeepH, smartMaxMbPerGbH=$smartMaxMbPerGbH, runWindows=$runWindows, runWindowMode=$runWindowMode, lowYieldRules=$lowYieldRules, pauseDates=$pauseDates, offHoursIncomplete=$offHoursIncomplete]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -491,6 +557,46 @@ class AppBrushInput {
     } else {
       json[r'remove_with_data'] = null;
     }
+    if (this.smartReplace != null) {
+      json[r'smart_replace'] = this.smartReplace;
+    } else {
+      json[r'smart_replace'] = null;
+    }
+    if (this.smartMinKeepH != null) {
+      json[r'smart_min_keep_h'] = this.smartMinKeepH;
+    } else {
+      json[r'smart_min_keep_h'] = null;
+    }
+    if (this.smartMaxMbPerGbH != null) {
+      json[r'smart_max_mb_per_gb_h'] = this.smartMaxMbPerGbH;
+    } else {
+      json[r'smart_max_mb_per_gb_h'] = null;
+    }
+    if (this.runWindows != null) {
+      json[r'run_windows'] = this.runWindows;
+    } else {
+      json[r'run_windows'] = null;
+    }
+    if (this.runWindowMode != null) {
+      json[r'run_window_mode'] = this.runWindowMode;
+    } else {
+      json[r'run_window_mode'] = null;
+    }
+    if (this.lowYieldRules != null) {
+      json[r'low_yield_rules'] = this.lowYieldRules;
+    } else {
+      json[r'low_yield_rules'] = null;
+    }
+    if (this.pauseDates != null) {
+      json[r'pause_dates'] = this.pauseDates;
+    } else {
+      json[r'pause_dates'] = null;
+    }
+    if (this.offHoursIncomplete != null) {
+      json[r'off_hours_incomplete'] = this.offHoursIncomplete;
+    } else {
+      json[r'off_hours_incomplete'] = null;
+    }
     return json;
   }
 
@@ -554,6 +660,18 @@ class AppBrushInput {
             : num.parse('${json[r'remove_inactive_h']}'),
         removeFreeExpiredIncomplete: mapValueOfType<bool>(json, r'remove_free_expired_incomplete'),
         removeWithData: mapValueOfType<bool>(json, r'remove_with_data'),
+        smartReplace: mapValueOfType<bool>(json, r'smart_replace'),
+        smartMinKeepH: json[r'smart_min_keep_h'] == null
+            ? null
+            : num.parse('${json[r'smart_min_keep_h']}'),
+        smartMaxMbPerGbH: json[r'smart_max_mb_per_gb_h'] == null
+            ? null
+            : num.parse('${json[r'smart_max_mb_per_gb_h']}'),
+        runWindows: AppBrushWindow.listFromJson(json[r'run_windows']),
+        runWindowMode: mapValueOfType<String>(json, r'run_window_mode'),
+        lowYieldRules: AppBrushLowYieldRule.listFromJson(json[r'low_yield_rules']),
+        pauseDates: AppBrushDateRange.listFromJson(json[r'pause_dates']),
+        offHoursIncomplete: mapValueOfType<String>(json, r'off_hours_incomplete'),
       );
     }
     return null;

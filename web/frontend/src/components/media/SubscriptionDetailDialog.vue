@@ -3,7 +3,8 @@
  * 订阅详情。剧集（追剧）：每一集的格子（已入库、下载中、缺、等版本、还没播、不追），点一集可以跳过或让它换版本；
  * 集号规则（标题里的集号对不上 TMDB 时）；运行记录（每次搜索找到了什么、为什么没要、推送了哪个），可以立即搜索
  * （推送失败、没找到时重试）；以及订阅下载过的种子（站点、集、分数、状态）与每个文件整理、刮削得怎样：
- * 整理没成的种子能「重新整理」，整理好的能「重新刮削」（整季包与单集一样，一个种子一个按钮）；
+ * 整理没成的种子能「重新整理」，下完了、还没整理的能「整理入库」，整理好的能「重新刮削」（整季包与单集一样，一个种子一个按钮）；
+ * 在下载器里下完、等整理入库的种子与集写「已下完 · 等整理入库」，格子和下载中同色、加斜纹；
  * 站点上下的种子能「不要这个种子」（拉黑，可顺手从下载器删掉、把制作组加进标题排除词）。
  */
 import {
@@ -33,12 +34,16 @@ import {
   seasonEpisode,
 } from "@/utils/media";
 import {
+  CROSS_SEASON_TIP,
   EPISODE_STATES,
   RULE_MODES,
+  episodeLabel,
   episodeState,
+  forecastText,
   isFollow,
   keywordLines,
   lockText,
+  organizeLabel,
   progressText,
   ruleSource,
   ruleText,
@@ -49,8 +54,8 @@ import {
   stepKind,
   subName,
   subStatus,
+  subTorrentStatus,
   torrentSpan,
-  torrentStatus,
 } from "@/utils/subscribe";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, ref, watch } from "vue";
@@ -79,6 +84,10 @@ const legend = computed(() =>
     label: episodeState(st).label,
     n: episodes.value.filter((e) => e.state === st).length,
   })).filter((l) => l.n > 0),
+);
+/** 下载中里种子已经下完、等整理入库的集数（图例里另外写一项） */
+const downloadedCount = computed(
+  () => episodes.value.filter((e) => e.state === "downloading" && e.downloaded).length,
 );
 const followLine = computed(() => {
   const d = detail.value;
@@ -120,9 +129,7 @@ function epNo(n: number) {
 }
 
 function epTitle(e: SubscriptionEpisode) {
-  return [epNo(e.number), e.name, e.air_date, episodeState(e.state).label]
-    .filter(Boolean)
-    .join(" · ");
+  return [epNo(e.number), e.name, e.air_date, episodeLabel(e)].filter(Boolean).join(" · ");
 }
 
 async function act(run: () => Promise<unknown>, ok: string) {
@@ -159,9 +166,23 @@ function unlock(e: SubscriptionEpisode, on: boolean) {
 
 // ---- 集号规则 ----
 const rules = ref<EpisodeRule[]>([]);
-const ruleForm = ref<EpisodeRuleInput>({ group: "", mode: "period_part", offset: 1, note: "" });
+const emptyRule = (): EpisodeRuleInput => ({
+  group: "",
+  mode: "period_part",
+  offset: 1,
+  cross_season: false,
+  note: "",
+});
+const ruleForm = ref<EpisodeRuleInput>(emptyRule());
 const savingRule = ref(false);
 const ruleTip = computed(() => RULE_MODES.find((m) => m.value === ruleForm.value.mode)?.tip ?? "");
+// 跨季接着编号：集号偏移、追第 2 季以后、没选剧集组（剧集组自己换算季集）才能勾
+const canCross = computed(
+  () =>
+    ruleForm.value.mode === "offset" &&
+    (detail.value?.season ?? 0) > 1 &&
+    !detail.value?.episode_group_id,
+);
 
 async function loadRules() {
   if (!props.id) return;
@@ -182,10 +203,11 @@ async function saveRule() {
         group: f.group.trim(),
         mode: f.mode,
         offset: f.mode === "offset" ? f.offset : 0,
+        cross_season: canCross.value && f.cross_season,
         note: f.note.trim(),
       })) ?? [];
     ElMessage.success("已保存集号规则，会尽快按它搜一次");
-    ruleForm.value = { group: "", mode: "period_part", offset: 1, note: "" };
+    ruleForm.value = emptyRule();
     await load();
     emit("changed");
   } catch (e) {
@@ -287,7 +309,7 @@ function organizeTorrent(t: SubscriptionTorrent) {
       const out = organizeOutcome(await subscribeApi.organizeTorrent(id, t.id));
       ElMessage[out.level](out.text);
     },
-    "重新整理失败",
+    `${organizeLabel(t)}失败`,
   );
 }
 
@@ -394,9 +416,11 @@ async function confirmBlock(choice: BlockChoice) {
           targets: [{ downloader_id: t.downloader_id, task_id: t.info_hash }],
         });
         const failed = (resp.results ?? []).find((r) => !r.success);
+        // 数据还被别的种子用着（例如改为辅种的种子和它的原种子）：后端只删种子、留下数据，说明里写明
+        const note = (resp.results ?? []).find((r) => r.success && r.message)?.message;
         if (resp.failed_count > 0)
           ElMessage.warning(`种子没有删掉${failed?.message ? `：${failed.message}` : ""}`);
-        else ElMessage.success("已从下载器删掉这个种子");
+        else ElMessage.success(note ? `已从下载器删掉这个种子：${note}` : "已从下载器删掉这个种子");
       } catch (e) {
         ElMessage.error((e as Error)?.message || "从下载器删除失败");
       }
@@ -454,6 +478,13 @@ watch(
         <div v-if="followLine.length" class="sdd__sub" data-testid="sub-detail-follow">
           <span v-for="t in followLine" :key="t">{{ t }}</span>
         </div>
+        <div
+          v-for="f in detail.forecast ?? []"
+          :key="f.day_index"
+          class="sdd__sub"
+          :data-testid="`sub-detail-forecast-${f.day_index}`">
+          {{ forecastText(f) }}
+        </div>
         <div v-if="keywordLine.length" class="sdd__sub" data-testid="sub-detail-keywords">
           <span v-for="t in keywordLine" :key="t">{{ t }}</span>
         </div>
@@ -479,7 +510,13 @@ watch(
               :key="e.number"
               type="button"
               class="sdd__cell"
-              :class="[`sdd__cell--${e.state}`, { 'is-selected': selected === e.number }]"
+              :class="[
+                `sdd__cell--${e.state}`,
+                {
+                  'is-selected': selected === e.number,
+                  'is-downloaded': e.state === 'downloading' && e.downloaded,
+                },
+              ]"
               :title="epTitle(e)"
               :aria-label="epTitle(e)"
               :aria-pressed="selected === e.number"
@@ -492,6 +529,10 @@ watch(
             <span v-for="l in legend" :key="l.state" class="sdd__legend-item">
               <i class="sdd__dot" :class="`sdd__cell--${l.state}`" />{{ l.label }} {{ l.n }}
             </span>
+            <span v-if="downloadedCount" class="sdd__legend-item">
+              <i class="sdd__dot sdd__cell--downloading is-downloaded" />已下完、等整理入库
+              {{ downloadedCount }}
+            </span>
           </div>
         </div>
         <div v-if="current" class="sdd__ep" data-testid="sub-ep-detail">
@@ -499,7 +540,7 @@ watch(
             <span class="sdd__epno">{{ epNo(current.number) }}</span>
             <span v-if="current.name">{{ current.name }}</span>
             <PtStatusPill :tone="episodeState(current.state).tone" size="sm">{{
-              episodeState(current.state).label
+              episodeLabel(current)
             }}</PtStatusPill>
           </div>
           <div class="sdd__sub">
@@ -577,14 +618,23 @@ watch(
           <el-select v-model="ruleForm.mode" size="small" data-testid="sub-rule-mode">
             <el-option v-for="m in RULE_MODES" :key="m.value" :value="m.value" :label="m.label" />
           </el-select>
-          <el-input-number
-            v-if="ruleForm.mode === 'offset'"
-            v-model="ruleForm.offset"
-            size="small"
-            :min="-2000"
-            :max="2000"
-            controls-position="right"
-            data-testid="sub-rule-offset" />
+          <!-- 偏移与跨季的勾选项在同一格里：表单的列数不变 -->
+          <div v-if="ruleForm.mode === 'offset'" class="sdd__rule-offset">
+            <el-input-number
+              v-model="ruleForm.offset"
+              size="small"
+              :min="-2000"
+              :max="2000"
+              controls-position="right"
+              data-testid="sub-rule-offset" />
+            <el-checkbox
+              v-if="canCross"
+              v-model="ruleForm.cross_season"
+              size="small"
+              data-testid="sub-rule-cross"
+              >跨季接着编号</el-checkbox
+            >
+          </div>
           <el-input
             v-model="ruleForm.note"
             size="small"
@@ -600,6 +650,7 @@ watch(
           >
         </div>
         <div class="field-tip">{{ ruleTip }}</div>
+        <div v-if="canCross" class="field-tip">{{ CROSS_SEASON_TIP }}</div>
       </div>
 
       <div class="sdd__section">
@@ -666,9 +717,12 @@ watch(
           <div v-for="t in detail.torrent_list" :key="t.id" class="sdd__torrent">
             <div class="sdd__ttitle">{{ t.title }}</div>
             <div class="sdd__sub">
-              <PtStatusPill :tone="torrentStatus(t.status).tone" size="sm">{{
-                torrentStatus(t.status).label
-              }}</PtStatusPill>
+              <PtStatusPill
+                :tone="subTorrentStatus(t).tone"
+                size="sm"
+                :data-testid="`sub-torrent-status-${t.id}`"
+                >{{ subTorrentStatus(t).label }}</PtStatusPill
+              >
               <PtStatusPill v-if="t.blocked" tone="neutral" size="sm">已拉黑</PtStatusPill>
               <span>{{ t.adopted ? "下载器里已有的" : t.site_name }}</span>
               <span v-if="torrentSpan(t)">{{ torrentSpan(t) }}</span>
@@ -676,6 +730,12 @@ watch(
               <span>{{ formatShortDateTime(t.created_at) }}</span>
             </div>
             <div v-if="t.message" class="sdd__sub">{{ t.message }}</div>
+            <div
+              v-if="t.status === 'downloading' && t.slow_note"
+              class="sdd__sub sdd__slow"
+              :data-testid="`sub-torrent-slow-${t.id}`">
+              {{ t.slow_note }}
+            </div>
             <ul
               v-if="t.files?.length"
               class="sdd__files"
@@ -692,6 +752,9 @@ watch(
                   size="sm"
                   >{{ fileScrape(f)?.label }}</PtStatusPill
                 >
+                <span v-if="f.probe" class="sdd__muted" :data-testid="`sub-file-probe-${f.id}`">{{
+                  f.probe
+                }}</span>
                 <span v-if="f.retrying" class="sdd__muted">正在自动重试</span>
                 <span v-else-if="f.next_retry_at && f.status === 'failed'" class="sdd__muted"
                   >{{ formatShortDateTime(f.next_retry_at) }} 自动重试</span
@@ -714,7 +777,7 @@ watch(
                 :disabled="Boolean(torrentBusy) && torrentBusy !== `organize-${t.id}`"
                 :data-testid="`sub-torrent-organize-${t.id}`"
                 @click="organizeTorrent(t)"
-                >重新整理</el-button
+                >{{ organizeLabel(t) }}</el-button
               >
               <el-button
                 v-if="t.can_rescrape"
@@ -789,6 +852,11 @@ watch(
   color: var(--pt-t3);
 }
 
+/* 下载停了、很慢：用提醒色，和别的说明分开 */
+.sdd__slow {
+  color: var(--pt-warn);
+}
+
 .sdd__section {
   display: flex;
   flex-direction: column;
@@ -847,6 +915,23 @@ watch(
 
 .sdd__cell--downloading {
   --c: var(--pt-info);
+}
+
+/* 下完、等整理入库：和下载中同色，加斜纹 */
+.sdd__cell.is-downloaded {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--c) 30%, transparent) 0 4px,
+    color-mix(in srgb, var(--c) 10%, transparent) 4px 8px
+  );
+}
+
+.sdd__dot.is-downloaded {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--c) 0 2px,
+    color-mix(in srgb, var(--c) 35%, transparent) 2px 4px
+  );
 }
 
 .sdd__cell--missing {
@@ -942,6 +1027,12 @@ watch(
 .sdd__rule-form {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.sdd__rule-offset {
+  display: flex;
   align-items: center;
   gap: 8px;
 }

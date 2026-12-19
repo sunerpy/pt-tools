@@ -729,6 +729,18 @@ export const KNOWN_SITES: KnownSite[] = [
     cookieNames: ["ffid", "ff1", "ff2"],
     syncField: "cookie",
   },
+  {
+    // TTG 是站点自己的程序（页面像早年的 TBSource，不是 NexusPHP）。登录 Cookie 的名字没有核实（用户提交的采集包里
+    // 没有 Cookie）：先按这一系程序常见的 uid、pass 认，认不出时按像登录用的 Cookie 整组交给 pt-tools 先验证再保存
+    // （见 cookie-reader.ts）
+    id: "ttg",
+    name: "TTG",
+    domains: ["totheglory.im"],
+    schema: "TTG",
+    authMethod: "cookie",
+    cookieNames: ["uid", "pass"],
+    syncField: "cookie",
+  },
 ];
 
 /**

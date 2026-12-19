@@ -61,6 +61,38 @@ func DownloaderFiles(files []downloader.TorrentFile) []FileEntry {
 	return out
 }
 
+// MatchLayout 比较种子里的文件与下载器里原种子的文件，认出原种子是按哪种内容布局放的（#933）：
+// 完全一样是原始；单文件种子被放进与文件同名（去掉扩展名）的文件夹是创建子文件夹；多文件种子的顶层文件夹被去掉是不创建子文件夹。
+// qBittorrent 加入种子时按「Torrent 内容布局」改写路径，下载器给的文件列表是改写以后的。都对不上时第三个返回值写明按原样比的第一处差别。
+// 去扩展名按最后一个点算：qBittorrent 对 .tar.gz 这类多段扩展名会去掉整段（文件夹叫 foo，不是 foo.tar），
+// 这种单文件种子认不出来，照旧记为不一致（PT 站的单文件种子基本是视频，没有这种扩展名）。
+func MatchLayout(torrent, onDisk []FileEntry) (layout string, ok bool, why string) {
+	same, why := SameFiles(torrent, onDisk)
+	if same {
+		return downloader.ContentLayoutOriginal, true, ""
+	}
+	if len(torrent) == 1 && !strings.Contains(torrent[0].Path, "/") {
+		name := torrent[0].Path
+		folder := strings.TrimSuffix(name, path.Ext(name))
+		if ok, _ := SameFiles([]FileEntry{{Path: folder + "/" + name, Size: torrent[0].Size}}, onDisk); ok {
+			return downloader.ContentLayoutSubfolder, true, ""
+		}
+		return "", false, why
+	}
+	stripped := make([]FileEntry, 0, len(torrent))
+	for _, f := range torrent {
+		_, rest, found := strings.Cut(f.Path, "/")
+		if !found {
+			return "", false, why
+		}
+		stripped = append(stripped, FileEntry{Path: rest, Size: f.Size})
+	}
+	if ok, _ := SameFiles(stripped, onDisk); ok {
+		return downloader.ContentLayoutNoSubfolder, true, ""
+	}
+	return "", false, why
+}
+
 // SameFiles 报告两份文件列表是否完全一样（路径与大小逐个相同，顺序无关）。不一样时第二个返回值写明第一处差别。
 // 辅种只有在文件完全一样时才加：同一份数据才能被新种子校验到 100%。
 func SameFiles(a, b []FileEntry) (bool, string) {

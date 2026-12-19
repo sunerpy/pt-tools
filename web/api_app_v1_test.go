@@ -88,12 +88,17 @@ type appReq struct {
 	method, path, body string
 	bearer             string
 	session            bool
+	// contentType 不为空时用它（默认有请求体时是 application/json）
+	contentType string
 }
 
 func (e *appEnv) do(q appReq) *httptest.ResponseRecorder {
 	e.t.Helper()
 	req := httptest.NewRequest(q.method, q.path, bytes.NewBufferString(q.body))
-	if q.body != "" {
+	switch {
+	case q.contentType != "":
+		req.Header.Set("Content-Type", q.contentType)
+	case q.body != "":
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if q.bearer != "" {
@@ -174,6 +179,16 @@ func TestAppAPI_TokensCannotReachSessionAPIs(t *testing.T) {
 		{http.MethodPost, "/api/media/organize/preview"},
 		{http.MethodGet, "/api/downloader-torrents"},
 		{http.MethodPost, "/api/v2/torrents/push"},
+		// 等免费的设置、统计与搜索订阅（#935 P2、P3）只给网页会话
+		{http.MethodGet, "/api/free-watches/settings"},
+		{http.MethodPut, "/api/free-watches/settings"},
+		{http.MethodGet, "/api/free-watches/stats"},
+		{http.MethodGet, "/api/free-watch-searches"},
+		{http.MethodPost, "/api/free-watch-searches"},
+		{http.MethodPost, "/api/free-watch-searches/preview"},
+		{http.MethodPut, "/api/free-watch-searches/1"},
+		{http.MethodDelete, "/api/free-watch-searches/1"},
+		{http.MethodPost, "/api/free-watch-searches/1/run"},
 	} {
 		w := e.do(appReq{method: c.method, path: c.path, bearer: all, body: "{}"})
 		assert.Contains(t, []int{http.StatusUnauthorized, http.StatusFound}, w.Code, "%s %s 回了 %d", c.method, c.path, w.Code)
@@ -198,6 +213,8 @@ var appReadPosts = map[string]bool{
 	"DELETE /assistant/conversations/{id}":        true,
 	"POST /assistant/conversations/{id}/messages": true,
 	"POST /assistant/conversations/{id}/cancel":   true,
+	// 语音识别只把录音交给 Voltip、回文字，不改动任何东西
+	"POST /assistant/transcribe": true,
 	// 模板预览只渲染示例数据，不保存
 	"POST /templates/preview": true,
 	// 配置的预览只算会改什么，不保存

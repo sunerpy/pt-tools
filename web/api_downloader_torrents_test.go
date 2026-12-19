@@ -2,12 +2,14 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -200,6 +203,7 @@ func TestApiAddDownloaderTorrent_TorrentFileSuccess(t *testing.T) {
 	server, _ := setupServerWithFakeDownloader(t, fake)
 	require.NoError(t, global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
 		Where("1 = 1").Update("cleanup_disk_protect", false).Error)
+	f := withForgetReseeder(t)
 
 	req := AddDownloaderTorrentRequest{
 		DownloaderIDs: []uint{1},
@@ -217,25 +221,112 @@ func TestApiAddDownloaderTorrent_TorrentFileSuccess(t *testing.T) {
 	var resp AddDownloaderTorrentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, 1, resp.SuccessCount)
+	assert.Equal(t, []uint{1}, f.forgotIDs(), "推送前辅种丢掉这台下载器的种子列表缓存（#933 刷流评审）")
 }
 
-func TestApiAddDownloaderTorrent_AddErrorReleasesBudget(t *testing.T) {
-	fake := &fakeDownloader{addErr: assertErr("addfail"), freSpace: 1 << 40}
-	server, _ := setupServerWithFakeDownloader(t, fake)
-	require.NoError(t, global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
-		Where("1 = 1").Update("cleanup_disk_protect", false).Error)
+// forgetPushReseeder 是只记下「丢掉哪台下载器的种子列表缓存」的假推送前辅种。
+type forgetPushReseeder struct {
+	mu     sync.Mutex
+	forgot []uint
+}
 
+func (f *forgetPushReseeder) CheckPushReseed(context.Context, internal.PushReseedQuery) (internal.PushReseedResult, error) {
+	return internal.PushReseedResult{}, nil
+}
+
+func (f *forgetPushReseeder) PushReseedState(context.Context, internal.PushReseedKey) internal.PushReseedState {
+	return internal.PushReseedState{}
+}
+
+func (f *forgetPushReseeder) ForgetPushList(id uint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgot = append(f.forgot, id)
+}
+
+func (f *forgetPushReseeder) forgotIDs() []uint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]uint(nil), f.forgot...)
+}
+
+func withForgetReseeder(t *testing.T) *forgetPushReseeder {
+	t.Helper()
+	f := &forgetPushReseeder{}
+	internal.SetPushReseeder(f)
+	t.Cleanup(func() { internal.SetPushReseeder(nil) })
+	return f
+}
+
+// 下载器页面加种子、开着磁盘保护：加入时预留着种子大小；加入报错或下载器回没加上时还回去，加上了就留着
+// （等种子出现在下载器里或过期再放）。
+func TestApiAddDownloaderTorrent_AddErrorReleasesBudget(t *testing.T) {
+	cases := []struct {
+		name   string
+		result downloader.AddTorrentResult
+		err    error
+		kept   bool
+		msg    string
+	}{
+		{name: "加入报错", err: assertErr("addfail"), msg: "addfail"},
+		{name: "下载器没加上", result: downloader.AddTorrentResult{Message: "已经有了"}, msg: "已经有了"},
+		{name: "加上了", result: downloader.AddTorrentResult{Success: true, Message: "ok", Hash: "h"}, kept: true, msg: "ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			internal.GetDiskBudget().Reset()
+			t.Cleanup(func() { internal.GetDiskBudget().Reset() })
+			during := int64(-1)
+			fake := &fakeDownloader{addResult: tc.result, addErr: tc.err, freSpace: 1 << 40}
+			fake.onAdd = func() { during = internal.GetDiskBudget().Reserved() }
+			server, _ := setupServerWithFakeDownloader(t, fake)
+			// 先写下全局设置这一行（测试库里本来没有，没有时按默认值），再打开磁盘保护
+			gs, err := server.store.GetGlobalSettings()
+			require.NoError(t, err)
+			require.NoError(t, server.store.SaveGlobalSettings(gs))
+			upd := global.GlobalDB.DB.Model(&models.SettingsGlobal{}).
+				Where("1 = 1").Updates(map[string]any{"cleanup_disk_protect": true, "cleanup_min_disk_space_gb": 10})
+			require.NoError(t, upd.Error)
+			require.Equal(t, int64(1), upd.RowsAffected, "开着磁盘保护，保底 10 GB")
+
+			body, _ := json.Marshal(AddDownloaderTorrentRequest{
+				DownloaderIDs: []uint{1}, TorrentBase64: base64.StdEncoding.EncodeToString(minimalTorrentBytes(1024)),
+			})
+			w := httptest.NewRecorder()
+			server.apiAddDownloaderTorrent(w, httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/add", bytes.NewReader(body)))
+			require.Equal(t, http.StatusOK, w.Code)
+			var resp AddDownloaderTorrentResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			require.Len(t, resp.Results, 1)
+			assert.Equal(t, tc.msg, resp.Results[0].Message, "走到了加入这一步")
+			assert.Equal(t, int64(1024), during, "加入时预留着种子大小")
+			if tc.kept {
+				assert.Equal(t, 1, resp.SuccessCount)
+				assert.Equal(t, int64(1024), internal.GetDiskBudget().Reserved(), "加上了的预留留着")
+				return
+			}
+			assert.Equal(t, 1, resp.FailedCount)
+			assert.Zero(t, internal.GetDiskBudget().Reserved(), "没加上就还回去")
+		})
+	}
+}
+
+// 下载器页面加种子报错时也让推送前辅种丢掉这台下载器的种子列表缓存：响应超时但其实加进去了（#933 刷流评审）。
+func TestApiAddDownloaderTorrent_AddErrorForgetsPushList(t *testing.T) {
+	fake := &fakeDownloader{addErr: assertErr("timeout"), freSpace: 1 << 40}
+	server, _ := setupServerWithFakeDownloader(t, fake)
+	f := withForgetReseeder(t)
 	body, _ := json.Marshal(AddDownloaderTorrentRequest{
-		DownloaderIDs: []uint{1},
-		MagnetLink:    "magnet:?xt=urn:btih:abc",
+		DownloaderIDs: []uint{1}, TorrentBase64: base64.StdEncoding.EncodeToString(minimalTorrentBytes(1024)),
 	})
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/add", bytes.NewReader(body))
-	server.apiAddDownloaderTorrent(w, r)
+	server.apiAddDownloaderTorrent(w, httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/add", bytes.NewReader(body)))
 	require.Equal(t, http.StatusOK, w.Code)
 	var resp AddDownloaderTorrentResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, 1, resp.FailedCount)
+	require.Len(t, resp.Results, 1)
+	assert.Equal(t, "timeout", resp.Results[0].Message, "走到了加入这一步")
+	assert.Equal(t, []uint{1}, f.forgotIDs())
 }
 
 // ==== merged from api_downloader_torrents_cov3_test.go ====
@@ -1459,5 +1550,88 @@ func TestApiDownloaderTorrents_ReportsPerDownloaderFailures(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
 		_, present := raw["failures"]
 		assert.False(t, present, "没有失败时不该多出一个空数组字段，响应体应保持干净")
+	})
+}
+
+// 连数据删时，数据还被这一批以外的种子用着（辅种和原种子共用一份数据）：只删种子、留下数据，结果里写明；
+// 一起删的照常连数据删；读不到种子列表时不删（#933 订阅评审：追剧「不要这个种子」连数据删会删掉原种子的数据）。
+func TestApiDownloaderTorrentActions_KeepSharedData(t *testing.T) {
+	shared := []downloader.Torrent{
+		{ID: "a", InfoHash: "aaaa", Name: "Movie", SavePath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+		{ID: "b", InfoHash: "bbbb", Name: "Movie", SavePath: "/data", State: downloader.TorrentSeeding, Progress: 1}, // 辅种：同一份数据
+		{ID: "c", InfoHash: "cccc", Name: "Other", SavePath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+	}
+	act := func(t *testing.T, server *Server, ids ...string) BatchTorrentActionResponse {
+		t.Helper()
+		targets := make([]TorrentActionTarget, 0, len(ids))
+		for _, id := range ids {
+			targets = append(targets, TorrentActionTarget{DownloaderID: 1, TaskID: id})
+		}
+		body, _ := json.Marshal(BatchTorrentActionRequest{Action: "delete_with_files", Targets: targets})
+		w := httptest.NewRecorder()
+		server.apiDownloaderTorrentActions(w, httptest.NewRequest(http.MethodPost, "/api/downloader-torrents/batch-action", bytes.NewReader(body)))
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp BatchTorrentActionResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		return resp
+	}
+	t.Run("别的种子还用着：只删种子", func(t *testing.T) {
+		fake := &fakeDownloader{torrents: shared}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "b", "c")
+		assert.Equal(t, 2, resp.SuccessCount)
+		assert.Equal(t, []string{"b data=false", "c data=true"}, fake.removed)
+		for _, r := range resp.Results {
+			if r.TaskID == "b" {
+				assert.Equal(t, sharedDataKeptNote, r.Message)
+			} else {
+				assert.Empty(t, r.Message)
+			}
+		}
+	})
+	t.Run("一起删：连数据删", func(t *testing.T) {
+		fake := &fakeDownloader{torrents: shared}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		act(t, server, "a", "b")
+		assert.Equal(t, []string{"a,b data=true"}, fake.removed)
+	})
+	t.Run("读不到平铺种子的文件列表：只删种子，写明没法确认", func(t *testing.T) {
+		// qBittorrent 不建子文件夹的多文件种子（内容路径就是保存路径）要比对文件列表才知道共不共用
+		flat := []downloader.Torrent{
+			{ID: "f1", InfoHash: "f1f1", Name: "Pack1", SavePath: "/data", ContentPath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "f2", InfoHash: "f2f2", Name: "Pack2", SavePath: "/data", ContentPath: "/data", State: downloader.TorrentSeeding, Progress: 1},
+		}
+		fake := &fakeDownloader{torrents: flat, filesErr: errors.New("读不了")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "f1")
+		assert.Equal(t, 1, resp.SuccessCount)
+		assert.Equal(t, []string{"f1 data=false"}, fake.removed)
+		require.Len(t, resp.Results, 1)
+		assert.Equal(t, unsureDataKeptNote, resp.Results[0].Message)
+	})
+	t.Run("一起删的互相共用、外面只有读不到文件列表的：写没法确认", func(t *testing.T) {
+		// a、b 是同一份数据、一起删；c 是保存在同一目录里的平铺种子，读不到文件列表
+		list := []downloader.Torrent{
+			{ID: "a", InfoHash: "aaaa", Name: "X", SavePath: "/data", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "b", InfoHash: "bbbb", Name: "X", SavePath: "/data", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+			{ID: "c", InfoHash: "cccc", Name: "Pack", SavePath: "/data/X", ContentPath: "/data/X", State: downloader.TorrentSeeding, Progress: 1},
+		}
+		fake := &fakeDownloader{torrents: list, filesErr: errors.New("读不了")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "a", "b")
+		assert.Equal(t, 2, resp.SuccessCount)
+		assert.Equal(t, []string{"a,b data=false"}, fake.removed)
+		require.Len(t, resp.Results, 2)
+		for _, r := range resp.Results {
+			assert.Equal(t, unsureDataKeptNote, r.Message, r.TaskID)
+		}
+	})
+	t.Run("读不到种子列表：不删", func(t *testing.T) {
+		fake := &fakeDownloader{torrents: shared, listErr: errors.New("连不上")}
+		server, _ := setupServerWithFakeDownloader(t, fake)
+		resp := act(t, server, "b")
+		assert.Equal(t, 1, resp.FailedCount)
+		assert.Contains(t, resp.Results[0].Message, "没法确认数据有没有别的种子用着")
+		assert.Empty(t, fake.removed)
 	})
 }

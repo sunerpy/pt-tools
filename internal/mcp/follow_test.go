@@ -41,7 +41,7 @@ func followReply(req Request) Response {
 		}
 		return ok(`{"next":[1792944000,1793548800,1794153600]}`)
 	case req.Method == http.MethodGet && req.Path == "/subscriptions/3/episode-rules":
-		return ok(`[{"group":"PTerWEB","mode":"period_part","offset":0,"source":"manual"}]`)
+		return ok(`[{"group":"PTerWEB","mode":"period_part","offset":0,"source":"manual"},{"group":"GRP","mode":"offset","offset":-9,"cross_season":true,"source":"manual"}]`)
 	case req.Method == http.MethodGet && strings.HasPrefix(req.Path, "/media/history"):
 		return ok(`{"items":[{"id":31,"media_type":"tv","title":"现在就出发","library":"综艺","status":"done"},{"id":32,"title":"现在就出发","status":"failed"}]}`)
 	}
@@ -165,6 +165,15 @@ func TestEpisodeRuleTools(t *testing.T) {
 	text, isErr, _ = e.call("save_episode_rule", map[string]any{"id": 3, "mode": "guess"})
 	assert.True(t, isErr, "mode 只收那四种")
 	assert.Contains(t, text, "参数不对")
+	text, isErr, _ = e.call("save_episode_rule", map[string]any{"id": 3, "group": "PTerWEB", "mode": "offset", "offset": -170, "cross_season": true})
+	require.False(t, isErr, text)
+	assert.Equal(t, []Change{{Label: "制作组 PTerWEB的集号", Before: "按第几期与上下", After: "集号偏移 -170（跨季接着编号）"}}, decodePreview(t, text).Changes)
+	text, isErr, _ = e.call("save_episode_rule", map[string]any{"id": 3, "group": "GRP", "mode": "offset", "offset": -8})
+	require.False(t, isErr, text)
+	assert.Equal(t, []Change{{Label: "制作组 GRP的集号", Before: "集号偏移 -9（跨季接着编号）", After: "集号偏移 -8"}}, decodePreview(t, text).Changes)
+	text, isErr, _ = e.call("save_episode_rule", map[string]any{"id": 3, "mode": "offset", "offset": 170, "cross_season": true})
+	assert.True(t, isErr)
+	assert.Contains(t, text, "要小于 0")
 
 	text, isErr, _ = e.call("delete_episode_rule", map[string]any{"id": 3, "group": "XX"})
 	assert.True(t, isErr)
@@ -182,7 +191,12 @@ func TestEpisodeRuleTools(t *testing.T) {
 	require.False(t, isErr)
 	last = e.backend.got()[len(e.backend.got())-1]
 	body, _ := json.Marshal(last.Body)
-	assert.JSONEq(t, `{"group":"XX","mode":"date","offset":0,"note":"按日期"}`, string(body))
+	assert.JSONEq(t, `{"group":"XX","mode":"date","offset":0,"cross_season":false,"note":"按日期"}`, string(body))
+	_, isErr, _ = e.call("save_episode_rule", map[string]any{"id": 3, "group": "GRP", "mode": "offset", "offset": -9, "cross_season": true, "confirm": true})
+	require.False(t, isErr)
+	last = e.backend.got()[len(e.backend.got())-1]
+	body, _ = json.Marshal(last.Body)
+	assert.JSONEq(t, `{"group":"GRP","mode":"offset","offset":-9,"cross_season":true,"note":""}`, string(body))
 }
 
 // 定时预览：时间另外写成 pt-tools 所在时区的文字

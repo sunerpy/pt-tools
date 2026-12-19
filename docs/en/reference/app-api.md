@@ -65,6 +65,11 @@ An error responds with `{"error": "code", "message": "explanation"}`. `message` 
 | POST   | `/torrents/purge`                             | Operate          | Delete a torrent completely using the search result                           |
 | POST   | `/search`                                     | Read             | Multi-site search                                                             |
 | POST   | `/push`                                       | Operate          | Push a search result to a downloader                                          |
+| GET    | `/free-watches`                               | Read             | Wait-for-free records                                                         |
+| POST   | `/free-watches/batch`                         | Operate          | Register wait-for-free in bulk (`dry_run` only computes)                      |
+| POST   | `/free-watches/{id}/cancel`                   | Operate          | Cancel a waiting record                                                       |
+| GET    | `/guard`                                      | Read             | Ratio guard: the state of each site                                           |
+| POST   | `/guard/{site}/resume`                        | Operate          | Resume a tripped site by hand                                                 |
 | GET    | `/tasks`                                      | Read             | Task list (push records)                                                      |
 | GET    | `/brush/tasks`                                | Read             | Brush tasks                                                                   |
 | GET    | `/brush/stats`                                | Read             | Brush earnings by day, week, month, quarter or year                           |
@@ -97,6 +102,7 @@ An error responds with `{"error": "code", "message": "explanation"}`. `message` 
 | GET    | `/images/tmdb/{size}/{file}`                  | Read             | A TMDB image (poster), fetched by pt-tools                                    |
 | GET    | `/updates`                                    | Read             | Whether a newer release exists                                                |
 | GET    | `/assistant/status`                           | Read             | Whether the AI assistant is on, its model, and whether you can confirm        |
+| POST   | `/assistant/transcribe`                       | Read             | Have Voltip turn a recording into text                                        |
 | GET    | `/assistant/conversations`                    | Read             | Your AI assistant conversations                                               |
 | POST   | `/assistant/conversations`                    | Read             | Create a conversation, optionally sending the first message                   |
 | GET    | `/assistant/conversations/{id}`               | Read             | A conversation's messages and pending actions                                 |
@@ -114,7 +120,7 @@ An error responds with `{"error": "code", "message": "explanation"}`. `message` 
 | POST   | `/config/{resource}/preview`                  | Config + Read    | Preview a change: before, after and impact                                    |
 | POST   | `/config/{resource}/changes`                  | Config + Operate | Save a change                                                                 |
 
-Paths leave out the `/api/app/v1` prefix. Search, recognition, the organise preview, the template preview and the configuration preview send their content with POST but need only Read. Every call a token makes to an Operate endpoint, including calls refused for lack of permission, is recorded under ChatOps → Audit log (操作审计) with the channel API token (API 令牌); a push that was stopped and batch actions with failures are recorded as errors even though the response is 200.
+Paths leave out the `/api/app/v1` prefix. Search, recognition, the organise preview, the template preview and the configuration preview send their content with POST but need only Read. Every call a token makes to an Operate endpoint, including calls refused for lack of permission, is recorded under ChatOps → Audit log (操作审计) with the channel API token (API 令牌); a push that was stopped and batch actions with failures are recorded as errors even though the response is 200; a push stopped by the ratio guard is recorded as denied (`denied:ratio_guard`).
 
 ## Basics
 
@@ -213,7 +219,7 @@ Each item has `downloader_id`, `downloader`, `task_id`, `info_hash`, `title`, `p
 { "action": "pause", "targets": [{ "downloader_id": 1, "task_id": "task_id from /torrents" }] }
 ```
 
-`action` is `pause`, `resume`, `delete` (removes the torrent and keeps its data) or `delete_with_files` (removes the data too); `targets` holds 1 to 100 torrents. The response has `succeeded`, `failed` and per-torrent `results` (`downloader_id`, `task_id`, `success`, `message`).
+`action` is `pause`, `resume`, `delete` (removes the torrent and keeps its data) or `delete_with_files` (removes the data too; when other torrents outside the batch in the same downloader still use the data, such as a cross-seed, or when the file list cannot be read to confirm it, only the torrent is removed and the data kept, and the result's `message` says so; when the downloader's torrents cannot be read, nothing is removed and the result is a failure); `targets` holds 1 to 100 torrents. The response has `succeeded`, `failed` and per-torrent `results` (`downloader_id`, `task_id`, `success`, `message`).
 
 ### Deleting a torrent completely
 
@@ -246,6 +252,7 @@ pt-tools first reads every downloader again: when one cannot be read, or the sea
 | `category`    | Category                                                                                                                                         |
 | `free_only`   | Free torrents only                                                                                                                               |
 | `min_seeders` | Minimum number of seeders                                                                                                                        |
+| `section`     | M-Team only: `normal` for the general section, `adult` for the adult section; empty means general. Other sites ignore it                         |
 
 The response:
 
@@ -264,7 +271,77 @@ Pushes one torrent to a downloader: pt-tools downloads the torrent file from the
 
 `save_path` is a folder as the downloader sees it; when empty, the downloader's own default folder is used. The folders preset for each downloader under Downloader settings in the web UI are in `directories` from [`GET /mobile/options`](#mobile-editors-and-statistics-export). Separate several `tags` with commas. The categories and tags a downloader already has come from [`GET /downloaders/{id}/labels`](#get-downloadersidlabels); when pushing to Transmission, `category` becomes the first label.
 
-The response has `success`, `skipped` (the downloader already has this torrent), `message`, `info_hash`, `downloader_id` and `downloader`. When disk space protection or the site seeding capacity stops the push, `success` is `false` and `message` gives the reason, still with status 200; when the torrent file cannot be downloaded, the status is 502. If the torrent was found by a search shortly before, its size, H&R, free status and free expiry from the search result are recorded with the task (H&R protection and free-expiry cleanup use them).
+The response has `success`, `skipped` (the downloader already has this torrent), `message`, `info_hash`, `downloader_id` and `downloader`. When disk space protection, the site seeding capacity or the [ratio guard](#ratio-guard) stops the push, `success` is `false` and `message` gives the reason, still with status 200; when the torrent file cannot be downloaded, the status is 502. If the torrent was found by a search shortly before, its size, H&R, free status and free expiry from the search result are recorded with the task (H&R protection and free-expiry cleanup use them).
+
+## Waiting for free
+
+These endpoints exist when `features` in `/meta` contains `free_watch`. Registering in bulk only writes wait-for-free records and never pushes: once a torrent is free, the background check reads its details again and pushes it through the usual free check and push gates, see [waiting for free](../guide/torrent-search.md#waiting-for-free).
+
+### GET /free-watches
+
+Wait-for-free records, newest first. Query parameters: `status` (`watching`, `pushed`, `expired`, `canceled`, `failed`), `source` (`manual` single web registration, `batch` web multi-select, `app` App API, `search` a search subscription on the web; `manual` also covers older records without a source), `site` (case-insensitive), `torrent_id`, `q` (searches titles, up to 100 characters), `page`, `page_size` (at most 100). The response has `items`, `total`, `page`, `page_size` and `counts` (records per status, not affected by the filters). Each record has `id`, `site`, `torrent_id`, `title`, `size`, `has_hr`, `downloader_id`, `downloader`, `status`, `source`, `message` (the last check's result), `check_count`, `failures`, `next_check_at`, `last_check_at`, `expires_at`, `info_hash` (the hash after the push) and more; times are Unix seconds. An ended record has `end_reason` (`pushed` pushed once free, `duplicate` already in the downloader at push time, `elsewhere` downloaded elsewhere, `expired` ended, `failed` could not be read repeatedly, `user` cancelled, `blocked` blocked, `replaced` replaced by a newer release from the same search subscription); a record whose discount was read has `last_discount` (`NONE`, `FREE`, `2XFREE`, `PERCENT_50` and so on) and `last_discount_end_at`, and one that was seen free has `first_free_at`.
+
+### POST /free-watches/batch
+
+Registers up to 200 torrents at once. With `dry_run` set to `true` nothing is saved, and the response is the same as for a real registration.
+
+| Field                           | Description                                                                                                                                        |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items`                         | Required; each has `site` and `torrent_id`, optionally `title`, `subtitle`, `size`, `has_hr`, `info_hash`                                          |
+| `downloader_id`                 | The downloader to push to; empty means the default downloader (as for `POST /push`)                                                                |
+| `save_path`, `category`, `tags` | Save directory, category and tags used for the push                                                                                                |
+| `days`                          | How long to wait, 1 up to the longest wait in the settings (30 by default, up to 365); without it, the default wait in the settings (7 by default) |
+| `dry_run`                       | Only compute, save nothing                                                                                                                         |
+
+For torrents found by a recent search, the title, size and H&R are filled in from the search results; when no title can be filled in, the name in the torrent file is used when it is pushed. The response has `created` (how many were registered; for a dry run, how many would be), `skipped` (counts per reason), `total_size`, `unknown_size`, `watching`, `limit`, `downloader_id`, `downloader`, and per-torrent `items`: `result` is `created`, `would_create` or `skipped`; a skipped one has one of the `reason` values below and a `message` with details, and for `exists` the `id` of the existing record.
+
+| `reason`           | When a torrent is skipped                                                                                       |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `invalid`          | No site, or the id is not made of letters, digits and `._-`                                                     |
+| `duplicate`        | It appeared earlier in the same batch                                                                           |
+| `site_unsupported` | The site is not enabled or cannot read torrent details                                                          |
+| `exists`           | The same torrent already has a wait-for-free record (in any state)                                              |
+| `pushed`           | The torrent records show it was pushed (including RSS pushes and archived records), or the same hash was pushed |
+| `blocked`          | It is blocked (a block that applies to every title)                                                             |
+| `limit`            | The number of waits is at the limit (200)                                                                       |
+
+The audit gets one row whose arguments are only `dry_run`, the number of items, `created` and `skipped`, without titles. A dry run, or a batch whose skips are only deduplication (`exists`, `pushed`, `blocked`, `duplicate`), records `success`; when items were skipped for `limit`, `site_unsupported` or `invalid`, it records `error:partial` if some were registered and `error:none_created` if none were.
+
+### POST /free-watches/{id}/cancel
+
+Cancels a waiting record. The body can be omitted or be `{"reason": "in library"}` (up to 100 characters, written into the message as 取消了：in library). The response is the cancelled record; an unknown id returns 404, and a record that is no longer waiting returns 409 `conflict`.
+
+A typical script does a `dry_run` first to see the summary, then registers for real; filters such as "already in the library", cloud drives or actors stay in the script. To undo one torrent, find its id with `GET /free-watches?site=mteam&torrent_id=912345&status=watching`, then call cancel with a reason.
+
+## Ratio guard
+
+These two endpoints exist when `features` in `/meta` contains `ratio_guard`. When a site's billed download grows by more than pt-tools can explain, or its ratio drops too fast, the ratio guard (分享率保护) stops new downloads from that site (brush, RSS, waiting for free, subscriptions and every manual push), pauses that site's torrents that are still downloading, and sends a notification; after that it can only be resumed by hand. The guard's settings are changed only in the web UI under Global settings → Ratio guard (全局设置 → 分享率保护).
+
+### GET /guard
+
+The response has `enabled` (the guard's main switch), `tripped` (how many sites are tripped) and `sites`: one entry for each enabled site and each tripped site, tripped sites first. Fields of each entry:
+
+| Field                                       | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `site`, `name`                              | Site ID and display name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `state`                                     | `ok` or `tripped`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `signal`, `signal_label`                    | The signal that tripped: `billable` unusual billed download, `ratio_drop` ratio dropping fast; `signal_label` is its Chinese name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `reason`, `tripped_at`                      | Why it tripped (one sentence in Chinese with the window, the increase and the threshold) and when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `metrics`                                   | The data at the time it tripped: `billed_bytes` (the site's billed download in the window), `expected_bytes` (the billed download pt-tools expected), `unexplained_bytes` (the difference), `ratio_before`, `ratio_now`, `ratio_adjusted` (the ratio after removing the download pt-tools can explain; -1 when the download is 0), `drop_pct`, `threshold_bytes`, `threshold_pct`, `window_hours`, `baseline_at`, `at`. `ledger_partial` is `true` when a downloader could not be read this time (names in `missing`); `partial_judged` is `true` when a downloader could not be read for 6 hours in a row and the guard judged with the data it had |
+| `paused`, `pause_pending`, `resume_pending` | Torrents the guard keeps paused, torrents it has not yet paused successfully, and torrents not yet started successfully after a resume                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `resumed_at`, `resumed_by`                  | When it was last resumed by hand and through which channel: `web`, `api_token`, `remote_device`, or the ChatOps channel name (no user name or ID)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `disabled`, `active`                        | The guard is turned off for this site in its settings; the site has a download source (an enabled brush task, RSS, wait-for-free or subscription) and is refreshed and judged at the check interval                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `last_sample_at`, `last_check`              | When the last sample was taken; the last check: `at`, `evaluated` (whether it judged), `skip` (why it did not, for example 数据不足 6 小时，还不判断 "less than 6 hours of data" or 有下载器没读到，这次不判断 "a downloader could not be read"), `signal`, `reason`, `metrics`                                                                                                                                                                                                                                                                                                                                                                      |
+
+The 72-hour sample trend is shown only in the web UI.
+
+### POST /guard/{site}/resume
+
+Resumes a tripped site by hand: the site can add downloads again, and the baseline starts again from the time of the resume. `{site}` is the site ID, case-insensitive. The body can be omitted or be `{"resume_torrents": false}`: without `resume_torrents` it is `true` and the torrents the guard paused are started as well; with `false` they stay paused and the guard no longer manages them.
+
+The response has `site`, `resume_torrents`, `resumed` (torrents confirmed started), `pending` (torrents not yet started successfully, for example because a downloader cannot be reached; retried later), `gone` (torrents no longer in the downloader), `kept` (torrents left paused) and `message` (a one-line result). A site that is not tripped returns 409 `conflict`.
+
+A resume by a token or a remote device is recorded in the audit log with the channel API token (API 令牌) or remote device (远程设备), with the site, `resume_torrents` and the counts above as arguments; the ratio guard records its own resume row as well, with `api_token:<token id>` or `remote_device:<device id>` as the person who resumed it.
 
 ## Task list
 
@@ -285,7 +362,7 @@ Each item has `id`, `site`, `torrent_id`, `title`, `size`, `category`, `tags`, `
 
 ### GET /brush/tasks
 
-One item per brush task: `id`, `name`, `enabled`, `site`, `site_enabled`, `downloader`, `active` (torrents being brushed), `downloading` (of those, the ones still downloading), `active_size`, and the results for `today` and `total` (`uploaded`, `downloaded`, `added`, `removed`).
+One item per brush task: `id`, `name`, `enabled`, `site`, `site_enabled`, `downloader`, `active` (torrents being brushed), `downloading` (of those, the ones still downloading), `active_size`, and the results for `today` and `total` (`uploaded`, `downloaded`, `added`, `removed`). When the task is enabled and its [run windows](../guide/brush.md#run-windows) pause adding right now, the item also has `add_paused`, a note for people (for example 暂停加种，17:30 起恢复, in the host's time zone); it is absent when the task may add, has no windows or is disabled.
 
 ### GET /brush/stats
 
@@ -444,8 +521,8 @@ Scrapes the movie or show this torrent was organised into again. Responds like `
 
 The episode-number rules of a followed show: how the episode number in a torrent title maps to the TMDB episode. There is one rule per release group; an empty `group` applies to every group. `mode` is `tmdb` (the TMDB episode number), `period_part` (by issue and part; for example "issue 1, part 2" of a variety show is TMDB episode 2), `date` (by air date) or `offset` (TMDB episode = the number in the title + `offset`).
 
-- GET: every rule, each with `group`, `mode`, `offset`, `source` (`manual`, `ai` or `auto`), `note` and `updated_at`;
-- PUT: `{"group": "XX", "mode": "offset", "offset": 1, "note": "why"}` replaces the group's rule if it has one;
+- GET: every rule, each with `group`, `mode`, `offset`, `cross_season`, `source` (`manual`, `ai` or `auto`), `note` and `updated_at`;
+- PUT: `{"group": "XX", "mode": "offset", "offset": 1, "note": "why"}` replaces the group's rule if it has one. With `cross_season` set to `true` the group keeps counting across seasons (for example episode 1 of season 2 released as S01E171): torrents labeled with an earlier season are counted as this season's episodes using `offset`, and those labeled with this season keep their normal numbering. It needs a negative `offset` and responds with 400 when the follow is for season 1 or uses an episode group; it defaults to `false`, and other modes ignore it;
 - DELETE: the parameter `group` (leave it out to delete the rule for every group); responds with 404 when there is no such rule.
 
 All three respond with every rule after the change. After a rule changes, a search under the new rule runs soon.
@@ -483,7 +560,13 @@ These endpoints match the web page AI assistant; see [AI assistant](../guide/ass
 
 ### GET /assistant/status
 
-Responds with `enabled` (turned on, with an endpoint and a model configured), `model`, `can_confirm` (whether the caller can confirm actions) and `chatops`. It never contains the API key or the endpoint. On a host without these endpoints, `features` in `GET /meta` has no `assistant`.
+Responds with `enabled` (turned on, with an endpoint and a model configured), `model`, `can_confirm` (whether the caller can confirm actions) and `chatops`, plus `voice: true` when voice input is configured (both the Voltip endpoint and access token are set). It never contains the API key or the endpoint. On a host without these endpoints, `features` in `GET /meta` has no `assistant`; on a host whose version does not support voice input from the app yet, there is no `voice`.
+
+### POST /assistant/transcribe
+
+The request body is a recording with `Content-Type: audio/wav`, 16 kHz mono 16-bit, at most 20 MB (at most 16 MB per request over the remote relay; the app records up to 5 minutes, about 9.6 MB). `?language=` sets the recognition language (a code such as `zh` or `en`, or `auto`); without it the setting is used. pt-tools hands the recording to the configured Voltip and responds with `{"text": "…"}`; `text` is empty when nothing was said. The Voltip endpoint and access token stay on the host.
+
+Errors: 409 (`voice_disabled`) when voice input is not configured; 400 (`invalid_argument`) when the body is not a WAV or the language is invalid; 413 (`too_large`) when it is too large; 502 (`upstream`) when Voltip cannot be reached, rejects the token or is busy, with the reason in `message`.
 
 ### GET /assistant/conversations
 
@@ -602,7 +685,7 @@ The `features` returned by `GET /meta` include `mobile_editors`, `brush_manage` 
 
 Run records use `limit` (default 20, maximum 100) and `offset`, returning `items` and `total`.
 
-Brush create and update bodies use the web brush configuration fields. These endpoints do not grant general `app:config` access, site credential management or device administration. Writes use the existing App API audit chain. Subscription creation, editing and details also support `include_keywords` and `exclude_keywords`, with the same title matching semantics as the web UI.
+Brush create and update bodies use the web brush configuration fields, including the run windows `run_windows` and `run_window_mode`, the pause dates `pause_dates`, what happens to unfinished torrents while adding is paused `off_hours_incomplete`, and the low-yield rule groups `low_yield_rules` (see the brush [API](../guide/brush.md#api)); leaving them out of an update keeps the current values. These endpoints do not grant general `app:config` access, site credential management or device administration. Writes use the existing App API audit chain. Subscription creation, editing and details also support `include_keywords` and `exclude_keywords`, with the same title matching semantics as the web UI.
 
 ### Follow assistant
 

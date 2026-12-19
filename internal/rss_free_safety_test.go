@@ -162,13 +162,28 @@ type fakeDL struct {
 	resumes []string
 	// dupOnAdd：预检查不到，加入时下载器才说已经有了（Transmission 会这样）
 	dupOnAdd map[string]bool
+	// rejectOnAdd：加入时下载器回失败、一个都没加（qBittorrent 5.2 起重复加入回 409）
+	rejectOnAdd map[string]bool
+	// existsErr：预检查报错（下载器接口出错）
+	existsErr error
+	// onAdd：加入请求进行时调用（模拟这期间别处改了记录）；推送以前设好
+	onAdd func(hash string)
+	// errOnAdd：加入时回这个错误（不加）
+	errOnAdd map[string]error
+	// running：开始命令生效了的任务（读回来的状态是下载中）
+	running map[string]bool
+	// lostStarts：前几次开始命令被下载器静默跳过（种子还没登记进会话，#1000）；neverStart：开始命令一直不生效
+	lostStarts int
+	neverStart bool
+	// onGetTorrent：读任务状态时调用（测试在这里看全局推送锁有没有放开）
+	onGetTorrent func()
 }
 
 func newFakeDL(t *testing.T, name string) *fakeDL {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	m := sm.NewMockDownloader(ctrl)
-	d := &fakeDL{MockDownloader: m, free: 1 << 50, added: map[string]bool{}, addedAt: map[string]time.Time{}}
+	d := &fakeDL{MockDownloader: m, free: 1 << 50, added: map[string]bool{}, addedAt: map[string]time.Time{}, running: map[string]bool{}}
 	m.EXPECT().GetName().Return(name).AnyTimes()
 	m.EXPECT().GetType().Return(downloader.DownloaderQBittorrent).AnyTimes()
 	m.EXPECT().Close().Return(nil).AnyTimes()
@@ -182,6 +197,9 @@ func newFakeDL(t *testing.T, name string) *fakeDL {
 	m.EXPECT().CheckTorrentExists(gomock.Any()).DoAndReturn(func(h string) (bool, error) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		if d.existsErr != nil {
+			return false, d.existsErr
+		}
 		return d.added[h], nil
 	}).AnyTimes()
 	m.EXPECT().AddTorrentFileEx(gomock.Any(), gomock.Any()).DoAndReturn(func(data []byte, opt downloader.AddTorrentOptions) (downloader.AddTorrentResult, error) {
@@ -189,28 +207,51 @@ func newFakeDL(t *testing.T, name string) *fakeDL {
 		if err != nil {
 			return downloader.AddTorrentResult{}, err
 		}
+		if d.onAdd != nil {
+			d.onAdd(h)
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.adds = append(d.adds, opt)
 		if d.dupOnAdd[h] {
 			return downloader.AddTorrentResult{Success: true, Duplicate: true, Hash: h}, nil
 		}
+		if d.rejectOnAdd[h] {
+			return downloader.AddTorrentResult{Success: false, Message: "种子已存在或添加失败 (409 Conflict)"}, nil
+		}
+		if e := d.errOnAdd[h]; e != nil {
+			return downloader.AddTorrentResult{Success: false, Message: e.Error()}, e
+		}
 		d.added[h] = true
 		d.addedAt[h] = time.Now()
 		return downloader.AddTorrentResult{Success: true, Hash: h}, nil
 	}).AnyTimes()
 	m.EXPECT().GetTorrent(gomock.Any()).DoAndReturn(func(h string) (downloader.Torrent, error) {
+		if d.onGetTorrent != nil {
+			d.onGetTorrent()
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if !d.added[h] {
 			return downloader.Torrent{}, downloader.ErrTorrentNotFound
 		}
-		return downloader.Torrent{ID: h, InfoHash: h, DateAdded: d.addedAt[h].Unix(), State: downloader.TorrentPaused}, nil
+		state := downloader.TorrentPaused
+		if d.running[h] {
+			state = downloader.TorrentDownloading
+		}
+		return downloader.Torrent{ID: h, InfoHash: h, DateAdded: d.addedAt[h].Unix(), State: state}, nil
 	}).AnyTimes()
 	m.EXPECT().ResumeTorrent(gomock.Any()).DoAndReturn(func(id string) error {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.resumes = append(d.resumes, id)
+		switch {
+		case d.neverStart:
+		case d.lostStarts > 0:
+			d.lostStarts--
+		case d.added[id]:
+			d.running[id] = true
+		}
 		return nil
 	}).AnyTimes()
 	return d

@@ -15,6 +15,7 @@ import 'package:pt_tools_app/src/app/providers.dart';
 import 'package:pt_tools_app/src/app/sorting.dart';
 import 'package:pt_tools_app/src/app/storage.dart';
 import 'package:pt_tools_app/src/app/theme.dart';
+import 'package:pt_tools_app/src/app/voice.dart';
 import 'package:pt_tools_app/src/app/widgets/common.dart';
 import 'package:pt_tools_app/src/remote/bytes.dart';
 import 'package:pt_tools_app/src/remote/host_record.dart';
@@ -504,8 +505,18 @@ class _World {
     this.mediaLibrary = false,
     this.downloaders = const [],
     this.purge = false,
+    this.ratioGuard = false,
   });
   final bool mobileFeatures;
+
+  /// 主机提供分享率保护（features 里有 ratio_guard）
+  final bool ratioGuard;
+
+  /// HDSky 的分享率保护触发着（恢复以后变 false）
+  bool guardTripped = true;
+
+  /// 接下来几次 GET /guard 回 502
+  int failGuard = 0;
 
   /// 主机提供彻底删除（features 里有 torrent_purge）
   final bool purge;
@@ -521,6 +532,9 @@ class _World {
 
   /// 查找结果写着有下载器读不到（这次做不了）
   bool purgeBlocked = false;
+
+  /// 不为空时 POST /torrents/actions 的成功结果带这句说明（例如连数据删时只删了种子）
+  String? actionsNote;
 
   /// 主机提供媒体库的内容（features 里有 media_library）
   final bool mediaLibrary;
@@ -554,6 +568,9 @@ class _World {
 
   /// 这些周期的 GET /brush/stats 回 502
   final Set<String> failStats = {};
+
+  /// 刷流任务的 add_paused（运行时段让它暂停加种时的说明）；null 时不给
+  String? brushAddPaused;
   List<String> scopes;
   final String mode;
   final hosts = <FakeHost>[];
@@ -573,6 +590,11 @@ class _World {
 
   /// AI 助手启用没有
   bool assistantEnabled = true;
+
+  /// 主机配了语音输入没有；识别回的文字，transcribeReply 设了时回它（模拟出错）
+  bool voice = false;
+  String transcript = '暂停所有下载';
+  ApiReply? transcribeReply;
 
   /// 确认过了没有
   bool approved = false;
@@ -608,6 +630,7 @@ class _World {
             if (labels) 'downloader_labels',
             if (purge) 'torrent_purge',
             if (mediaLibrary) 'media_library',
+            if (ratioGuard) 'ratio_guard',
           ],
       '/api/app/v1/overview' => _overview,
       '/api/app/v1/downloaders' => {'items': downloaders},
@@ -662,6 +685,27 @@ class _World {
         return const ApiReply(502, {'error': 'internal', 'message': '主机在重启'});
       }(),
       '/api/app/v1/downloaders/seeding' => _seeding,
+      '/api/app/v1/guard' when failGuard > 0 => () {
+        failGuard--;
+        return const ApiReply(502, {'error': 'internal', 'message': '主机在重启'});
+      }(),
+      '/api/app/v1/guard' => _guardStatus(guardTripped),
+      '/api/app/v1/guard/hdsky/resume' when !guardTripped => const ApiReply(
+        409,
+        {'error': 'conflict', 'message': '站点 HDSky 的分享率保护没有触发'},
+      ),
+      '/api/app/v1/guard/hdsky/resume' => () {
+        guardTripped = false;
+        return {
+          'site': 'hdsky',
+          'resume_torrents': false,
+          'resumed': 0,
+          'pending': 0,
+          'gone': 0,
+          'kept': 3,
+          'message': 'HDSky 的分享率保护已恢复，可以新增下载了；保护暂停的 3 个种子保持暂停',
+        };
+      }(),
       '/api/app/v1/stats/summary' => {
         'totalUploaded': 1073741824,
         'totalDownloaded': 1024,
@@ -683,6 +727,7 @@ class _World {
           'active_size': 0,
           'today': {'uploaded': 0, 'downloaded': 0, 'added': 0, 'removed': 0},
           'total': {'uploaded': 0, 'downloaded': 0, 'added': 0, 'removed': 0},
+          if (brushAddPaused != null) 'add_paused': brushAddPaused,
         },
       ],
       '/api/app/v1/brush/stats'
@@ -769,7 +814,15 @@ class _World {
       '/api/app/v1/torrents/actions' => {
         'succeeded': 1,
         'failed': 0,
-        'results': [],
+        'results': [
+          if (actionsNote != null)
+            {
+              'downloader_id': 1,
+              'task_id': 'h1',
+              'success': true,
+              'message': actionsNote,
+            },
+        ],
       },
       '/api/app/v1/torrents/purge/scan' => _purgeScan('running'),
       '/api/app/v1/torrents/purge/scans/s1' => _purgeScan(
@@ -796,7 +849,10 @@ class _World {
         'model': assistantEnabled ? 'deepseek-flash' : '',
         'can_confirm': assistantEnabled && scopes.contains('app:write'),
         'chatops': false,
+        if (voice) 'voice': true,
       },
+      '/api/app/v1/assistant/transcribe' =>
+        transcribeReply ?? {'text': transcript},
       '/api/app/v1/assistant/conversations' => [
         {
           'id': 7,
@@ -953,6 +1009,56 @@ class _SlowHostStore extends MemoryHostStore {
   }
 }
 
+/// GET /guard 的罐头：HDSky 触发了计费下载异常（保护暂停了 2 个、还有 1 个在暂停），M-Team 正常。
+Map<String, Object?> _guardStatus(bool tripped) => {
+  'enabled': true,
+  'tripped': tripped ? 1 : 0,
+  'sites': [
+    {
+      'site': 'hdsky',
+      'name': 'HDSky',
+      'state': tripped ? 'tripped' : 'ok',
+      if (tripped) ...{
+        'signal': 'billable',
+        'signal_label': '计费下载异常',
+        'reason': '24 小时内站点计费下载增加 1.56 TiB，pt-tools 预计 166.0 GiB，多出 1.40 TiB（阈值 50.0 GiB）',
+        'tripped_at': 1797561000,
+        'metrics': {
+          'window_hours': 24,
+          'baseline_at': 1797474600,
+          'at': 1797561000,
+          'billed_bytes': 1600 * _gib,
+          'expected_bytes': 166 * _gib,
+          'unexplained_bytes': 1434 * _gib,
+          'ratio_before': 3.2,
+          'ratio_now': 1.9,
+          'ratio_adjusted': 2.1,
+          'drop_pct': 34.4,
+          'threshold_bytes': 50 * _gib,
+          'threshold_pct': 15,
+          'ledger_partial': false,
+          'partial_judged': false,
+        },
+      },
+      'disabled': false,
+      'active': true,
+      'paused': tripped ? 2 : 0,
+      'pause_pending': tripped ? 1 : 0,
+      'resume_pending': 0,
+    },
+    {
+      'site': 'mteam',
+      'name': 'M-Team',
+      'state': 'ok',
+      'disabled': false,
+      'active': true,
+      'paused': 0,
+      'pause_pending': 0,
+      'resume_pending': 0,
+    },
+  ],
+};
+
 Future<_World> _pumpApp(
   WidgetTester tester, {
   List<String> scopes = const ['app:read', 'app:write'],
@@ -964,12 +1070,14 @@ Future<_World> _pumpApp(
   bool labels = false,
   bool purge = false,
   bool mediaLibrary = false,
+  bool ratioGuard = false,
   List<Map<String, Object?>> downloaders = const [],
   HostStore? store,
   Future<void>? hostLoaded,
   AppearanceStore? appearance,
   SortStore? sorts,
   UrlOpener? openUrl,
+  VoiceRecorder Function()? recorder,
 }) async {
   tester.platformDispatcher.localesTestValue = const [Locale('zh')];
   addTearDown(tester.platformDispatcher.clearLocalesTestValue);
@@ -986,6 +1094,7 @@ Future<_World> _pumpApp(
     mediaLibrary: mediaLibrary,
     downloaders: downloaders,
     purge: purge,
+    ratioGuard: ratioGuard,
   );
   // 和 main 一样：启动前读出选过的排序
   final sortStore = sorts ?? MemorySortStore();
@@ -1024,6 +1133,7 @@ Future<_World> _pumpApp(
         sortStoreProvider.overrideWithValue(sortStore),
         initialSortsProvider.overrideWithValue(initialSorts),
         if (openUrl != null) urlOpenerProvider.overrideWithValue(openUrl),
+        if (recorder != null) voiceRecorderFactory.overrideWithValue(recorder),
       ],
       child: const PtToolsApp(),
     ),
@@ -1193,6 +1303,19 @@ void main() {
     expect(subtitleOf(tester, '测试刷流'), contains('本周 ↑7.0 GiB ↓2.0 GiB'));
   });
 
+  // #932：运行时段让任务暂停加种时，列表里写出主机给的说明；手机上不编辑运行时段
+  testWidgets('刷流：任务暂停加种时写出原因，能加种时不写', (tester) async {
+    final w = await _pumpApp(tester, mobileFeatures: true);
+    w.brushAddPaused = '暂停加种，17:30 起恢复';
+    await openBrush(tester);
+    expect(subtitleOf(tester, '测试刷流'), contains('暂停加种，17:30 起恢复'));
+
+    w.brushAddPaused = null;
+    await tester.drag(find.text('测试刷流'), const Offset(0, 400));
+    await _settle(tester);
+    expect(subtitleOf(tester, '测试刷流'), isNot(contains('暂停加种')));
+  });
+
   testWidgets('刷流：主机没有分段统计时不显示周期，任务照旧写今天', (tester) async {
     final w = await _pumpApp(tester, mobileFeatures: true);
     await openBrush(tester);
@@ -1345,6 +1468,105 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('概览：分享率保护触发时在最上面写明站点、信号、原因与暂停的种子，正常的站点不列', (tester) async {
+    final w = await _pumpApp(tester, ratioGuard: true);
+    await _settle(tester);
+    expect(w.requests, contains('GET /api/app/v1/guard'));
+    expect(find.text('分享率保护已触发'), findsOneWidget);
+    expect(find.text('HDSky'), findsOneWidget);
+    expect(find.textContaining('计费下载异常 · '), findsOneWidget);
+    expect(find.textContaining('多出 1.40 TiB'), findsOneWidget);
+    expect(find.text('保护暂停的种子：3 个'), findsOneWidget, reason: '暂停着的加上还在暂停的');
+    expect(find.text('M-Team'), findsNothing);
+    // 提示卡在合计数字之前
+    expect(
+      tester.getTopLeft(find.text('分享率保护已触发')).dy,
+      lessThan(tester.getTopLeft(find.text('上传')).dy),
+    );
+  });
+
+  testWidgets('概览：恢复分享率保护要先确认，取消不发请求；确认时带上是否开始暂停的种子，恢复以后卡片去掉', (tester) async {
+    final w = await _pumpApp(tester, ratioGuard: true);
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('guard-resume-hdsky')));
+    await tester.pumpAndSettle();
+    expect(find.text('恢复 HDSky 的分享率保护？'), findsOneWidget);
+    expect(find.text('同时开始保护暂停的 3 个种子'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await _settle(tester, 3);
+    expect(bodiesOf(w, 'POST', '/api/app/v1/guard/hdsky/resume'), isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('guard-resume-hdsky')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guard-resume-torrents')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guard-resume-confirm')));
+    await _settle(tester);
+    expect(bodiesOf(w, 'POST', '/api/app/v1/guard/hdsky/resume'), [
+      {'resume_torrents': false},
+    ]);
+    expect(find.textContaining('保护暂停的 3 个种子保持暂停'), findsOneWidget);
+    expect(find.text('分享率保护已触发'), findsNothing, reason: '恢复以后重新读，没有触发的站点');
+    expect(w.requests.where((r) => r == 'GET /api/app/v1/guard'), hasLength(2));
+  });
+
+  testWidgets('概览：默认同时开始暂停的种子；已在别处恢复（409）时写明原因并重新读', (tester) async {
+    final w = await _pumpApp(tester, ratioGuard: true);
+    await _settle(tester);
+    w.guardTripped = false; // 网页上已经恢复了，App 里的卡片还是旧的
+    await tester.tap(find.byKey(const ValueKey('guard-resume-hdsky')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guard-resume-confirm')));
+    await _settle(tester);
+    expect(bodiesOf(w, 'POST', '/api/app/v1/guard/hdsky/resume'), [
+      {'resume_torrents': true},
+    ]);
+    expect(find.textContaining('分享率保护没有触发'), findsOneWidget);
+    expect(find.text('分享率保护已触发'), findsNothing);
+  });
+
+  testWidgets('概览：只读设备看得到分享率保护的提示，没有恢复按钮', (tester) async {
+    await _pumpApp(tester, ratioGuard: true, scopes: const ['app:read']);
+    await _settle(tester);
+    expect(find.text('分享率保护已触发'), findsOneWidget);
+    expect(find.byKey(const ValueKey('guard-resume-hdsky')), findsNothing);
+    expect(find.textContaining('这台设备只读，不能恢复'), findsOneWidget);
+  });
+
+  testWidgets('概览：主机的版本没有分享率保护时不显示，也不请求', (tester) async {
+    final w = await _pumpApp(tester);
+    await _settle(tester);
+    expect(find.text('分享率保护已触发'), findsNothing);
+    expect(w.requests.where((r) => r.contains('/guard')), isEmpty);
+  });
+
+  testWidgets('概览：分享率保护读不到时写一句，点重试再读', (tester) async {
+    final w = await _pumpApp(tester, ratioGuard: true);
+    w.failGuard = 1;
+    await _settle(tester);
+    expect(find.text('读取分享率保护的状态失败'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '重试').first);
+    await _settle(tester);
+    expect(find.text('分享率保护已触发'), findsOneWidget);
+    expect(w.requests.where((r) => r == 'GET /api/app/v1/guard'), hasLength(2));
+  });
+
+  for (final (width, scale) in const [(320.0, 2.0), (390.0, 1.3)]) {
+    testWidgets('概览：$width 宽、字号 $scale 倍时分享率保护的提示不溢出', (tester) async {
+      await _pumpApp(tester, ratioGuard: true);
+      tester.view.physicalSize = Size(width * 3, 2532);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _settle(tester);
+      // 溢出时 Flutter 报 RenderFlex overflowed，测试就失败
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('guard-resume-hdsky')),
+        200,
+      );
+      expect(find.text('HDSky'), findsOneWidget);
+    });
+  }
+
   // 2026-11-29 用户：硬链接入库的要能「下载器删除」与「彻底删除」，入口要有手机 App 的种子页
   testWidgets('种子：主机支持彻底删除时有三种删法，下载器删除发 delete_with_files', (tester) async {
     final w = await _pumpApp(tester, purge: true);
@@ -1358,6 +1580,18 @@ void main() {
     await _settle(tester);
     final sent = bodiesOf(w, 'POST', '/api/app/v1/torrents/actions');
     expect(sent.single['action'], 'delete_with_files');
+  });
+
+  testWidgets('种子：下载器删除时数据还被别的种子用着、只删了种子，提示里写明', (tester) async {
+    final w = await _pumpApp(tester, purge: true);
+    w.actionsNote = '数据还被这台下载器里别的种子用着（例如辅种），只删了种子、留下数据';
+    await _settle(tester);
+    await openDelete(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-how-withData')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await _settle(tester);
+    expect(find.textContaining('只删了种子、留下数据'), findsOneWidget);
   });
 
   testWidgets('种子：彻底删除先查找（每 2 秒看一次进度），找完才能删；受保护的辅种要勾「仍然删除」，删完写每一步与没腾出来的', (
@@ -2162,6 +2396,140 @@ void main() {
     expect(polls.last, contains('after=100'), reason: '从重读到的 last_seq 接着读');
   });
 
+  Future<void> openAssistant(WidgetTester tester) async {
+    await _settle(tester);
+    await tester.tap(find.text('更多'));
+    await _settle(tester);
+    await tester.tap(find.byKey(const Key('more-assistant')));
+    await _settle(tester);
+  }
+
+  testWidgets('AI 助手：主机没配语音输入时没有话筒', (tester) async {
+    final rec = _FakeRecorder();
+    await _pumpApp(tester, recorder: () => rec);
+    await openAssistant(tester);
+    expect(find.byKey(const Key('assistant-input')), findsOneWidget);
+    expect(find.byKey(const Key('assistant-mic')), findsNothing);
+  });
+
+  testWidgets('AI 助手：点话筒开始录、再点停下，录音交给主机识别，文字接在输入框里，不自动发', (tester) async {
+    final rec = _FakeRecorder();
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    await openAssistant(tester);
+    await tester.enterText(find.byKey(const Key('assistant-input')), '帮我');
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.started, 1);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('assistant-mic')))
+          .isSelected,
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.stopped, 1);
+    final host = w.hosts.last;
+    final req = host.requests.lastWhere(
+      (r) => r['path'] == '/api/app/v1/assistant/transcribe',
+    );
+    expect(req['method'], 'POST');
+    expect(
+      (req['headers'] as Map)['Content-Type'] ??
+          (req['headers'] as Map)['content-type'],
+      startsWith('audio/wav'),
+    );
+    expect(host.bodies[req['id']]!.toBytes(), rec.wav, reason: '发的就是录到的 WAV');
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('assistant-input')))
+          .controller!
+          .text,
+      '帮我 暂停所有下载',
+    );
+    expect(
+      w.requests.where((r) => r.contains('/messages')),
+      isEmpty,
+      reason: '识别完不自动发',
+    );
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('assistant-mic')))
+          .isSelected,
+      isFalse,
+    );
+  });
+
+  testWidgets('AI 助手：没有麦克风权限时不录，写明去系统设置里允许', (tester) async {
+    final rec = _FakeRecorder(permitted: false);
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    await openAssistant(tester);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.started, 0);
+    expect(find.textContaining('没有麦克风权限'), findsOneWidget);
+  });
+
+  testWidgets('AI 助手：识别出错写明原因，没听到说话也提示，话筒回到可用', (tester) async {
+    final rec = _FakeRecorder();
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    w.transcribeReply = const ApiReply(502, {
+      'error': 'upstream',
+      'message': '连不上 Voltip',
+    });
+    await openAssistant(tester);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(find.textContaining('正在录音 0:00'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(find.textContaining('连不上 Voltip'), findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('assistant-mic')))
+          .onPressed,
+      isNotNull,
+    );
+
+    ScaffoldMessenger.of(tester.element(find.byType(AssistantPage)))
+        .clearSnackBars();
+    await _settle(tester);
+    w.transcribeReply = null;
+    w.transcript = '  ';
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.started, 2);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    expect(rec.stopped, 2);
+    expect(find.text('没有听到说话'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('assistant-input')))
+          .controller!
+          .text,
+      isEmpty,
+    );
+  });
+
+  testWidgets('AI 助手：录着音离开页面时丢掉录音、关掉录音机', (tester) async {
+    final rec = _FakeRecorder();
+    final w = await _pumpApp(tester, recorder: () => rec);
+    w.voice = true;
+    await openAssistant(tester);
+    await tester.tap(find.byKey(const Key('assistant-mic')));
+    await _settle(tester);
+    GoRouter.of(tester.element(find.byType(AssistantPage))).go('/more');
+    await _settle(tester);
+    expect(rec.cancelled, 1);
+    expect(rec.disposed, isTrue);
+    expect(w.requests.where((r) => r.contains('/transcribe')), isEmpty);
+  });
+
   testWidgets('AI 助手：离开页面时取消进行中的长轮询（主机收到 CANCEL）', (tester) async {
     final w = await _pumpApp(tester);
     w.holdEvents = Completer<void>();
@@ -2505,4 +2873,34 @@ void main() {
     expect(find.byKey(const Key('pair-error')), findsOneWidget);
     expect(find.textContaining('链接不对'), findsOneWidget);
   });
+}
+
+/// 假录音机：记下开始、停下、取消几次；停下时回固定的一段 WAV。
+class _FakeRecorder implements VoiceRecorder {
+  _FakeRecorder({this.permitted = true});
+  final bool permitted;
+  final wav = wavFromPcm16(
+    Uint8List.fromList(List.filled(640, 7)),
+    voiceSampleRate,
+  );
+  int started = 0, stopped = 0, cancelled = 0;
+  bool disposed = false;
+
+  @override
+  Future<bool> hasPermission() async => permitted;
+
+  @override
+  Future<void> start() async => started++;
+
+  @override
+  Future<Uint8List> stop() async {
+    stopped++;
+    return wav;
+  }
+
+  @override
+  Future<void> cancel() async => cancelled++;
+
+  @override
+  Future<void> dispose() async => disposed = true;
 }

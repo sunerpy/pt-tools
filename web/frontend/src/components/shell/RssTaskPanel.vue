@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useRuntimeStore } from "../../stores/runtime";
+import { rssGuardText } from "../../utils/ratioGuard";
 import { canStartRss, canStopRss, RSS_TASK_SCOPE } from "../../utils/rssTask";
 import PtStatusPill from "../ui/PtStatusPill.vue";
 
@@ -15,6 +16,8 @@ const runtimeStore = useRuntimeStore();
 const view = computed(() => runtimeStore.rssView);
 const canStop = computed(() => canStopRss(runtimeStore.rss));
 const canStart = computed(() => canStartRss(runtimeStore.rss));
+/** 分享率保护已触发、RSS 每一轮都跳过的站点（GET /api/control/status 的 ratio_guard_blocked） */
+const guardBlocked = computed(() => runtimeStore.rss?.ratio_guard_blocked ?? []);
 
 function onAutoStart(v: string | number | boolean) {
   void runtimeStore.setAutoStart(v === true);
@@ -28,6 +31,14 @@ function onAutoStart(v: string | number | boolean) {
       <PtStatusPill :tone="view.tone" size="sm">{{ view.pill }}</PtStatusPill>
     </div>
     <p class="pt-status__menu-detail" data-testid="rss-task-detail">{{ view.detail }}</p>
+    <p
+      v-for="b in guardBlocked"
+      :key="b.site"
+      class="pt-status__menu-detail rss-guard"
+      :title="b.message"
+      data-testid="rss-task-guard">
+      {{ rssGuardText(b) }}
+    </p>
     <p class="pt-status__menu-scope">{{ RSS_TASK_SCOPE }}</p>
     <div class="pt-status__menu-auto">
       <span aria-hidden="true">程序启动时自动运行</span>
@@ -62,3 +73,10 @@ function onAutoStart(v: string | number | boolean) {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 分享率保护停了某个站点的 RSS：与状态说明同一档字号，用危险色 */
+.rss-guard {
+  color: var(--pt-dang);
+}
+</style>

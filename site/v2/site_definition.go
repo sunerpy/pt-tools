@@ -83,7 +83,7 @@ func (d *SiteDefinition) Validate() error {
 	}
 
 	if !d.Schema.IsValid() {
-		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, FireFly, PigGo", d.Schema))
+		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, FireFly, PigGo, TTG", d.Schema))
 	}
 
 	if len(d.URLs) == 0 {
@@ -118,6 +118,10 @@ func (d *SiteDefinition) Validate() error {
 
 	if d.RateBurst < 0 {
 		addErr("RateBurst", "InvalidValue", "must be ≥ 0")
+	}
+
+	if d.SearchInterval < 0 {
+		addErr("SearchInterval", "InvalidValue", "must be ≥ 0")
 	}
 
 	if d.TimezoneOffset != "" && !timezonePattern.MatchString(d.TimezoneOffset) {
@@ -219,6 +223,12 @@ func (d *SiteDefinition) validateSchemaSpecific(addErr func(field, rule, detail 
 		// 同上：猪猪的实验室接口只有这一个站点用，驱动在站点定义里
 		if d.CreateDriver == nil {
 			addErr("CreateDriver", "SchemaRequired", "PigGo schema requires a custom CreateDriver function")
+		}
+
+	case SchemaTTG:
+		// 同上：TTG 的程序只有这一个站点用，驱动在站点定义里
+		if d.CreateDriver == nil {
+			addErr("CreateDriver", "SchemaRequired", "TTG schema requires a custom CreateDriver function")
 		}
 	}
 }
@@ -381,18 +391,21 @@ type SiteDefinition struct {
 	WebURL      string   `json:"webUrl,omitempty"`
 	LegacyURLs  []string `json:"legacyUrls,omitempty"`
 	// TrackerHosts 是 tracker 用的主机名或可注册域，只在它们与站点地址的可注册域不同时才需要写。
-	TrackerHosts      []string         `json:"trackerHosts,omitempty"`
-	FaviconURL        string           `json:"faviconUrl,omitempty"`
-	Unavailable       bool             `json:"unavailable,omitempty"`
-	UnavailableReason string           `json:"unavailableReason,omitempty"`
-	AuthMethod        AuthMethod       `json:"authMethod,omitempty"`
-	RateLimit         float64          `json:"rateLimit,omitempty"`
-	RateBurst         int              `json:"rateBurst,omitempty"`
-	RateWindow        time.Duration    `json:"-"`
-	RateWindowLimit   int              `json:"rateWindowLimit,omitempty"`
-	HREnabled         bool             `json:"hrEnabled,omitempty"`
-	HRSeedTimeHours   int              `json:"hrSeedTimeHours,omitempty"`
-	HRSeedTimeRules   []HRSeedTimeRule `json:"hrSeedTimeRules,omitempty"`
+	TrackerHosts      []string      `json:"trackerHosts,omitempty"`
+	FaviconURL        string        `json:"faviconUrl,omitempty"`
+	Unavailable       bool          `json:"unavailable,omitempty"`
+	UnavailableReason string        `json:"unavailableReason,omitempty"`
+	AuthMethod        AuthMethod    `json:"authMethod,omitempty"`
+	RateLimit         float64       `json:"rateLimit,omitempty"`
+	RateBurst         int           `json:"rateBurst,omitempty"`
+	RateWindow        time.Duration `json:"-"`
+	RateWindowLimit   int           `json:"rateWindowLimit,omitempty"`
+	// SearchInterval 是站点要求的两次搜索（打开种子列表或搜索）的最短间隔：同一个站点实例的每一次搜索按它排队，
+	// 轮到的时刻超出调用方的时限时不发请求（见 search_gate.go）。只在站点自己限制搜索频率时写（HDSky 60 秒一次，写 61 秒）；0 是不限
+	SearchInterval  time.Duration    `json:"-"`
+	HREnabled       bool             `json:"hrEnabled,omitempty"`
+	HRSeedTimeHours int              `json:"hrSeedTimeHours,omitempty"`
+	HRSeedTimeRules []HRSeedTimeRule `json:"hrSeedTimeRules,omitempty"`
 
 	// HRCalcSeedTime is an optional custom function that calculates the required
 	// HR seed time (in hours) for a torrent based on its size in bytes.
@@ -415,6 +428,11 @@ type SiteDefinition struct {
 	// PromotionAJAX 是优惠状态不在页面里、由页面脚本另取的 NexusPHP 站点（HDWinG）：写了的站点搜索、取详情时
 	// 照页面脚本补上优惠图标与结束时间再解析（见 promotion_ajax.go）。没写的站点不受影响。
 	PromotionAJAX *PromotionAJAXConfig `json:"promotionAjax,omitempty"`
+
+	// DetailFreeEndFromList：详情页只写「免费」、不写结束时间，结束时间只在种子列表上的站点（PT@KEEPFRDS，#989）。
+	// 写了的站点取详情时，免费、没有结束时间的种子到免费列表第一页按 ID 补结束时间（见 free_end_list.go）；
+	// 补不到仍是结束时间未知。只对 NexusPHP 驱动有效。
+	DetailFreeEndFromList bool `json:"detailFreeEndFromList,omitempty"`
 
 	// BrushList 是核实过的刷流读列表能力：按优惠类型筛选列表的参数、能不能补读第 2 页、两次读列表至少隔多久（见 brush_list.go）。
 	// 没写的站点刷流照旧只读第 1 页。

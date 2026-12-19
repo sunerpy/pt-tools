@@ -11,6 +11,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/media/bangumi"
 	"github.com/sunerpy/pt-tools/internal/media/douban"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
+	"github.com/sunerpy/pt-tools/internal/media/probe"
 	"github.com/sunerpy/pt-tools/internal/media/recognize"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
@@ -38,6 +39,8 @@ func newOrganizeService(store *core.ConfigStore, mgr *scheduler.Manager, rec *re
 		Douban:        douban.New(douban.Config{Cache: tmdb.NewDBCache(global.GlobalDB.DB)}),
 		Bangumi:       bangumi.New(bangumi.Config{Cache: tmdb.NewDBCache(global.GlobalDB.DB)}),
 		SubtitleSites: organizeSubtitleSites(sites),
+		// 实测整理好的文件的画面：调 PATH 里的 mediainfo（Docker 镜像里装了），没装时不测
+		Prober: &probe.Runner{},
 	})
 	svc.Start()
 	global.GetSlogger().Info("整理入库服务已启动")

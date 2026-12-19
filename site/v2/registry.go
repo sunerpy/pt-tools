@@ -211,6 +211,11 @@ func (r *SiteRegistry) CreateSite(siteID string, creds SiteCredentials, customBa
 			return nil, fmt.Errorf("site %s requires API key (the access token from 个人中心 → 安全设定)", siteID)
 		}
 		options, err = json.Marshal(PigGoOptions{APIKey: creds.APIKey})
+	case SiteTTG:
+		if creds.Cookie == "" {
+			return nil, fmt.Errorf("site %s requires cookie", siteID)
+		}
+		options, err = json.Marshal(TTGOptions{Cookie: creds.Cookie})
 	default:
 		return nil, fmt.Errorf("unsupported site kind: %s", meta.Kind)
 	}

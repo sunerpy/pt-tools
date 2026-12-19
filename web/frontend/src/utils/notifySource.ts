@@ -41,6 +41,7 @@ const KIND_LABELS: Record<string, string> = {
   "free_watch:pushed": "等免费：免费了，已推送",
   "free_watch:expired": "等免费：到期了",
   "free_watch:failed": "等免费：连续没成，不再等",
+  "free_watch:round": "等免费：这一轮的到期与不再等",
 };
 
 export const NOTIFY_COMMAND_PREFIX = "notify:";

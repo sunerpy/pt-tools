@@ -114,7 +114,8 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				ext = fmt.Sprintf(`{"imdb_id":"tt3581920","tvdb_id":%d}`, tvdbID)
 			}
 			_, _ = w.Write([]byte(`{"id":100088,"name":"最后生还者","original_name":"The Last of Us","first_air_date":"2023-01-15","overview":"末日之后。",
-				"poster_path":"/tlou.jpg","backdrop_path":"/tlou-bd.jpg","number_of_seasons":2,"genres":[{"id":18,"name":"剧情"}],"origin_country":["US"],"external_ids":` + ext + `}`))
+				"poster_path":"/tlou.jpg","backdrop_path":"/tlou-bd.jpg","number_of_seasons":2,"genres":[{"id":18,"name":"剧情"}],"origin_country":["US"],
+				"seasons":[{"season_number":0,"episode_count":2},{"season_number":1,"episode_count":9},{"season_number":2,"episode_count":3}],"external_ids":` + ext + `}`))
 		case r.URL.Path == "/3/tv/100088/season/1" && bare:
 			_, _ = w.Write([]byte(`{"season_number":1,"name":"第 1 季","poster_path":"/tlou-s1.jpg","air_date":"2023-01-15",
 				"episodes":[{"id":11,"episode_number":1,"name":"","air_date":"2023-01-15"},{"id":12,"episode_number":2,"name":"","air_date":"2023-01-22"}]}`))
@@ -167,6 +168,8 @@ type fakeDL struct {
 	files    map[string][]downloader.TorrentFile
 	listErr  error
 	getErr   error
+	// hashOnly 为真时 GetTorrent 只认 info hash（同 Transmission：任务编号是会话里的数字，按它找不到）
+	hashOnly bool
 	// diskPath 是 GetDiskInfo 回的默认保存路径；diskBlock 让它等着
 	diskPath  string
 	diskBlock chan struct{}
@@ -189,24 +192,30 @@ func (f *fakeDL) GetDiskInfo() (downloader.DiskInfo, error) {
 func (f *fakeDL) GetTorrent(id string) (downloader.Torrent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.findLocked(id, !f.hashOnly)
+}
+
+// findLocked 按 info hash 找种子，byID 为真时也认任务编号。
+func (f *fakeDL) findLocked(id string, byID bool) (downloader.Torrent, error) {
 	if f.getErr != nil {
 		return downloader.Torrent{}, f.getErr
 	}
 	for _, t := range f.torrents {
-		if t.ID == id || strings.EqualFold(t.InfoHash, id) {
+		if (byID && t.ID == id) || strings.EqualFold(t.InfoHash, id) {
 			return t, nil
 		}
 	}
 	return downloader.Torrent{}, downloader.ErrTorrentNotFound
 }
 
+// GetTorrentFiles 任务编号与 info hash 都认（Transmission 的 torrent-get 两种都认，hashOnly 也一样）。
 func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
-	t, err := f.GetTorrent(id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, err := f.findLocked(id, true)
 	if err != nil {
 		return nil, err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	return f.files[t.InfoHash], nil
 }
 

@@ -68,7 +68,14 @@ func (s *Server) appRoutes() []appRoute {
 		// 搜索用 POST 传条件，但只读
 		{http.MethodPost, "/search", r, s.appSearch},
 		{http.MethodPost, "/push", w, s.appPush},
+		// 等免费（#935）：列表、批量登记（dry_run 只算不写）、取消
+		{http.MethodGet, "/free-watches", r, s.appFreeWatches},
+		{http.MethodPost, "/free-watches/batch", w, s.appFreeWatchBatch},
+		{http.MethodPost, "/free-watches/{id}/cancel", w, s.appFreeWatchCancel},
 		{http.MethodPost, "/sites/{site}/attend", w, s.appAttend},
+		// 分享率保护：各站点的状态；手动恢复一个已触发的站点（没触发回 409）
+		{http.MethodGet, "/guard", r, s.appGuard},
+		{http.MethodPost, "/guard/{site}/resume", w, s.appGuardResume},
 		{http.MethodGet, "/brush/tasks", r, s.appBrushTasks},
 		{http.MethodGet, "/brush/stats", r, s.appBrushStats},
 		{http.MethodGet, "/mobile/options", r, s.appMobileOptions},
@@ -116,6 +123,7 @@ func (s *Server) appRoutes() []appRoute {
 		{http.MethodGet, "/images/tmdb/{size}/{file}", r, s.appTMDBImage},
 		// AI 助手（M19）：对话只要 app:read（改动类操作要另外确认）；确认要 app:write
 		{http.MethodGet, "/assistant/status", r, s.appAssistantStatus},
+		{http.MethodPost, "/assistant/transcribe", r, s.appAssistantTranscribe},
 		{http.MethodGet, "/assistant/conversations", r, s.appAssistantConversations},
 		{http.MethodPost, "/assistant/conversations", r, s.appAssistantConversationCreate},
 		{http.MethodGet, "/assistant/conversations/{id}", r, s.appAssistantConversation},
@@ -365,7 +373,7 @@ type AppPrincipalV struct {
 }
 
 // appFeatures 是这个版本的 App API 提供的功能组。
-var appFeatures = []string{"overview", "sites", "torrents", "downloaders", "tasks", "search", "push", "attendance", "brush", "media", "subscriptions", "updates", "assistant", "templates", "mobile_editors", "brush_manage", "stats_export", "brush_stats", "subscription_assist", "downloader_seeding", "downloader_labels", "torrent_purge", "media_library"}
+var appFeatures = []string{"overview", "sites", "torrents", "downloaders", "tasks", "search", "push", "attendance", "brush", "media", "subscriptions", "updates", "assistant", "templates", "mobile_editors", "brush_manage", "stats_export", "brush_stats", "subscription_assist", "downloader_seeding", "downloader_labels", "torrent_purge", "media_library", "free_watch", "ratio_guard"}
 
 func (s *Server) appMeta(w http.ResponseWriter, r *http.Request) {
 	p := middleware.PrincipalFrom(r.Context())

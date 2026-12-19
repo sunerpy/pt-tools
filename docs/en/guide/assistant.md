@@ -1,6 +1,6 @@
 # AI assistant
 
-pt-tools has a built-in AI assistant. Once it is connected to a language model you can ask, on the web, in the mobile app or in notification channels (Telegram, QQ, Feishu), about your site statistics, your downloaders and the torrents pt-tools fetched, and have it search for torrents, push them to a downloader, manage subscriptions, recognize torrent titles, organize finished movies and TV shows into your media library, and read or change pt-tools' own configuration. Every action that changes something waits for you to confirm it, and the confirmation card shows what changes from what to what and the possible impact. On the web you can also connect [Voltip](#voice-input) and talk instead of typing.
+pt-tools has a built-in AI assistant. Once it is connected to a language model you can ask, on the web, in the mobile app or in notification channels (Telegram, QQ, Feishu), about your site statistics, your downloaders and the torrents pt-tools fetched, and have it search for torrents, push them to a downloader, manage subscriptions, recognize torrent titles, organize finished movies and TV shows into your media library, and read or change pt-tools' own configuration. Every action that changes something waits for you to confirm it, and the confirmation card shows what changes from what to what and the possible impact. On the web and in the mobile app you can also connect [Voltip](#voice-input) and talk instead of typing.
 
 The assistant runs inside pt-tools. It calls the same tools as [MCP](mcp.md), executed through the [App API](../reference/app-api.md), so it sees the same data with the same redaction as the app. Any OpenAI-compatible Chat Completions endpoint works, as long as the model supports tool calling (function calling).
 
@@ -165,7 +165,7 @@ External MCP clients use the same tools; the token also needs the **Config** sco
 
 ## Voice input
 
-With [Voltip](https://voltip.firlab.app/)'s local service connected, the chat page gets a microphone next to the input box: click it and talk, click again to stop, and pt-tools hands the recording to Voltip, puts the text in the input box, and you check it before sending.
+With [Voltip](https://voltip.firlab.app/)'s local service connected, the chat page on the web and in the mobile app gets a microphone next to the input box: click it and talk, click again to stop, and pt-tools hands the recording to Voltip, puts the text in the input box, and you check it before sending.
 
 1. Turn on Voltip's local service: in the desktop app, open **Settings → Local service**, turn on **Enable local service**, note the **Endpoint** (`http://127.0.0.1:47840/v1` by default) and click **Copy token**. On a server without a desktop use `voltip-server`; `voltip-server --print-token` prints the token. See Voltip's [local service](https://voltip.firlab.app/recognition/service) docs.
 2. In pt-tools, open **System → AI assistant settings**, find **Voice input (Voltip)** and enter Voltip's endpoint and access token.
@@ -174,9 +174,10 @@ With [Voltip](https://voltip.firlab.app/)'s local service connected, the chat pa
 
 - Browsers only give a page the microphone over HTTPS or on localhost. Opened as `http://<LAN address>`, the microphone does not work, and the settings page and the microphone say so; put pt-tools behind an HTTPS reverse proxy, or open it as `http://localhost:<port>` on the machine running it.
 - Voltip's local service only accepts connections from the same computer by default. When pt-tools runs in Docker or on another machine, `127.0.0.1` means pt-tools itself: to make Voltip listen elsewhere add `--allow-remote` (`voltip-server --listen 0.0.0.0:47840 --allow-remote`). The connection is then unencrypted, so prefer an SSH tunnel or a TLS proxy; in Docker you can also use host networking.
-- A recording is at most 5 minutes; at the limit it stops and is recognized. Press Esc while recording to cancel. After you stop, Voltip needs a few seconds to recognize (and polish) the text.
+- A recording is at most 5 minutes; at the limit it stops and is recognized. On the web, press Esc while recording to cancel. After you stop, Voltip needs a few seconds to recognize (and polish) the text.
 - The recording goes through pt-tools to the Voltip you configured, not to the language model provider; Voltip recognizes it with its own settings (built-in service, a local model or your provider). The access token is stored encrypted and can be replaced but not read; changing the endpoint without entering a new token clears the stored one on save.
-- Voice input is only on the web chat page for now, not in the app or notification channels.
+- The first time you tap the microphone in the mobile app, the system asks whether pt-tools may use it; if you declined, turn it on in the system settings. The app sends the recording to pt-tools over the direct connection or the remote relay, and pt-tools passes it to Voltip, so Voltip's endpoint and access token never reach the phone. The app shows the microphone only when pt-tools is this version or newer and voice input is configured.
+- Notification channels (Telegram, QQ, Feishu) have no voice input.
 
 ## In notification channels
 

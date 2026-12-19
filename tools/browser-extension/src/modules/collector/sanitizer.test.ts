@@ -611,3 +611,76 @@ describe("常见词用户名", () => {
     ).toBe(3);
   });
 });
+
+// TTG 的采集包（2026-12）里 my.php 的「Passkey」一格、种子页「种子链接」的 /dl/{编号}/{passkey} 都没有脱敏
+describe("sanitizeHtml: 标签格里的 passkey 与路径里的 passkey", () => {
+  const KEY = "0123456789abcdef0123456789abcdef";
+
+  it("TTG my.php：Passkey 一格的值换掉，「重置 Passkey」那一行不动", () => {
+    const html =
+      `<tr><td class="heading" valign="top" align="right" nowrap="">Passkey</td><td valign="top" align="left">${KEY}</td></tr>` +
+      `<tr><td class="heading" valign="top" align="right" nowrap="">重置 Passkey</td><td valign="top" align="left"><input type="submit" value="重置"></td></tr>`;
+    const out = sanitizeHtml(html);
+    expect(out).not.toContain(KEY);
+    expect(out).toContain('align="left">REMOVED</td>');
+    expect(out).toContain('<input type="submit" value="重置">');
+  });
+
+  it("NexusPHP usercp.php：「密钥」一格的值换掉（值包在 span 里也算）", () => {
+    const html = `<tr><td class="rowhead nowrap" valign="top" align="right"><b>密钥</b></td><td class="rowfollow" valign="top" align="left"><span class="passkey">${KEY}</span></td></tr>`;
+    const out = sanitizeHtml(html);
+    expect(out).not.toContain(KEY);
+    expect(out).toContain('<span class="passkey">REMOVED</span>');
+  });
+
+  it("同一格里写成「Passkey: 值」的也换", () => {
+    expect(sanitizeHtml(`<p>Passkey: ${KEY}</p>`)).toBe("<p>Passkey: REMOVED</p>");
+    expect(sanitizeHtml(`<p>RSS Key：${KEY}</p>`)).toBe("<p>RSS Key：REMOVED</p>");
+  });
+
+  it("标签不是凭据的格子不动：大小、info hash", () => {
+    const hash = "a".repeat(40);
+    const html = `<tr><td>Info Hash</td><td>${hash}</td></tr><tr><td>大小</td><td>1234567890123456</td></tr>`;
+    expect(sanitizeHtml(html)).toBe(html);
+  });
+
+  it("名字像 passkey 的文本框清空值", () => {
+    const out = sanitizeHtml(`<input type="text" readonly name="passkey" value="${KEY}">`);
+    expect(out).not.toContain(KEY);
+    expect(sanitizeHtml(`<input type="text" id="rsskey" value="${KEY}">`)).not.toContain(KEY);
+  });
+
+  it("/dl/{编号}/{passkey}：编号留着、passkey 换掉，正文和页面地址都算", () => {
+    const html = `<a href="https://totheglory.im/dl/843981/${KEY}">点击复制到剪切板</a><a href="/dl/843981/zip/x.torrent">zip</a>`;
+    const out = sanitizeHtml(html);
+    expect(out).toContain("/dl/843981/REMOVED");
+    expect(out).toContain("/dl/843981/zip/x.torrent");
+    expect(sanitizeUrl(`https://totheglory.im/dl/843981/${KEY}`)).toBe(
+      "https://totheglory.im/dl/843981/REMOVED",
+    );
+  });
+
+  it("脱敏两遍结果一样", () => {
+    const html = `<tr><td>Passkey</td><td>${KEY}</td></tr><a href="/dl/1/${KEY}">dl</a>`;
+    const once = sanitizeHtml(html);
+    expect(sanitizeHtml(once)).toBe(once);
+  });
+});
+
+describe("redactIdentity: 导航里更多的本人 ID", () => {
+  const identity = { userId: "1234", username: null };
+
+  it("invite.php、user_traffic.php、userhistory.php 的 id= 换成示例 ID", () => {
+    const html =
+      '<a href="invite.php?id=1234">邀请</a><a href="user_traffic.php?id=1234">流量</a>' +
+      '<a href="userhistory.php?action=viewposts&amp;id=1234">帖子</a>';
+    const out = redactIdentity(html, identity);
+    expect(out).not.toMatch(/id=1234(?!\d)/);
+    expect(out.split(`id=${EXAMPLE_USER_ID}`).length - 1).toBe(3);
+  });
+
+  it("种子 ID 不换：details.php?id= 一样的数字、invite.php?id= 更长的数字", () => {
+    const html = '<a href="details.php?id=1234">种子</a><a href="invite.php?id=12345">别人</a>';
+    expect(redactIdentity(html, identity)).toBe(html);
+  });
+});

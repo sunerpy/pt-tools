@@ -41,6 +41,9 @@ func TransferStateFinal(state string) bool {
 	return false
 }
 
+// JobOriginPush 是推送前辅种建的任务（TorrentTransferJob.Origin，#933）。
+const JobOriginPush = "push"
+
 // TransferActiveStates 是未结束的状态（同一个种子同一时间只能有一个这样的任务）。
 var TransferActiveStates = []string{TransferPending, TransferExported, TransferAdding, TransferChecking, TransferVerified}
 
@@ -50,7 +53,10 @@ var TransferActiveStates = []string{TransferPending, TransferExported, TransferA
 type TorrentTransferJob struct {
 	ID uint `gorm:"primaryKey" json:"id"`
 	// Kind 是任务种类：空串是转移做种，reseed 是辅种（源与目标是同一台下载器，不移除任何种子）。
-	Kind               string `gorm:"size:16;not null;default:'';index" json:"kind"`
+	Kind string `gorm:"size:16;not null;default:'';index" json:"kind"`
+	// Origin 是 JobOriginPush 时这是推送前辅种建的任务（#933）：收尾时改入口建的那条种子记录，排队时排在前面。
+	// 空串是 IYUU 辅种或转移做种。
+	Origin             string `gorm:"size:16;not null;default:''" json:"origin"`
 	SourceDownloaderID uint   `gorm:"not null;index" json:"source_downloader_id"`
 	TargetDownloaderID uint   `gorm:"not null;index" json:"target_downloader_id"`
 	InfoHash           string `gorm:"size:64;not null;index" json:"info_hash"`
@@ -61,8 +67,11 @@ type TorrentTransferJob struct {
 	TorrentID      string `gorm:"size:128;default:''" json:"torrent_id"`
 	SourceSavePath string `gorm:"size:1024;default:''" json:"source_save_path"`
 	TargetSavePath string `gorm:"size:1024;default:''" json:"target_save_path"`
-	Category       string `gorm:"size:128;default:''" json:"category"`
-	Tags           string `gorm:"size:512;default:''" json:"tags"`
+	// ContentLayout 是加入目标时让 qBittorrent 用的内容布局（downloader.ContentLayout*）：辅种按原种子在下载器里的放法认出来（#933）；
+	// 空的不传，按下载器的设置（转移，和以前一样）。这一列以前建的辅种任务是空的，按原始布局加入（那时只辅种文件与种子完全一样的）
+	ContentLayout string `gorm:"size:16;default:''" json:"content_layout"`
+	Category      string `gorm:"size:128;default:''" json:"category"`
+	Tags          string `gorm:"size:512;default:''" json:"tags"`
 	// OwnerTag 是加入目标时带上的这个任务独有的标签（JobTag），恢复、校验、回滚、收尾前用它确认目标里的种子是这个任务加的；
 	// 加入之前写进库，任务结束后从下载器里去掉。空串是早期版本建的任务，按这一种任务的通用标签认。
 	OwnerTag string `gorm:"size:64;not null;default:''" json:"-"`
@@ -72,6 +81,10 @@ type TorrentTransferJob struct {
 	Progress float64 `gorm:"not null;default:0" json:"progress"`
 	// RecheckIssued 表示已经让目标下载器开始校验。
 	RecheckIssued bool `gorm:"not null;default:false" json:"recheck_issued"`
+	// SkipCheck 是建辅种任务时定下的「跳过校验」（#1033）：设置里开着、下载器是 qBittorrent、原种子每个文件都下完了。
+	// 为真时加入目标时让 qBittorrent 不校验、按完整数据加入，加进去就是 100% 时不再让它校验；没按跳过加入（进度不是 100%）时照常校验。
+	// 只有辅种任务（Kind 是 reseed）会设；转移做种永远是假
+	SkipCheck bool `gorm:"not null;default:false" json:"skip_check"`
 	// TorrentData 是导出的种子文件；任务结束时清空。
 	TorrentData []byte `gorm:"type:blob" json:"-"`
 	RuleID      *uint  `gorm:"index" json:"rule_id,omitempty"`

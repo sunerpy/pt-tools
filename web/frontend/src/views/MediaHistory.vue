@@ -646,6 +646,10 @@ onMounted(load);
             >
             <div v-if="row.message" class="mh-sub">{{ row.message }}</div>
             <div v-if="row.scrape_note" class="mh-sub">刮削：{{ row.scrape_note }}</div>
+            <div v-if="row.probe_summary" class="mh-sub" :data-testid="`mh-probe-${row.id}`">
+              实测：{{ row.probe_summary }}
+            </div>
+            <div v-else-if="row.probe_note" class="mh-sub">实测没成：{{ row.probe_note }}</div>
             <div v-if="row.next_retry_at" class="mh-sub">
               {{ formatShortDateTime(row.next_retry_at) }} 自动重试（第 {{ row.attempts }} 次失败）
             </div>
@@ -730,6 +734,7 @@ onMounted(load);
               >{{ scrapeStatus(r.scrape_status)!.label
               }}<template v-if="r.scrape_note">：{{ r.scrape_note }}</template></span
             >
+            <span v-if="r.probe_summary" class="mh-full">实测：{{ r.probe_summary }}</span>
           </template>
           <template #status>
             <PtStatusPill dot :tone="historyStatus(r.status).tone" size="sm">{{

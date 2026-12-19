@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -239,12 +241,6 @@ func TestQbitDoRequestWithRetry_ClientClosed_C2(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestQbitEnsureTorrentStarted_NoAutoStart(t *testing.T) {
-	c := coverageTestClient("http://unused", false)
-	c.autoStart = false
-	require.NoError(t, c.EnsureTorrentStarted("h1"))
-}
-
 func TestQbitAuthenticate_FailsBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/auth/login" {
@@ -291,28 +287,6 @@ func TestQbitAuthenticate_ConnError(t *testing.T) {
 	err := c.Authenticate()
 	require.Error(t, err)
 	assert.False(t, c.healthy)
-}
-
-func TestQbitEnsureTorrentStarted_NotFound(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v2/torrents/info" {
-			_, _ = w.Write([]byte(`[]`))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	c := coverageTestClient(srv.URL, false)
-	c.autoStart = true
-	require.Error(t, c.EnsureTorrentStarted("hash1"))
-}
-
-func TestQbitEnsureTorrentStarted_InfoStatusError(t *testing.T) {
-	srv := failStatusServer(t, http.StatusInternalServerError)
-	c := coverageTestClient(srv.URL, false)
-	c.autoStart = true
-	require.Error(t, c.EnsureTorrentStarted("hash1"))
 }
 
 func TestQbitProcessTorrentDirectory_DiskError(t *testing.T) {
@@ -451,6 +425,44 @@ func TestQbitDoRequestWithRetry_403ReAuth(t *testing.T) {
 	assert.Equal(t, 2, propsCalls, "403 must trigger one retry after re-auth")
 }
 
+// 会话过期时几个请求同时收到 403、同时重新登录（下载器助手删死种前几个一起复查 tracker）：登录结果在锁里写，
+// go test -race 不报数据竞争（#933 第六轮评审）。
+func TestQbitConcurrentReauthNoRace(t *testing.T) {
+	var expired atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			expired.Store(false)
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/app/version":
+			_, _ = w.Write([]byte("v4.6.0"))
+		case "/api/v2/torrents/trackers":
+			if expired.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	c := coverageTestClient(srv.URL, false)
+	expired.Store(true)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.GetTorrentTrackers("h1")
+			assert.NoError(t, err)
+		}()
+	}
+	wg.Wait()
+	assert.True(t, c.IsHealthy())
+}
+
 // TestQbitDoRequestWithRetry_ReAuthFails covers the branch where the 403
 // re-auth attempt itself fails.
 func TestQbitDoRequestWithRetry_ReAuthFails(t *testing.T) {
@@ -512,6 +524,8 @@ func TestQbitAddTorrentFileEx_V520FailsBody(t *testing.T) {
 	res, err := coverageTestClient(srv.URL, true).AddTorrentFileEx(fixtureTorrentBytes(), downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.ErrorIs(t, err, downloader.ErrAddRejected, "Fails. 是一个都没加")
+	assert.Equal(t, "add failed", err.Error())
 }
 
 // TestQbitAddTorrentFileEx_V520DefaultStatus covers the default-status error.
@@ -520,6 +534,7 @@ func TestQbitAddTorrentFileEx_V520DefaultStatus(t *testing.T) {
 	res, err := coverageTestClient(srv.URL, true).AddTorrentFileEx(fixtureTorrentBytes(), downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.NotErrorIs(t, err, downloader.ErrAddRejected, "分不清加没加的不算")
 }
 
 // TestQbitGetAllTorrents_MapsRichFields feeds a fully-populated torrent so
@@ -639,45 +654,6 @@ func TestQbitAddTorrentFileEx_ConnError(t *testing.T) {
 	res, err := coverageTestClient("http://127.0.0.1:1", false).AddTorrentFileEx(fixtureTorrentBytes(), downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
-}
-
-func TestQbitEnsureTorrentStarted_ResumeStatusError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v2/torrents/info":
-			_, _ = w.Write([]byte(`[{"name":"t","state":"pausedUP"}]`))
-		case "/api/v2/torrents/resume":
-			w.WriteHeader(http.StatusInternalServerError)
-		default:
-			w.WriteHeader(http.StatusOK)
-		}
-	}))
-	defer srv.Close()
-
-	c := coverageTestClient(srv.URL, false)
-	c.autoStart = true
-	require.Error(t, c.EnsureTorrentStarted("h1"))
-}
-
-func TestQbitEnsureTorrentStarted_InfoMalformed(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v2/torrents/info" {
-			_, _ = w.Write([]byte("{bad"))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	c := coverageTestClient(srv.URL, false)
-	c.autoStart = true
-	require.Error(t, c.EnsureTorrentStarted("h1"))
-}
-
-func TestQbitEnsureTorrentStarted_ConnError(t *testing.T) {
-	c := coverageTestClient("http://127.0.0.1:1", false)
-	c.autoStart = true
-	require.Error(t, c.EnsureTorrentStarted("h1"))
 }
 
 func TestQbitGetSpeedLimit_ModeConnError(t *testing.T) {
@@ -1090,70 +1066,6 @@ func TestQbitSetSpeedLimit_DownloadError(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestQbitEnsureTorrentStarted(t *testing.T) {
-	t.Run("no autostart returns nil", func(t *testing.T) {
-		c := coverageTestClient("http://unused", false)
-		c.autoStart = false
-		require.NoError(t, c.EnsureTorrentStarted("h1"))
-	})
-
-	t.Run("resumes paused torrent", func(t *testing.T) {
-		var resumed bool
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case strings.Contains(r.URL.Path, "/api/v2/torrents/info"):
-				_ = json.NewEncoder(w).Encode([]map[string]any{
-					{"name": "t", "state": "pausedDL"},
-				})
-			case strings.Contains(r.URL.Path, "/api/v2/torrents/resume"):
-				resumed = true
-				w.WriteHeader(http.StatusOK)
-			default:
-				w.WriteHeader(http.StatusOK)
-			}
-		}))
-		defer srv.Close()
-
-		c := coverageTestClient(srv.URL, false)
-		c.autoStart = true
-		require.NoError(t, c.EnsureTorrentStarted("h1"))
-		assert.True(t, resumed)
-	})
-
-	t.Run("already running", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode([]map[string]any{{"name": "t", "state": "downloading"}})
-		}))
-		defer srv.Close()
-
-		c := coverageTestClient(srv.URL, false)
-		c.autoStart = true
-		require.NoError(t, c.EnsureTorrentStarted("h1"))
-	})
-
-	t.Run("torrent not found", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(`[]`))
-		}))
-		defer srv.Close()
-
-		c := coverageTestClient(srv.URL, false)
-		c.autoStart = true
-		require.Error(t, c.EnsureTorrentStarted("h1"))
-	})
-
-	t.Run("info error status", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-		}))
-		defer srv.Close()
-
-		c := coverageTestClient(srv.URL, false)
-		c.autoStart = true
-		require.Error(t, c.EnsureTorrentStarted("h1"))
-	})
-}
-
 func TestQbitWrapConnectionError(t *testing.T) {
 	c := coverageTestClient("http://x", false)
 	cases := []struct{ in, want string }{
@@ -1414,9 +1326,11 @@ func TestQbitAdd_LegacyFails(t *testing.T) {
 	res, err := coverageTestClient(srv.URL, false).AddTorrentFileEx(fixtureTorrentBytes(), downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.ErrorIs(t, err, downloader.ErrAddRejected, "调用方据此知道这次加入没有发生")
 	res, err = coverageTestClient(srv.URL, false).AddTorrentEx("magnet:?x", downloader.AddTorrentOptions{})
 	require.Error(t, err)
 	assert.False(t, res.Success)
+	assert.ErrorIs(t, err, downloader.ErrAddRejected)
 }
 
 // 5.2 以前回 Ok. 是加进去了

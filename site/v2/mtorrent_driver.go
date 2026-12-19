@@ -174,6 +174,12 @@ type MTorrentSearchRequest struct {
 	Keyword    string   `json:"keyword,omitempty"`
 	PageNumber int      `json:"pageNumber"`
 	PageSize   int      `json:"pageSize"`
+	// 下面几项来自网页搜索的分类筛选（SearchQuery.Filters），放在后面、没选时不带，请求和以前一字不差。
+	// 编号与 categories 一样发成字符串数组；visible 1 只看活种、2 只看断种。
+	Standards   []string `json:"standards,omitempty"`
+	VideoCodecs []string `json:"videoCodecs,omitempty"`
+	AudioCodecs []string `json:"audioCodecs,omitempty"`
+	Visible     int      `json:"visible,omitempty"`
 }
 
 // MTorrentSearchData is the search response data
@@ -430,6 +436,9 @@ const (
 // mode 取 query.Section，只认 normal 和 adult，空值或别的值都用 normal（综合区）。
 // 有意忽略 FreeOnly，不往请求里加 discount 筛选：单种免费（mallSingleFree）的种子本身的优惠不是 FREE，
 // 交给服务端按 discount 筛会把它漏掉；免费与否由 evaluateMTorrentDiscount 在本地判断。
+//
+// 分类筛选（query.Filters）：类别按分区取 categories（综合区）或 categories_adult（成人区，也发成 categories），
+// 有它时不看 Category；standards、videoCodecs、audioCodecs 原样发；visible 只认 1 和 2。
 func (d *MTorrentDriver) PrepareSearch(query SearchQuery) (MTorrentRequest, error) {
 	pageSize := query.PageSize
 	if pageSize <= 0 {
@@ -452,8 +461,20 @@ func (d *MTorrentDriver) PrepareSearch(query SearchQuery) (MTorrentRequest, erro
 		PageSize:   pageSize,
 	}
 
-	if query.Category != "" {
+	catKey := "categories"
+	if mode == MTeamSectionAdult {
+		catKey = "categories_adult"
+	}
+	if cats := filterDigits(query.Filters[catKey]); len(cats) > 0 {
+		body.Categories = cats
+	} else if query.Category != "" {
 		body.Categories = []string{query.Category}
+	}
+	body.Standards = filterDigits(query.Filters["standards"])
+	body.VideoCodecs = filterDigits(query.Filters["videoCodecs"])
+	body.AudioCodecs = filterDigits(query.Filters["audioCodecs"])
+	if v, ok := filterSingle(query.Filters["visible"]); ok && (v == "1" || v == "2") {
+		body.Visible, _ = strconv.Atoi(v)
 	}
 
 	return MTorrentRequest{

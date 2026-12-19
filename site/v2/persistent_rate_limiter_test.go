@@ -261,5 +261,5 @@ func TestNewPersistentRateLimiterFromRPS_Values(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// http_client.go — DoRequest methods, HandleQBittorrentAuthWithRequests
+// http_client.go — DoRequest methods
 // ---------------------------------------------------------------------------
