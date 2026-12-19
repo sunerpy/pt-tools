@@ -2767,6 +2767,10 @@ func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ str
 	}
 	// 结束时间元素在、值解析不了：免费的有效性是 unknown（元素不在时不写，由 Promotion 按零结束时间推出 unknown）
 	markDiscountUnreliable(item, detailInfo.DiscountErr)
+	// 详情页不写免费结束时间的站点：到免费列表第一页按 ID 补（见 free_end_list.go），补不到仍是未知
+	if d.freeEndFromListEnabled() {
+		d.fillFreeEndFromList(ctx, item)
+	}
 
 	return item, nil
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -333,4 +335,40 @@ func TestKeepfrds_Fixtures_NoSecrets(t *testing.T) {
 			RequireNoSecrets(t, name, data)
 		})
 	}
+}
+
+// #989：详情页只写「免费」，结束时间只在列表免费图标的提示里。取详情时到免费列表第一页按 ID 补上，
+// 推送前看到的是「免费到某时」，不是「结束时间未知」。
+func TestKeepFRDSDetailFreeEndFromList(t *testing.T) {
+	def := getKeepFRDSDef(t)
+	require.True(t, def.DetailFreeEndFromList)
+
+	end := time.Now().Add(6 * time.Hour).Truncate(time.Second)
+	cst := time.FixedZone("CST", 8*3600)
+	// 夹具里的结束时间是 2026-07-15，换成几小时以后（北京时间写法），不然按已经过了处理
+	list := strings.Replace(keepfrdsSearchFixture, "2026-07-15 14:03:04", end.In(cst).Format("2006-01-02 15:04:05"), 1)
+	var listReqs int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/details.php":
+			_, _ = w.Write([]byte(keepfrdsDetailFixture))
+		case "/torrents.php":
+			listReqs++
+			assert.Equal(t, "2", r.URL.Query().Get("spstate"))
+			_, _ = w.Write([]byte(list))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	driver := v2.NewNexusPHPDriver(v2.NexusPHPDriverConfig{BaseURL: server.URL, Cookie: "test_cookie=1", Selectors: def.Selectors})
+	driver.SetSiteDefinition(def)
+
+	item, err := driver.GetTorrentDetail(context.Background(), "1000001", "details.php?id=1000001", "")
+	require.NoError(t, err)
+	assert.Equal(t, v2.DiscountFree, item.DiscountLevel)
+	assert.True(t, item.DiscountEndTime.Equal(end), "end=%s", item.DiscountEndTime)
+	assert.Equal(t, v2.FreeUntil, item.Promotion(time.Now()).Validity)
+	assert.Equal(t, 1, listReqs)
 }
