@@ -1,6 +1,7 @@
 package wecomaibot
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,4 +55,29 @@ func TestChatsCorruptStore(t *testing.T) {
 	_, ok, err = chats.lookup(testBotID, "zhangsan")
 	require.NoError(t, err, "只报一次")
 	assert.False(t, ok)
+}
+
+// 监督协程连长连接以前就读好名单：库里已有的会话，连上以后马上能推送。
+func TestChatsPreloadedBeforeConnect(t *testing.T) {
+	isolate(t)
+	store := &memStore{}
+	SetChatStore(store)
+	_, err := chats.remember(testBotID, "zhangsan", false, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, chats.save(testBotID))
+	SetChatStore(&countingStore{memStore: store})
+	f := newFakeWeCom(t, false)
+	startChannel(t, f, 7, baseConfig(admins))
+	cs := chats.store.(*countingStore)
+	assert.EqualValues(t, 1, cs.loads.Load(), "连上以前读过一次")
+}
+
+type countingStore struct {
+	*memStore
+	loads atomic.Int32
+}
+
+func (s *countingStore) LoadChats(key string) (string, error) {
+	s.loads.Add(1)
+	return s.memStore.LoadChats(key)
 }

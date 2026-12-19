@@ -289,6 +289,9 @@ func (c *Channel) supervise() {
 		}
 	}
 	c.conflict.Store(false)
+	if err := chats.preload(cfg.BotID); err != nil {
+		c.logger().Warnf("企业微信智能机器人(%d): %v", confID, err)
+	}
 
 	base := c.timing(c.backoffBase, defaultBackoffBase)
 	wait := base

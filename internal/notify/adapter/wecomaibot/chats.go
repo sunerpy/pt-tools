@@ -111,6 +111,13 @@ func (b *chatBook) ensure(botID string) error {
 	return nil
 }
 
+// preload 先把这个机器人的名单从库里读进来：监督协程连长连接以前调用，第一条消息回调不用在读协程里等数据库。
+func (b *chatBook) preload(botID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ensure(botID)
+}
+
 // remember 记下一个发过消息的会话，返回要不要写库（新会话，或者上次写库以后过了 touchEvery）。
 func (b *chatBook) remember(botID, chatID string, group bool, now time.Time) (bool, error) {
 	b.mu.Lock()
