@@ -423,6 +423,104 @@ describe("订阅", () => {
     expect(ts).toContain("5300 分");
   });
 
+  // #1046：种子在下载器里下完了、还没整理入库。列表写「下载中 n（已下完 m，等整理入库）」、格子同色加标记；
+  // 详情的种子写「已下完 · 等整理入库」与原因，有「整理入库」按钮；这一集的格子与标签写明
+  it("下完、等整理入库：列表的进度与格子，详情的种子、按钮与这一集", async () => {
+    const waiting = {
+      ...follow,
+      message: "缺的集都在下载",
+      progress: {
+        ...follow.progress,
+        downloading: 2,
+        downloaded: 1,
+        downloaded_episodes: [4],
+        missing: [5],
+        states: ["library", "library", "downloading", "downloading", "waiting_version", "upcoming"],
+      },
+    };
+    await mountPage({ subs: [waiting] });
+    const table = q("ms-table")!.textContent ?? "";
+    expect(table).toContain("已入库 2/6 · 下载中 2（已下完 1，等整理入库） · 缺 1（等版本 1）");
+    const cells = q("ms-strip-3")!.querySelectorAll<HTMLElement>(".ms-strip__cell");
+    expect(cells).toHaveLength(6);
+    expect(cells[2]!.classList.contains("ms-strip__cell--downloading")).toBe(true);
+    expect(cells[2]!.classList.contains("is-downloaded"), "只下载中的不加标记").toBe(false);
+    expect(cells[3]!.classList.contains("ms-strip__cell--downloading"), "同一个颜色").toBe(true);
+    expect(cells[3]!.classList.contains("is-downloaded")).toBe(true);
+    expect(cells[3]!.getAttribute("title")).toBe("第 4 集 · 已下完 · 等整理入库");
+
+    api.get.mockResolvedValue({
+      ...waiting,
+      progress: {
+        ...waiting.progress,
+        episodes: [
+          { number: 3, name: "第2期上", air_date: "2026-10-08", state: "downloading" },
+          {
+            number: 4,
+            name: "第2期下",
+            air_date: "2026-10-08",
+            state: "downloading",
+            downloaded: true,
+          },
+        ],
+      },
+      torrent_list: [
+        {
+          id: 9,
+          subscription_id: 3,
+          site_name: "hdsky",
+          torrent_id: "9",
+          info_hash: "h9",
+          title: "Natural.High.S04E04.1080p.WEB-DL-HHWEB",
+          subtitle: "",
+          score: 5000,
+          episode: 4,
+          episode_end: 4,
+          complete: false,
+          size_bytes: 1,
+          downloader_id: 1,
+          has_hr: false,
+          adopted: false,
+          status: "downloading",
+          message: "已下完，整理入库没有成功：没有启用的剧集媒体库：先在「媒体库」里添加",
+          downloaded_at: "2026-10-20T11:00:00Z",
+          created_at: "2026-10-20T10:00:00Z",
+          files: [],
+          can_organize: true,
+          can_rescrape: false,
+        },
+      ],
+    });
+    api.organizeTorrent.mockResolvedValue({
+      created: 1,
+      done: 0,
+      skipped: 0,
+      failed: 0,
+      changed: 0,
+    });
+    q("ms-detail-3")!.click();
+    await vi.waitFor(() => expect(q("sub-detail-torrents")).not.toBeNull());
+    const ts = q("sub-detail-torrents")!.textContent ?? "";
+    expect(ts).toContain("已下完 · 等整理入库");
+    expect(ts).toContain("没有启用的剧集媒体库");
+    const btn = q("sub-torrent-organize-9")!;
+    expect(btn.textContent?.trim(), "还没有整理记录：按钮写「整理入库」").toBe("整理入库");
+    expect(q("sub-ep-3")!.classList.contains("is-downloaded")).toBe(false);
+    expect(q("sub-ep-4")!.classList.contains("sdd__cell--downloading")).toBe(true);
+    expect(q("sub-ep-4")!.classList.contains("is-downloaded")).toBe(true);
+    expect(q("sub-ep-4")!.getAttribute("aria-label")).toBe(
+      "E04 · 第2期下 · 2026-10-08 · 已下完 · 等整理入库",
+    );
+    expect(q("sub-detail-episodes")!.textContent, "图例数出下完、等整理的集").toContain(
+      "已下完、等整理入库 1",
+    );
+    q("sub-ep-4")!.click();
+    await flush();
+    expect(q("sub-ep-detail")!.textContent).toContain("已下完 · 等整理入库");
+    btn.click();
+    await vi.waitFor(() => expect(api.organizeTorrent).toHaveBeenCalledWith(3, 9));
+  });
+
   it("详情：整理没成的种子重新整理、整理好的重新刮削，上次没成时重新搜索", async () => {
     await mountPage({ subs: [follow] });
     const torrent = (id: number, title: string, extra: Record<string, unknown>) => ({

@@ -38,13 +38,13 @@ import { itemLink } from "@/utils/mediaItem";
 import {
   SUB_FILTERS,
   doubanItemState,
-  episodeState,
   isFollow,
   lockText,
   profileSummary,
   progressText,
   scheduleText,
   sourceLabel,
+  stripCells,
   subName,
   subStatus,
 } from "@/utils/subscribe";
@@ -148,11 +148,11 @@ function showDetail(s: Subscription) {
   detailDialog.value = true;
 }
 
-// 每一集一个小格子：季太长时不画（行会太高），详情里有完整的
+// 每一集一个小格子：季太长时不画（行会太高），详情里有完整的。下完、等整理入库的集和下载中同色，加斜纹标记
 const MAX_STRIP = 60;
-function strip(s: Subscription): string[] {
-  const states = s.media_type === "tv" ? (s.progress?.states ?? []) : [];
-  return states.length <= MAX_STRIP ? states : [];
+function strip(s: Subscription) {
+  const cells = s.media_type === "tv" ? stripCells(s.progress) : [];
+  return cells.length <= MAX_STRIP ? cells : [];
 }
 
 /** 追剧的定时与版本锁写成一句话（电影与升级以前的订阅为空）。 */
@@ -533,11 +533,11 @@ onBeforeUnmount(() => clearInterval(autoTimer));
               :data-testid="`ms-strip-${row.id}`"
               aria-hidden="true">
               <i
-                v-for="(st, i) in strip(row)"
+                v-for="(c, i) in strip(row)"
                 :key="i"
                 class="ms-strip__cell"
-                :class="`ms-strip__cell--${st}`"
-                :title="`第 ${i + 1} 集 · ${episodeState(st).label}`" />
+                :class="[`ms-strip__cell--${c.state}`, { 'is-downloaded': c.downloaded }]"
+                :title="c.title" />
             </div>
           </template>
         </el-table-column>
@@ -639,10 +639,10 @@ onBeforeUnmount(() => clearInterval(autoTimer));
             <span>{{ progressText(s.media_type, s.progress) }}</span>
             <span v-if="strip(s).length" class="ms-strip ms-full" aria-hidden="true">
               <i
-                v-for="(st, i) in strip(s)"
+                v-for="(c, i) in strip(s)"
                 :key="i"
                 class="ms-strip__cell"
-                :class="`ms-strip__cell--${st}`" />
+                :class="[`ms-strip__cell--${c.state}`, { 'is-downloaded': c.downloaded }]" />
             </span>
             <span
               >{{ sourceLabel(s.source) }} · {{ profileName(s.profile_id)
@@ -1270,6 +1270,15 @@ onBeforeUnmount(() => clearInterval(autoTimer));
 
 .ms-strip__cell--downloading {
   --c: var(--pt-info);
+}
+
+/* 下完、等整理入库：和下载中同色，加斜纹 */
+.ms-strip__cell.is-downloaded {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--c) 0 2px,
+    color-mix(in srgb, var(--c) 35%, transparent) 2px 4px
+  );
 }
 
 .ms-strip__cell--missing {

@@ -5,15 +5,19 @@ import { describe, expect, it } from "vitest";
 
 import {
   DOLBY_VISION_OPTIONS,
+  episodeLabel,
   episodeState,
   forecastText,
   keywordLines,
+  organizeLabel,
   prefOptions,
   profileSummary,
   progressText,
   sourceLabel,
+  stripCells,
   subName,
   subStatus,
+  subTorrentStatus,
   torrentSpan,
   torrentStatus,
 } from "./subscribe";
@@ -57,6 +61,57 @@ describe("订阅的文字", () => {
         skipped: 1,
       }),
     ).toBe("已入库 0/6 · 下载中 3 · 不追 1 · 2 集还没播");
+  });
+
+  // #1046：种子在下载器里下完了、还没整理入库。集的状态仍是下载中，进度与格子另外写明
+  it("下完、等整理入库", () => {
+    expect(
+      progressText("movie", { total: 1, aired: 1, in_library: 0, downloading: 1, downloaded: 1 }),
+    ).toBe("已下完，等整理入库");
+    expect(
+      progressText("tv", { total: 6, aired: 4, in_library: 0, downloading: 4, downloaded: 4 }),
+    ).toBe("已入库 0/6 · 下载中 4（已下完 4，等整理入库） · 2 集还没播");
+    expect(
+      progressText("tv", { total: 6, aired: 6, in_library: 2, downloading: 4, downloaded: 1 }),
+    ).toBe("已入库 2/6 · 下载中 4（已下完 1，等整理入库）");
+    expect(episodeLabel({ number: 1, state: "downloading", downloaded: true })).toBe(
+      "已下完 · 等整理入库",
+    );
+    expect(episodeLabel({ number: 1, state: "downloading" })).toBe("下载中");
+    expect(episodeLabel({ number: 1, state: "library", downloaded: true })).toBe("已入库");
+    expect(
+      subTorrentStatus({ status: "downloading", downloaded_at: "2026-12-19T10:00:00Z" }),
+    ).toEqual({ label: "已下完 · 等整理入库", tone: "info" });
+    expect(subTorrentStatus({ status: "downloading" }).label).toBe("下载中");
+    expect(subTorrentStatus({ status: "done", downloaded_at: "2026-12-19T10:00:00Z" }).label).toBe(
+      "已入库",
+    );
+    expect(organizeLabel({ status: "downloading", files: [] }), "还没有整理记录").toBe("整理入库");
+    expect(organizeLabel({ status: "downloading" })).toBe("整理入库");
+    expect(
+      organizeLabel({
+        status: "downloading",
+        files: [{ id: 1, name: "E01.mkv", status: "failed" }],
+      }),
+      "有整理没成的文件",
+    ).toBe("重新整理");
+    expect(organizeLabel({ status: "failed", files: [] }), "7 天没下完标成了失败").toBe("重新整理");
+    expect(
+      stripCells({
+        total: 3,
+        aired: 3,
+        in_library: 1,
+        downloading: 2,
+        downloaded: 1,
+        downloaded_episodes: [3],
+        states: ["library", "downloading", "downloading"],
+      }),
+    ).toEqual([
+      { state: "library", downloaded: false, title: "第 1 集 · 已入库" },
+      { state: "downloading", downloaded: false, title: "第 2 集 · 下载中" },
+      { state: "downloading", downloaded: true, title: "第 3 集 · 已下完 · 等整理入库" },
+    ]);
+    expect(stripCells(undefined)).toEqual([]);
   });
 
   it("种子里的集", () => {
