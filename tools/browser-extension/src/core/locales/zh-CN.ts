@@ -61,6 +61,17 @@ export default {
   "collect.createIssue": "🐙 提交 Issue",
   "collect.processing": "处理中...",
 
+  "leak.title": "导出前发现疑似凭据",
+  "leak.desc":
+    "下面这些地方像 passkey 或密钥，脱敏没有处理到。确认不是凭据再导出；如果是，请先在站点上重置 passkey，再删掉这次采集重新采。",
+  "leak.kindLabelled": "跟在 passkey / 密钥后面的长串",
+  "leak.kindDlPath": "下载地址路径里的长串",
+  "leak.kindParam": "凭证参数的值",
+  "leak.length": "（{0} 位）",
+  "leak.more": "还有 {0} 处",
+  "leak.cancel": "取消导出",
+  "leak.exportAnyway": "确认不是凭据，仍然导出",
+
   "settings.title": "全局设置",
   "settings.connection": "连接 pt-tools",
   "settings.ptToolsUrl": "pt-tools 地址",

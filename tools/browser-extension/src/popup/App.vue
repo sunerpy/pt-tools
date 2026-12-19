@@ -20,10 +20,18 @@ import type {
   TabSiteStatus,
   ToggleAutoSyncPayload,
 } from "../core/types";
-import { createGitHubIssue, createExportZip, downloadZip, exportNotes } from "../modules/export";
+import {
+  createGitHubIssue,
+  createExportZip,
+  downloadZip,
+  exportNotes,
+  scanExportForLeaks,
+  type LeakFinding,
+} from "../modules/export";
 import { friendlyErrorMessage, type SiteLoginStateRecord } from "../modules/sync";
 import { useToast } from "./composables/useToast";
 import KnownSiteView from "./components/KnownSiteView.vue";
+import LeakConfirm from "./components/LeakConfirm.vue";
 import MySites from "./components/MySites.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import ToastStack from "./components/ToastStack.vue";
@@ -84,6 +92,8 @@ const syncingId = ref("");
 const busySync = ref(false);
 const busyCapture = ref(false);
 const busyExport = ref(false);
+/** 导出前发现疑似凭据：等用户确认，确认以后再做 action */
+const leakPrompt = ref<{ action: "zip" | "issue"; findings: LeakFinding[] } | null>(null);
 const busySettings = ref(false);
 const busyAutoCollect = ref(false);
 
@@ -282,11 +292,27 @@ function showExportNotes(session: CollectionSession): void {
   }
 }
 
-async function handleExportZip(): Promise<void> {
+/** 导出的内容里还有疑似凭据时弹窗列出来、先不导出（返回 true）；用户确认以后带 confirmed 再导出 */
+function holdForLeaks(action: "zip" | "issue", session: CollectionSession): boolean {
+  const findings = scanExportForLeaks(session);
+  if (findings.length === 0) return false;
+  leakPrompt.value = { action, findings };
+  return true;
+}
+
+function confirmLeakExport(): void {
+  const prompt = leakPrompt.value;
+  leakPrompt.value = null;
+  if (prompt?.action === "zip") void handleExportZip({ confirmed: true });
+  else if (prompt?.action === "issue") void handleCreateIssue({ confirmed: true });
+}
+
+async function handleExportZip(opts?: { confirmed?: boolean }): Promise<void> {
   if (!activeSession.value) {
     toast.warning(t("feedback.noSession"));
     return;
   }
+  if (opts?.confirmed !== true && holdForLeaks("zip", activeSession.value)) return;
 
   busyExport.value = true;
   try {
@@ -301,11 +327,12 @@ async function handleExportZip(): Promise<void> {
   }
 }
 
-async function handleCreateIssue(): Promise<void> {
+async function handleCreateIssue(opts?: { confirmed?: boolean }): Promise<void> {
   if (!activeSession.value) {
     toast.warning(t("feedback.noIssueSession"));
     return;
   }
+  if (opts?.confirmed !== true && holdForLeaks("issue", activeSession.value)) return;
 
   busyExport.value = true;
   try {
@@ -604,15 +631,25 @@ onMounted(async () => {
           <strong>{{ t("collect.pages", activeSession.pages.length) }}</strong>
         </p>
         <div class="row-actions">
-          <button type="button" class="btn" :disabled="busyExport" @click="handleExportZip">
+          <button type="button" class="btn" :disabled="busyExport" @click="handleExportZip()">
             {{ busyExport ? t("collect.processing") : t("collect.exportZip") }}
           </button>
-          <button type="button" class="btn ghost" :disabled="busyExport" @click="handleCreateIssue">
+          <button
+            type="button"
+            class="btn ghost"
+            :disabled="busyExport"
+            @click="handleCreateIssue()">
             {{ t("collect.createIssue") }}
           </button>
         </div>
       </section>
     </template>
+
+    <LeakConfirm
+      v-if="leakPrompt"
+      :findings="leakPrompt.findings"
+      @cancel="leakPrompt = null"
+      @confirm="confirmLeakExport" />
 
     <ToastStack />
   </main>

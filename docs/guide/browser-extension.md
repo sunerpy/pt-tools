@@ -66,7 +66,7 @@ pt-tools 不在浏览器能直接访问的地方（例如浏览器在公司、pt
 
 ## 采集页面数据
 
-适用于 pt-tools 还不支持的站点，也可以用于向开发者报告已支持站点的解析问题。扩展会依次采集种子列表页、种子详情页和个人信息页，采集时自动移除 Passkey、Cookie、会话 ID、邮箱、IPv4 与 IPv6 地址、API Key、Token、CSRF 令牌和邀请链接，RSS 与下载地址里的凭证参数（passkey、downhash、torrent_pass、rsskey 等）清空，你的用户名和用户 ID 换成示例值（用户名是 free、admin 这类常见词时不换，扩展会提示你提交前自己检查）。完成后可以导出 ZIP，或直接打开预填好的 GitHub Issue。完整步骤见[请求新增站点](request-new-site.md)。
+适用于 pt-tools 还不支持的站点，也可以用于向开发者报告已支持站点的解析问题。扩展会依次采集种子列表页、种子详情页和个人信息页，采集时自动移除 Passkey、Cookie、会话 ID、邮箱、IPv4 与 IPv6 地址、API Key、Token、CSRF 令牌和邀请链接，RSS 与下载地址里的凭证参数（passkey、downhash、torrent_pass、rsskey 等）、个人页上「Passkey」「密钥」一格的值、放在下载地址路径里的 passkey（如 `/dl/{编号}/{passkey}`）清空，你的用户名和用户 ID 换成示例值（用户名是 free、admin 这类常见词时不换，扩展会提示你提交前自己检查）。完成后可以导出 ZIP，或直接打开预填好的 GitHub Issue；导出前扩展会再查一遍，还有像 passkey 的长串时先列出来，你确认不是凭据才导出。完整步骤见[请求新增站点](request-new-site.md)。
 
 NexusPHP 站点（含 HDDolby、Rousi）的「一键采集」还会补采魔力值页、规则页、常见问题、RSS、未登录时的首页、本人的做种列表、页面引用的签到与优惠脚本，要一两分钟，明细见[NexusPHP 站点还会采集的内容](request-new-site.md#nexusphp-站点还会采集的内容)。这期间：
 
