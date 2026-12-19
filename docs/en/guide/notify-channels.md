@@ -105,7 +105,8 @@ The callback address is the only address in pt-tools that works without signing 
 - Requests are rate-limited by source IP and by channel; the logs leave out message contents, the verification string, keys and the random part.
 - The Token, the EncodingAESKey, the Secret and the random part are all stored encrypted, and the AI assistant cannot read them when it changes settings through the configuration interface; only pt-tools generates the random part, and one sent in a request is ignored.
 - The time in each request has to match the clock of the machine pt-tools runs on, so keep that clock accurate (turn on NTP).
-- With Receive messages turned off the address returns 404, and turning it on again brings back the same address; to get a new one, delete the channel and create it again.
+- With Receive messages turned off the address returns 404, and turning it on again brings back the same address.
+- If the address has leaked, or you want a new one, click Regenerate (重新生成) next to the Callback address (回调地址) on the channel's details page: pt-tools picks a new random segment, and once it is saved the old address returns 404 at once. Then open Receive messages → Set up API receiving (接收消息 → 设置 API 接收) on the app's details page in the WeCom admin console, change the URL to the new address and save (WeCom verifies it again); until you do, messages from members do not arrive. The Token and EncodingAESKey stay the same. When the AI assistant changes settings through the configuration interface, setting `config.regenerate_callback` to `true` does the same, and it cannot read the new address either.
 
 ### Limitations
 

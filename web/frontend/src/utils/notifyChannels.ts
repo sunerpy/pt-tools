@@ -189,7 +189,7 @@ const WECOM_APP: OutboundChannel = {
       label: "回调地址",
       kind: "callback",
       showWhen: "receive_enabled",
-      tip: "填进企业微信后台「接收消息 → 设置 API 接收」的 URL；企业微信经公网访问，用反向代理时把前面换成公网地址",
+      tip: "填进企业微信后台「接收消息 → 设置 API 接收」的 URL；企业微信经公网访问，用反向代理时把前面换成公网地址。地址泄露时点「重新生成」，旧地址马上失效",
     },
     {
       key: "admin_users",

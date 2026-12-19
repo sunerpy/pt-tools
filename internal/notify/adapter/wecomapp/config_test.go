@@ -121,3 +121,24 @@ func TestPrepareConfig_CallbackKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `[1]`, string(out))
 }
+
+// 重新生成回调地址：只认明确的 regenerate_callback=true，新的随机段仍由 pt-tools 生成（请求里带来的不认），
+// 这个标记本身不存进配置。
+func TestPrepareConfig_RegenerateCallback(t *testing.T) {
+	prev := `{"receive_enabled":true,"callback_key":"` + testCallbackKey + `"}`
+	m := prepared(t, prev, `{"receive_enabled":true,"regenerate_callback":true,"callback_key":"Forged-callback-key_0123456789abcdefghijklm"}`)
+	key, _ := m["callback_key"].(string)
+	assert.Regexp(t, `^[A-Za-z0-9_-]{43}$`, key)
+	assert.NotEqual(t, testCallbackKey, key, "换了新的随机段")
+	assert.NotEqual(t, "Forged-callback-key_0123456789abcdefghijklm", key, "请求里带来的不认")
+	_, has := m["regenerate_callback"]
+	assert.False(t, has, "标记不存进配置")
+
+	// 不是 true 的一律当没有：随机段不变，标记同样去掉
+	for _, v := range []string{`false`, `"true"`, `1`, `null`} {
+		m = prepared(t, prev, `{"receive_enabled":true,"regenerate_callback":`+v+`}`)
+		assert.Equal(t, testCallbackKey, m["callback_key"], v)
+		_, has = m["regenerate_callback"]
+		assert.False(t, has, v)
+	}
+}

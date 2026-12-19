@@ -301,15 +301,21 @@ func (c *Config) scope() string {
 	return c.CorpID + "\x00" + strconv.FormatInt(c.AgentID, 10)
 }
 
+// RegenerateCallback 是保存时要求换一个回调地址随机段的标记（布尔，只认 true）：只在这一次保存里有效，不存进配置。
+const RegenerateCallback = "regenerate_callback"
+
 // PrepareConfig 在保存前补全配置（实现 notify.ConfigPreparer）：回调地址的随机段只由这里生成，
 // 请求里带来的一律不认。库里已经有的保留（关掉再打开接收消息，地址不变，不用回企业微信后台改）；
-// 没有、且这次打开了接收消息时新生成一个。prev 是库里原有的明文配置（新建时为空）。
+// 没有、且这次打开了接收消息时新生成一个；带着 RegenerateCallback=true 时换一个新的（旧地址随热重载失效）。
+// prev 是库里原有的明文配置（新建时为空）。
 func (*Channel) PrepareConfig(prev, next []byte) ([]byte, error) {
 	var nextMap map[string]json.RawMessage
 	if json.Unmarshal(next, &nextMap) != nil || nextMap == nil {
 		// 不是 JSON 对象：原样交回，由随后的 CheckConfig 报格式错误
 		return next, nil
 	}
+	regenerate := string(nextMap[RegenerateCallback]) == "true"
+	delete(nextMap, RegenerateCallback)
 	existing := ""
 	if len(prev) > 0 {
 		var prevMap map[string]json.RawMessage
@@ -323,9 +329,9 @@ func (*Channel) PrepareConfig(prev, next []byte) ([]byte, error) {
 	var receive bool
 	_ = json.Unmarshal(nextMap["receive_enabled"], &receive)
 	switch {
-	case existing != "":
+	case existing != "" && !regenerate:
 		nextMap["callback_key"], _ = json.Marshal(existing)
-	case receive:
+	case receive || regenerate:
 		key, err := newCallbackKey()
 		if err != nil {
 			return nil, err

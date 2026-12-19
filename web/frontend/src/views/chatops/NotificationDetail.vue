@@ -159,6 +159,12 @@ const toastCopy: { kind: string; tone: "ok" | "warn" | "dang"; text: string; whe
     when: "浏览器不让复制时 —— 地址可以整段选中",
   },
   {
+    kind: "成功",
+    tone: "ok",
+    text: "已换成新的回调地址，请到企业微信后台把 URL 改成新地址",
+    when: "企业微信自建应用点了「重新生成」并确认 —— 旧地址马上失效",
+  },
+  {
     kind: "提示",
     tone: "warn",
     text: "名单里要填 open_id，以 ou_ 开头：… 不是",
@@ -215,6 +221,32 @@ const wecomCallback = computed(() => wecomCallbackUrl(window.location.origin, co
 async function copyWecomCallback() {
   if (await copyText(wecomCallback.value)) ElMessage.success("已复制回调地址");
   else ElMessage.warning("复制失败，请手动选中地址复制");
+}
+
+/* 换一个新的随机段：只发 regenerate_callback 标记，随机段由后端生成；表单里没保存的改动不受影响 */
+const regeneratingCallback = ref(false);
+async function regenerateWecomCallback() {
+  if (locked.value || regeneratingCallback.value) return;
+  try {
+    await ElMessageBox.confirm(
+      "换成新地址以后旧地址马上失效：在企业微信后台「接收消息 → 设置 API 接收」把 URL 改成新地址并保存之前，成员发来的消息收不到。确定要重新生成吗？",
+      "重新生成回调地址",
+      { type: "warning", confirmButtonText: "重新生成", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
+  regeneratingCallback.value = true;
+  try {
+    await chatopsApi.notifications.update(conf.id, { regenerate_callback: true });
+    const fresh = await chatopsApi.notifications.get(conf.id);
+    conf.callback_key = fresh.callback_key;
+    ElMessage.success("已换成新的回调地址，请到企业微信后台把 URL 改成新地址");
+  } catch (e: unknown) {
+    ElMessage.error(apiErrorDetail(e, "重新生成回调地址失败"));
+  } finally {
+    regeneratingCallback.value = false;
+  }
 }
 
 const credRules = computed<FormRules>(() => {
@@ -1228,6 +1260,14 @@ const previewText = computed(() => {
                           data-testid="cred-callback-copy"
                           @click="copyWecomCallback">
                           <PtIcon name="copy" :size="13" /><span>复制</span>
+                        </el-button>
+                        <el-button
+                          size="small"
+                          :loading="regeneratingCallback"
+                          :disabled="locked"
+                          data-testid="cred-callback-regenerate"
+                          @click="regenerateWecomCallback">
+                          <PtIcon name="refresh-cw" :size="13" /><span>重新生成</span>
                         </el-button>
                       </template>
                       <span v-else class="field-tip">保存凭证以后生成</span>

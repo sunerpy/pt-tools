@@ -17,6 +17,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/recognize"
 	"github.com/sunerpy/pt-tools/internal/media/subscribe"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 	"github.com/sunerpy/pt-tools/internal/reseed"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -811,7 +812,8 @@ func (s *Server) configNotifyChannelsResource() *configResource {
 		Ops:      []string{configOpAdd, configOpUpdate, configOpDelete},
 		Hints: map[string]string{
 			"channel_type": "telegram、qq_onebot、feishu_app（飞书应用机器人，能收命令）、" +
-				"wecom_app（企业微信自建应用，打开接收消息后能收命令；回调地址的随机段由 pt-tools 生成）、" +
+				"wecom_app（企业微信自建应用，打开接收消息后能收命令；回调地址的随机段由 pt-tools 生成，" +
+				"要换一个新地址时给 config." + wecomapp.RegenerateCallback + "=true，旧地址马上失效）、" +
 				"wecom_webhook（企业微信群机器人，只发通知）、dingtalk、feishu（飞书群机器人，只发通知）、bark、ntfy、serverchan、webhook",
 			"quiet_hours_start": "HH:MM，免打扰开始；空着不免打扰", "quiet_hours_end": "HH:MM",
 		},

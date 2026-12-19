@@ -18,6 +18,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/app"
 	"github.com/sunerpy/pt-tools/internal/crypto"
 	"github.com/sunerpy/pt-tools/internal/notify"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
@@ -368,8 +369,24 @@ func TestConfigNotifyChannels_WeComApp(t *testing.T) {
 	assert.Regexp(t, `^[A-Za-z0-9_-]{43}$`, key)
 	assert.NotEqual(t, forged, key, "随机段只由 pt-tools 生成")
 
+	// 重新生成回调地址：给 regenerate_callback=true，随机段换新、仍然只写不读，标记不存进配置
+	res, err = e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "update", ID: res.ID, Values: map[string]any{
+		"config." + wecomapp.RegenerateCallback: true,
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, ConfigSecretSet, res.Item["config.callback_key"])
+	_, shown := res.Item["config."+wecomapp.RegenerateCallback]
+	assert.False(t, shown)
+	cfg = e.channelConfig(t, res.ID)
+	next, _ := cfg["callback_key"].(string)
+	assert.Regexp(t, `^[A-Za-z0-9_-]{43}$`, next)
+	assert.NotEqual(t, key, next)
+	assert.NotContains(t, cfg, wecomapp.RegenerateCallback)
+	assert.Equal(t, "gw-wecom-secret-value", cfg["secret"], "别的配置不动")
+
 	hint := e.srv.configNotifyChannelsResource().Hints["channel_type"]
 	assert.Contains(t, hint, "wecom_app")
+	assert.Contains(t, hint, wecomapp.RegenerateCallback)
 }
 
 // channelConfig 读通知通道解密以后的配置。

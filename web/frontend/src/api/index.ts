@@ -2154,6 +2154,8 @@ export interface NotificationConfig {
   encoding_aes_key?: string;
   /** 回调地址的随机段：后端在打开接收消息时生成，只读（保存时不发） */
   callback_key?: string;
+  /** 只写：为 true 时后端换一个新的回调地址随机段（旧地址随即失效），这个标记不存进配置 */
+  regenerate_callback?: boolean;
 }
 
 const NOTIFICATION_BASE_FIELDS = new Set<keyof NotificationConfig>([
@@ -2209,6 +2211,7 @@ const NOTIFICATION_DYNAMIC_FIELDS = [
   "receive_enabled",
   "encoding_aes_key",
   "callback_key",
+  "regenerate_callback",
 ] as const;
 
 interface NotificationWireBody {
