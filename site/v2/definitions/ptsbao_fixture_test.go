@@ -622,6 +622,25 @@ func testPtsbaoDetail(t *testing.T) {
 	assert.Equal(t, url.Values{"id": {"300201"}, "hit": {"1"}}, q)
 }
 
+// 豆瓣链接：采集到的详情页、列表页里多数写成 https://douban.com/subject/…（不带 movie.，样本 20739 号就是），
+// 也有写成 movie.douban.com 的，两种都要认；book.douban.com、music.douban.com 的条目不是影视，不认
+func TestPtsbao_DetailDoubanLinkForms(t *testing.T) {
+	parser := v2.NewNexusPHPParserFromDefinition(getPtsbaoDef(t))
+	const movieLink = "https://movie.douban.com/subject/7654321/"
+	cases := map[string]string{
+		"https://douban.com/subject/7654321/":     "7654321",
+		"https://www.douban.com/subject/7654321/": "7654321",
+		movieLink: "7654321",
+		"https://book.douban.com/subject/7654321/": "",
+	}
+	for link, want := range cases {
+		page := strings.ReplaceAll(ptsbaoDetailFixture, movieLink, link)
+		info := parser.ParseAll(FixtureDoc(t, "ptsbao_detail_douban", page).Selection)
+		assert.Equal(t, want, info.DoubanID, link)
+		assert.Equal(t, "tt7654321", info.IMDbID, link)
+	}
+}
+
 // 详情页 h1 的促销文字：类名是上游 NexusPHP 的写法（样本里只有 twoupfree），列表图标的六种对应的六个
 func TestPtsbao_DetailPromotionClasses(t *testing.T) {
 	parser := v2.NewNexusPHPParserFromDefinition(getPtsbaoDef(t))

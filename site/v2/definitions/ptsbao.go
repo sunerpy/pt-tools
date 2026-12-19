@@ -27,8 +27,7 @@ import (
 // 按站点设置里用户填的「H&R 做种要求」算。
 //
 // 没核实的：RSS（采集时 torrentrss.php 回的是网页，没有样本，按 NexusPHP 的通用写法从 link 取编号）；签到；
-// 访问网页算不算规则里的「登录」（未封存的账号连续 150 天不登录删号）。简介里写成 douban.com/subject/…（不带 movie.）的
-// 豆瓣链接认不出编号，写成 movie.douban.com 的照常认。
+// 访问网页算不算规则里的「登录」（未封存的账号连续 150 天不登录删号）。
 var PtsbaoDefinition = &v2.SiteDefinition{
 	ID:          "ptsbao",
 	Name:        "烧包",
@@ -239,6 +238,9 @@ var PtsbaoDefinition = &v2.SiteDefinition{
 		// 「<b><b>大小：</b></b>91.12 GB&nbsp;&nbsp;&nbsp;<b>类型:</b>」；ParseSizeMB 读 SizeSelector 的 .Next()，指向标签格本身
 		SizeSelector: "td.rowhead:contains('基本信息')",
 		SizeRegex:    `大小[：:][^\d]*([\d.]+)[\s\x{00a0}]*(TiB|TB|GiB|GB|MiB|MB|KiB|KB)`,
+		// 简介里的豆瓣链接多数写成 https://douban.com/subject/…（不带 movie.，样本 20739 号就是），也有 movie.douban.com 的；
+		// 默认的正则只认 movie.douban.com。douban.com 前面只能是 //、movie.、m.、www.，book.、music. 的条目不认
+		DoubanRegex: `(?://|movie\.|m\.|www\.)douban\.com/(?:movie/)?subject/(\d{4,12})`,
 	},
 	LevelRequirements: ptsbaoLevelRequirements,
 }
