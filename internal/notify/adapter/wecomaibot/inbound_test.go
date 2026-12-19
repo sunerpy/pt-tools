@@ -322,6 +322,36 @@ func TestInboundHandoffOnReload(t *testing.T) {
 	rec.none(t, 50*time.Millisecond)
 }
 
+// 热重载把这个人移出了名单：排着队的消息交给新实例时按新实例的名单再查一次，不在名单里就不交给 ChatOps。
+// 否则管理员刚撤掉的人，排在队里的命令照样执行。
+func TestInboundHandoffRechecksAllowlist(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t, false)
+	old, rec, fc := startChannel(t, f, 7, baseConfig(admins))
+	rec.block = make(chan struct{}) // 一直不收尾，只有 ctx 取消才返回
+	require.NoError(t, fc.send(textCallback("R1", "M1", "zhangsan", "", "/status")))
+	rec.wait(t)
+	require.NoError(t, fc.send(textCallback("R2", "M2", "zhangsan", "", "/delete 1")))
+	time.Sleep(50 * time.Millisecond)
+
+	// 新配置的名单里没有 zhangsan 了
+	next := newTestChannel(t, f, 7, baseConfig(`"admin_users":["wangwu"]`))
+	logs := captureLogs(next)
+	rec2 := newRecorder()
+	next.OnInbound(rec2.handler)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	require.NoError(t, old.Close(ctx))
+	f.waitSubscribed(t)
+	waitFor(t, func() bool {
+		inbox.mu.Lock()
+		defer inbox.mu.Unlock()
+		return len(inbox.queues) == 0
+	}, "排着的消息被取走")
+	rec2.none(t, 100*time.Millisecond)
+	assert.Contains(t, allLogs(logs), "不在名单里")
+}
+
 // 实例在登记了要等的协程以后马上关掉：处理槽与 Done 同时就绪，select 随机选一个。选中处理槽时也不能把消息
 // 交给已经取消的实例（它的 handle 看到 ctx 取消就不处理，消息就丢了），要接着等重建的实例。循环多次：
 // 旧代码每一轮都有一半的机会丢消息。
