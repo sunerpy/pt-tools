@@ -552,8 +552,10 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 	for _, row := range rows {
 		display := row.DisplayName
 		unavailable := false
+		// 站点定义按小写的站点名找，和站点配置（core.siteConfigOf）一样
+		key := strings.ToLower(row.Name)
 		siteURLs := []string{}
-		if def, ok := defs.Get(row.Name); ok {
+		if def, ok := defs.Get(key); ok {
 			display, unavailable = def.Name, def.Unavailable
 			if def.AllowsPreferredURL() {
 				siteURLs = append(siteURLs, def.URLs...)
@@ -566,7 +568,7 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 			"download_limit_kbs": row.DownloadLimitKBs, "seeding_capacity_gb": row.SeedingCapacityGB,
 			"hr_seed_time_h": row.HRSeedTimeH, "hr_upload_ratio": row.HRUploadRatio, "attendance_enabled": row.AttendanceEnabled, "ratio_guard_disabled": row.RatioGuardDisabled, "rss_count": rssBy[row.ID],
 			"unavailable": unavailable, "is_builtin": row.IsBuiltin,
-			"preferred_url": v2.ResolvePreferredURL(row.Name, row.PreferredURL), "site_urls": siteURLs,
+			"preferred_url": v2.ResolvePreferredURL(key, row.PreferredURL), "site_urls": siteURLs,
 		}))
 	}
 	return items, nil

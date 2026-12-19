@@ -250,3 +250,21 @@ func TestConfigSites_WebURLSiteHasNoPreferredURL(t *testing.T) {
 	require.NoError(t, db.First(&site, site.ID).Error)
 	assert.Equal(t, "https://kp.m-team.cc", site.PreferredURL, "拒绝时库里不变")
 }
+
+// 配置网关读站点时按小写的站点名找站点定义，和站点配置（siteConfigOf）一样：库里的站点名大小写不同时，
+// 能选的地址、首选地址、显示名照样读得出来。
+func TestConfigSites_DefinitionLookupLowercasesName(t *testing.T) {
+	e := newConfigEnv(t)
+	ctx := context.Background()
+	db := global.GlobalDB.DB
+	require.NoError(t, db.Create(&models.SiteSetting{Name: "GtkPw", AuthMethod: "cookie", IsBuiltin: true, PreferredURL: "https://t.myaltbox.com/"}).Error)
+
+	st, err := e.srv.ConfigRead(ctx, "sites", "GtkPw")
+	require.NoError(t, err)
+	require.Len(t, st.Items, 1)
+	assert.Equal(t, "https://t.myaltbox.com/", st.Items[0]["preferred_url"])
+	assert.Len(t, st.Items[0]["site_urls"], 4)
+	def, ok := v2.GetDefinitionRegistry().Get("gtkpw")
+	require.True(t, ok)
+	assert.Equal(t, def.Name, st.Items[0]["display_name"])
+}
