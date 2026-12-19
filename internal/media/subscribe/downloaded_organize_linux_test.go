@@ -216,3 +216,37 @@ func TestDownloadedSharedFilesOtherItem(t *testing.T) {
 	assert.Equal(t, "已下完，整理入库没有成功：这些文件已经整理进别的条目（整理记录不在这个种子名下），在「整理历史」里查看", row.Message)
 	assert.True(t, r.detail(tv.ID).TorrentList[0].CanOrganize)
 }
+
+// 洗版的订阅遇到共用文件（kirocodex 评审 #1050）：不按别的种子的整理记录认入库——标成已入库就不会再做洗版替换和改版本锁，
+// 旧版本会留在库里。说明里写明，按钮还在，下完了的不按 7 天判失败。
+func TestDownloadedSharedFilesUpgradeNotClaimed(t *testing.T) {
+	for _, viaButton := range []bool{false, true} {
+		t.Run(map[bool]string{false: "后台", true: "整理入库按钮"}[viaButton], func(t *testing.T) {
+			r := newRealOrganize(t, true, organize.SettingsInput{})
+			tv, tor := followOneEpisode(t, r.env)
+			require.NoError(t, r.db.Model(&models.MediaSubscription{}).Where("id = ?", tv.ID).Update("upgrade", true).Error)
+			r.downloaded(tor, downloader.TorrentSeeding, nil)
+			r.shareWith(tor, "0123000000000000000000000000000000000abc", 100088)
+			if viaButton {
+				r.svc.refresh(r.ctx)
+				_, err := r.svc.OrganizeTorrent(r.ctx, tv.ID, tor.ID)
+				require.NoError(t, err)
+			} else {
+				r.advance(11 * time.Minute)
+				r.svc.refresh(r.ctx)
+			}
+			row := r.linked(tv.ID)[0]
+			assert.Equal(t, models.MediaSubTorrentDownloading, row.Status, row.Message)
+			assert.Equal(t, noteSharedUpgrade, row.Message)
+			assert.Len(t, r.libraryFiles(), 1)
+			// 下一拍（下载器列表的缓存过期以后）记下下完了，「整理入库」可点；8 天以后也不判失败
+			r.advance(2 * time.Minute)
+			r.svc.refresh(r.ctx)
+			assert.True(t, r.detail(tv.ID).TorrentList[0].CanOrganize)
+			r.advance(8 * 24 * time.Hour)
+			r.svc.refresh(r.ctx)
+			assert.Equal(t, models.MediaSubTorrentDownloading, r.linked(tv.ID)[0].Status)
+			assert.Len(t, r.libraryFiles(), 1, "旧版本、这份文件都没被退掉")
+		})
+	}
+}

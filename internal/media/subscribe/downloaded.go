@@ -40,6 +40,10 @@ const (
 	noteDownloadedFilesRetry = "已下完，整理入库没有成功，会自动重试，原因见每个文件的说明"
 	// noteSharedDone 是和别的种子共用文件、那些文件已经整理进这个订阅的条目时种子标成已入库写的
 	noteSharedDone = "已整理入库（文件已经在库里，整理记录不在这个种子名下，例如和别的种子共用文件）"
+	// noteSharedUpgrade 是洗版的订阅遇到共用文件写的：标成已入库就不再做洗版替换、不改版本锁，旧版本会留在库里，所以不认
+	noteSharedUpgrade = "已下完，文件已经由别的种子整理进这个条目；洗版订阅不按别的种子的整理记录认入库（不会换掉旧版本），在「整理历史」里确认后处理"
+	// noteStuckUnknown 是推送满 7 天、这一拍看不出下没下完（下载器读不到、校验中、出错、推送前辅种还没成）时写的：先不判失败
+	noteStuckUnknown = "7 天仍未整理入库，这次看不到下载器里这个种子的状态（下载器读不到、校验中或出错），先不判失败"
 	// noteDownloadedAdopted 是认领的下载器里已有的种子（不是 pt-tools 推送的）下完了写的：订阅不替用户整理它
 	noteDownloadedAdopted = "已下完。这是认领的下载器里已有的种子，订阅不自己整理：点「整理入库」，或在整理入库里打开定期扫描"
 	// noteDownloadedError 是下完以后在下载器里出错了的（文件不在了、磁盘没挂上）：不整理，也不按 7 天判失败，要用户处理
@@ -145,29 +149,33 @@ func (s *Service) organizeDownloaded(ctx context.Context, t *models.MediaSubscri
 	if len(hist) > 0 {
 		return s.historyNote(hist)
 	}
-	if s.sharedDone(ctx, t, &sub, res) {
+	if done, note := s.sharedDone(ctx, t, &sub, res); done {
 		return ""
+	} else if note != "" {
+		return note
 	}
 	return noteDownloadedFailed + organizeReason(res)
 }
 
 // sharedDone 在整理入库说这个种子的视频文件都已经整理好、可这个种子自己没有整理记录时（和已经整理好的种子共用文件，
 // 记录按文件记、记在那个种子名下），这些记录都是订阅的这个条目（剧集还要是这一季）就把种子标成已入库（条件更新）。
-// 返回标成了没有。记录是别的条目的（文件当初整理进了别的剧）不标：说明里写明，见 organizeReason。
-func (s *Service) sharedDone(ctx context.Context, t *models.MediaSubscriptionTorrent, sub *models.MediaSubscription, res *organize.Result) bool {
+// 返回标成了没有；note 不为空时是不标的原因（要写进说明）。记录是别的条目的（文件当初整理进了别的剧）不标：说明里写明，
+// 见 organizeReason。洗版的订阅不标（note 是 noteSharedUpgrade）：标成已入库以后刷新不再看这个种子，洗版替换旧版本、
+// 改版本锁都不会做，旧版本留在库里；拿别的种子的记录去替换又会把这份文件当成旧版本退掉。
+func (s *Service) sharedDone(ctx context.Context, t *models.MediaSubscriptionTorrent, sub *models.MediaSubscription, res *organize.Result) (done bool, note string) {
 	if res == nil || res.Queued || res.Plan == nil || len(res.Plan.Items) == 0 || res.Created+res.Changed+res.Failed+res.Skipped > 0 {
-		return false
+		return false, ""
 	}
 	ids := make([]uint, 0, len(res.Plan.Items))
 	for _, it := range res.Plan.Items {
 		// 只认库里已经是这个文件、条目也没变的（换条目的、原盘不算）
 		if it.Status != organize.ItemDone || it.HistoryID == 0 || it.PriorTMDBID != 0 || it.Disc != nil {
-			return false
+			return false, ""
 		}
 		ids = append(ids, it.HistoryID)
 	}
 	if hist, err := s.historyFor(ctx, t); err != nil || len(hist) > 0 {
-		return false
+		return false, ""
 	}
 	q := s.cfg.DB.WithContext(ctx).Model(&models.MediaTransferHistory{}).
 		Where("id IN ? AND status = ? AND media_type = ? AND tmdb_id = ?", ids, models.MediaTransferDone, sub.MediaType, sub.TMDBID)
@@ -176,13 +184,16 @@ func (s *Service) sharedDone(ctx context.Context, t *models.MediaSubscriptionTor
 	}
 	var n int64
 	if err := q.Count(&n).Error; err != nil || n != int64(len(ids)) {
-		return false
+		return false, ""
+	}
+	if sub.Upgrade {
+		return false, noteSharedUpgrade
 	}
 	if !s.claimTorrent(ctx, t.ID, models.MediaSubTorrentDownloading, models.MediaSubTorrentDone, noteSharedDone) {
-		return false
+		return false, ""
 	}
 	s.cfg.Logger.Infof("[订阅] 「%s」的文件和别的种子共用，已经整理进这个订阅的条目：标成已入库", t.Title)
-	return true
+	return true, ""
 }
 
 // historyNote 是有了整理记录、还没标成已入库的下完了的种子的说明：整理好了的不改（刷新马上标成已入库），
@@ -255,17 +266,27 @@ func (s *Service) noteDownloaded(ctx context.Context, t *models.MediaSubscriptio
 	t.Message = note
 }
 
-// finishedState 报告下载器里这个种子现在下完了没有（7 天的规则用）：known 为假时看不出来（下载器列不出来、种子不在里面、
-// 校验中、出错、推送前辅种还没成，或者没记下下载器与 info hash）。
+// finishedState 报告下载器里这个种子现在下完了没有（7 天的规则用）：known 为假时这一拍看不出来（下载器列不出来、校验中、
+// 出错、推送前辅种还没成，或者没记下下载器与 info hash），调用方先不判失败。列表读得出来、里面没有这个种子（包括列表是空的）
+// 算看得出来、没下完：推送满 7 天、下载器里没有它，照旧判失败。
 func (s *Service) finishedState(ctx context.Context, t *models.MediaSubscriptionTorrent) (finished, known bool) {
 	if s.cfg.Downloaders == nil || t.InfoHash == "" || t.DownloaderID == 0 {
 		return false, false
 	}
-	dt, ok := s.presentHashes(ctx, t.DownloaderID)[strings.ToLower(t.InfoHash)]
-	if !ok || !settled(dt) || reseedPending(ctx, t) {
+	list, err := s.downloaderTorrents(ctx, t.DownloaderID)
+	if err != nil {
 		return false, false
 	}
-	return dt.Progress >= 1, true
+	for _, dt := range list {
+		if !strings.EqualFold(dt.InfoHash, t.InfoHash) {
+			continue
+		}
+		if !settled(dt) || reseedPending(ctx, t) {
+			return false, false
+		}
+		return dt.Progress >= 1, true
+	}
+	return false, true
 }
 
 // downloadedIDs 是订阅里下载中、在下载器里已经下完的种子（订阅种子的编号）。

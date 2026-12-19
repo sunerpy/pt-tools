@@ -171,7 +171,9 @@ func (s *Service) OrganizeTorrent(ctx context.Context, subID, torrentID uint) (*
 	}
 	if !s.refreshTorrent(ctx, &t, set) && t.Status == models.MediaSubTorrentDownloading {
 		// 和别的种子共用文件、那些文件已经整理进这个条目：这个种子自己不会有整理记录（见 sharedDone）
-		s.sharedDone(ctx, &t, &sub, res)
+		if _, note := s.sharedDone(ctx, &t, &sub, res); note != "" {
+			s.noteDownloaded(ctx, &t, note)
+		}
 	}
 	s.afterOrganize(ctx, &sub, set)
 	s.manualRun(ctx, &sub, fmt.Sprintf("重新整理「%s」：%s", t.Title, organizeText(res)))

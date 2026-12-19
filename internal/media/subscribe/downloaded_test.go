@@ -325,3 +325,46 @@ func TestMovieDownloadedProgress(t *testing.T) {
 	assert.Equal(t, 1, p.Downloading)
 	assert.Equal(t, 1, p.Downloaded)
 }
+
+// 7 天到了、这一拍看不出下没下完（下载器列不出来、校验中、出错）：先不判失败，说明写明（kirocodex 评审 #1050）；
+// 下载器恢复、这个种子下完了以后照常交给整理入库。
+func TestStuckUnknownNotFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(e *env, tor models.MediaSubscriptionTorrent)
+	}{
+		{"下载器列不出来", func(e *env, _ models.MediaSubscriptionTorrent) {
+			e.dl.mu.Lock()
+			e.dl.listErr = errors.New("connection refused")
+			e.dl.mu.Unlock()
+		}},
+		{"校验中", func(e *env, tor models.MediaSubscriptionTorrent) {
+			e.relist(otherTorrent, inDownloader(tor, 0.5, downloader.TorrentChecking))
+		}},
+		{"出错", func(e *env, tor models.MediaSubscriptionTorrent) {
+			e.relist(otherTorrent, inDownloader(tor, 0.5, downloader.TorrentError))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.enable(nil)
+			tv, tor := followOneEpisode(t, e)
+			tc.set(e, tor)
+			e.advance(8 * 24 * time.Hour)
+			e.svc.refresh(e.ctx)
+			row := e.linked(tv.ID)[0]
+			assert.Equal(t, models.MediaSubTorrentDownloading, row.Status)
+			assert.Equal(t, noteStuckUnknown, row.Message)
+			assert.Empty(t, e.org.organizeCalls())
+
+			e.dl.mu.Lock()
+			e.dl.listErr = nil
+			e.dl.mu.Unlock()
+			e.relist(otherTorrent, inDownloader(tor, 1, downloader.TorrentSeeding))
+			e.advance(time.Minute)
+			e.svc.refresh(e.ctx)
+			assert.NotNil(t, e.linked(tv.ID)[0].DownloadedAt)
+			assert.Len(t, e.org.organizeCalls(), 1)
+		})
+	}
+}

@@ -340,12 +340,20 @@ func (s *Service) refreshTorrent(ctx context.Context, t *models.MediaSubscriptio
 	// 7 天从推送（或者手动重新整理）那时算：手动重新整理会把种子改回等整理、记下更新时间。下载器里已经下完的不判：
 	// 订阅自己让整理入库整理，说明里写着在等什么（见 watchDownloaded）
 	if s.cfg.Now().Sub(laterOf(t.CreatedAt, t.UpdatedAt)) > stuckAfter && t.DownloadedAt == nil {
-		finished, known := s.finishedState(ctx, t)
-		if finished {
-			return false
-		}
 		what := "7 天仍未整理入库"
-		if known {
+		if s.cfg.Downloaders != nil && t.InfoHash != "" && t.DownloaderID != 0 {
+			finished, known := s.finishedState(ctx, t)
+			if finished {
+				return false
+			}
+			if !known {
+				// 这一拍看不出下没下完（下载器读不到、校验中、出错、推送前辅种还没成）：不判失败，等看得出的那一拍；
+				// 下载器里已经没有这个种子的由 dropVanished 判（列表读得出来时，10 分钟宽限）
+				if t.Message != noteStuckUnknown {
+					s.noteDownloaded(ctx, t, noteStuckUnknown)
+				}
+				return false
+			}
 			what = "7 天仍未下完"
 		}
 		msg := what + "，这些集重新算缺的"
