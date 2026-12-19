@@ -985,11 +985,12 @@ func (m *liveNotifyManager) Reply(ctx context.Context, msg notify.InboundMessage
 		targets["message_type"] = msg.MessageType
 	}
 	if err := ch.Send(ctx, notify.Notification{
-		Text:         reply.Text,
-		ChannelType:  msg.ChannelType,
-		SourceConfID: msg.SourceConfID,
-		UserID:       msg.ChannelUserID,
-		Targets:      targets,
+		Text:              reply.Text,
+		ChannelType:       msg.ChannelType,
+		SourceConfID:      msg.SourceConfID,
+		UserID:            msg.ChannelUserID,
+		Targets:           targets,
+		OriginalMessageID: msg.MessageID,
 	}); err != nil {
 		chatopsLogger().Warnf("ChatOps 回复发送失败 conf_id=%d user=%s: %v", msg.SourceConfID, msg.ChannelUserID, err)
 		return err
