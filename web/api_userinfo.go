@@ -171,7 +171,7 @@ func RefreshSiteRegistrations(store interface {
 				APIKey:  siteConfig.APIKey,
 				Passkey: siteConfig.Passkey,
 			},
-			siteConfig.APIUrl,
+			siteConfig.RequestBaseURL(),
 		)
 		if createErr != nil {
 			global.GetSlogger().Warnf("[Site] 创建站点 %s 失败: %v", siteID, createErr)

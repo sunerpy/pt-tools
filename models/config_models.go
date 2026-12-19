@@ -281,6 +281,9 @@ type SiteSetting struct {
 	TemplateID         *uint     `gorm:"index" json:"template_id,omitempty"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
+	// PreferredURL 是用户选的首选地址（#1001）：pt-tools 访问站点、生成种子链接用它。只能是站点定义 URLs 里的一个，
+	// 空串是用第一个。只经 ConfigStore 写（写入时按站点定义校验），读出来时不在定义里的值当作空串（见 v2.ResolvePreferredURL）
+	PreferredURL string `gorm:"size:512;default:''" json:"preferred_url"`
 }
 
 // RSS 订阅
@@ -417,7 +420,21 @@ type SiteConfig struct {
 	HRSeedTimeH       int         `json:"hr_seed_time_h"`
 	HRUploadRatio     float64     `json:"hr_upload_ratio"`
 	RSS               []RSSConfig `json:"rss"`
+	// PreferredURL 是首选地址（#1001）：ConfigStore 读出来的一定是站点定义 URLs 里的写法或空串（空串是用第一个）。
+	// 保存（UpsertSiteWithRSS）时整份覆盖：不带它就回到默认。
+	PreferredURL string `json:"preferred_url"`
 }
+
+// RequestBaseURL 是 pt-tools 访问这个站点用的地址，即新建站点实例时交给 v2.SiteRegistry.CreateSite 的 customBaseURL：
+// 选了首选地址用它，否则用 APIUrl（M-Team 是接口地址，其余内置站点是空串，即站点定义的第一个地址）。
+// 首选地址打不开时不换用别的地址：Cookie 只发给用户选的那一个。
+func (sc SiteConfig) RequestBaseURL() string {
+	if sc.PreferredURL != "" {
+		return sc.PreferredURL
+	}
+	return sc.APIUrl
+}
+
 type Config struct {
 	Global SettingsGlobal           `json:"global"`
 	Qbit   QbitSettings             `json:"qbit"`

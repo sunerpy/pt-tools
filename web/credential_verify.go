@@ -42,7 +42,7 @@ func probeSiteCookie(ctx context.Context, siteName string, sc models.SiteConfig)
 		Cookie:  sc.Cookie,
 		APIKey:  sc.APIKey,
 		Passkey: sc.Passkey,
-	}, sc.APIUrl)
+	}, sc.RequestBaseURL())
 	if err != nil {
 		return &sitelogin.ProbeResult{Status: sitelogin.UNKNOWN, RawError: err, Diagnostic: "创建站点实例失败：" + err.Error()}, sc.Cookie
 	}

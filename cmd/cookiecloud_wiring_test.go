@@ -59,6 +59,28 @@ func TestCookieCloudSites(t *testing.T) {
 	}
 }
 
+// 选了首选地址（#1001）的站点按首选地址挑 Cookie：和 pt-tools 访问它的地址一致，Cookie 对得上。
+func TestCookieCloudSites_PreferredURL(t *testing.T) {
+	store, registry, _ := newCookieCloudWiringEnv(t)
+	pick := func() cookiecloud.SiteState {
+		t.Helper()
+		sites, err := cookieCloudSites(store, registry)(context.Background())
+		require.NoError(t, err)
+		for _, s := range sites {
+			if s.Name == "gtkpw" {
+				return s
+			}
+		}
+		t.Fatal("没有 gtkpw")
+		return cookiecloud.SiteState{}
+	}
+	assert.Equal(t, "https://pt.gtkpw.xyz/", pick().BaseURL, "没选时用站点定义的第一个地址")
+
+	preferred := "https://t.myaltbox.com/"
+	require.NoError(t, store.UpdateSiteOptions("gtkpw", core.SiteOptions{PreferredURL: &preferred}))
+	assert.Equal(t, preferred, pick().BaseURL)
+}
+
 // 写入 Cookie 并启用站点；站点不存在时单独报错，其余照常写。
 func TestApplySiteCookies(t *testing.T) {
 	store, _, mgr := newCookieCloudWiringEnv(t)

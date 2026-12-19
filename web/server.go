@@ -1081,6 +1081,8 @@ type SiteConfigResponse struct {
 	Unavailable       bool               `json:"unavailable,omitempty"`
 	UnavailableReason string             `json:"unavailable_reason,omitempty"`
 	IsBuiltin         bool               `json:"is_builtin"`
+	// PreferredURL 是首选地址（#1001）：URLs 里的一个，空串是用第一个
+	PreferredURL string `json:"preferred_url"`
 }
 
 func (s *Server) apiSites(w http.ResponseWriter, r *http.Request) {
@@ -1109,6 +1111,7 @@ func (s *Server) apiSites(w http.ResponseWriter, r *http.Request) {
 				SeedingCapacityGB: sc.SeedingCapacityGB,
 				HRSeedTimeH:       sc.HRSeedTimeH,
 				HRUploadRatio:     sc.HRUploadRatio,
+				PreferredURL:      sc.PreferredURL,
 				RSS:               sc.RSS,
 			}
 			if def, ok := defRegistry.Get(string(sg)); ok {
@@ -1233,6 +1236,7 @@ func (s *Server) apiSiteDetail(w http.ResponseWriter, r *http.Request) {
 			SeedingCapacityGB:  sc.SeedingCapacityGB,
 			HRSeedTimeH:        sc.HRSeedTimeH,
 			HRUploadRatio:      sc.HRUploadRatio,
+			PreferredURL:       sc.PreferredURL,
 			RSS:                sc.RSS,
 		}
 		defRegistry := v2.GetDefinitionRegistry()

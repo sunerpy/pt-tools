@@ -152,6 +152,8 @@ export interface SiteConfig {
   hr_upload_ratio?: number;
   rss: RSSConfig[];
   urls?: string[];
+  /** 首选地址（#1001）：urls 里的一个，空串是用第一个；保存时整份覆盖，不带就回到默认 */
+  preferred_url?: string;
   web_url?: string;
   unavailable?: boolean;
   unavailable_reason?: string;

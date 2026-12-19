@@ -179,14 +179,29 @@ const apiKeyPlaceholder = computed(() => {
 });
 
 /**
- * 「API URL」一栏与右栏摘要显示的接口地址：数据库里存的（M-Team 由启动时按站点定义写入）。
+ * 「API URL」一栏与右栏摘要显示的接口地址：数据库里存的（M-Team 由启动时按站点定义写入）；
+ * 这类站点选了首选地址时显示首选地址，请求实际发到它。
  * 猪猪的实验室接口就在站点地址下，数据库里不存，显示站点定义的地址，不留一栏空白。
  * 只是显示：保存时照旧发 form.api_url。
  */
 const apiUrlShown = computed(() => {
-  if (form.value.api_url) return form.value.api_url;
+  if (form.value.api_url) return form.value.preferred_url || form.value.api_url;
   if (siteName.value.toLowerCase() === "piggo") return form.value.urls?.[0] ?? "";
   return "";
+});
+
+/** 站点定义里有多个地址时才能选首选地址（#1001） */
+const hasUrlChoice = computed(() => (form.value.urls?.length ?? 0) > 1);
+
+/**
+ * 首选地址选择框的值：没选（空串）时显示第一个地址。选回第一个地址存空串，表示用默认，
+ * 站点定义以后调整了地址顺序也跟着默认走。
+ */
+const preferredChoice = computed({
+  get: () => form.value.preferred_url || form.value.urls?.[0] || "",
+  set: (v: string) => {
+    form.value.preferred_url = v === form.value.urls?.[0] ? "" : v;
+  },
 });
 
 const newRss = reactive<RSSConfig>({
@@ -744,7 +759,7 @@ const authMethodLabel = computed(() => {
  */
 const headSub = computed(() => {
   const parts: string[] = [];
-  const host = (form.value.urls || [])[0];
+  const host = form.value.preferred_url || (form.value.urls || [])[0];
   if (host) {
     try {
       parts.push(new URL(host).host);
@@ -1095,7 +1110,31 @@ function ruleNameOf(id: number): string {
                     <span>{{ url }}</span>
                   </a>
                 </div>
-                <div class="field-tip">地址由内置站点定义提供，切换镜像请更新站点定义</div>
+                <div class="field-tip">
+                  地址由内置站点定义提供{{
+                    hasUrlChoice ? "，pt-tools 用哪一个在下面的「首选地址」里选" : ""
+                  }}
+                </div>
+              </el-form-item>
+
+              <el-form-item v-if="hasUrlChoice" label="首选地址">
+                <el-select
+                  v-model="preferredChoice"
+                  style="width: 100%"
+                  aria-label="首选地址"
+                  data-testid="site-preferred-url">
+                  <el-option
+                    v-for="(url, i) in form.urls"
+                    :key="url"
+                    :value="url"
+                    :label="i === 0 ? `${url}（默认）` : url" />
+                </el-select>
+                <div class="field-tip">
+                  pt-tools
+                  取用户信息、搜索、下载、签到都访问这个地址，生成的种子链接也用它；只能选站点内置的地址。
+                  这个地址打不开时不会自动换用别的地址，请回到这里换一个。建议在这个地址登录后再同步
+                  Cookie
+                </div>
               </el-form-item>
             </div>
 
