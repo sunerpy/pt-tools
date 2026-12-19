@@ -82,7 +82,7 @@ var PtsbaoDefinition = &v2.SiteDefinition{
 					"#info_block a[href*='userdetails.php']",
 				},
 			},
-			// 「当前活动: <img class="arrowup" … />16  <img class="arrowdown" … />0」
+			// 「当前活动: <img class="arrowup" … />23  <img class="arrowdown" … />2」
 			"seeding": {
 				Selector: []string{"#info_block"},
 				Attr:     "html",

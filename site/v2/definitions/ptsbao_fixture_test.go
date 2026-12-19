@@ -44,7 +44,7 @@ const ptsbaoInfoBlock = `<table id="info_block" cellpadding="4" cellspacing="0" 
                 <a href="giftmanager.php">[<font style="color: #EE0000; font-weight: bold;">红包</font>]</a>
                 <a href="task.php">[任务]</a>
                 <font class = 'color_invite'>邀请 </font>[<a href="invite.php?id=90001">发送</a>]: 0(0)                                <br />
-	            <font class="color_ratio">分享率:</font> 3.364                <font class='color_uploaded'>上传量:</font> 1.250 TB                <font class='color_downloaded'> 下载量:</font> 380.50 GB                <font class='color_active'>当前活动:</font> <img class="arrowup" alt="Torrents seeding" title="当前做种" src="pic/trans.gif" />16  <img class="arrowdown" alt="Torrents leeching" title="当前下载" src="pic/trans.gif" />2&nbsp;&nbsp;
+	            <font class="color_ratio">分享率:</font> 3.364                <font class='color_uploaded'>上传量:</font> 1.250 TB                <font class='color_downloaded'> 下载量:</font> 380.50 GB                <font class='color_active'>当前活动:</font> <img class="arrowup" alt="Torrents seeding" title="当前做种" src="pic/trans.gif" />23  <img class="arrowdown" alt="Torrents leeching" title="当前下载" src="pic/trans.gif" />2&nbsp;&nbsp;
                 <font class='color_connectable'>可连接:</font><b><font color="green">是</font></b> <font class='color_slots'>连接数：</font>无限制                                            </span>
         </td>
                 	<td class="bottom" align="right"><span class="medium">
@@ -317,7 +317,7 @@ var ptsbaoUserdetailsFixture = ptsbaoPage("用户详情 - fixture_user", `<table
 <table width="100%" border="1" cellspacing="0" cellpadding="5">
 <tr><td width="1%" class="rowhead nowrap" valign="top" align="right">用户ID/UID</td><td width="99%" class="rowfollow" valign="top" align="left">90001</td></tr>
 <tr><td width="1%" class="rowhead nowrap" valign="top" align="right">邀请</td><td width="99%" class="rowfollow" valign="top" align="left">没有邀请资格</td></tr>
-<tr><td width="1%" class="rowhead nowrap" valign="top" align="right">加入日期</td><td width="99%" class="rowfollow" valign="top" align="left">2025-11-30 14:09:33 (<span title="2025-11-30 14:09:33">1年4天前</span>, 52.6周)</td></tr>
+<tr><td width="1%" class="rowhead nowrap" valign="top" align="right">加入日期</td><td width="99%" class="rowfollow" valign="top" align="left">2025-06-15 08:30:12 (<span title="2025-06-15 08:30:12">1年5月前</span>, 76.6周)</td></tr>
 <tr><td width="1%" class="rowhead nowrap" valign="top" align="right">最近动向</td><td width="99%" class="rowfollow" valign="top" align="left">2026-12-03 19:00:50 (<span title="2026-12-03 19:00:50">&lt; 1分钟前</span>)</td></tr>
 <tr><td width="1%" class="rowhead nowrap" valign="top" align="right">最近动向(地点)</td><td width="99%" class="rowfollow" valign="top" align="left"></td></tr>
 <tr><td width="1%" class="rowhead nowrap" valign="top" align="right">传输</td><td width="99%" class="rowfollow" valign="top" align="left"><table border="0" cellspacing="0" cellpadding="0"><tr><td class="embedded"><strong>分享率</strong>:  <font color="">3.364</font>（<strong>实际分享率</strong>：1.024）</td><td class="embedded">&nbsp;&nbsp;<img src="pic/smilies/163.gif" alt="" /></td></tr><tr><td class="embedded"><strong>上传量</strong>:  1.250 TB</td><td class="embedded">&nbsp;&nbsp;<strong>下载量</strong>:  380.50 GB</td></tr><tr><td class="embedded"><strong>实际上传量</strong>:  860.20 GB</td><td class="embedded">&nbsp;&nbsp;<strong>实际下载量</strong>:  840.10 GB</td><td class="embedded text-muted">&nbsp;&nbsp;实际上传/下载量 (仅用于记录, 不参与分享率计算)</td></tr></table></td></tr>
@@ -334,19 +334,19 @@ var ptsbaoUserdetailsFixture = ptsbaoPage("用户详情 - fixture_user", `<table
 func ptsbaoBonusPage(base, rows, total string, rowspan int) string {
 	return ptsbaoPage("魔力值", `<table width="100%" cellpadding="3"><tr><td class="text" align="left">
 <h1>做种每小时将得到如下的魔力值</h1><ul><li>0.3个魔力值 * <i>你的做种数</i> (做种数最多计500个)</li><li><b>B0</b>为参数，代表用户1小时获得魔力值的上限。<b>B0</b> = 120</li></ul>
-<div align="center">你当前每小时能获取`+base+`个魔力值 (A = 174.5)</div><h1>每小时获得的合计魔力值</h1><div style="display: flex;justify-content: center;margin-top: 20px;"><table cellpadding="5" style="width: 50%"><tr><td class="colhead">奖励类型</td><td class="colhead">数量</td><td class="colhead">体积</td><td class="colhead">A 值</td><td class="colhead">基础魔力</td><td class="colhead">系数</td><td class="colhead">获得魔力</td><td class="colhead">合计</td></tr>`+
+<div align="center">你当前每小时能获取`+base+`个魔力值 (A = 203.6)</div><h1>每小时获得的合计魔力值</h1><div style="display: flex;justify-content: center;margin-top: 20px;"><table cellpadding="5" style="width: 50%"><tr><td class="colhead">奖励类型</td><td class="colhead">数量</td><td class="colhead">体积</td><td class="colhead">A 值</td><td class="colhead">基础魔力</td><td class="colhead">系数</td><td class="colhead">获得魔力</td><td class="colhead">合计</td></tr>`+
 		strings.Replace(rows, "{TOTAL}", `<td rowspan="`+strconv.Itoa(rowspan)+`">`+total+`</td>`, 1)+
 		`</table></div><h1>其他获取方式</h1><ul><li>发布新种子 = 10000个魔力值</li><li>说谢谢 = 10个魔力值</li></ul>
 </td></tr></table>`)
 }
 
 // 采集到的那一页：只有基本奖励一行，系数 1，合计与基础魔力一样
-var ptsbaoBonusFixture = ptsbaoBonusPage("6.466",
-	`<tr><td>基本奖励</td><td>16</td><td>214.47 GB</td><td>174.529</td><td>6.466</td><td>1</td><td>6.466</td>{TOTAL}</tr>`, "6.466", 1)
+var ptsbaoBonusFixture = ptsbaoBonusPage("7.215",
+	`<tr><td>基本奖励</td><td>23</td><td>356.82 GB</td><td>203.612</td><td>7.215</td><td>1</td><td>7.215</td>{TOTAL}</tr>`, "7.215", 1)
 
-// getusertorrentlistajax.php?type=seeding 的回包（个人页「当前做种」点开时页面脚本取的一段）：开头是「16 条记录 | 总大小：214.47 GB」，
+// getusertorrentlistajax.php?type=seeding 的回包（个人页「当前做种」点开时页面脚本取的一段）：开头是「23 条记录 | 总大小：356.82 GB」，
 // 下面的列表一页只列一部分（这里留两行）；客户端与 IP 列换成了示例值。
-const ptsbaoSeedingFixture = `<br/><div style="display: flex;justify-content: space-between"><div><b>16</b> 条记录 | 总大小：214.47 GB</div><div></div></div><p align="center" class='nexus-pagination'><font class="gray"><b title="Alt+Pageup">&lt;&lt;&nbsp;上一页</b></font>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<font class="gray"><b title="Alt+Pagedown">下一页&nbsp;&gt;&gt;</b></font><br /><font class="gray"><b>1&nbsp;-&nbsp;16</b></font></p>
+const ptsbaoSeedingFixture = `<br/><div style="display: flex;justify-content: space-between"><div><b>23</b> 条记录 | 总大小：356.82 GB</div><div></div></div><p align="center" class='nexus-pagination'><font class="gray"><b title="Alt+Pageup">&lt;&lt;&nbsp;上一页</b></font>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<font class="gray"><b title="Alt+Pagedown">下一页&nbsp;&gt;&gt;</b></font><br /><font class="gray"><b>1&nbsp;-&nbsp;23</b></font></p>
 <table border="1" cellspacing="0" cellpadding="5" width="100%"><tr><td class="colhead" style="padding: 0px">类型</td><td class="colhead" align="center">标题</td><td class="colhead" align="center">发布时间</td><td class="colhead" align="center"><img class="size" src="pic/trans.gif" alt="size" title="大小" /></td><td class="colhead" align="center"><img class="seeders" src="pic/trans.gif" alt="seeders" title="种子数" /></td><td class="colhead" align="center"><img class="leechers" src="pic/trans.gif" alt="leechers" title="下载数" /></td><td class="colhead" align="center">上传</td><td class="colhead" align="center">下载</td><td class="colhead" align="center">分享率</td><td class="colhead" align="center">做种时间</td><td class="colhead" align="center">客户端</td><td class="colhead" align="center">IP</td><td class="colhead" align="center">操作</td></tr><tr><td class="rowfollow nowrap" valign="middle" style='padding: 0px'><a href="torrents.php?allsec=1&amp;cat=401"><img class="c_movies" src="pic/cattrans.gif" alt="电影" title="电影" /></a></td>
 <td class="rowfollow" width="100%" align="left"><a href="details.php?id=300301&amp;hit=1" title="Demo Love 2014 1080p BluRay DDP5.1 x264-DEMO"><b>Demo Love 2014 1080p BluRay DDP5.1 x264-DEMO</b></a> <img class="pro_free" src="pic/trans.gif" alt="Free" title="免费" /><br />示例的爱</td><td class="rowfollow nowrap" align="center">2024-03-09<br/>20:19:52</td><td class="rowfollow" align="center">14.39<br />GB</td><td class="rowfollow" align="center">14</td><td class="rowfollow" align="center">0</td><td class="rowfollow" align="center">0.00<br />KB</td><td class="rowfollow" align="center">15.80<br />GB</td><td class="rowfollow" align="center"><font color="#ff0000">0.000</font></td><td class="rowfollow" align="center">11:24:41</td><td class="rowfollow" align="center">qBittorrent/5.3.1<br/>6881</td><td class="rowfollow" align="center"><span class="nowrap">127.0.0.1</span></td><td class="rowfollow" align="center"></td></tr>
 <tr><td class="rowfollow nowrap" valign="middle" style='padding: 0px'><a href="torrents.php?allsec=1&amp;cat=401"><img class="c_movies" src="pic/cattrans.gif" alt="电影" title="电影" /></a></td>
@@ -656,7 +656,7 @@ func testPtsbaoUserInfo(t *testing.T) {
 			// 用户链接是绝对地址，querystring 照样取到 id；公告、群聊里别人的链接不在 #info_block 里
 			"id":       "90001",
 			"name":     "fixture_user",
-			"seeding":  "16",
+			"seeding":  "23",
 			"leeching": "2",
 		}},
 		{"userdetails", ptsbaoUserdetailsFixture, map[string]string{
@@ -669,12 +669,12 @@ func testPtsbaoUserInfo(t *testing.T) {
 			"levelName":    "Power User",
 			"bonus":        "12345.6",
 			"seedingBonus": "45678.9",
-			"joinTime":     strconv.FormatInt(time.Date(2025, 11, 30, 14, 9, 33, 0, cst).Unix(), 10),
+			"joinTime":     strconv.FormatInt(time.Date(2025, 6, 15, 8, 30, 12, 0, cst).Unix(), 10),
 			// 「最近动向」取第一行，不是空的「最近动向(地点)」
 			"lastAccessAt": strconv.FormatInt(time.Date(2026, 12, 3, 19, 0, 50, 0, cst).Unix(), 10),
 		}},
 		{"mybonus", ptsbaoBonusFixture, map[string]string{
-			"bonusPerHour": "6.466",
+			"bonusPerHour": "7.215",
 		}},
 	}
 	for _, page := range pages {
@@ -693,15 +693,15 @@ func testPtsbaoUserInfo(t *testing.T) {
 // 采集到的页面只有基本奖励一行，这一页按上游 NexusPHP 表格的写法（合计一格 rowspan 跨过各行）加了一行勋章加成
 func TestPtsbao_BonusPerHourTakesTotal(t *testing.T) {
 	def := getPtsbaoDef(t)
-	page := ptsbaoBonusPage("6.466",
-		`<tr><td>基本奖励</td><td>16</td><td>214.47 GB</td><td>174.529</td><td>6.466</td><td>1</td><td>6.466</td>{TOTAL}</tr>`+
-			`<tr><td>勋章加成</td><td>1</td><td></td><td></td><td>6.466</td><td>0.5</td><td>3.233</td></tr>`, "9.699", 2)
+	page := ptsbaoBonusPage("7.215",
+		`<tr><td>基本奖励</td><td>23</td><td>356.82 GB</td><td>203.612</td><td>7.215</td><td>1</td><td>7.215</td>{TOTAL}</tr>`+
+			`<tr><td>勋章加成</td><td>1</td><td></td><td></td><td>7.215</td><td>0.5</td><td>3.608</td></tr>`, "10.823", 2)
 	doc := FixtureDoc(t, "ptsbao_mybonus_medal", page)
-	assert.Equal(t, "9.699", newTestNexusPHPDriver(def).ExtractFieldValuePublic(doc, def.UserInfo.Selectors["bonusPerHour"]))
+	assert.Equal(t, "10.823", newTestNexusPHPDriver(def).ExtractFieldValuePublic(doc, def.UserInfo.Selectors["bonusPerHour"]))
 }
 
 // 走 GetUserInfo 全流程：首页取 ID、用户名与做种、下载数，个人页按 ID 取流量、等级、魔力值与时间，魔力值页取时魔，
-// 做种列表（getusertorrentlistajax.php）按开头的「16 条记录 | 总大小：214.47 GB」取做种体积。
+// 做种列表（getusertorrentlistajax.php）按开头的「23 条记录 | 总大小：356.82 GB」取做种体积。
 func TestPtsbao_GetUserInfo(t *testing.T) {
 	def := getPtsbaoDef(t)
 	ps := newPtsbaoServer(t, map[string]string{
@@ -734,12 +734,12 @@ func TestPtsbao_GetUserInfo(t *testing.T) {
 	assert.InDelta(t, 3.364, info.Ratio, 1e-9)
 	assert.InDelta(t, 12345.6, info.Bonus, 1e-6)
 	assert.InDelta(t, 45678.9, info.SeedingBonus, 1e-6)
-	assert.InDelta(t, 6.466, info.BonusPerHour, 1e-9)
+	assert.InDelta(t, 7.215, info.BonusPerHour, 1e-9)
 	assert.Equal(t, "Power User", info.LevelName)
-	assert.Equal(t, 16, info.Seeding)
+	assert.Equal(t, 23, info.Seeding)
 	assert.Equal(t, 2, info.Leeching)
-	assert.Equal(t, int64(214.47*gib), info.SeederSize)
-	assert.Equal(t, time.Date(2025, 11, 30, 14, 9, 33, 0, cst).Unix(), info.JoinDate)
+	assert.Equal(t, int64(356.82*gib), info.SeederSize)
+	assert.Equal(t, time.Date(2025, 6, 15, 8, 30, 12, 0, cst).Unix(), info.JoinDate)
 	assert.Equal(t, time.Date(2026, 12, 3, 19, 0, 50, 0, cst).Unix(), info.LastAccess)
 	assert.Zero(t, info.HnRUnsatisfied, "页面上没有 H&R 计数")
 	assert.Equal(t, 2, v2.GuessUserLevelID(&info, def.LevelRequirements))
