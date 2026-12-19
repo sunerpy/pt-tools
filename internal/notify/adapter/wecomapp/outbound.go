@@ -242,10 +242,11 @@ func neutralize(s string) string {
 }
 
 // splitBytes 把 s 切成每段不超过 limit 个字节的几段：不切坏 UTF-8，尽量在换行处切；最多 maxParts 段，
-// 再多的截断并在最后一段注明。
+// 再多的截断并在最后一段注明。不是合法 UTF-8 的字节先换成 U+FFFD：一长串续字节里找不到字符边界，切点会是 0、
+// 循环不前进；JSON 编码也会把每个坏字节换成 3 个字节，切好的段就超过上限了。
 func splitBytes(s string, limit, maxParts int) []string {
 	var parts []string
-	rest := s
+	rest := strings.ToValidUTF8(s, "\uFFFD")
 	for len(rest) > limit {
 		if len(parts) == maxParts-1 {
 			cut := runeBoundary(rest, limit-len(truncatedNote))

@@ -310,6 +310,24 @@ func TestSplitBytes(t *testing.T) {
 	assert.LessOrEqual(t, len(parts[2]), 40)
 }
 
+// 不是合法 UTF-8 的文字（站点页面没转对编码的种子标题）：不卡住，每段都是合法 UTF-8 且不超过上限。
+// 以前一长串续字节找不到字符边界，切点一直是 0，循环不前进。
+func TestSplitBytes_InvalidUTF8(t *testing.T) {
+	done := make(chan []string, 1)
+	go func() { done <- splitBytes(strings.Repeat("\x80", 3*maxContentBytes), maxContentBytes, maxSegments) }()
+	var parts []string
+	select {
+	case parts = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("splitBytes 卡住了")
+	}
+	require.NotEmpty(t, parts)
+	for _, p := range parts {
+		assert.True(t, utf8.ValidString(p))
+		assert.LessOrEqual(t, len(p), maxContentBytes)
+	}
+}
+
 func TestBuildPayloads_MarkdownAndTextCard(t *testing.T) {
 	n := notify.Notification{Title: "<b>新种</b> [x](http://evil)", Text: "大小 1 GB\n<a href=x>点</a> & 更多", Link: "https://pt.example/details.php?id=1"}
 
