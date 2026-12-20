@@ -94,19 +94,21 @@ On a phone, tap a row and these items open from the bottom of the screen.
 
 ## Deleting a title
 
-Delete a film, a season of a series or a whole series that you no longer want from its title details: Delete (删除) in the backdrop (in the More menu on a phone) covers the whole film; for a series, Delete season N (删除第 N 季) covers the season you are looking at and Delete the whole series (删除整部剧) covers every season. Delete this torrent on a torrent row and Handle (处理) on an issue open the same dialog. The dialog lists what would be touched, you tick what to delete, and the line at the bottom follows your ticks with what is about to happen (for example `将删除 6 个库文件、1 个种子（连数据），暂停追剧`, delete 6 library files and 1 torrent with its data, pause following). Nothing is deleted until you click Delete (删除).
+Delete a film, a season of a series or a whole series that you no longer want from its title details: Delete (删除) in the backdrop (in the More menu on a phone) covers the whole film; for a series, Delete season N (删除第 N 季) covers the season you are looking at and Delete the whole series (删除整部剧) covers every season. Delete this torrent on a torrent row and Handle (处理) on an issue open the same dialog; so do Delete on the Follow and subscribe (追剧与订阅) page and Delete at the bottom of a subscription's details, scoped to that subscription's season (or the film). The dialog lists what would be touched, you tick what to delete, and the line at the bottom follows your ticks with what is about to happen (for example `将删除 6 个库文件、1 个种子（连数据），暂停追剧`, delete 6 library files and 1 torrent with its data, pause following). Nothing is deleted until you click Delete (删除).
 
 Whole series: the library files, torrents, subscriptions and issues of every season are in scope, and torrents whose season is unknown count as part of the series and are ticked.
 
 ### Ways to delete
 
-The dialog opened from Delete in the backdrop has three ways to delete at the top; switching resets the ticks to match:
+The dialog opened from Delete in the backdrop has three ways to delete at the top (plus Subscription only when opened from Follow and subscribe, see below the table); switching resets the ticks to match:
 
 | Way                            | What it deletes                                                                                                                                                                                                            |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Downloader delete (下载器删除) | Only the torrents with their data (those that can be deleted are ticked); the library files stay. When the library files are hard links, deleting the torrent data frees no space                                          |
 | Delete completely (彻底删除)   | All library files (including files that were there before the import, marked in red), the torrents with their data, seeding copies that use the same files, and the other hard links found in the folders pt-tools can see |
 | Custom (自定义)                | The default. Tick each item yourself, as described below                                                                                                                                                                   |
+
+When it is opened from Delete on the Follow and subscribe (追剧与订阅) page or in a subscription's details, a fourth way, Subscription only (只删订阅), comes first and is selected: only the subscription is deleted, nothing is ticked and the torrents cannot be ticked. Switching to another way selects Delete subscription (删除订阅) in the subscription section. When the preview cannot be read, the dialog still offers Delete the subscription only (只删除订阅).
 
 The dialog opened from Delete this torrent or Handle has no such choice and keeps the item-by-item ticks.
 

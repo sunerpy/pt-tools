@@ -455,6 +455,14 @@ function openDelete(preset: DeletePreset, selector?: DeleteTarget["selector"]) {
   deleteOpen.value = true;
 }
 
+/** 追剧详情里的「删除」：那个订阅的那一季，默认只删订阅 */
+function deleteFromSub(s: { id: number; season: number }) {
+  openDelete(
+    { kind: "item", subscription: s.id },
+    { media_type: kind.value, tmdb_id: tmdbID.value, season: kind.value === "tv" ? s.season : 0 },
+  );
+}
+
 /** 剧集的「删除」下拉：删除这一季、删除整部剧（所有季） */
 function onDeleteCommand(cmd: string) {
   if (cmd === "all") openDeleteAll();
@@ -1174,7 +1182,11 @@ const failedFaces = ref(new Set<string>());
       :target="subscribeTarget"
       :season="kind === 'tv' ? subscribeSeason : undefined"
       @saved="load" />
-    <SubscriptionDetailDialog v-model="subDetailOpen" :id="subDetailID" @changed="load" />
+    <SubscriptionDetailDialog
+      v-model="subDetailOpen"
+      :id="subDetailID"
+      @changed="load"
+      @delete="deleteFromSub" />
     <OrganizeDialog v-model="organizeOpen" :target="organizeTarget" @done="load" />
     <MediaDeleteDialog v-model="deleteOpen" :target="deleteTarget" @done="load" />
     <BlockDialog

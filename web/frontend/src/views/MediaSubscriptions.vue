@@ -3,6 +3,8 @@
  * 追剧与订阅（路线图 M11，追剧见 state 里的方案）：订阅列表（进度、每一集的格子、定时与版本锁、最近一次搜索的结果、
  * 立即搜索、暂停与恢复、确认、修改、删除），订阅设置、质量档案、豆瓣想看来源与拉黑的种子。画板没有这一页，沿用媒体页的样式：
  * 页头 + 面板里的表格，手机是行卡。
+ * 删除（列表与详情里的）打开条目详情同一个删除弹窗：范围是这部电影或这一季，默认「只删订阅」，也能下载器删除、彻底删除
+ * （库里的文件、种子连数据、辅种与其他硬链接一起删）。
  */
 import {
   type DoubanItem,
@@ -21,6 +23,7 @@ import {
 import PtIcon from "@/components/PtIcon";
 import TmdbKeyNotice from "@/components/media/TmdbKeyNotice.vue";
 import DoubanSourceDialog from "@/components/media/DoubanSourceDialog.vue";
+import MediaDeleteDialog from "@/components/media/MediaDeleteDialog.vue";
 import QualityProfileDialog from "@/components/media/QualityProfileDialog.vue";
 import SubscribeDialog from "@/components/media/SubscribeDialog.vue";
 import SubscriptionDetailDialog from "@/components/media/SubscriptionDetailDialog.vue";
@@ -34,6 +37,7 @@ import { useIsMobile } from "@/composables/useIsMobile";
 import { useTmdbImageBase } from "@/composables/useTmdbImageBase";
 import { formatShortDateTime } from "@/utils/format";
 import { posterURL } from "@/utils/media";
+import type { DeleteTarget } from "@/utils/mediaDelete";
 import { itemLink } from "@/utils/mediaItem";
 import {
   SUB_FILTERS,
@@ -111,27 +115,20 @@ async function setStatus(s: Subscription, next: "active" | "paused") {
   }
 }
 
-async function removeSub(s: Subscription) {
-  try {
-    await ElMessageBox.confirm(
-      `删除订阅「${subName(s)}」？下载器里的种子与库里的文件不动。`,
-      "删除订阅",
-      {
-        type: "warning",
-        confirmButtonText: "删除",
-        cancelButtonText: "取消",
-      },
-    );
-  } catch {
-    return;
-  }
-  try {
-    await subscribeApi.remove(s.id);
-    ElMessage.success("已删除订阅");
-    await loadSubs();
-  } catch (e) {
-    ElMessage.error(errText(e, "删除失败"));
-  }
+const deleteOpen = ref(false);
+const deleteTarget = ref<DeleteTarget | null>(null);
+/** 删除：打开删除弹窗，范围是这部电影或这一季，默认只删订阅（见 MediaDeleteDialog） */
+function removeSub(s: Pick<Subscription, "id" | "media_type" | "tmdb_id" | "season" | "title">) {
+  deleteTarget.value = {
+    selector: {
+      media_type: s.media_type,
+      tmdb_id: s.tmdb_id,
+      season: s.media_type === "tv" ? s.season : 0,
+    },
+    title: s.title,
+    preset: { kind: "item", subscription: s.id },
+  };
+  deleteOpen.value = true;
 }
 
 const editDialog = ref(false);
@@ -1119,7 +1116,12 @@ onBeforeUnmount(() => clearInterval(autoTimer));
     </div>
 
     <SubscribeDialog v-model="editDialog" :sub="editing" @saved="loadSubs" />
-    <SubscriptionDetailDialog v-model="detailDialog" :id="detailID" @changed="onDetailChanged" />
+    <SubscriptionDetailDialog
+      v-model="detailDialog"
+      :id="detailID"
+      @changed="onDetailChanged"
+      @delete="removeSub" />
+    <MediaDeleteDialog v-model="deleteOpen" :target="deleteTarget" @done="loadSubs" />
     <QualityProfileDialog
       v-model="profileDialog"
       :profile="editingProfile"

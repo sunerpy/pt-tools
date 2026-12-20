@@ -18,6 +18,7 @@ import {
   canDelete,
   defaultChoice,
   deleteRequest,
+  deleteModes,
   deleteSummary,
   deleteTitle,
   deleteTorrentSub,
@@ -27,12 +28,14 @@ import {
   fileMeta,
   filesView,
   heldLinks,
+  initialMode,
   issueLine,
   issueSelector,
   linkedRows,
   linkedSub,
   linkedTitle,
   modeChoice,
+  modeDesc,
   pausable,
   protectedText,
   purgeableLinks,
@@ -538,6 +541,49 @@ const scan = (over: Partial<LinkScan> = {}): LinkScan => ({
 });
 
 describe("删除方式与彻底删除", () => {
+  it("从追剧与订阅打开：多一种「只删订阅」并默认选它，订阅默认删除；别处打开时没有这一种", () => {
+    const fromSub = { kind: "item" as const, subscription: 5 };
+    expect(deleteModes(fromSub).map((m) => m.label)).toEqual([
+      "只删订阅",
+      "下载器删除",
+      "彻底删除",
+      "自定义",
+    ]);
+    expect(deleteModes({ kind: "item" }).map((m) => m.value)).toEqual([
+      "downloader",
+      "purge",
+      "custom",
+    ]);
+    expect(initialMode(fromSub)).toBe("subscription");
+    expect(initialMode({ kind: "item" })).toBe("custom");
+    expect(modeDesc("subscription")).toBe(
+      "只删除订阅，以后不再找；下载器里的种子和库里的文件都留着",
+    );
+
+    const p = preview({ files: [file(1), file(2, { mode: "existing", existing: true })] });
+    const only = modeChoice(p, "subscription", "tv", [], fromSub);
+    expect([only.files, only.existing]).toEqual([false, false]);
+    expect(
+      Object.values(only.torrents).some((t) => t.on),
+      "种子一个都不勾",
+    ).toBe(false);
+    expect(only.subscription).toBe("delete");
+    const req = deleteRequest(sel, p, only);
+    expect(req).toMatchObject({ history_ids: [], torrents: [], subscription: "delete" });
+    expect(canDelete(req, p)).toBe(true);
+    expect(deleteSummary(req, p)).toBe("只删除订阅");
+
+    // 换成别的方式时订阅照样默认删除（是从删除订阅进来的），勾选同那种方式
+    const purge = modeChoice(p, "purge", "tv", [], fromSub);
+    expect([purge.files, purge.existing, purge.subscription]).toEqual([true, true, "delete"]);
+    expect(modeChoice(p, "downloader", "tv", [], fromSub).subscription).toBe("delete");
+    expect(defaultChoice(p, fromSub, "tv").subscription).toBe("delete");
+    expect(
+      defaultChoice(preview({ subscriptions: [] }), fromSub, "tv").subscription,
+      "订阅已经不在了：保留",
+    ).toBe("keep");
+  });
+
   it("下载器删除：只勾能删的种子，不动库里的文件；彻底删除：库里的全部文件与能删的关联种子；自定义同打开时", () => {
     const p = preview({ files: [file(1), file(2, { mode: "existing", existing: true })] });
     const down = modeChoice(p, "downloader", "tv");
