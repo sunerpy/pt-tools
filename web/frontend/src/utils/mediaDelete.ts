@@ -23,9 +23,13 @@ import { epCode, epList, shortSize } from "@/utils/entrySearch";
 import { modeLabel } from "@/utils/media";
 import { type IssueRef, itemTorrentSpan, torrentData } from "@/utils/mediaItem";
 
-/** 从哪里打开的：大图的「删除」、种子行的「删除这个种子」（只勾这一个）、问题的「处理」（只删有问题的集） */
+/**
+ * 从哪里打开的：大图的「删除」、种子行的「删除这个种子」（只勾这一个）、问题的「处理」（只删有问题的集）。
+ * 追剧与订阅（列表的「删除」、订阅详情的「删除」）打开时是 item，subscription 是那个订阅的编号：多一种删除方式「只删订阅」并默认选它，
+ * 订阅默认删除；预览读不到时还能只删这个订阅。
+ */
 export type DeletePreset =
-  | { kind: "item" }
+  | { kind: "item"; subscription?: number }
   | { kind: "torrent"; key: TorrentKey }
   | { kind: "issues" };
 
@@ -154,13 +158,20 @@ export function defaultChoice(
     const on = preset.kind === "torrent" ? k === one && t.deletable : t.deletable && !t.covers_more;
     torrents[k] = { on, force: false, data: true };
   }
+  let subscription: DeleteSubscriptionAction =
+    preset.kind !== "torrent" && pausable(p, kind) > 0 ? "pause" : "keep";
+  if (fromSubscription(preset) && p.subscriptions.length) subscription = "delete";
   return {
     files: preset.kind !== "torrent" && fileGroups(p.files).placed.length > 0,
     existing: false,
     torrents,
-    subscription: preset.kind !== "torrent" && pausable(p, kind) > 0 ? "pause" : "keep",
+    subscription,
   };
 }
+
+/** 从追剧与订阅打开的（见 DeletePreset） */
+const fromSubscription = (preset: DeletePreset) =>
+  preset.kind === "item" && Boolean(preset.subscription);
 
 /** 连数据删时，同一台下载器里还用着这份数据、这次又不删的种子（名字）：有的话只删种子，保留数据 */
 export function sharedBy(t: DeleteTorrent, c: DeleteChoice): string[] {
@@ -443,7 +454,7 @@ export function resultText(r: DeleteResult): string {
 }
 
 /** 删除方式（只在大图的「删除」里给）：下载器删除只删种子与数据，彻底删除连库里的文件与找到的其他硬链接一起删，自定义是逐项勾 */
-export type DeleteMode = "downloader" | "purge" | "custom";
+export type DeleteMode = "subscription" | "downloader" | "purge" | "custom";
 
 export const DELETE_MODES: { value: DeleteMode; label: string }[] = [
   { value: "downloader", label: "下载器删除" },
@@ -451,8 +462,21 @@ export const DELETE_MODES: { value: DeleteMode; label: string }[] = [
   { value: "custom", label: "自定义" },
 ];
 
+/** 弹窗顶上的删除方式：从追剧与订阅打开时最前面多一种「只删订阅」 */
+export function deleteModes(preset: DeletePreset): { value: DeleteMode; label: string }[] {
+  return fromSubscription(preset)
+    ? [{ value: "subscription", label: "只删订阅" }, ...DELETE_MODES]
+    : DELETE_MODES;
+}
+
+/** 打开时选哪种删除方式：从追剧与订阅打开的是「只删订阅」（同以前列表里的删除），别的是自定义 */
+export function initialMode(preset: DeletePreset): DeleteMode {
+  return fromSubscription(preset) ? "subscription" : "custom";
+}
+
 /** 每种删除方式的一句话说明 */
 export function modeDesc(mode: DeleteMode): string {
+  if (mode === "subscription") return "只删除订阅，以后不再找；下载器里的种子和库里的文件都留着";
   if (mode === "downloader")
     return "只删下载器里的种子与数据，库里的文件留着；库里是硬链接时，空间腾不出来";
   if (mode === "purge")
@@ -462,16 +486,23 @@ export function modeDesc(mode: DeleteMode): string {
 
 /**
  * 按删除方式重设勾选：自定义同打开时的默认；下载器删除只勾能删的种子（连数据，种子里还有这次没选的集的不勾），不动库里的文件；
- * 彻底删除再勾上库里的全部文件（导入前就有的也勾）与查找到的、能删的关联种子。订阅都是暂停（没有要暂停的订阅时保留）。
+ * 彻底删除再勾上库里的全部文件（导入前就有的也勾）与查找到的、能删的关联种子；只删订阅什么都不勾。订阅都是暂停（没有要暂停的订阅时
+ * 保留），从追剧与订阅打开时是删除。
  */
 export function modeChoice(
   p: DeletePreview,
   mode: DeleteMode,
   kind: MediaKind,
   linked: readonly LinkedTorrentView[] = [],
+  preset: DeletePreset = { kind: "item" },
 ): DeleteChoice {
-  const c = defaultChoice(p, { kind: "item" }, kind);
+  const c = defaultChoice(p, preset, kind);
   if (mode === "custom") return c;
+  if (mode === "subscription") {
+    c.files = false;
+    for (const t of Object.values(c.torrents)) t.on = false;
+    return c;
+  }
   const g = fileGroups(p.files);
   c.files = mode === "purge" && g.placed.length > 0;
   c.existing = mode === "purge" && g.existing.length > 0;

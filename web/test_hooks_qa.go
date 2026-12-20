@@ -94,6 +94,8 @@ func RegisterQATestHooks(mux *http.ServeMux) {
 	mux.HandleFunc("POST /test/telegram/inject", qaInjectHandler("telegram"))
 	mux.HandleFunc("POST /test/qq/inject", qaInjectHandler("qq_onebot"))
 	mux.HandleFunc("POST /test/feishu/inject", qaInjectHandler("feishu_app"))
+	mux.HandleFunc("POST /test/wecom/inject", qaInjectHandler("wecom_app"))
+	mux.HandleFunc("POST /test/wecom-aibot/inject", qaInjectHandler("wecom_aibot"))
 }
 
 func qaInjectHandler(channelType string) http.HandlerFunc {

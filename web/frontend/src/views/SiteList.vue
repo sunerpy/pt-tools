@@ -26,6 +26,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import { formatShortDateTime, formatTimeAgo } from "@/utils/format";
 import { isInteractiveClick, ROW_LINK_CLASS } from "@/utils/rowClick";
+import { siteHomeUrl } from "@/utils/siteUrl";
 import { isProbeSuccess, probeStatusLabel, probeStatusSeverity } from "@/utils/probeStatus";
 import { attendanceChallengeText, attendanceView } from "@/utils/attendanceStatus";
 import { type DataStateKey, useDataState } from "@/composables/useDataState";
@@ -388,18 +389,14 @@ async function probeAllEnabled() {
 }
 
 function openSite(name: string) {
-  const url =
-    sites.value[name]?.web_url ?? sites.value[name]?.urls?.[0] ?? loginState(name)?.base_url;
+  const url = siteHomeUrl(sites.value[name]) ?? loginState(name)?.base_url;
   if (url) window.open(url, "_blank", "noopener");
 }
 
 function openAllEnabled() {
   const urls = allEntries.value
     .filter(([, s]) => s.enabled)
-    .map(
-      ([name]) =>
-        sites.value[name]?.web_url ?? sites.value[name]?.urls?.[0] ?? loginState(name)?.base_url,
-    )
+    .map(([name]) => siteHomeUrl(sites.value[name]) ?? loginState(name)?.base_url)
     .filter((url): url is string => Boolean(url));
 
   if (urls.length === 0) {
@@ -475,7 +472,7 @@ function getRssCount(site: SiteConfig): number {
 
 /* 与 openSite 用同一套取址顺序，否则会出现「按钮可点但打不开」 */
 function siteUrlOf(name: string): string | undefined {
-  return sites.value[name]?.web_url ?? sites.value[name]?.urls?.[0] ?? loginState(name)?.base_url;
+  return siteHomeUrl(sites.value[name]) ?? loginState(name)?.base_url;
 }
 
 const allEntries = computed(() => Object.entries(sites.value));

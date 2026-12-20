@@ -109,6 +109,7 @@ A torrent with many seeders and few leechers rarely uploads much more. With Act 
 | --------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------- |
 | **Enable disk space protection (启用磁盘空间保护)**                   | On      |                                                                              |
 | **Minimum free space (最低剩余空间（GB）)**                           | 50 GB   | New pushes stop when free space falls below this                             |
+| **Extra space kept from brushing (刷流额外保留空间（GB）)**           | 30 GB   | Brush tasks add only while this much is free on top of the minimum; 0 off    |
 | **Emergency cleanup when below the minimum (空间低于下限时紧急清理)** | On      | Below the minimum, delete extra torrents by priority and start a check early |
 
 Disk space protection works in **two ways**:
@@ -120,6 +121,8 @@ Disk space protection works in **two ways**:
    - a long seeding time
    - inactive (not uploading at the moment)
    - a large size (frees the most space)
+
+**Extra space kept from brushing** (刷流额外保留空间): brush tasks keep the space above the minimum full; each torrent a task removes is replaced in the next round, so new episodes of followed series, RSS downloads and manual pushes keep being stopped at the minimum. A brush push therefore needs free space, after the torrent, to stay at or above the minimum plus this amount, while followed series, RSS, manual pushes and free watches still check only the minimum. When free space falls inside that band, the brush round stops adding and the run history says why; space is not below the minimum, so this does not count as low space and does not start an emergency cleanup. When long-term seeding data fills most of the disk, brush tasks stay stopped until more space frees up. Set it to 0 to keep nothing extra, so brushing checks only the minimum like every other push.
 
 > **Note**: emergency cleanup strictly respects the management scope. If the deletable torrents within the scope cannot free enough space, nothing outside the scope is deleted; push blocking then keeps new torrents out, so the disk fills no further.
 
@@ -197,8 +200,8 @@ H&R (Hit and Run) is a rule on some private trackers: after downloading a torren
 
 **How it works**:
 
-1. When pt-tools downloads a torrent, it records the H&R flag and the required seeding time that the site returns
-2. Auto-delete checks the H&R information in the database. For sites whose built-in definition declares H&R rules, the required seeding time is worked out from those rules even when a torrent has no H&R flag of its own
+1. When pt-tools pushes a torrent, it records the H&R flag and the required seeding time the site gives: RSS, brush tasks, subscriptions and pushes from the search page record them (also when you choose Cross-seed (改为辅种) for a push from the search page); App and MCP pushes record them only if the torrent was searched within the hour before; IYUU cross-seeding and the qBittorrent-compatible entrance do not. A torrent without a recorded flag is protected only on sites that are H&R site-wide
+2. Auto-delete checks the H&R information in the database. On sites whose built-in definition makes the whole site H&R (such as GGPT and TJUPT), every torrent is protected as H&R even without an H&R flag of its own, and the required seeding time is worked out from the site's rules; on sites that mark H&R per torrent (such as OurBits and PTCHDBits), only flagged torrents are protected
 3. When the site's built-in rules have no seeding time, the H&R seeding requirement (hours) (H&R 做种要求（小时）) filled in the site's settings is used; once it is filled in, torrents pushed earlier use it too
 4. When the site's rules say that uploading a multiple of the torrent's size also meets H&R, fill in H&R upload target (times) (H&R 上传量达标（倍）) in the site's settings (for example 0.9): once a torrent has finished downloading and its total upload reaches that multiple of its size, its H&R counts as met, even if it has not seeded long enough or the site gives no seeding time. Unfinished torrents are not judged by upload; the size is the one recorded when the torrent was pushed, or the downloader's when none was recorded. The default is 0 (not used), so only seeding time counts; once it is filled in, torrents pushed earlier use it too
 5. A torrent with an H&R requirement that has not yet seeded long enough (and, with an upload target filled in, has not uploaded enough either) is protected and not deleted; when the required seeding time is unknown (no built-in rule and nothing filled in), the torrent is protected as well

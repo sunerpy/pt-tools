@@ -176,15 +176,7 @@ func (u *UnifiedSiteImpl) GetTorrentDetailsContext(ctx context.Context, item *go
 		Passkey: sc.Passkey,
 	}
 
-	baseURL := ""
-	if def := v2.GetDefinitionRegistry().GetOrDefault(u.siteID); def != nil && len(def.URLs) > 0 {
-		baseURL = def.URLs[0]
-	}
-	if sc.APIUrl != "" {
-		baseURL = sc.APIUrl
-	}
-
-	site, err := u.registry.CreateSite(u.siteID, creds, baseURL)
+	site, err := u.registry.CreateSite(u.siteID, creds, detailBaseURL(u.siteID, sc))
 	if err != nil {
 		return nil, fmt.Errorf("创建站点实例失败: %w", err)
 	}
@@ -201,6 +193,18 @@ func (u *UnifiedSiteImpl) GetTorrentDetailsContext(ctx context.Context, item *go
 	}
 
 	return fetcher.GetTorrentDetail(ctx, item.GUID, item.Link, item.Title)
+}
+
+// detailBaseURL 是 RSS 取详情时访问站点用的地址：选了首选地址用它，否则用站点设置里的地址，
+// 都没有时用站点定义的第一个地址。首选地址打不开时不换用别的地址。
+func detailBaseURL(siteID string, sc models.SiteConfig) string {
+	if base := sc.RequestBaseURL(); base != "" {
+		return base
+	}
+	if def := v2.GetDefinitionRegistry().GetOrDefault(siteID); def != nil && len(def.URLs) > 0 {
+		return def.URLs[0]
+	}
+	return ""
 }
 
 // SendTorrentToDownloader 发送种子到下载器

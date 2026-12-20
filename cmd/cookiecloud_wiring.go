@@ -37,7 +37,8 @@ func wireCookieCloudWorker(mgr *scheduler.Manager, store *core.ConfigStore, regi
 	return w
 }
 
-// cookieCloudSites 列出用 Cookie 登录的站点：pt-tools 访问它用的地址（站点设置里改过的地址优先）、是否启用、现在的 Cookie。
+// cookieCloudSites 列出用 Cookie 登录的站点：pt-tools 访问它用的地址（首选地址优先，其次站点设置里存的地址，都没有时用定义的默认地址）、
+// 是否启用、现在的 Cookie。
 func cookieCloudSites(store *core.ConfigStore, registry *v2.SiteRegistry) func(context.Context) ([]cookiecloud.SiteState, error) {
 	return func(context.Context) ([]cookiecloud.SiteState, error) {
 		configured, err := store.ListSites()
@@ -53,7 +54,8 @@ func cookieCloudSites(store *core.ConfigStore, registry *v2.SiteRegistry) func(c
 				continue
 			}
 			sc := configured[models.SiteGroup(id)]
-			base := sc.APIUrl
+			// 与站点实例同一个地址：选了首选地址用它，Cookie 按它的主机名挑
+			base := sc.RequestBaseURL()
 			if base == "" {
 				base = meta.DefaultBaseURL
 			}

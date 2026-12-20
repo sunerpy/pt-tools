@@ -18,6 +18,13 @@ const (
 	MaxConcurrency     int32 = 10 // 最大并发数
 )
 
+// 刷流额外保留空间（SettingsGlobal.BrushDiskHeadroomGB）：默认 30 GB，0 不留，最多 10000 GB。
+// 默认值同时写在列的 gorm default 里（已有的安装加列时用它），两处要一致。
+const (
+	DefaultBrushDiskHeadroomGB = 30.0
+	MaxBrushDiskHeadroomGB     = 10000.0
+)
+
 // 任务记录自动清理的保留天数（SettingsGlobal.TaskRecordRetentionDays）：默认 30 天，0 不自动清理，最多 3650 天。
 // 默认值同时写在列的 gorm default 里（已有的安装加列时用它），两处要一致。
 const (
@@ -94,6 +101,10 @@ type SettingsGlobal struct {
 	CleanupDelFreeExpired bool    `json:"cleanup_del_free_expired" gorm:"default:true"`
 	CleanupDiskProtect    bool    `json:"cleanup_disk_protect" gorm:"default:true"`
 	CleanupMinDiskSpaceGB float64 `json:"cleanup_min_disk_space_gb" gorm:"default:50"`
+	// BrushDiskHeadroomGB 是刷流额外保留空间：刷流推送要在磁盘保底之外再留出这么多，这一段只给追剧、RSS、手动推送等用
+	// （刷流会把保底线上面的空间一直填满，2026-12-19 追剧的新集因此晚了 18 小时）。只在磁盘空间保护开着时起作用；0 是不留。
+	// 只经 GlobalSettingsPatch 改（没带这个字段的保存不动它）
+	BrushDiskHeadroomGB float64 `json:"brush_disk_headroom_gb" gorm:"default:30"`
 	// CleanupEmergency 是空间低于下限时紧急清理（自动删种按优先级多挑种子删、推送遇到空间不足时提前开始一轮检查）；
 	// 只在 CleanupDiskProtect 开着时起作用。v16 以前没有这个开关，紧急清理跟着磁盘空间保护一起开
 	CleanupEmergency   bool   `json:"cleanup_emergency" gorm:"default:true"`
@@ -281,6 +292,9 @@ type SiteSetting struct {
 	TemplateID         *uint     `gorm:"index" json:"template_id,omitempty"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
+	// PreferredURL 是用户选的首选地址（#1001）：pt-tools 访问站点、生成种子链接用它。只能是站点定义 URLs 里的一个，
+	// 空串是用第一个。只经 ConfigStore 写（写入时按站点定义校验），读出来时不在定义里的值当作空串（见 v2.ResolvePreferredURL）
+	PreferredURL string `gorm:"size:512;default:''" json:"preferred_url"`
 }
 
 // RSS 订阅
@@ -417,7 +431,21 @@ type SiteConfig struct {
 	HRSeedTimeH       int         `json:"hr_seed_time_h"`
 	HRUploadRatio     float64     `json:"hr_upload_ratio"`
 	RSS               []RSSConfig `json:"rss"`
+	// PreferredURL 是首选地址（#1001）：ConfigStore 读出来的一定是站点定义 URLs 里的写法或空串（空串是用第一个）。
+	// 保存（UpsertSiteWithRSS）时整份覆盖：不带它就回到默认。
+	PreferredURL string `json:"preferred_url"`
 }
+
+// RequestBaseURL 是 pt-tools 访问这个站点用的地址，即新建站点实例时交给 v2.SiteRegistry.CreateSite 的 customBaseURL：
+// 选了首选地址用它，否则用 APIUrl（M-Team 是接口地址，其余内置站点是空串，即站点定义的第一个地址）。
+// 首选地址打不开时不换用别的地址：Cookie 只发给用户选的那一个。
+func (sc SiteConfig) RequestBaseURL() string {
+	if sc.PreferredURL != "" {
+		return sc.PreferredURL
+	}
+	return sc.APIUrl
+}
+
 type Config struct {
 	Global SettingsGlobal           `json:"global"`
 	Qbit   QbitSettings             `json:"qbit"`
