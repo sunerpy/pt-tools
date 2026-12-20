@@ -247,7 +247,7 @@
 
 站点连不上时，先在「全局设置」的「站点代理」里让这些站点走代理：可以选全部站点、只有选中的站点或除了选中的站点，保存后立即生效，不用重启，见[配置说明 - 在全局设置里按站点设代理](./configuration.md#在全局设置里按站点设代理)。
 
-下载器、通知通道等其他请求用环境变量：pt-tools 支持 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY`（大小写均可）。其中 `ALL_PROXY` 只用于站点访问和下载器连接，RSS 拉取与 Telegram 通道需要设置 `HTTP_PROXY`/`HTTPS_PROXY`。飞书应用机器人通道只跟随 `HTTPS_PROXY` 与 `NO_PROXY`（飞书的地址都是 https），代理只能是 `http://` 或 `socks5://`，否则长连接连不上，见[飞书应用机器人配置指南](./guide/chatops-feishu.md#11-代理)。企业微信自建应用同样只跟随 `HTTPS_PROXY` 与 `NO_PROXY`，也可以在通道里单独填代理地址，见[企业可信IP 与固定出口](./guide/notify-channels.md#企业可信ip-与固定出口)。开了站点代理以后，站点请求不再看这些变量。
+下载器、通知通道等其他请求用环境变量：pt-tools 支持 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY`（大小写均可）。其中 `ALL_PROXY` 只用于站点访问和下载器连接，RSS 拉取与 Telegram 通道需要设置 `HTTP_PROXY`/`HTTPS_PROXY`。飞书应用机器人通道只跟随 `HTTPS_PROXY` 与 `NO_PROXY`（飞书的地址都是 https），代理只能是 `http://` 或 `socks5://`，否则长连接连不上，见[飞书应用机器人配置指南](./guide/chatops-feishu.md#11-代理)。企业微信自建应用与企业微信智能机器人同样只跟随 `HTTPS_PROXY` 与 `NO_PROXY`，也可以在通道里单独填代理地址，见[企业可信IP 与固定出口](./guide/notify-channels.md#企业可信ip-与固定出口)。开了站点代理以后，站点请求不再看这些变量。
 
 详细说明和配置示例请参考 [配置说明 - 代理配置](./configuration.md#代理配置)。
 

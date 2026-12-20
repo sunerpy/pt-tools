@@ -23,8 +23,9 @@ describe("notifyChannels", () => {
       "dingtalk",
       "feishu",
       "wecom_app",
+      "wecom_aibot",
     ]);
-    for (const c of OUTBOUND_CHANNELS.filter((c) => c.type !== "wecom_app")) {
+    for (const c of OUTBOUND_CHANNELS.filter((c) => !c.inbound)) {
       expect(c.fields.filter((f) => f.required).length).toBe(1);
     }
     expect(outboundChannel("telegram")).toBeUndefined();
@@ -90,6 +91,52 @@ describe("notifyChannels", () => {
     expect(apiErrorDetail(new Error(""), "添加失败")).toBe("添加失败");
     expect(apiErrorDetail(undefined, "添加失败")).toBe("添加失败");
     expect(apiErrorDetail(new Error("null"), "x")).toBe("null");
+  });
+
+  describe("企业微信智能机器人", () => {
+    const base = { bot_id: "aibBOT01", secret: "s" };
+
+    it("字段名与后端 wecomaibot.parseConfig 一致，能收命令，必填 Bot ID 与 Secret", () => {
+      const c = outboundChannel("wecom_aibot")!;
+      expect(c.inbound).toBe(true);
+      expect(outboundFieldKeys("wecom_aibot")).toEqual([
+        "bot_id",
+        "secret",
+        "default_chat_id",
+        "admin_users",
+        "allowed_users",
+        "proxy_url",
+      ]);
+      expect(c.fields.filter((f) => f.required).map((f) => f.key)).toEqual(["bot_id", "secret"]);
+      expect(outboundProblem("wecom_aibot", {})).toBe("请填写Bot ID");
+      expect(outboundProblem("wecom_aibot", { bot_id: "b" })).toBe("请填写Secret");
+      expect(outboundProblem("wecom_aibot", base)).toBeUndefined();
+      expect(outboundProblem("wecom_aibot", { ...base, bot_id: "a b" })).toContain("Bot ID");
+    });
+
+    it("默认会话只填一个 ID；名单区分大小写、按原样发出；代理只认 http 与 socks5", () => {
+      expect(
+        outboundProblem("wecom_aibot", { ...base, default_chat_id: "ZhangSan" }),
+      ).toBeUndefined();
+      expect(outboundProblem("wecom_aibot", { ...base, default_chat_id: "a|b" })).toContain(
+        "默认会话",
+      );
+      expect(outboundProblem("wecom_aibot", { ...base, admin_users: "张三" })).toContain("张三");
+      expect(
+        outboundProblem("wecom_aibot", { ...base, proxy_url: "https://127.0.0.1:443" }),
+      ).toContain("socks5://");
+      expect(
+        outboundProblem("wecom_aibot", { ...base, proxy_url: "socks5://u:p@127.0.0.1:1080" }),
+      ).toBeUndefined();
+      const out = outboundPayload("wecom_aibot", {
+        ...base,
+        default_chat_id: " wrkGROUP ",
+        admin_users: "ZhangSan, zhangsan",
+      });
+      expect(out.admin_users).toEqual(["ZhangSan", "zhangsan"]);
+      expect(out.default_chat_id).toBe("wrkGROUP");
+      expect(out).not.toHaveProperty("callback_key");
+    });
   });
 
   describe("企业微信自建应用", () => {

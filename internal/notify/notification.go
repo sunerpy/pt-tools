@@ -21,7 +21,8 @@ type Notification struct {
 	Targets           map[string]string `json:"targets,omitempty"`
 	Buttons           [][]Button        `json:"buttons,omitempty"`
 	DisableWebPreview bool              `json:"disable_web_preview,omitempty"`
-	OriginalMessageID string            `json:"original_message_id,omitempty"`
+	// OriginalMessageID 是 ChatOps 回复对应的入站消息的 InboundMessage.MessageID；业务通知没有
+	OriginalMessageID string `json:"original_message_id,omitempty"`
 }
 
 type InboundHandler func(ctx context.Context, msg InboundMessage) error
@@ -36,4 +37,7 @@ type InboundMessage struct {
 	Text          string `json:"text"`
 	IsCallback    bool   `json:"is_callback"`
 	CallbackData  string `json:"callback_data"`
+	// MessageID 是平台给这条消息的回复凭据：ChatOps 的回复经 Notification.OriginalMessageID 原样带回收到它的通道。
+	// 企业微信智能机器人放的是消息回调的 req_id（回复帧要用它）；其余通道不填。
+	MessageID string `json:"message_id,omitempty"`
 }

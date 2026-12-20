@@ -1,6 +1,6 @@
 # More notification channels
 
-Besides [QQ](chatops-qq-napcat.md), [Telegram](chatops-telegram.md) and the [Feishu app bot](chatops-feishu.md), which also take commands, pt-tools can push notifications to these outbound-only channels: WeCom group bots, DingTalk group bots, Feishu (Lark) group bots, Bark, ServerChan (Server 酱) and ntfy. They only send; you cannot send commands from them. A [WeCom self-built app](#wecom-self-built-app) only sends by default, and takes commands too once Receive messages is turned on.
+Besides [QQ](chatops-qq-napcat.md), [Telegram](chatops-telegram.md) and the [Feishu app bot](chatops-feishu.md), which also take commands, pt-tools can push notifications to these outbound-only channels: WeCom group bots, DingTalk group bots, Feishu (Lark) group bots, Bark, ServerChan (Server 酱) and ntfy. They only send; you cannot send commands from them. A [WeCom self-built app](#wecom-self-built-app) only sends by default, and takes commands too once Receive messages is turned on; a [WeCom AI bot](#wecom-ai-bot) takes commands and sends notifications over a long connection, without a public address.
 
 In ChatOps → Notifications (消息通知), click Add channel (添加通道), choose the type, and enter a name and the settings. For Bark or ntfy on your own server, enter the server address and credentials in this step: the channel is enabled as soon as it is created, and with the address left empty it first sends to the default public server. After creating it, click Send test message (发送测试消息) to check that it arrives; you can change the settings later in the channel's settings. Credentials are stored encrypted like other channels and are not shown in the list.
 
@@ -25,7 +25,7 @@ The Recent notifications (最近的通知) card on the same page lists the lates
 
 Messages are sent as Markdown. Error codes from WeCom (an invalid key, too many messages and so on) count as failed deliveries and are retried under the usual notification retry rules.
 
-A group bot only posts to a group and cannot receive commands. To send to individual members, or to send commands and talk to the AI assistant in WeCom, use the [WeCom self-built app](#wecom-self-built-app) below.
+A group bot only posts to a group and cannot receive commands. To send to individual members, or to send commands and talk to the AI assistant in WeCom, use the [WeCom self-built app](#wecom-self-built-app) or the [WeCom AI bot](#wecom-ai-bot) below.
 
 ## WeCom self-built app
 
@@ -113,7 +113,73 @@ The callback address is the only address in pt-tools that works without signing 
 - Only text messages are handled: images, voice, files, locations and events (such as entering the app) are ignored. Messages go between a member and the app only, never into groups.
 - A received message is acknowledged to WeCom first, then queued per member, so one member's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, and the queued ones pass to the rebuilt channel (messages from members no longer on its lists are not handled); if none takes them over within 2 minutes (for example because the channel was disabled or Receive messages was turned off), they are dropped.
 - Receiving messages works only with the XML data format.
-- The callback address has to be reachable from the internet; when that is not possible, use this channel for notifications only. WeCom's smart bot (智能机器人) long connection, which needs no public address, is not supported in this version.
+- The callback address has to be reachable from the internet; when that is not possible, use this channel for notifications only. For a way that needs no public address, see the [WeCom AI bot](#wecom-ai-bot) below.
+
+## WeCom AI bot
+
+pt-tools opens a long connection to WeCom itself and sends and receives messages through a WeCom AI bot (智能机器人): members message the bot in a one-to-one chat, or @ it in a group, to send commands and talk to the AI assistant, and notifications are pushed through the same bot. No public address and no Trusted IPs are needed, so it also works when pt-tools runs at home or on a private network. Binding, allow lists, permissions and the audit log work as for QQ, Telegram and the Feishu app bot, see [ChatOps quick start](chatops-quickstart.md).
+
+### AI bot or self-built app
+
+|                                | AI bot                                                     | Self-built app                                                                                    |
+| ------------------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Connection                     | pt-tools opens a long connection to WeCom                  | Notifications call WeCom's API; commands need WeCom to call pt-tools' callback address            |
+| Public address                 | Not needed                                                 | Needed for commands, through a reverse proxy                                                      |
+| Trusted IPs                    | Not needed                                                 | A fixed public outbound IPv4 address is required                                                  |
+| Who notifications can go to    | One-to-one chats and groups that have messaged the bot     | Members, departments and tags in the visibility scope, without messaging first                    |
+| Groups                         | @ the bot in a group to send commands; pushes reach groups | Only between members and the app                                                                  |
+| Receiving in the WeChat plugin | Not verified                                               | Text messages arrive, see [Receiving notifications in WeChat](#receiving-notifications-in-wechat) |
+| Message format                 | Markdown                                                   | Text, Markdown or text card                                                                       |
+
+Use the AI bot when you have no public address or your outbound address is not fixed. Use the [WeCom self-built app](#wecom-self-built-app) to notify people who have not messaged the bot, or to receive notifications in WeChat.
+
+### Creating the bot
+
+1. Open the WeCom client, go to Workbench → AI bots (工作台 → 智能机器人) and click Create bot → Create manually (创建机器人 → 手动创建).
+2. Choose API mode (API 模式), and on the API settings page choose Use long connection (使用长连接) as the connection method. The page shows the Bot ID and the Secret; note them.
+3. Set the bot's visibility scope so it includes every member who will use it, and leave the rest at the defaults. API mode has no preview or debugging, so save straight away.
+4. If you cannot choose Use long connection, request the permission from the super administrator as the page suggests, or ask an administrator to grant it under Smart Zone → AI bots → Permissions (智能专区 → 智能机器人 → 权限管理), API mode management (API 模式管理), in the admin console.
+5. In pt-tools, add a WeCom AI bot (企业微信智能机器人) channel under ChatOps → Notifications (消息通知) and fill in the Bot ID and the Secret. After saving, the channel connects to WeCom right away and its status turns to Connected (已连接).
+6. In WeCom, open the one-to-one chat with the bot and send `/help`. You are not on the allow lists yet, so the bot replies with your UserID: copy it exactly into Admin UserID (管理员 UserID) in the channel settings and click Save credentials (保存凭证).
+7. Link the account: link a member on the allow lists directly on the ChatOps binding (ChatOps 绑定) page, or send `/bind <binding code>` in the chat. After that, commands, AI assistant conversations and the audit log work as on the other channels.
+8. Click Send test message (发送测试消息): the test message goes to the first administrator's one-to-one chat, and that person has to have messaged the bot first (step 6 did that).
+
+| Setting                  | Description                                                                                                                                                                                                                               |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bot ID                   | The Bot ID shown when the bot was created                                                                                                                                                                                                 |
+| Secret                   | The long-connection Secret shown with the Bot ID; it is not the Token or EncodingAESKey of the callback-address mode                                                                                                                      |
+| Default chat (optional)  | Where notifications without a recipient (daily report, sign-in, follow-show…) are pushed: a member's UserID for a one-to-one chat, or a group's chat ID; when empty, they go to the first administrator, then to the first linked account |
+| Admin UserID             | Members who can send commands, separated by commas; enter the UserID from the bot's reply, case-sensitive                                                                                                                                 |
+| Allowed member UserID    | Can also send commands; permissions depend on the binding                                                                                                                                                                                 |
+| Proxy address (optional) | Starts with `http://` or `socks5://` and includes host and port; the long connection reaches WeCom through it. When empty, the `HTTPS_PROXY` and `NO_PROXY` environment variables decide                                                  |
+
+When the bot's creator is a super administrator of the organisation, the UserID in the reply is the member's account; otherwise WeCom gives an encrypted UserID. Either way, enter it exactly as the bot's reply shows it.
+
+### Pushing notifications
+
+- WeCom lets the bot push only to chats in which someone has messaged the bot. pt-tools records the one-to-one chats and groups that have messaged the bot (in the database, so they survive restarts) and pushes only to those; when a chat has not messaged the bot, nothing is sent and the delivery result says why.
+- When the default chat is a group, @ the bot in that group once first. The group's chat ID is in pt-tools' log: when someone @s the bot in the group, the "received message" (收到消息) line shows `chatid=…`.
+- ChatOps replies use WeCom's reply message and go to the chat where the command came from (within 24 hours of receiving it); when WeCom does not accept the reply, pt-tools pushes it to the same chat instead.
+- Messages are sent as Markdown, at most 20480 bytes each; longer ones are split at line breaks, up to 8 messages per notification, and the rest is cut off with a note. Buttons and images are not sent; the link goes on the last line. `](` and angle-bracket tags in torrent titles are replaced with full-width characters, so a title cannot fake a link or hide the text.
+- WeCom allows 30 messages a minute and 1000 an hour per chat, replies and pushes together. pt-tools limits each chat to 15 messages a minute (up to 10 in a quick burst); a send that cannot get through within the limit counts as failed and is retried under the usual notification retry rules.
+
+### Receiving messages and the connection
+
+- Text messages, and the text in mixed text-and-image messages, go to ChatOps. WeCom turns voice messages in private chats into text before sending them to pt-tools, and they are handled like text (a message starting with `/` is a command, anything else goes to the AI assistant); when no text comes out, the bot replies that it did not catch it. Images, files and video get a reply saying only text and voice are handled. In groups, only messages that @ the bot reach pt-tools, and the leading "@bot name" is removed.
+- Anyone not on the allow lists who messages the bot in a one-to-one chat gets a reply with their UserID (once every 10 minutes per person); in groups there is no reply.
+- The first time each day that someone on the lists opens the private chat with the bot, it replies "pt-tools 已连接：发 /help 查看命令，也可以直接用文字或语音提问。" (pt-tools is connected: send /help for the commands, or ask directly in text or voice). This answers WeCom's enter-chat event, which can be answered only within 5 seconds; if that is missed nothing is sent. People not on the lists get no reply when they open the chat.
+- Each message is handled once, and one person's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, the queued ones pass to the rebuilt channel once its long connection is up (messages from people no longer on its lists are not handled), and they are dropped if none takes them over within 2 minutes.
+- pt-tools sends a heartbeat every 30 seconds and reconnects when nothing arrives from WeCom for 75 seconds; after a disconnect it waits before connecting again, from about 2 seconds, doubling up to about 2 minutes.
+- When the Bot ID or the Secret is wrong, WeCom refuses the connection and the channel shows Error (异常); pt-tools waits about 1 minute, doubling up to about 10 minutes, before trying again. After correcting them, clicking Save credentials reconnects at once.
+- A bot can have only one long connection at a time: when something else (another pt-tools, or a program such as OpenClaw) connects with the same bot, WeCom drops pt-tools' connection. pt-tools then does not reconnect by itself (reconnecting would drop the other side, and the two would keep taking it from each other) and the channel shows Error; once nothing else uses the bot, click Save credentials in the channel settings to reconnect. When two channels in one pt-tools use the same bot, only the one that started first connects, and the other shows Error.
+- The bot's API mode has a single connection method: switching it to the callback-address mode (设置接收消息回调地址) in WeCom stops the long connection.
+
+### Limitations
+
+- Whether the bot's messages arrive in the WeChat plugin has not been verified; to receive notifications in WeChat, use the [WeCom self-built app](#wecom-self-built-app).
+- Only text and voice are handled (voice through the text WeCom transcribes; pt-tools does not download the audio): images, files and video are not, and neither are messages forwarded by the smart assistant (智能助理) or channels (频道).
+- No template cards; AI assistant answers are sent in one piece when they are finished, not word by word.
+- Pushes only reach chats that have messaged the bot.
 
 ## DingTalk group bot
 

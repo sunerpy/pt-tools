@@ -816,7 +816,7 @@ func (s *Server) configNotifyChannelsResource() *configResource {
 	return &configResource{
 		Name: "notify_channels", Title: "通知通道", Kind: configList,
 		Path: "/api/chatops/notifications", ItemPath: "/api/chatops/notifications/{id}",
-		Desc: "Telegram、QQ、飞书应用机器人、企业微信自建应用、企业微信群机器人、钉钉、飞书群机器人、Bark、ntfy、Server 酱、Webhook 等通知通道。" +
+		Desc: "Telegram、QQ、飞书应用机器人、企业微信自建应用、企业微信智能机器人、企业微信群机器人、钉钉、飞书群机器人、Bark、ntfy、Server 酱、Webhook 等通知通道。" +
 			"各通道的配置写成 config.<键>（例如 config.default_chat_id）；令牌、密钥、地址这类键只写不读。新增要给 channel_type。",
 		Fields:  []string{"name", "enabled", "quiet_hours_start", "quiet_hours_end"},
 		AddOnly: []string{"channel_type"}, Prefix: notifyPrefix,
@@ -829,6 +829,7 @@ func (s *Server) configNotifyChannelsResource() *configResource {
 			"channel_type": "telegram、qq_onebot、feishu_app（飞书应用机器人，能收命令）、" +
 				"wecom_app（企业微信自建应用，打开接收消息后能收命令；回调地址的随机段由 pt-tools 生成，" +
 				"要换一个新地址时给 config." + wecomapp.RegenerateCallback + "=true，旧地址马上失效）、" +
+				"wecom_aibot（企业微信智能机器人，经长连接收命令；通知只能推送到给机器人发过消息的会话）、" +
 				"wecom_webhook（企业微信群机器人，只发通知）、dingtalk、feishu（飞书群机器人，只发通知）、bark、ntfy、serverchan、webhook",
 			"quiet_hours_start": "HH:MM，免打扰开始；空着不免打扰", "quiet_hours_end": "HH:MM",
 		},

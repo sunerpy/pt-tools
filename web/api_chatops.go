@@ -189,7 +189,8 @@ func (h *chatopsHandlers) testNotification(w http.ResponseWriter, r *http.Reques
 		detail := "通道发送失败：" + err.Error() +
 			"。请检查网络是否通畅、proxy_url 配置是否正确（Telegram 用户）、NapCat 反向 WS 连接是否在线（QQ 用户），" +
 			"App ID 与 App Secret 是否正确、收件人是否在应用的可用范围里（飞书应用机器人用户），" +
-			"或者出口 IP 是否加进了应用的企业可信IP、收件人是否在应用的可见范围里（企业微信自建应用用户）"
+			"出口 IP 是否加进了应用的企业可信IP、收件人是否在应用的可见范围里（企业微信自建应用用户），" +
+			"或者长连接是否连上、收件人是否先在企业微信里给机器人发过消息（企业微信智能机器人用户）"
 		writeChatopsErr(w, http.StatusBadGateway, "send_failed", detail)
 		return
 	}

@@ -1,6 +1,6 @@
 # AI assistant
 
-pt-tools has a built-in AI assistant. Once it is connected to a language model you can ask, on the web, in the mobile app or in notification channels (Telegram, QQ, Feishu, the WeCom self-built app), about your site statistics, your downloaders and the torrents pt-tools fetched, and have it search for torrents, push them to a downloader, manage subscriptions, recognize torrent titles, organize finished movies and TV shows into your media library, and read or change pt-tools' own configuration. Every action that changes something waits for you to confirm it, and the confirmation card shows what changes from what to what and the possible impact. On the web and in the mobile app you can also connect [Voltip](#voice-input) and talk instead of typing.
+pt-tools has a built-in AI assistant. Once it is connected to a language model you can ask, on the web, in the mobile app or in notification channels (Telegram, QQ, Feishu, the WeCom self-built app and AI bot), about your site statistics, your downloaders and the torrents pt-tools fetched, and have it search for torrents, push them to a downloader, manage subscriptions, recognize torrent titles, organize finished movies and TV shows into your media library, and read or change pt-tools' own configuration. Every action that changes something waits for you to confirm it, and the confirmation card shows what changes from what to what and the possible impact. On the web and in the mobile app you can also connect [Voltip](#voice-input) and talk instead of typing.
 
 The assistant runs inside pt-tools. It calls the same tools as [MCP](mcp.md), executed through the [App API](../reference/app-api.md), so it sees the same data with the same redaction as the app. Any OpenAI-compatible Chat Completions endpoint works, as long as the model supports tool calling (function calling).
 
@@ -177,7 +177,7 @@ With [Voltip](https://voltip.firlab.app/)'s local service connected, the chat pa
 - A recording is at most 5 minutes; at the limit it stops and is recognized. On the web, press Esc while recording to cancel. After you stop, Voltip needs a few seconds to recognize (and polish) the text.
 - The recording goes through pt-tools to the Voltip you configured, not to the language model provider; Voltip recognizes it with its own settings (built-in service, a local model or your provider). The access token is stored encrypted and can be replaced but not read; changing the endpoint without entering a new token clears the stored one on save.
 - The first time you tap the microphone in the mobile app, the system asks whether pt-tools may use it; if you declined, turn it on in the system settings. The app sends the recording to pt-tools over the direct connection or the remote relay, and pt-tools passes it to Voltip, so Voltip's endpoint and access token never reach the phone. The app shows the microphone only when pt-tools is this version or newer and voice input is configured.
-- Notification channels (Telegram, QQ, Feishu, the WeCom self-built app) have no voice input.
+- Notification channels (Telegram, QQ, Feishu, the WeCom self-built app) have no voice input. Voice messages sent to the [WeCom AI bot](notify-channels.md#wecom-ai-bot) in a private chat are transcribed by WeCom and reach the assistant as text, without Voltip.
 
 ## In notification channels
 

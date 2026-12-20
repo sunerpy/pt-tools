@@ -117,7 +117,7 @@ home:
       - icon: bell
         title: QQ, Telegram, Feishu, WeCom and notifications
         status: available
-        body: The Feishu app bot can be created by scanning one QR code, with nothing to set up in the Feishu developer console; WeCom works through a self-built app. Check status and torrents from QQ, Telegram, Feishu or WeCom, pause, resume or delete torrents and add RSS feeds, with every command recorded in the audit log. New-torrent notifications support quiet hours, digests and an hourly limit.
+        body: The Feishu app bot can be created by scanning one QR code, with nothing to set up in the Feishu developer console; WeCom works through a self-built app or an AI bot, and the AI bot needs no public address. Check status and torrents from QQ, Telegram, Feishu or WeCom, pause, resume or delete torrents and add RSS feeds, with every command recorded in the audit log. New-torrent notifications support quiet hours, digests and an hourly limit.
         evidence:
           kind: code
           text: Scan to create (recommended)
@@ -195,7 +195,7 @@ home:
         - title: Credentials stay out
           body: Cookies, passkeys and passwords are never sent to the model, and the data its tools return is redacted first.
         - title: Ask from anywhere
-          body: Chat in the web interface or the mobile app, or message the assistant through the Telegram, QQ and Feishu bots or the WeCom self-built app.
+          body: Chat in the web interface or the mobile app, or message the assistant through the Telegram, QQ and Feishu bots or the WeCom self-built app and AI bot.
       guide:
         text: AI assistant
         link: /en/guide/assistant

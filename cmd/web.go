@@ -44,6 +44,7 @@ import (
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/serverchan"
 	telegramadapter "github.com/sunerpy/pt-tools/internal/notify/adapter/telegram"
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecom"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomaibot"
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 )
 
@@ -719,6 +720,8 @@ func bootstrapChatOps(
 	chain.SetLogf(log.Warnf)
 	chain.SetTemplates(liveManager.templates)
 
+	// 企业微信智能机器人只能推送到给它发过消息的会话：会话名单存在 app_meta 表里，重启以后照样认得
+	wecomaibot.SetChatStore(wecomaibot.NewAppMetaStore(db))
 	channels, err := initEnabledChannels(ctx, db, registry, chain.Process, log)
 	if err != nil {
 		return nil, fmt.Errorf("初始化通知通道失败: %w", err)
@@ -985,11 +988,12 @@ func (m *liveNotifyManager) Reply(ctx context.Context, msg notify.InboundMessage
 		targets["message_type"] = msg.MessageType
 	}
 	if err := ch.Send(ctx, notify.Notification{
-		Text:         reply.Text,
-		ChannelType:  msg.ChannelType,
-		SourceConfID: msg.SourceConfID,
-		UserID:       msg.ChannelUserID,
-		Targets:      targets,
+		Text:              reply.Text,
+		ChannelType:       msg.ChannelType,
+		SourceConfID:      msg.SourceConfID,
+		UserID:            msg.ChannelUserID,
+		Targets:           targets,
+		OriginalMessageID: msg.MessageID,
 	}); err != nil {
 		chatopsLogger().Warnf("ChatOps 回复发送失败 conf_id=%d user=%s: %v", msg.SourceConfID, msg.ChannelUserID, err)
 		return err
