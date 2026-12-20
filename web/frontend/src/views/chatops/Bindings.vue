@@ -15,7 +15,13 @@ import PtStatusPill from "@/components/ui/PtStatusPill.vue";
 import PtTag from "@/components/ui/PtTag.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
-import { activityText, maskUserId, notifyViaText, roleTexts } from "@/utils/bindingChannels";
+import {
+  activityText,
+  maskNotifyTarget,
+  maskUserId,
+  notifyViaText,
+  roleTexts,
+} from "@/utils/bindingChannels";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -213,7 +219,7 @@ const CHANNEL_NAMES: Record<string, string> = {
 /** 通知（每日战报、签到、追剧…）发给谁：「默认 Chat ID 12***7890」；没有收件人时写原因 */
 function notifyLine(ch: ChatOpsBindingChannel): string {
   if (ch.notify_target) {
-    return `${notifyViaText(ch.notify_via, ch.channel_type)} ${maskUserId(ch.notify_target)}`.trim();
+    return `${notifyViaText(ch.notify_via, ch.channel_type)} ${maskNotifyTarget(ch.notify_target)}`.trim();
   }
   return ch.notify_error || "";
 }

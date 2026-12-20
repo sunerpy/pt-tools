@@ -88,3 +88,9 @@ export function maskUserId(userId?: string): string {
   if (userId.length <= 6) return userId;
   return userId.slice(0, 2) + "***" + userId.slice(-4);
 }
+
+/** 通知收件人打码：企业微信的默认成员用 | 分开，逐个打码，看得出是几个人 */
+export function maskNotifyTarget(target?: string): string {
+  if (!target) return "-";
+  return target.split("|").map(maskUserId).join("|");
+}
