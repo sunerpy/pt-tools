@@ -95,6 +95,8 @@ export interface GlobalSettings {
   /** 空间低于下限时紧急清理（多挑种子删、推送遇到空间不足时提前开始一轮）；只在 cleanup_disk_protect 开着时起作用 */
   cleanup_emergency?: boolean;
   cleanup_min_disk_space_gb?: number;
+  /** 刷流额外保留空间（GB）：刷流要在 cleanup_min_disk_space_gb 之外再留这么多才加种；没带时后端不改 */
+  brush_disk_headroom_gb?: number;
   cleanup_protect_dl?: boolean;
   cleanup_protect_hr?: boolean;
   cleanup_min_retain_h?: number;
