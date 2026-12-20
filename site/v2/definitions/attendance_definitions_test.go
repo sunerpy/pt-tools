@@ -30,6 +30,7 @@ var attendanceUnsupported = map[string]string{
 	"52pt":         "人机验证",
 	"starspace":    "没有每日签到",
 	"ptsbao":       "签到回执",
+	"hdupt":        "签到回执",
 }
 
 // 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php，

@@ -1,8 +1,8 @@
 # Supported sites
 
-**78** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
+**79** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
 
-### NexusPHP sites (70)
+### NexusPHP sites (71)
 
 | Site                  | Sign-in | Features                                   | Status | Notes                                                                                                                     |
 | --------------------- | ------- | ------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------- |
@@ -76,6 +76,7 @@
 | **HDWinG**            | Cookie  | RSS, search, user info, class requirements | ✅     | HDChina relaunched (hdwing.org; no H&R; no automatic sign-in yet; issue #910)                                             |
 | **葡萄**              | Cookie  | RSS, search, user info, class requirements | ✅     | PuTao, the SJTU campus tracker (pt.sjtu.edu.cn; no H&R in its rules; free torrents show no end time; issue #931)          |
 | **烧包**              | Cookie  | RSS, search, user info, class requirements | ✅     | PTSBao (ptsbao.club; newer NexusPHP; no sign that H&R is turned on; no automatic sign-in yet; issue #995)                 |
+| **HDU**               | Cookie  | RSS, search, user info, class requirements | ✅     | pt.hdupt.com (older NexusPHP; site-wide H&R; no automatic sign-in yet; issue #1028)                                       |
 
 > [!WARNING]
 > TJUPT warns or permanently bans accounts used by programs or scripts that access the site with your cookie unless the program is on its whitelist; the site's own RSS feed needs no registration. Before turning the site on, register pt-tools in the 机器人爬虫/程序脚本报备专帖 topic on the TJUPT forum (purpose, user ID, IP range, User-Agent, pages visited and how often), and turn it on in pt-tools after the staff approve it.
@@ -107,6 +108,18 @@
 > - **Keeping the account**: the rules delete an account that has not logged in for 150 days in a row (400 days when parked), and an account that has never uploaded or downloaded anything after 150 days without logging in or 360 days after registering; Elite User (贵人) and above are not deleted while parked, and Veteran User (妃) and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
 > - **Classes**: a promotion needs all four of the weeks since registering, seeding points, download and ratio (see the site's FAQ), and class progress is worked out from these four.
 > - **RSS**: no RSS sample was collected, so feeds are handled the way NexusPHP feeds usually are. RSS needs a feed with download links; see [RSS subscriptions](guide/rss-subscription.md).
+
+> [!NOTE]
+> HDU (pt.hdupt.com; supported in 2026-12 from the pages collected in issue #1028, not yet run against the live site):
+>
+> - **Address and cookie**: the login page asks for an image captcha, so pt-tools uses only the cookie. The site also has an IPv4-only address, pt.upxin.net; both addresses are recognised when pt-tools matches a torrent's tracker address and when the browser extension syncs cookies, and pt-tools itself visits pt.hdupt.com. The login cookies are `c_secure_uid`, `c_secure_pass` and `c_secure_tracker_ssl`. Sync them with the browser extension or copy the whole cookie.
+> - **Promotions**: the collected pages contain Free, 2X Free, 2X, 30%, 50% and 2X 50%, and the end time of a timed promotion shows as usual; 50% is permanent and has no end time. The details page says only 免费 (free) without the time left, so when pt-tools reads a torrent's details it looks up the end time by torrent ID on the first page of the free torrent list. 2X Free torrents are not in that list; when the end time cannot be found, pt-tools treats the torrent as free with an unknown end time, so RSS rules and brush tasks that require free torrents skip it.
+> - **Sign-in**: the home page has a 签到 (sign in) button that the page's script submits to the site, but the site's reply and how the home page looks once you have signed in were not collected, so pt-tools cannot tell whether a sign-in worked. It does not sign in automatically yet; sign in on the website.
+> - **H&R**: the whole site is H&R. The rules say every completed torrent should reach a ratio of 1:1, and one that does not must be seeded for 72 hours in total within two weeks, or the account is warned or banned. pt-tools protects such torrents for 72 hours; for the ratio rule, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
+> - **Keeping the account**: the rules delete an account that has not logged in for 120 days in a row (365 days when parked), and an account that has never uploaded or downloaded anything after 3 days without logging in; Elite User (略有小成) and above are not deleted while parked, and Veteran User (炉火纯青) and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
+> - **Classes**: a promotion needs all three of the weeks since registering, download and ratio (see the site's FAQ), and class progress is worked out from these three. The profile page writes the class as a Chinese name followed by English, such as 初窥门径power; pt-tools recognises Power User, and how the other classes are written has not been checked against a sample.
+> - **Seeding size**: taken from the 做种体积 (seeding size) line on the profile page; the site has no seeding points.
+> - **Upload speed**: the rules say the system monitors upload speed against 200 MiB/s and seedbox users should limit their speed; set an upload limit in your downloader before brushing.
 
 > [!NOTE]
 > 52PT (52pt.site), checked against the capture in issue #937 (2026-11-26):
