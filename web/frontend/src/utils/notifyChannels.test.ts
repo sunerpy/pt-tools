@@ -151,7 +151,7 @@ describe("notifyChannels", () => {
       const ok = { ...on, token: "QDG6eK", encoding_aes_key: key };
       expect(outboundProblem("wecom_app", ok)).toBeUndefined();
       expect(outboundProblem("wecom_app", { ...ok, admin_users: "zhangsan, a<b" })).toBe(
-        "名单里要填成员账号（UserID）：字母、数字与 _ - @ .：a<b 不是",
+        "名单里要填成员账号（UserID），只能有字母、数字与 _ - @ .：a<b 不是",
       );
     });
 
