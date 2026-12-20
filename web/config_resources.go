@@ -508,9 +508,9 @@ func configString(field string, v any) (string, error) {
 func (s *Server) configSitesResource() *configResource {
 	return &configResource{
 		Name: "sites", Title: "站点", Kind: configList, IDField: "name", NameField: "display_name",
-		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到、单站关掉分享率保护。" +
-			"站点本身来自内置的站点定义（不能新增、删除）；认证方式与地址在网页上改。",
-		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled", "ratio_guard_disabled"},
+		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到、单站关掉分享率保护、" +
+			"有多个内置地址的站点选首选地址。站点本身来自内置的站点定义（不能新增、删除）；认证方式在网页上改。",
+		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled", "ratio_guard_disabled", "preferred_url"},
 		Secrets: map[string]string{"cookie": "has_cookie", "api_key": "", "passkey": ""},
 		Ops:     []string{configOpUpdate},
 		Hints: map[string]string{
@@ -519,8 +519,10 @@ func (s *Server) configSitesResource() *configResource {
 			"hr_upload_ratio":      "种子下完以后上传量达到体积的几倍也算 H&R 达标（0.1 到 10），0 是不用；只在站点规则写明可以这样达标时填，填错会让 H&R 种子提前被删",
 			"attendance_enabled":   "每天自动签到；不支持签到的站点开不了",
 			"ratio_guard_disabled": "true 是对这个站点关掉分享率保护（不检测、不触发；已经触发的照样要手动恢复），默认 false",
+			"preferred_url":        "pt-tools 访问站点（用户信息、搜索、下载、签到）与生成种子链接用的地址，只能是 site_urls 里的一个；空串是用第一个。这个地址打不开时不会换用别的地址",
+			"site_urls":            "能选作首选地址的站点内置地址（只读）；为空时这个站点不能设首选地址（M-Team、猪猪这类请求发到接口地址、网页地址另算的站点）",
 		},
-		Impact: []string{"改了凭据或启用状态以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
+		Impact: []string{"改了凭据、启用状态或首选地址以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
 		load:   s.configSitesLoad,
 		save:   s.configSitesSave,
 	}
@@ -552,8 +554,14 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 	for _, row := range rows {
 		display := row.DisplayName
 		unavailable := false
-		if def, ok := defs.Get(row.Name); ok {
+		// 站点定义按小写的站点名找，和站点配置（core.siteConfigOf）一样
+		key := strings.ToLower(row.Name)
+		siteURLs := []string{}
+		if def, ok := defs.Get(key); ok {
 			display, unavailable = def.Name, def.Unavailable
+			if def.AllowsPreferredURL() {
+				siteURLs = append(siteURLs, def.URLs...)
+			}
 		}
 		items = append(items, configNormalize(map[string]any{
 			"name": row.Name, "display_name": display, "enabled": row.Enabled, "auth_method": row.AuthMethod,
@@ -562,6 +570,7 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 			"download_limit_kbs": row.DownloadLimitKBs, "seeding_capacity_gb": row.SeedingCapacityGB,
 			"hr_seed_time_h": row.HRSeedTimeH, "hr_upload_ratio": row.HRUploadRatio, "attendance_enabled": row.AttendanceEnabled, "ratio_guard_disabled": row.RatioGuardDisabled, "rss_count": rssBy[row.ID],
 			"unavailable": unavailable, "is_builtin": row.IsBuiltin,
+			"preferred_url": v2.ResolvePreferredURL(key, row.PreferredURL), "site_urls": siteURLs,
 		}))
 	}
 	return items, nil
@@ -597,6 +606,10 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 			var f float64
 			f, err = configFloat(k, v)
 			o.HRUploadRatio, opts = &f, true
+		case "preferred_url":
+			var str string
+			str, err = configString(k, v)
+			o.PreferredURL, opts, refresh = &str, true, true
 		case "cookie", "api_key", "passkey":
 			var str string
 			str, err = configString(k, v)

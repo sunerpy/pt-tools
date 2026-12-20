@@ -103,6 +103,9 @@
 > - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
 > - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
 
+> [!NOTE]
+> GTKPW comes with 4 built-in addresses: `pt.gtkpw.xyz`, `pt.gtk.pw`, `pt.gtk.xyz` and `t.myaltbox.com` (issue #1001). The first one, `pt.gtkpw.xyz`, is the default. If it cannot be reached from your network but another one can, choose the one that works under Preferred address (首选地址) on the Overview (概览) tab of the site's page; see [Sites with several addresses](#sites-with-several-addresses) below.
+
 ### Other platforms (8)
 
 | Site           | Platform                             | Sign-in                            | Features                                            | Status | Notes                                                                                                                |
@@ -164,6 +167,18 @@
 
 > [!NOTE]
 > HDDolby (高清杜比) has moved to `www.uhddolby.com` and is now called UHDDolby. Its API key is the RSSKEY from the RSS page; see [Getting the UHDDolby RSS key](guide/get-cookie-apikey.md#getting-the-uhddolby-rss-key). Torrents already in your downloader still announce to `t.hddolby.com`: in the [downloader assistant](guide/downloader-assistant.md#replacing-trackers), replace `https://t.hddolby.com` with `https://www.uhddolby.com`, preview first and then apply. The site's staff warn against Transmission's own batch replace, which breaks the tracker addresses.
+
+### Sites with several addresses
+
+Some sites come with several built-in addresses (the 4 addresses of GTKPW, for example). Preferred address (首选地址) on the Overview (概览) tab of the site's page picks the address pt-tools uses for the site. The default is the first one, and the option is shown only for sites with more than one built-in address (except M-Team, see below):
+
+- **Where it is used**: user info, search, downloads, sign-in, login checks and the CookieCloud import all go to the chosen address. Torrent page links in search results, Open site (打开站点) on the site list and the user statistics (用户统计) page, and opening the site from the browser extension use it too.
+- **Built-in addresses only**: no other address can be entered, so the site's cookie and API key are only sent to the site's own built-in addresses. Changes made through the AI assistant or the App API are checked the same way.
+- **No automatic switch**: when the chosen address cannot be reached, pt-tools reports the failure and does not switch to another address; go back to the site's page and choose another one. If a later version drops the address you chose from the site, pt-tools uses the first address.
+- **Cookies**: sign in at the chosen address before syncing the cookie. The browser extension picks, among the site's addresses, the set of sign-in cookies that expires last, so if you have signed in at several addresses, the synced cookie may come from another address.
+- **Site recognition still covers every address**: torrents in your downloaders, pasted download links, IYUU reseeding and the downloader assistant recognize the site by all of its addresses, whichever one you chose.
+
+M-Team has no Preferred address (首选地址): pt-tools reaches M-Team through its API address `api.m-team.cc`, and the other built-in addresses (`kp.m-team.cc`, `zp.m-team.io` and so on) are web addresses that may not serve the API pt-tools uses. Torrent page links and Open site (打开站点) use the web address `kp.m-team.cc`. Setting a preferred address for M-Team through the AI assistant or the App API is refused as well.
 
 > **More sites**: to have another site supported, open an [issue](https://github.com/sunerpy/pt-tools/issues) or a [pull request](https://github.com/sunerpy/pt-tools/pulls).
 >

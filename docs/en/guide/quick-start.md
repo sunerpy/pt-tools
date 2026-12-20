@@ -25,6 +25,8 @@ Open Sites → Site list (站点 → 站点列表), choose a site and fill in it
 
 Where to find them is explained in [Cookies and API keys](get-cookie-apikey.md). When you fill in the credentials by hand, also turn on Enable site (启用站点) on the Overview (概览) tab of the site's page and click Save configuration (保存配置) at the top; syncing the cookie with the browser extension enables the site for you. After saving, the Status (状态) column of the site list shows whether the site can be reached.
 
+When a site comes with several built-in addresses (GTKPW, for example), the Overview (概览) tab also has Preferred address (首选地址), which picks the address pt-tools uses for the site; the default is the first one. Only the site's built-in addresses can be chosen, and when the chosen address cannot be reached, pt-tools does not switch to another one. See [Supported sites](../sites.md#sites-with-several-addresses).
+
 ## 4. Create a brush task
 
 A brush task picks fresh free torrents from a site's torrent list, pushes them to the downloader and removes them by rule once they have seeded enough. It needs no RSS link, so it also works while your account class cannot generate one yet. Before you turn it on, make sure the site's rules allow brushing, and check the site's requirements for H&R and seeding time.

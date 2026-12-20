@@ -103,6 +103,9 @@
 > - **H&R**：整站 H&R。每个种子下载完成起 5 天内做种累计满 24 小时，或者这个种子的实际分享率达到 1，满足一条就达标；未达标满 4 条会暂停下载。pt-tools 按 24 小时保护，分享率这一条可以在站点详情的设置里把「H&R 上传量达标（倍）」填成 1。
 > - **保号**：首页公告（2026-05-21）写明，超过 30 天（系统设定 60 天）没有上传下载的账号会被自动封禁。登录探测刷新的「最近动向」不代表站点的不活跃判定。
 
+> [!NOTE]
+> GTKPW 内置了 4 个地址：`pt.gtkpw.xyz`、`pt.gtk.pw`、`pt.gtk.xyz`、`t.myaltbox.com`（issue #1001）。默认用第一个 `pt.gtkpw.xyz`；在你的网络里它打不开、另一个地址能打开时，到站点详情「概览」标签的「首选地址」里换成能打开的那个，用法见下方的[多个地址的站点](#多个地址的站点)。
+
 ### 其他架构（8）
 
 | 站点           | 站点类型                       | 认证方式                        | 支持功能                            | 适配情况 | 备注                                                        |
@@ -164,6 +167,18 @@
 
 > [!NOTE]
 > 高清杜比换了域名，现在是 `www.uhddolby.com`，站点名改成 UHDDolby，API Key 填 RSS 页的 RSSKEY，见[获取 UHDDolby 的 RSS key](guide/get-cookie-apikey.md#uhddolby-rss-key-获取方法)。下载器里旧种子的 tracker 还是 `t.hddolby.com`，在[下载器助手](guide/downloader-assistant.md#替换-tracker)里把 `https://t.hddolby.com` 替换成 `https://www.uhddolby.com`，先预览再执行。站方提醒不要用 Transmission 自带的批量替换，会把 tracker 地址改坏。
+
+### 多个地址的站点
+
+有的站点内置了多个地址（例如 GTKPW 的 4 个地址）。站点详情「概览」标签的「首选地址」选择 pt-tools 访问这个站点用哪一个，默认是第一个，只有内置了多个地址的站点才显示这一项（M-Team 除外，见下）：
+
+- **用在哪里**：取用户信息、搜索、下载、签到、登录检查与 CookieCloud 导入都访问选的地址；搜索结果里的种子页面链接、站点列表与用户统计页的「打开站点」、浏览器扩展里的打开站点也用它。
+- **只能在内置地址里选**：不能填别的地址，站点的 Cookie 和 API Key 只发给站点内置的地址。AI 助手与 App API 改这一项时同样只认内置地址。
+- **打不开时不会自动换**：选的地址打不开时，pt-tools 报访问失败，不会换用别的地址，请回到站点详情换一个。站点以后去掉了你选的地址时，pt-tools 改用第一个地址。
+- **Cookie**：建议在选的地址登录后再同步 Cookie。浏览器扩展在站点的几个地址里挑登录 Cookie 过期最晚的那组，几个地址都登录过时，同步来的不一定是选的地址的 Cookie。
+- **识别站点照旧认全部地址**：下载器里的种子、贴进来的下载链接、IYUU 辅种和下载器助手按站点的全部地址认站点，和选的是哪个地址无关。
+
+M-Team 没有「首选地址」：pt-tools 访问 M-Team 都经接口地址 `api.m-team.cc`，内置的其他地址（`kp.m-team.cc`、`zp.m-team.io` 等）是网页地址，不一定提供 pt-tools 用的接口。种子页面链接与「打开站点」用网页地址 `kp.m-team.cc`。AI 助手与 App API 给 M-Team 设首选地址同样不收。
 
 > **扩展站点支持**：如需支持其他站点，欢迎提交 [Issue](https://github.com/sunerpy/pt-tools/issues) 或 [Pull Request](https://github.com/sunerpy/pt-tools/pulls)。
 >

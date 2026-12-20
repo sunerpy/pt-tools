@@ -142,7 +142,7 @@ var webCmd = &cobra.Command{
 							APIKey:  siteConfig.APIKey,
 							Passkey: siteConfig.Passkey,
 						},
-						siteConfig.APIUrl,
+						siteConfig.RequestBaseURL(),
 					)
 					if createErr != nil {
 						global.GetSlogger().Warnf("创建站点 %s 失败: %v", siteGroup, createErr)
