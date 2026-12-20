@@ -3,12 +3,12 @@ layout: home
 markdownStyles: false
 title: pt-tools：面向 PT 站点的自动化管理工具
 titleTemplate: false
-description: 刷流（不用配置 RSS）、IYUU 辅种、追剧与媒体库整理、RSS 自动下载、多站点统计与下载器管理，在网页和手机 App 里统一操作，也可以在 QQ、Telegram、飞书里查看和控制，或者交给 AI 助手。支持 Docker、Linux 和 Windows。
+description: 刷流（不用配置 RSS）、IYUU 辅种、追剧与媒体库整理、RSS 自动下载、多站点统计与下载器管理，在网页和手机 App 里统一操作，也可以在 QQ、Telegram、飞书、企业微信里查看和控制，或者交给 AI 助手。支持 Docker、Linux 和 Windows。
 
 hero:
   name: pt-tools
   text: PT 站点的<wbr>自动化<wbr>管理工具
-  tagline: 刷流任务直接读站点的种子列表，不用配置 RSS；IYUU 辅种、RSS 下载，追剧并整理进媒体库；汇总各站点的数据与登录状态，管理 qBittorrent 与 Transmission，在网页、手机 App、QQ、Telegram 和飞书里查看和控制。
+  tagline: 刷流任务直接读站点的种子列表，不用配置 RSS；IYUU 辅种、RSS 下载，追剧并整理进媒体库；汇总各站点的数据与登录状态，管理 qBittorrent 与 Transmission，在网页、手机 App、QQ、Telegram、飞书和企业微信里查看和控制。
   actions:
     - theme: brand
       text: 安装
@@ -108,16 +108,16 @@ home:
       - icon: sparkles
         title: AI 助手与 MCP
         status: available
-        body: 接一个 OpenAI 兼容的大模型，在网页、手机 App 或 Telegram、QQ、飞书里用自然语言查数据、搜索与推送种子、管理订阅；Claude、Cursor 这类 MCP 客户端也能接进来。改动类操作每次都要你确认。
+        body: 接一个 OpenAI 兼容的大模型，在网页、手机 App 或 Telegram、QQ、飞书、企业微信里用自然语言查数据、搜索与推送种子、管理订阅；Claude、Cursor 这类 MCP 客户端也能接进来。改动类操作每次都要你确认。
         evidence:
           kind: chips
           items:
             [DeepSeek, 通义千问, Kimi, 硅基流动, Google AI Studio, Groq, OpenRouter, Ollama, OpenAI]
         link: /guide/assistant
       - icon: bell
-        title: QQ、Telegram、飞书与通知
+        title: QQ、Telegram、飞书、企业微信与通知
         status: available
-        body: 飞书应用机器人可以扫码一键创建，不用去飞书开发者后台配置。在 QQ、Telegram、飞书里查看运行状态和种子，暂停、恢复或删除种子，添加 RSS 订阅，每条命令都记入操作审计；RSS 上新推送支持静默时段、合并摘要和每小时配额。
+        body: 飞书应用机器人可以扫码一键创建，不用去飞书开发者后台配置；企业微信用自建应用收发。在 QQ、Telegram、飞书、企业微信里查看运行状态和种子，暂停、恢复或删除种子，添加 RSS 订阅，每条命令都记入操作审计；RSS 上新推送支持静默时段、合并摘要和每小时配额。
         evidence:
           kind: code
           text: 扫码一键创建（推荐）
@@ -195,7 +195,7 @@ home:
         - title: 凭证不交给模型
           body: Cookie、Passkey 与密码不会发给模型，工具查到的数据先脱敏。
         - title: 哪里都能问
-          body: 网页、手机 App 都能对话，Telegram、QQ 与飞书的机器人也能把消息转给助手。
+          body: 网页、手机 App 都能对话，Telegram、QQ、飞书的机器人与企业微信自建应用也能把消息转给助手。
       guide:
         text: AI 助手
         link: /guide/assistant

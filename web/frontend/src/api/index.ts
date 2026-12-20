@@ -2151,6 +2151,18 @@ export interface NotificationConfig {
   secret?: string;
   msg_type?: string;
   allow_private?: boolean;
+  /** 企业微信自建应用：企业 ID、AgentId、默认收件人（| 分隔）与接收消息；secret、token、proxy_url 与上面共用 */
+  corp_id?: string;
+  agent_id?: number;
+  to_user?: string;
+  to_party?: string;
+  to_tag?: string;
+  receive_enabled?: boolean;
+  encoding_aes_key?: string;
+  /** 回调地址的随机段：后端在打开接收消息时生成，只读（保存时不发） */
+  callback_key?: string;
+  /** 只写：为 true 时后端换一个新的回调地址随机段（旧地址随即失效），这个标记不存进配置 */
+  regenerate_callback?: boolean;
 }
 
 const NOTIFICATION_BASE_FIELDS = new Set<keyof NotificationConfig>([
@@ -2198,6 +2210,15 @@ const NOTIFICATION_DYNAMIC_FIELDS = [
   "secret",
   "msg_type",
   "allow_private",
+  "corp_id",
+  "agent_id",
+  "to_user",
+  "to_party",
+  "to_tag",
+  "receive_enabled",
+  "encoding_aes_key",
+  "callback_key",
+  "regenerate_callback",
 ] as const;
 
 interface NotificationWireBody {
@@ -2263,9 +2284,9 @@ function unpackNotificationResponse(
     "allowed_users",
   ]);
   // Fields that may come back as numbers (default_chat_id can be int64 OR string; ntfy priority).
-  const numericFields = new Set(["default_chat_id", "priority"]);
-  // 只出站通道的开关（Bark、ntfy 的 allow_private）
-  const booleanFields = new Set(["allow_private"]);
+  const numericFields = new Set(["default_chat_id", "priority", "agent_id"]);
+  // 按字段渲染的通道的开关（Bark、ntfy 的 allow_private，企业微信自建应用的 receive_enabled）
+  const booleanFields = new Set(["allow_private", "receive_enabled"]);
   for (const key of Object.keys(raw) as (keyof typeof raw)[]) {
     if (NOTIFICATION_BASE_FIELDS.has(key as keyof NotificationConfig)) continue;
     if (key === "config_json") continue;

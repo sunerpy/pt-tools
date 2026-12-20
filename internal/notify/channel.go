@@ -37,6 +37,13 @@ type ConfigChecker interface {
 	CheckConfig(conf *models.NotificationConf) error
 }
 
+// ConfigPreparer 由保存前要补全配置的适配器实现，是可选能力：在 ConfigChecker 之前调用，返回要保存的明文配置。
+// prev 是库里原有的明文配置（新建时为空），next 是这次要保存的（已经与原有配置合并）。
+// 例如企业微信自建应用打开「接收消息」时由它生成回调地址的随机段，请求里带来的不认。
+type ConfigPreparer interface {
+	PrepareConfig(prev, next []byte) ([]byte, error)
+}
+
 type Channel interface {
 	Type() string
 	Init(ctx context.Context, conf *models.NotificationConf) error

@@ -2,10 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   OUTBOUND_CHANNELS,
+  WECOM_CALLBACK_PREFIX,
   apiErrorDetail,
+  listText,
   outboundChannel,
   outboundFieldKeys,
+  outboundFieldShown,
+  outboundPayload,
   outboundProblem,
+  splitList,
+  wecomCallbackUrl,
 } from "./notifyChannels";
 
 describe("notifyChannels", () => {
@@ -16,8 +22,9 @@ describe("notifyChannels", () => {
       "ntfy",
       "dingtalk",
       "feishu",
+      "wecom_app",
     ]);
-    for (const c of OUTBOUND_CHANNELS) {
+    for (const c of OUTBOUND_CHANNELS.filter((c) => c.type !== "wecom_app")) {
       expect(c.fields.filter((f) => f.required).length).toBe(1);
     }
     expect(outboundChannel("telegram")).toBeUndefined();
@@ -83,5 +90,119 @@ describe("notifyChannels", () => {
     expect(apiErrorDetail(new Error(""), "添加失败")).toBe("添加失败");
     expect(apiErrorDetail(undefined, "添加失败")).toBe("添加失败");
     expect(apiErrorDetail(new Error("null"), "x")).toBe("null");
+  });
+
+  describe("企业微信自建应用", () => {
+    const base = { corp_id: "ww0123456789abcdef", agent_id: 1000002, secret: "s" };
+
+    it("字段名与后端 wecomapp.parseConfig 一致，第一个必填项是企业 ID", () => {
+      const c = outboundChannel("wecom_app")!;
+      expect(c.inbound).toBe(true);
+      expect(outboundFieldKeys("wecom_app")).toEqual([
+        "corp_id",
+        "agent_id",
+        "secret",
+        "to_user",
+        "to_party",
+        "to_tag",
+        "msg_type",
+        "proxy_url",
+        "receive_enabled",
+        "token",
+        "encoding_aes_key",
+        "callback_key",
+        "admin_users",
+        "allowed_users",
+      ]);
+      expect(c.fields.find((f) => f.required)?.key).toBe("corp_id");
+      expect(c.fields.find((f) => f.key === "msg_type")?.options?.[0]?.value).toBe("text");
+    });
+
+    it("必填项：企业 ID、AgentId（正整数）与 Secret", () => {
+      expect(outboundProblem("wecom_app", {})).toBe("请填写企业 ID");
+      expect(outboundProblem("wecom_app", { corp_id: "ww1" })).toBe("请填写AgentId");
+      expect(outboundProblem("wecom_app", { corp_id: "ww1", agent_id: 0 })).toBe("请填写AgentId");
+      expect(outboundProblem("wecom_app", { corp_id: "ww1", agent_id: 5 })).toBe("请填写Secret");
+      expect(outboundProblem("wecom_app", base)).toBeUndefined();
+      expect(outboundProblem("wecom_app", { ...base, corp_id: "ww/1" })).toContain("字母与数字");
+      expect(outboundProblem("wecom_app", { ...base, to_user: "zhangsan|lisi" })).toBeUndefined();
+      expect(outboundProblem("wecom_app", { ...base, to_user: "@all" })).toBeUndefined();
+      expect(outboundProblem("wecom_app", { ...base, to_party: "研发" })).toContain("部门 ID");
+      expect(outboundProblem("wecom_app", { ...base, proxy_url: "http://127.0.0.1" })).toContain(
+        "端口",
+      );
+      expect(
+        outboundProblem("wecom_app", { ...base, proxy_url: "socks5://u:p@127.0.0.1:1080" }),
+      ).toBeUndefined();
+    });
+
+    it("接收消息关着时不查 Token 与 EncodingAESKey，打开以后要填对", () => {
+      const token = outboundChannel("wecom_app")!.fields.find((f) => f.key === "token")!;
+      expect(outboundFieldShown(token, base)).toBe(false);
+      expect(outboundFieldShown(token, { ...base, receive_enabled: true })).toBe(true);
+      const on = { ...base, receive_enabled: true };
+      expect(outboundProblem("wecom_app", on)).toBe("请填写Token");
+      expect(outboundProblem("wecom_app", { ...on, token: "a-b" })).toContain("英文字母与数字");
+      expect(outboundProblem("wecom_app", { ...on, token: "QDG6eK" })).toBe("请填写EncodingAESKey");
+      const key = "jWmYm7qr5nMoAUwZRjGtBxmz3KA1tkAj3ykkR6q2B2C";
+      expect(
+        outboundProblem("wecom_app", { ...on, token: "QDG6eK", encoding_aes_key: key.slice(1) }),
+      ).toContain("43 个");
+      const ok = { ...on, token: "QDG6eK", encoding_aes_key: key };
+      expect(outboundProblem("wecom_app", ok)).toBeUndefined();
+      expect(outboundProblem("wecom_app", { ...ok, admin_users: "zhangsan, a<b" })).toBe(
+        "名单里要填成员账号（UserID），只能有字母、数字与 _ - @ .：a<b 不是",
+      );
+    });
+
+    it("发出的配置：名单拆成数组，回调地址与关着的接收消息字段不发", () => {
+      expect(
+        outboundPayload("wecom_app", {
+          ...base,
+          secret: " s ",
+          to_user: "zhangsan",
+          receive_enabled: false,
+          token: "old",
+          admin_users: "a",
+          callback_key: "x",
+        }),
+      ).toEqual({
+        corp_id: "ww0123456789abcdef",
+        agent_id: 1000002,
+        secret: "s",
+        to_user: "zhangsan",
+        to_party: "",
+        to_tag: "",
+        msg_type: "",
+        proxy_url: "",
+        receive_enabled: false,
+      });
+      const on = outboundPayload("wecom_app", {
+        ...base,
+        receive_enabled: true,
+        token: "t",
+        encoding_aes_key: "k",
+        admin_users: "Admin, bob；bob",
+        allowed_users: ["carol", " "],
+        callback_key: "x",
+      });
+      expect(on.admin_users).toEqual(["Admin", "bob"]);
+      expect(on.allowed_users).toEqual(["carol"]);
+      expect(on).not.toHaveProperty("callback_key");
+      expect(on.token).toBe("t");
+    });
+
+    it("名单的写法与回调地址", () => {
+      expect(splitList("a, b，c;d e|a")).toEqual(["a", "b", "c", "d", "e"]);
+      expect(listText(["a", "b"])).toBe("a, b");
+      expect(listText(undefined)).toBe("");
+      const k = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE";
+      expect(wecomCallbackUrl("https://pt.example.com/", k)).toBe(
+        `https://pt.example.com${WECOM_CALLBACK_PREFIX}${k}`,
+      );
+      expect(WECOM_CALLBACK_PREFIX).toBe("/api/notify/wecom/callback/");
+      expect(wecomCallbackUrl("https://pt.example.com", "short")).toBe("");
+      expect(wecomCallbackUrl("https://pt.example.com", undefined)).toBe("");
+    });
   });
 });

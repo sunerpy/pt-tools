@@ -1,6 +1,6 @@
 # More notification channels
 
-Besides [QQ](chatops-qq-napcat.md), [Telegram](chatops-telegram.md) and the [Feishu app bot](chatops-feishu.md), which also take commands, pt-tools can push notifications to these outbound-only channels: WeCom group bots, DingTalk group bots, Feishu (Lark) group bots, Bark, ServerChan (Server 酱) and ntfy. They only send; you cannot send commands from them.
+Besides [QQ](chatops-qq-napcat.md), [Telegram](chatops-telegram.md) and the [Feishu app bot](chatops-feishu.md), which also take commands, pt-tools can push notifications to these outbound-only channels: WeCom group bots, DingTalk group bots, Feishu (Lark) group bots, Bark, ServerChan (Server 酱) and ntfy. They only send; you cannot send commands from them. A [WeCom self-built app](#wecom-self-built-app) only sends by default, and takes commands too once Receive messages is turned on.
 
 In ChatOps → Notifications (消息通知), click Add channel (添加通道), choose the type, and enter a name and the settings. For Bark or ntfy on your own server, enter the server address and credentials in this step: the channel is enabled as soon as it is created, and with the address left empty it first sends to the default public server. After creating it, click Send test message (发送测试消息) to check that it arrives; you can change the settings later in the channel's settings. Credentials are stored encrypted like other channels and are not shown in the list.
 
@@ -24,6 +24,96 @@ The Recent notifications (最近的通知) card on the same page lists the lates
 | Webhook Key | The part after `key=` in the bot address `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…` |
 
 Messages are sent as Markdown. Error codes from WeCom (an invalid key, too many messages and so on) count as failed deliveries and are retried under the usual notification retry rules.
+
+A group bot only posts to a group and cannot receive commands. To send to individual members, or to send commands and talk to the AI assistant in WeCom, use the [WeCom self-built app](#wecom-self-built-app) below.
+
+## WeCom self-built app
+
+Create a self-built app (自建应用) in the WeCom admin console, and pt-tools uses it to send notifications to members of your organisation. With Receive messages (接收消息) turned on, members can also send commands to the app in WeCom and talk to the AI assistant; binding, allow lists, permissions and the audit log work as for QQ, Telegram and the Feishu app bot, see [ChatOps quick start](chatops-quickstart.md). It is a different channel from the group bot above: the self-built app sends to individual members, the group bot posts to a group.
+
+### Creating the app
+
+1. Sign in to the WeCom admin console as an administrator and create a self-built app under App Management (应用管理). Give it a name and an icon, and put the members who should receive notifications or send commands in its visibility scope (可见范围); members outside the scope receive nothing and cannot message the app.
+2. Open the app's details page and note the AgentId and the Secret (the Secret is shown in the WeCom client). The Corp ID is at the bottom of My Company → Company Info (我的企业 → 企业信息).
+3. On the app's details page, add the public IPv4 address pt-tools sends from to Trusted IPs (企业可信IP), see [Trusted IPs and a fixed outbound address](#trusted-ips-and-a-fixed-outbound-address) below.
+4. In pt-tools, add a WeCom self-built app (企业微信自建应用) channel under ChatOps → Notifications (消息通知), fill in the settings and click Send test message (发送测试消息).
+
+| Setting                                                                      | Description                                                                                                                                                                         |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Corp ID (企业 ID)                                                            | At the bottom of My Company → Company Info; starts with `ww`                                                                                                                        |
+| AgentId                                                                      | The number on the app's details page                                                                                                                                                |
+| Secret                                                                       | The Secret on the app's details page; enter the new one after resetting it                                                                                                          |
+| Default members (默认成员, optional)                                         | Who gets notifications that name no recipient (the daily report, sign-in, followed shows…): member accounts (UserID), separated by `\|`; `@all` is everyone in the visibility scope |
+| Default department IDs, default tag IDs (默认部门 ID, 默认标签 ID, optional) | Departments or tags to send to, as numeric IDs separated by `\|`                                                                                                                    |
+| Message format (消息格式)                                                    | Text (the default), Markdown or text card, see [Sending](#sending) below                                                                                                            |
+| Proxy address (代理地址, optional)                                           | Starts with `http://`, `https://` or `socks5://`, with host and port; when empty, the `HTTPS_PROXY` and `NO_PROXY` environment variables apply                                      |
+
+A member's UserID is the Account (账号) field when you open the member under Contacts (通讯录) in the admin console. UserIDs are case-insensitive; pt-tools stores and compares them in lower case.
+
+### Trusted IPs and a fixed outbound address
+
+WeCom accepts calls to a self-built app's API only from the addresses in Trusted IPs: apps created after 20 June 2022 must have them configured, and only fixed public IPv4 addresses are accepted.
+
+- When the outbound address is not on the list, sending fails with error code `60020`, and the error message shows the source address WeCom saw: add it to Trusted IPs, and it takes effect after about a minute.
+- A home broadband connection's public IP changes, and notifications stop when it does. Then enter a proxy with a fixed outbound address (for example an HTTP or SOCKS5 proxy on a cloud server) in Proxy address, and add that server's public IP to Trusted IPs.
+- Only this channel uses its Proxy address; other channels are not affected. When it is empty, the `HTTPS_PROXY` environment variable decides whether a proxy is used.
+
+### Sending
+
+- Recipients: ChatOps replies go to the member who wrote; background notifications go to the default members, departments and tags; when all three are empty, they go to the first admin UserID, and failing that to the first linked account.
+- Text and Markdown messages carry at most 2048 bytes each; longer ones are split at line breaks into several messages, at most 8 per notification, and anything beyond that is cut off with a note. A text card needs a link, so a notification without one is sent as text; the card's description carries at most 512 characters.
+- Buttons and images are not sent. `<a` and `](` in torrent titles are replaced with full-width characters, so a title cannot fake a link.
+- WeCom allows an app at most 30 messages a minute and 1000 an hour to the same member, and silently drops the rest. pt-tools therefore limits each member to 15 messages a minute (up to 10 in a quick burst): a member who appears in several recipient lists still has only this one allowance, and a send to several members goes out only when every one of them has allowance left. Sends to a department, a tag or `@all` are limited per group, because pt-tools does not know who is in it. A send that cannot get through within the limit counts as failed and is retried under the usual notification retry rules.
+- Background notifications turn on WeCom's duplicate check (10 minutes): when a notification split into several messages fails halfway, the retry does not deliver the parts that already arrived a second time. Command replies and test messages skip the check, so sending the same command twice gets two replies.
+- When some recipients are invalid (outside the visibility scope, or missing), WeCom still delivers to the rest, and pt-tools logs the invalid ones.
+- When the Secret is wrong, pt-tools does not use it to request credentials again for 30 seconds: requesting them repeatedly with a wrong Secret makes WeCom block that IP for an hour.
+
+Common error codes:
+
+| Error code       | Cause                                                                 |
+| ---------------- | --------------------------------------------------------------------- |
+| `60020`          | The outbound address is not in Trusted IPs                            |
+| `40001`, `40091` | The Secret is wrong, or belongs to another organisation or app        |
+| `40013`          | The Corp ID is wrong                                                  |
+| `40056`          | The AgentId is wrong                                                  |
+| `81013`, `60011` | No recipient is valid, or they are outside the app's visibility scope |
+| `45009`          | Too many calls; WeCom is throttling them                              |
+
+### Receiving notifications in WeChat
+
+Once a member follows the organisation's WeChat plugin (微信插件) in WeChat, the app's messages also appear in WeChat.
+
+- WeChat shows text only: Markdown messages do not appear there. If you read them in WeChat, keep Message format at Text.
+- When the app is set to "always open the home page in the micro workbench" (在微工作台中始终进入主页), WeChat receives only text messages, cut off after 20 bytes; turn that setting off to read the full text in WeChat.
+
+### Receiving messages: commands and the AI assistant
+
+1. In the WeCom admin console, open Receive messages → Set up API receiving (接收消息 → 设置 API 接收) on the app's details page and click Random (随机获取) to generate a Token and an EncodingAESKey. Do not save yet.
+2. In the pt-tools channel settings, turn on Receive messages, enter the same Token and EncodingAESKey, put your own UserID in Admin UserID (管理员 UserID) and click Save credentials (保存凭证). After saving, the Callback address (回调地址) field shows the full address, like `https://<your address>/api/notify/wecom/callback/<random part>`; click Copy (复制).
+3. Make the address reachable from the internet, since WeCom calls it from there. When pt-tools runs at home or on a private network, forward a public domain to pt-tools with a reverse proxy (Nginx, Caddy, or the one built into your NAS); forwarding only the `/api/notify/wecom/callback/` prefix is recommended, so the rest of the web UI stays off the internet. The address shown on the page starts with the address you opened the page at; with a reverse proxy, replace that start with the public address. HTTPS is recommended.
+4. Back in Set up API receiving in the WeCom admin console, enter the callback address as the URL, keep the Token and EncodingAESKey from step 1 and the default XML data format, and save. WeCom sends a verification request right away and saves only after pt-tools answers it correctly.
+5. Open the app in WeCom and send `/help`. Anyone not on the allow lists gets a reply with their UserID; an administrator adds it to Admin UserID or Allowed member UserID (允许的成员 UserID).
+6. Link the account: link members on the allow lists directly on the ChatOps binding (ChatOps 绑定) page, or send `/bind <code>` in the app. From then on, commands, AI assistant conversations and the audit log work as for the other channels.
+
+### How the callback address keeps others out
+
+The callback address is the only address in pt-tools that works without signing in: WeCom does not send pt-tools' sign-in information when it pushes messages. The rest of the web UI and every other API still require signing in.
+
+- The random part of the address is generated (256 bits) when Receive messages is turned on, stored encrypted in the channel settings, shown only on the channel's details page and masked in the logs. A wrong random part, a disabled channel and Receive messages being off all return 404, the same as an address that does not exist.
+- Every request has to carry a signature WeCom computes with the Token, and the message is encrypted with the EncodingAESKey; once decrypted, it must name your Corp ID and this app's AgentId. Requests with a wrong signature, that do not decrypt, whose Corp ID or AgentId does not match, whose time differs from pt-tools' clock by more than 5 minutes, or whose body is larger than 64 KiB all get 403. Only WeCom, which knows the Token and the EncodingAESKey, can make pt-tools process a message.
+- The same message is processed only once within 10 minutes: WeCom resends when it gets no response within 5 seconds, up to 3 times, and a captured request replayed later is not run again.
+- Requests are rate-limited by source IP and by channel; the logs leave out message contents, the verification string, keys and the random part.
+- The Token, the EncodingAESKey, the Secret and the random part are all stored encrypted, and the AI assistant cannot read them when it changes settings through the configuration interface; only pt-tools generates the random part, and one sent in a request is ignored.
+- The time in each request has to match the clock of the machine pt-tools runs on, so keep that clock accurate (turn on NTP).
+- With Receive messages turned off the address returns 404, and turning it on again brings back the same address.
+- If the address has leaked, or you want a new one, click Regenerate (重新生成) next to the Callback address (回调地址) on the channel's details page: pt-tools picks a new random segment, and once it is saved the old address returns 404 at once. Then open Receive messages → Set up API receiving (接收消息 → 设置 API 接收) on the app's details page in the WeCom admin console, change the URL to the new address and save (WeCom verifies it again); until you do, messages from members do not arrive. The Token and EncodingAESKey stay the same. When the AI assistant changes settings through the configuration interface, setting `config.regenerate_callback` to `true` does the same, and it cannot read the new address either.
+
+### Limitations
+
+- Only text messages are handled: images, voice, files, locations and events (such as entering the app) are ignored. Messages go between a member and the app only, never into groups.
+- A received message is acknowledged to WeCom first, then queued per member, so one member's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, and the queued ones pass to the rebuilt channel (messages from members no longer on its lists are not handled); if none takes them over within 2 minutes (for example because the channel was disabled or Receive messages was turned off), they are dropped.
+- Receiving messages works only with the XML data format.
+- The callback address has to be reachable from the internet; when that is not possible, use this channel for notifications only. WeCom's smart bot (智能机器人) long connection, which needs no public address, is not supported in this version.
 
 ## DingTalk group bot
 

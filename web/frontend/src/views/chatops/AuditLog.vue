@@ -32,8 +32,9 @@ const CHANNEL_LABELS: Record<string, string> = {
   telegram: "Telegram",
   qq_onebot: "QQ (OneBot)",
   feishu_app: "飞书应用机器人",
+  wecom_app: "企业微信自建应用",
   webhook: "Webhook",
-  wecom_webhook: "企业微信",
+  wecom_webhook: "企业微信群机器人",
   // App API 的令牌做的写请求（web/api_app_v1.go 的 recordAppWrite），不是消息通道
   api_token: "API 令牌",
   // qB 兼容入口的写请求与登录失败（web/qbitcompat）
@@ -56,8 +57,9 @@ const CHANNEL_SHORT: Record<string, string> = {
   telegram: "Telegram",
   qq_onebot: "QQ",
   feishu_app: "飞书",
+  wecom_app: "企业微信",
   webhook: "Webhook",
-  wecom_webhook: "企业微信",
+  wecom_webhook: "企业微信群",
   api_token: "API 令牌",
   qbit_compat: "qB 兼容",
   servarr: "Servarr",

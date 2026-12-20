@@ -44,6 +44,7 @@ import (
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/serverchan"
 	telegramadapter "github.com/sunerpy/pt-tools/internal/notify/adapter/telegram"
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecom"
+	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 )
 
 var (

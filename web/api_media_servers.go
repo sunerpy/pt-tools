@@ -13,6 +13,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/server"
 	"github.com/sunerpy/pt-tools/internal/media/serverindex"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -35,8 +36,14 @@ func (s *Server) registerMediaServerRoutes(mux *http.ServeMux) {
 // webhookPathRe 是 Webhook 的接收地址：日志里把令牌换成 ***。
 var webhookPathRe = regexp.MustCompile(`^(/api/media/servers/[^/]+/webhook/)[^/]+$`)
 
-// logPath 是写进日志的路径：Webhook 的令牌打码。
+// logPath 是写进日志的路径：Webhook 的令牌与企业微信回调地址的随机段打码。
 func logPath(p string) string {
+	if rest, ok := strings.CutPrefix(p, wecomapp.CallbackPrefix); ok {
+		if rest == "" {
+			return p
+		}
+		return wecomapp.CallbackPrefix + "***"
+	}
 	if !strings.Contains(p, "/webhook/") {
 		return p
 	}

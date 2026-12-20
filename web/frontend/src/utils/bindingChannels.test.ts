@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { activityText, maskUserId, notifyViaText, roleTexts } from "./bindingChannels";
+import {
+  activityText,
+  maskNotifyTarget,
+  maskUserId,
+  notifyViaText,
+  roleTexts,
+} from "./bindingChannels";
 
 describe("绑定页「通道」一栏的读法", () => {
   it("通知收件人从哪来、名单里的身份", () => {
@@ -9,6 +15,9 @@ describe("绑定页「通道」一栏的读法", () => {
       "默认会话 ID",
     );
     expect(notifyViaText("admin", "feishu_app")).toBe("第一个管理员");
+    expect(notifyViaText("default_chat_id", "wecom_app"), "企业微信的设置项叫「默认收件人」").toBe(
+      "默认收件人",
+    );
     expect(notifyViaText("binding")).toBe("第一个绑定的账号");
     expect(notifyViaText(undefined)).toBe("");
     expect(roleTexts(["admin", "allowed"])).toEqual(["管理员", "允许"]);
@@ -36,5 +45,11 @@ describe("绑定页「通道」一栏的读法", () => {
     expect(maskUserId("1234567890")).toBe("12***7890");
     expect(maskUserId("555")).toBe("555");
     expect(maskUserId("")).toBe("-");
+  });
+
+  it("企业微信的默认收件人有几个成员时逐个打码，看得出是几个人", () => {
+    expect(maskNotifyTarget("zhangsan|lisi")).toBe("zh***gsan|lisi");
+    expect(maskNotifyTarget("zhangsan")).toBe("zh***gsan");
+    expect(maskNotifyTarget("")).toBe("-");
   });
 });

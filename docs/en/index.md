@@ -3,12 +3,12 @@ layout: home
 markdownStyles: false
 title: "pt-tools: automation for private trackers"
 titleTemplate: false
-description: Seed boosting with no RSS setup, IYUU cross-seeding, following shows and organising your media library, RSS downloads, statistics across sites and downloader management, in the web interface and the mobile app, with control from QQ, Telegram and Feishu or through an AI assistant. Runs in Docker, on Linux and on Windows.
+description: Seed boosting with no RSS setup, IYUU cross-seeding, following shows and organising your media library, RSS downloads, statistics across sites and downloader management, in the web interface and the mobile app, with control from QQ, Telegram, Feishu and WeCom or through an AI assistant. Runs in Docker, on Linux and on Windows.
 
 hero:
   name: pt-tools
   text: Automation for private trackers
-  tagline: Brush straight from a site's torrent list with no RSS setup, cross-seed with IYUU, download from RSS, follow shows into your media library, and keep every site's statistics and your qBittorrent and Transmission in one place, from the web, the app, QQ, Telegram or Feishu.
+  tagline: Brush straight from a site's torrent list with no RSS setup, cross-seed with IYUU, download from RSS, follow shows into your media library, and keep every site's statistics and your qBittorrent and Transmission in one place, from the web, the app, QQ, Telegram, Feishu or WeCom.
   actions:
     - theme: brand
       text: Install
@@ -108,16 +108,16 @@ home:
       - icon: sparkles
         title: AI assistant and MCP
         status: available
-        body: Connect an OpenAI-compatible model and ask in plain language, in the web interface, the mobile app, Telegram, QQ or Feishu, to look up data, search and push torrents and manage subscriptions; MCP clients such as Claude and Cursor can connect too. Every change waits for your confirmation.
+        body: Connect an OpenAI-compatible model and ask in plain language, in the web interface, the mobile app, Telegram, QQ, Feishu or WeCom, to look up data, search and push torrents and manage subscriptions; MCP clients such as Claude and Cursor can connect too. Every change waits for your confirmation.
         evidence:
           kind: chips
           items:
             [DeepSeek, Qwen, Kimi, SiliconFlow, Google AI Studio, Groq, OpenRouter, Ollama, OpenAI]
         link: /en/guide/assistant
       - icon: bell
-        title: QQ, Telegram, Feishu and notifications
+        title: QQ, Telegram, Feishu, WeCom and notifications
         status: available
-        body: The Feishu app bot can be created by scanning one QR code, with nothing to set up in the Feishu developer console. Check status and torrents from QQ, Telegram or Feishu, pause, resume or delete torrents and add RSS feeds, with every command recorded in the audit log. New-torrent notifications support quiet hours, digests and an hourly limit.
+        body: The Feishu app bot can be created by scanning one QR code, with nothing to set up in the Feishu developer console; WeCom works through a self-built app. Check status and torrents from QQ, Telegram, Feishu or WeCom, pause, resume or delete torrents and add RSS feeds, with every command recorded in the audit log. New-torrent notifications support quiet hours, digests and an hourly limit.
         evidence:
           kind: code
           text: Scan to create (recommended)
@@ -195,7 +195,7 @@ home:
         - title: Credentials stay out
           body: Cookies, passkeys and passwords are never sent to the model, and the data its tools return is redacted first.
         - title: Ask from anywhere
-          body: Chat in the web interface or the mobile app, or message the assistant through the Telegram, QQ and Feishu bots.
+          body: Chat in the web interface or the mobile app, or message the assistant through the Telegram, QQ and Feishu bots or the WeCom self-built app.
       guide:
         text: AI assistant
         link: /en/guide/assistant
