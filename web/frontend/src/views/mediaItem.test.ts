@@ -805,6 +805,45 @@ describe("条目详情", () => {
     await vi.waitFor(() => expect(organize.dismissIssue).toHaveBeenCalledWith(41));
   });
 
+  it("追剧详情的「删除」：关掉详情，打开那一季的删除弹窗，默认只删订阅", async () => {
+    api.item.mockResolvedValue(tlou);
+    api.itemSeason.mockResolvedValue(season2);
+    api.get.mockResolvedValue({
+      id: 5,
+      media_type: "tv",
+      tmdb_id: 100088,
+      season: 2,
+      title: "长夜将尽",
+      status: "active",
+      source: "manual",
+      message: "",
+      progress: { total: 0, aired: 0, in_library: 0, downloading: 0, missing: [] },
+      torrent_list: [],
+    });
+    api.deletePreview.mockResolvedValue({
+      files: [],
+      torrents: [],
+      subscriptions: [{ id: 5, status: "active", season: 2, follow: true }],
+      issues: [],
+      errors: [],
+    });
+    await mountAt("/media/item/tv/100088?season=2");
+    await vi.waitFor(() => expect(q("mi-sub")).not.toBeNull());
+    q("mi-sub")!.click();
+    await vi.waitFor(() => expect(q("mi-sub-open")).not.toBeNull());
+    q("mi-sub-open")!.click();
+    await vi.waitFor(() => expect(q("sub-detail-delete")).not.toBeNull());
+    q("sub-detail-delete")!.click();
+    await vi.waitFor(() =>
+      expect(api.deletePreview).toHaveBeenCalledWith({
+        media_type: "tv",
+        tmdb_id: 100088,
+        season: 2,
+      }),
+    );
+    await vi.waitFor(() => expect(q("delete-summary")?.textContent).toBe("只删除订阅"));
+  });
+
   it("手机：「更多」里有删除，种子的底部菜单里有「删除这个种子」", async () => {
     api.item.mockResolvedValue(tlou);
     api.itemSeason.mockResolvedValue(season2);
