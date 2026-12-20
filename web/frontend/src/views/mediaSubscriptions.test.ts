@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /*
  * 钉子：追剧与订阅页。列表写明进度与最近一次的结果，总开关关着时写明；追剧画每一集的格子、写明定时与版本锁；
- * 立即搜索、暂停、确认、删除；详情列出分集与种子，点一集可以跳过、换版本，集号规则与运行记录；修改追剧只发接口认的字段；
+ * 立即搜索、暂停、确认；删除（列表与详情）打开条目的删除弹窗，默认只删订阅，也能彻底删除；详情列出分集与种子，点一集可以跳过、换版本，集号规则与运行记录；修改追剧只发接口认的字段；
  * 设置、质量档案、豆瓣来源只发接口认的字段（严格解析）；豆瓣立即拉取写明建了几个订阅。
  */
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -43,6 +43,10 @@ const api = vi.hoisted(() => ({
   blocks: vi.fn(async (): Promise<{ items: unknown[] }> => ({ items: [] })),
   removeBlock: vi.fn(),
   blockTorrent: vi.fn(),
+  deletePreview: vi.fn(),
+  deleteItem: vi.fn(),
+  startLinkScan: vi.fn(),
+  linkScan: vi.fn(),
 }));
 const dlt = vi.hoisted(() => ({ batchAction: vi.fn() }));
 const organize = vi.hoisted(() => ({
@@ -348,7 +352,7 @@ describe("订阅", () => {
     ]);
   });
 
-  it("立即搜索、暂停、确认、删除", async () => {
+  it("立即搜索、暂停、确认", async () => {
     await mountPage();
     api.search.mockResolvedValue({ message: "下载了 Dune.Part.Two.2024.2160p" });
     q("ms-search-1")!.click();
@@ -365,12 +369,66 @@ describe("订阅", () => {
     q("ms-confirm-2")!.click();
     await vi.waitFor(() => expect(api.setStatus).toHaveBeenCalledWith(2, "active"));
     await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已确认，开始找资源"));
+  });
 
-    ui.confirm.mockResolvedValue("confirm");
-    api.remove.mockResolvedValue({ ok: true });
+  // 以前列表的「删除」只删订阅（确认框写「库里的文件不动」），要删文件与硬链接得去条目详情。现在打开条目的删除弹窗：
+  // 范围是这部电影（剧集是这一季），默认「只删订阅」，也能选下载器删除、彻底删除
+  it("删除：打开删除弹窗，默认只删订阅；删完重新读列表", async () => {
+    await mountPage();
+    api.deletePreview.mockResolvedValue({
+      files: [],
+      torrents: [],
+      subscriptions: [{ id: 1, status: "active", season: 0, follow: false }],
+      issues: [],
+      errors: [],
+    });
     q("ms-del-1")!.click();
-    await vi.waitFor(() => expect(api.remove).toHaveBeenCalledWith(1));
-    expect(ui.confirm.mock.calls[0]![0]).toContain("库里的文件不动");
+    await vi.waitFor(() =>
+      expect(api.deletePreview).toHaveBeenCalledWith({
+        media_type: "movie",
+        tmdb_id: 1,
+        season: 0,
+      }),
+    );
+    expect(ui.confirm, "不再是只删订阅的确认框").not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(q("delete-summary")?.textContent).toBe("只删除订阅"));
+    expect(q("delete-modes")!.textContent).toContain("彻底删除");
+
+    const before = api.list.mock.calls.length;
+    api.deleteItem.mockResolvedValue({
+      steps: [{ kind: "subscription", target: "沙丘2", id: 1, ok: true, message: "删除了订阅" }],
+      failed: 0,
+    });
+    q("delete-run")!.click();
+    await vi.waitFor(() =>
+      expect(api.deleteItem).toHaveBeenCalledWith(
+        expect.objectContaining({ subscription: "delete", history_ids: [], torrents: [] }),
+      ),
+    );
+    await vi.waitFor(() => expect(api.list.mock.calls.length).toBeGreaterThan(before));
+    expect(api.remove).not.toHaveBeenCalled();
+  });
+
+  it("详情：「删除」关掉详情、打开这一季的删除弹窗", async () => {
+    await mountPage();
+    api.get.mockResolvedValue({ ...tv, torrent_list: [] });
+    api.deletePreview.mockResolvedValue({
+      files: [],
+      torrents: [],
+      subscriptions: [{ id: 2, status: "pending", season: 2, follow: false }],
+      issues: [],
+      errors: [],
+    });
+    q("ms-detail-2")!.click();
+    await vi.waitFor(() => expect(q("sub-detail-delete")).not.toBeNull());
+    q("sub-detail-delete")!.click();
+    await vi.waitFor(() =>
+      expect(api.deletePreview).toHaveBeenCalledWith({ media_type: "tv", tmdb_id: 1, season: 2 }),
+    );
+    await vi.waitFor(() => expect(q("delete-summary")?.textContent).toBe("只删除订阅"));
+    expect(document.querySelector("[data-testid=delete-dialog]")!.textContent).toContain(
+      "删除《最后生还者》第 2 季",
+    );
   });
 
   it("详情：分集与下载过的种子", async () => {

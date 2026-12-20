@@ -132,4 +132,30 @@ describe("只出站通道的详情", () => {
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
     expect(api.update.mock.calls[1]![1]).toMatchObject({ allow_private: false });
   });
+
+  it("企业微信自建应用：回调地址只读显示，不另外出一个能改随机段的输入框", async () => {
+    const key = "Abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE";
+    api.get.mockResolvedValue({
+      id: 7,
+      channel_type: "wecom_app",
+      name: "企业微信",
+      enabled: true,
+      corp_id: "ww0123456789abcdef",
+      agent_id: 1000002,
+      secret: "s",
+      receive_enabled: true,
+      token: "QDG6eK",
+      encoding_aes_key: "jWmYm7qr5nMoAUwZRjGtBxmz3KA1tkAj3ykkR6q2B2C",
+      callback_key: key,
+    });
+    await mountDetail();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=cred-callback-url]")?.textContent).toContain(
+        "/api/notify/wecom/callback/" + key,
+      ),
+    );
+    expect(document.querySelector("[data-testid=cred-callback_key]")).toBeNull();
+    const values = [...document.querySelectorAll<HTMLInputElement>("input")].map((i) => i.value);
+    expect(values).not.toContain(key);
+  });
 });

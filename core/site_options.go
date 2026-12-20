@@ -24,9 +24,11 @@ type SiteOptions struct {
 	Cookie            *string
 	APIKey            *string
 	Passkey           *string
+	// PreferredURL 是首选地址（#1001）：空串回到站点定义的第一个地址，否则必须是定义里的地址之一（NormalizePreferredURL）
+	PreferredURL *string
 }
 
-// UpdateSiteOptions 只改给了的几项，不动认证方式、地址与 RSS（UpsertSiteWithRSS 要带上整份站点配置和全部 RSS）。
+// UpdateSiteOptions 只改给了的几项，不动认证方式、接口地址与 RSS（UpsertSiteWithRSS 要带上整份站点配置和全部 RSS）。
 // 改完以后站点是启用的，就要求凭据按认证方式齐全（MissingCredential）；站点定义标为不可用的不能启用。
 // 配置网关（AI 与 App API 改配置）用它。
 func (s *ConfigStore) UpdateSiteOptions(site models.SiteGroup, o SiteOptions) error {
@@ -116,6 +118,13 @@ func (s *ConfigStore) UpdateSiteOptions(site models.SiteGroup, o SiteOptions) er
 			return err
 		}
 		cols["HRUploadRatio"] = *o.HRUploadRatio
+	}
+	if o.PreferredURL != nil {
+		u, err := NormalizePreferredURL(row.Name, *o.PreferredURL)
+		if err != nil {
+			return err
+		}
+		cols["PreferredURL"] = u
 	}
 	if len(cols) == 0 {
 		return nil

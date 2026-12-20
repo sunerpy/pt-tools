@@ -138,6 +138,36 @@ describe("绑定页：通道一栏", () => {
     expect(ui.confirm.mock.calls[0]![0]).toContain("绑定 飞书 账号");
   });
 
+  it("企业微信智能机器人：通道写「智能机器人」，通知写「默认会话」，名单里的 UserID 能直接绑定", async () => {
+    api.listBindings.mockResolvedValue({ bindings: [], pending: [] });
+    api.channels.mockResolvedValue({
+      channels: [
+        {
+          conf_id: 6,
+          name: "企微机器人",
+          channel_type: "wecom_aibot",
+          enabled: true,
+          runtime_state: "connected",
+          notify_target: "wrkSFfCgAA0123",
+          notify_via: "default_chat_id",
+          users: [{ user_id: "ZhangSan", roles: ["admin"], bound: false }],
+        },
+      ],
+    });
+    ui.confirm.mockResolvedValue("confirm");
+    api.bindDirect.mockResolvedValue({ id: 10 });
+    await mountPage();
+    const text = document.querySelector("[data-testid=binding-channels]")!.textContent ?? "";
+    expect(text).toContain("通知发给默认会话 ");
+    expect(text).not.toContain("wecom_aibot");
+    const btn = [
+      ...document.querySelectorAll<HTMLButtonElement>("button[aria-label^='绑定 ']"),
+    ][0]!;
+    btn.click();
+    await vi.waitFor(() => expect(api.bindDirect).toHaveBeenCalledWith(6, "ZhangSan"));
+    expect(ui.confirm.mock.calls[0]![0]).toContain("绑定 智能机器人 账号");
+  });
+
   it("点「绑定」确认后直接绑定，再刷新", async () => {
     api.listBindings.mockResolvedValue({ bindings: [], pending: [] });
     api.channels.mockResolvedValue({ channels: [CHANNEL] });

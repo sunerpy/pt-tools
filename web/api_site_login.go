@@ -351,11 +351,20 @@ func (s *Server) handleLoginStateConfigUpdate(w http.ResponseWriter, r *http.Req
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+// loginStateBaseURL 是登录状态里给的站点地址（扩展弹窗、站点列表用它打开站点）：选了首选地址（还在站点定义里）时是首选地址，
+// 否则是站点设置里的默认地址。
+func loginStateBaseURL(site models.SiteSetting) string {
+	if u := v2.ResolvePreferredURL(strings.ToLower(site.Name), site.PreferredURL); u != "" {
+		return u
+	}
+	return site.BaseURL
+}
+
 func buildLoginStateResponse(site models.SiteSetting, state models.SiteLoginState, now time.Time) SiteLoginStateResponse {
 	resp := SiteLoginStateResponse{
 		SiteName:                 site.Name,
 		DisplayName:              site.DisplayName,
-		BaseURL:                  site.BaseURL,
+		BaseURL:                  loginStateBaseURL(site),
 		Enabled:                  site.Enabled,
 		LastLoginAt:              timestampPtr(state.LastLoginAt),
 		LastAccessAt:             timestampPtr(state.LastAccessAt),

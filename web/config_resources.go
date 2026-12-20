@@ -17,6 +17,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/recognize"
 	"github.com/sunerpy/pt-tools/internal/media/subscribe"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 	"github.com/sunerpy/pt-tools/internal/reseed"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -55,7 +56,7 @@ var globalFields = []string{
 	"max_retry", "cleanup_enabled", "cleanup_interval_min", "cleanup_scope", "cleanup_scope_tags", "cleanup_remove_data",
 	"cleanup_condition_mode", "cleanup_max_seed_time_h", "cleanup_min_ratio", "cleanup_max_inactive_h",
 	"cleanup_slow_seed_time_h", "cleanup_slow_max_ratio", "cleanup_del_free_expired", "cleanup_disk_protect",
-	"cleanup_emergency", "cleanup_min_disk_space_gb", "cleanup_protect_dl", "cleanup_protect_hr", "cleanup_min_retain_h",
+	"cleanup_emergency", "cleanup_min_disk_space_gb", "brush_disk_headroom_gb", "cleanup_protect_dl", "cleanup_protect_hr", "cleanup_min_retain_h",
 	"cleanup_protect_tags", "free_end_advance_minutes", "default_filter_mode", "peer_ratio_enabled",
 	"peer_ratio_max_sl", "peer_ratio_remove_data",
 }
@@ -101,6 +102,7 @@ func (s *Server) configResources() []*configResource {
 				"peer_ratio_max_sl":        "做种人数比下载人数的上限（S/L），超过算竞争度过高；最小 1",
 				"peer_ratio_remove_data":   "true 删除（连不连数据跟着 cleanup_remove_data），false 只暂停",
 				"cleanup_emergency":        "剩余空间低于 cleanup_min_disk_space_gb 时按优先级多删种子腾空间；要开着 cleanup_disk_protect",
+				"brush_disk_headroom_gb":   "刷流在 cleanup_min_disk_space_gb 之外再留出的空间（GB，0–10000，默认 30），只给追剧、RSS、手动推送等用；要开着 cleanup_disk_protect",
 			},
 			Labels: map[string]string{
 				// 和网页「全局设置」上的叫法一样
@@ -111,6 +113,7 @@ func (s *Server) configResources() []*configResource {
 				"cleanup_enabled": "自动删种", "cleanup_remove_data": "删种时删数据",
 				"free_end_advance_minutes": "免费期结束前提前处理（分钟）", "default_filter_mode": "默认下载模式", "peer_ratio_enabled": "做种竞争度",
 				"peer_ratio_max_sl": "S/L 上限", "peer_ratio_remove_data": "竞争度超标时删除", "cleanup_emergency": "空间低于下限时紧急清理",
+				"brush_disk_headroom_gb": "刷流额外保留空间（GB）",
 			},
 			Impact: []string{
 				impactReload,
@@ -506,9 +509,9 @@ func configString(field string, v any) (string, error) {
 func (s *Server) configSitesResource() *configResource {
 	return &configResource{
 		Name: "sites", Title: "站点", Kind: configList, IDField: "name", NameField: "display_name",
-		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到、单站关掉分享率保护。" +
-			"站点本身来自内置的站点定义（不能新增、删除）；认证方式与地址在网页上改。",
-		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled", "ratio_guard_disabled"},
+		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到、单站关掉分享率保护、" +
+			"有多个内置地址的站点选首选地址。站点本身来自内置的站点定义（不能新增、删除）；认证方式在网页上改。",
+		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled", "ratio_guard_disabled", "preferred_url"},
 		Secrets: map[string]string{"cookie": "has_cookie", "api_key": "", "passkey": ""},
 		Ops:     []string{configOpUpdate},
 		Hints: map[string]string{
@@ -517,8 +520,10 @@ func (s *Server) configSitesResource() *configResource {
 			"hr_upload_ratio":      "种子下完以后上传量达到体积的几倍也算 H&R 达标（0.1 到 10），0 是不用；只在站点规则写明可以这样达标时填，填错会让 H&R 种子提前被删",
 			"attendance_enabled":   "每天自动签到；不支持签到的站点开不了",
 			"ratio_guard_disabled": "true 是对这个站点关掉分享率保护（不检测、不触发；已经触发的照样要手动恢复），默认 false",
+			"preferred_url":        "pt-tools 访问站点（用户信息、搜索、下载、签到）与生成种子链接用的地址，只能是 site_urls 里的一个；空串是用第一个。这个地址打不开时不会换用别的地址",
+			"site_urls":            "能选作首选地址的站点内置地址（只读）；为空时这个站点不能设首选地址（M-Team、猪猪这类请求发到接口地址、网页地址另算的站点）",
 		},
-		Impact: []string{"改了凭据或启用状态以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
+		Impact: []string{"改了凭据、启用状态或首选地址以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
 		load:   s.configSitesLoad,
 		save:   s.configSitesSave,
 	}
@@ -550,8 +555,14 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 	for _, row := range rows {
 		display := row.DisplayName
 		unavailable := false
-		if def, ok := defs.Get(row.Name); ok {
+		// 站点定义按小写的站点名找，和站点配置（core.siteConfigOf）一样
+		key := strings.ToLower(row.Name)
+		siteURLs := []string{}
+		if def, ok := defs.Get(key); ok {
 			display, unavailable = def.Name, def.Unavailable
+			if def.AllowsPreferredURL() {
+				siteURLs = append(siteURLs, def.URLs...)
+			}
 		}
 		items = append(items, configNormalize(map[string]any{
 			"name": row.Name, "display_name": display, "enabled": row.Enabled, "auth_method": row.AuthMethod,
@@ -560,6 +571,7 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 			"download_limit_kbs": row.DownloadLimitKBs, "seeding_capacity_gb": row.SeedingCapacityGB,
 			"hr_seed_time_h": row.HRSeedTimeH, "hr_upload_ratio": row.HRUploadRatio, "attendance_enabled": row.AttendanceEnabled, "ratio_guard_disabled": row.RatioGuardDisabled, "rss_count": rssBy[row.ID],
 			"unavailable": unavailable, "is_builtin": row.IsBuiltin,
+			"preferred_url": v2.ResolvePreferredURL(key, row.PreferredURL), "site_urls": siteURLs,
 		}))
 	}
 	return items, nil
@@ -595,6 +607,10 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 			var f float64
 			f, err = configFloat(k, v)
 			o.HRUploadRatio, opts = &f, true
+		case "preferred_url":
+			var str string
+			str, err = configString(k, v)
+			o.PreferredURL, opts, refresh = &str, true, true
 		case "cookie", "api_key", "passkey":
 			var str string
 			str, err = configString(k, v)
@@ -800,7 +816,7 @@ func (s *Server) configNotifyChannelsResource() *configResource {
 	return &configResource{
 		Name: "notify_channels", Title: "通知通道", Kind: configList,
 		Path: "/api/chatops/notifications", ItemPath: "/api/chatops/notifications/{id}",
-		Desc: "Telegram、QQ、飞书应用机器人、企业微信、钉钉、飞书群机器人、Bark、ntfy、Server 酱、Webhook 等通知通道。" +
+		Desc: "Telegram、QQ、飞书应用机器人、企业微信自建应用、企业微信智能机器人、企业微信群机器人、钉钉、飞书群机器人、Bark、ntfy、Server 酱、Webhook 等通知通道。" +
 			"各通道的配置写成 config.<键>（例如 config.default_chat_id）；令牌、密钥、地址这类键只写不读。新增要给 channel_type。",
 		Fields:  []string{"name", "enabled", "quiet_hours_start", "quiet_hours_end"},
 		AddOnly: []string{"channel_type"}, Prefix: notifyPrefix,
@@ -810,8 +826,11 @@ func (s *Server) configNotifyChannelsResource() *configResource {
 		Required: []string{"channel_type", "name"},
 		Ops:      []string{configOpAdd, configOpUpdate, configOpDelete},
 		Hints: map[string]string{
-			"channel_type": "telegram、qq_onebot、feishu_app（飞书应用机器人，能收命令）、wecom_webhook、dingtalk、" +
-				"feishu（飞书群机器人，只发通知）、bark、ntfy、serverchan、webhook",
+			"channel_type": "telegram、qq_onebot、feishu_app（飞书应用机器人，能收命令）、" +
+				"wecom_app（企业微信自建应用，打开接收消息后能收命令；回调地址的随机段由 pt-tools 生成，" +
+				"要换一个新地址时给 config." + wecomapp.RegenerateCallback + "=true，旧地址马上失效）、" +
+				"wecom_aibot（企业微信智能机器人，经长连接收命令；通知只能推送到给机器人发过消息的会话）、" +
+				"wecom_webhook（企业微信群机器人，只发通知）、dingtalk、feishu（飞书群机器人，只发通知）、bark、ntfy、serverchan、webhook",
 			"quiet_hours_start": "HH:MM，免打扰开始；空着不免打扰", "quiet_hours_end": "HH:MM",
 		},
 		Impact: []string{"保存以后通道按新配置重新连接；配置不对时这个通道发不出消息"},
