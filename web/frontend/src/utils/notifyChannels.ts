@@ -191,7 +191,7 @@ const WECOM_APP: OutboundChannel = {
       label: "回调地址",
       kind: "callback",
       showWhen: "receive_enabled",
-      tip: "填进企业微信后台「接收消息 → 设置 API 接收」的 URL；企业微信经公网访问，用反向代理时把前面换成公网地址。地址泄露时点「重新生成」，旧地址马上失效",
+      tip: "填进企业微信后台「接收消息 → 设置 API 接收」的 URL；企业微信经公网访问，用反向代理时把前面换成公网地址。地址泄露时到通道详情里点「重新生成」，旧地址马上失效",
     },
     {
       key: "admin_users",
@@ -201,7 +201,7 @@ const WECOM_APP: OutboundChannel = {
       placeholder: "zhangsan, lisi",
       tip: "能发命令的成员；名单外的人发消息时应用会回他的 UserID。用逗号分开",
       pattern: WECOM_USER_ID,
-      patternMessage: "名单里要填成员账号（UserID）：字母、数字与 _ - @ .",
+      patternMessage: "名单里要填成员账号（UserID），只能有字母、数字与 _ - @ .",
     },
     {
       key: "allowed_users",
@@ -211,7 +211,7 @@ const WECOM_APP: OutboundChannel = {
       placeholder: "wangwu",
       tip: "也能发命令，权限与绑定时的设置有关。用逗号分开",
       pattern: WECOM_USER_ID,
-      patternMessage: "名单里要填成员账号（UserID）：字母、数字与 _ - @ .",
+      patternMessage: "名单里要填成员账号（UserID），只能有字母、数字与 _ - @ .",
     },
   ],
 };
