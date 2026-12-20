@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zeebo/bencode"
 
+	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/sitelogin"
@@ -211,6 +212,7 @@ func TestBrushMonitor_AdmitsWithinLimits(t *testing.T) {
 	assert.Equal(t, "5", r.pushes[1].TorrentID)
 	p := r.pushes[0]
 	assert.Equal(t, "brush", p.Source)
+	assert.True(t, p.KeepDiskHeadroom, "刷流在保底之外再留出刷流额外保留空间")
 	assert.Equal(t, fmt.Sprintf("hdsky,pt-tools-brush,pt-brush-%d,我的刷流", task.ID), p.Tags,
 		"站点名让站点容量闸门计入，pt-tools-brush 方便在下载器里认出刷流种子，任务标签限定删种范围")
 	require.NotNil(t, p.Meta)
@@ -503,6 +505,44 @@ func TestBrushMonitor_RealPushGates(t *testing.T) {
 	active, err = models.NewBrushRepository(r.db.DB).ActiveTorrents(task.ID)
 	require.NoError(t, err)
 	assert.Len(t, active, 1)
+}
+
+// 真的推送闸门：可用空间高于保底、但没到保底加刷流额外保留空间时，刷流这一轮停止加种（写明原因）；
+// 额外保留改成 0 以后照常加种。
+func TestBrushMonitor_RealPushGateKeepsHeadroom(t *testing.T) {
+	r := newBrushRig(t)
+	dl := &addingDownloader{schedFakeDownloader: r.dl}
+	dl.diskInfo.FreeSpace = 35 * gib
+	ds := models.DownloaderSetting{Name: "qb", Type: "qbittorrent", URL: "http://127.0.0.1:1", Enabled: true}
+	require.NoError(t, r.db.DB.Create(&ds).Error)
+	require.NoError(t, r.db.DB.Create(&models.SiteSetting{Name: "hdsky", Enabled: true}).Error)
+	restore := ptinternal.SwapPushDownloaderFactory(func(models.DownloaderSetting) (downloader.Downloader, error) { return dl, nil })
+	t.Cleanup(restore)
+	ptinternal.GetDiskBudget().Reset()
+	t.Cleanup(func() { ptinternal.GetDiskBudget().Reset() })
+	headroom := 30.0
+	require.NoError(t, core.NewConfigStore(r.db).SaveGlobalSettingsWithPatch(models.SettingsGlobal{
+		DownloadDir: t.TempDir(), CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 10,
+	}, &core.GlobalSettingsPatch{BrushDiskHeadroomGB: &headroom}))
+	r.mon.cfg.Push = ptinternal.PushTorrentToDownloader
+	r.mon.cfg.Downloaders = BrushDownloadersFunc(func(uint) (downloader.Downloader, string, error) { return dl, "qb", nil })
+	task := r.task(t, func(bt *models.BrushTask) { bt.DownloaderID = ds.ID })
+	r.addItem(t, "1", nil) // 4 GB
+
+	// 35 GB 可用：高于保底 10，低于 10 + 30
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, res.Added)
+	assert.Contains(t, res.Stopped, "刷流要在保底 10.0 GB 之外再留 30.0 GB 给追剧等推送")
+
+	headroom = 0
+	require.NoError(t, core.NewConfigStore(r.db).SaveGlobalSettingsWithPatch(models.SettingsGlobal{
+		DownloadDir: t.TempDir(), CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 10,
+	}, &core.GlobalSettingsPatch{BrushDiskHeadroomGB: &headroom}))
+	r.clock.Advance(10 * time.Minute)
+	res, err = r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Added, res.Summary())
 }
 
 // 关闭的任务还有在做的种子时照样定时运行（只删不加），删完就不再运行。

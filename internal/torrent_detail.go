@@ -105,13 +105,15 @@ func fetchMTorrentDetail(ctx context.Context, siteName models.SiteGroup, item *g
 	}
 
 	sc := cfg.Sites[siteName]
-	if sc.APIUrl == "" || sc.APIKey == "" {
+	// 选了首选地址时用它（与站点实例同一个地址），否则用站点设置里的接口地址
+	base := strings.TrimRight(sc.RequestBaseURL(), "/")
+	if base == "" || sc.APIKey == "" {
 		return nil, fmt.Errorf("%s API 未配置", siteName)
 	}
 
 	data := fmt.Sprintf("id=%s", item.GUID)
 	// API 路径需要加上 /api 前缀
-	apiPath := fmt.Sprintf("%s/api/torrent/detail", sc.APIUrl)
+	apiPath := fmt.Sprintf("%s/api/torrent/detail", base)
 
 	// 站点代理开着时按站点判定，关着时按环境变量；无论走不走代理都显式 WithProxy（清掉 Transport 池里残留的代理）
 	session := httpclient.NewSession().WithTimeout(30 * time.Second).WithProxy(httpclient.ResolveSiteProxyOrEnv(string(siteName), apiPath))

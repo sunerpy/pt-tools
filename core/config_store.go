@@ -153,7 +153,7 @@ func (s *ConfigStore) Load() (*models.Config, error) {
 			if e != nil {
 				return e
 			}
-			sc := models.SiteConfig{Enabled: boolPtr(sitem.Enabled), AuthMethod: sitem.AuthMethod, Cookie: cookie, APIKey: sitem.APIKey, APIUrl: sitem.APIUrl, Passkey: sitem.Passkey, UploadLimitKBs: sitem.UploadLimitKBs, DownloadLimitKBs: sitem.DownloadLimitKBs, SeedingCapacityGB: sitem.SeedingCapacityGB, HRSeedTimeH: sitem.HRSeedTimeH, HRUploadRatio: sitem.HRUploadRatio, RSS: []models.RSSConfig{}}
+			sc := siteConfigOf(sitem, cookie)
 			var rss []models.RSSSubscription
 			if e := tx.Where("site_id = ?", sitem.ID).Find(&rss).Error; e != nil {
 				return e
@@ -237,6 +237,7 @@ func (s *ConfigStore) GetGlobalOnly() (models.SettingsGlobal, error) {
 	out.CleanupDiskProtect = true
 	out.CleanupEmergency = true
 	out.CleanupMinDiskSpaceGB = 50
+	out.BrushDiskHeadroomGB = models.DefaultBrushDiskHeadroomGB
 	return out, nil
 }
 
@@ -295,6 +296,7 @@ func (s *ConfigStore) GetGlobalSettings() (models.SettingsGlobal, error) {
 		gs.CleanupDiskProtect = true
 		gs.CleanupEmergency = true
 		gs.CleanupMinDiskSpaceGB = 50
+		gs.BrushDiskHeadroomGB = models.DefaultBrushDiskHeadroomGB
 		return gs, nil
 	}
 	return gs, nil
@@ -309,6 +311,9 @@ type GlobalSettingsPatch struct {
 	RetainHours        *int
 	MaxRetry           *int
 	DefaultConcurrency *int32
+	// BrushDiskHeadroomGB 是刷流额外保留空间：只经这里改，没带时不动库里的值（patch 为 nil 时也不动）；
+	// 空库第一次保存没带时用 models.DefaultBrushDiskHeadroomGB
+	BrushDiskHeadroomGB *float64
 }
 
 func (s *ConfigStore) SaveGlobalSettings(gs models.SettingsGlobal) error {
@@ -360,6 +365,9 @@ func (s *ConfigStore) SaveGlobalSettingsWithPatch(gs models.SettingsGlobal, patc
 			if patch.DefaultConcurrency != nil {
 				cur.DefaultConcurrency = *patch.DefaultConcurrency
 			}
+			if patch.BrushDiskHeadroomGB != nil {
+				cur.BrushDiskHeadroomGB = *patch.BrushDiskHeadroomGB
+			}
 		} else {
 			cur.DefaultEnabled = gs.DefaultEnabled
 			cur.RetainHours = gs.RetainHours
@@ -399,8 +407,20 @@ func (s *ConfigStore) SaveGlobalSettingsWithPatch(gs models.SettingsGlobal, patc
 		if patch != nil {
 			applyGlobalPatchOnInsert(&gs, patch)
 		}
+		// 刷流额外保留空间只经 patch 写：gs 里带的值不算（和更新分支一致）
+		headroom := models.DefaultBrushDiskHeadroomGB
+		if patch != nil && patch.BrushDiskHeadroomGB != nil {
+			headroom = *patch.BrushDiskHeadroomGB
+		}
+		gs.BrushDiskHeadroomGB = headroom
 		if err := db.Create(&gs).Error; err != nil {
 			return err
+		}
+		// 列有默认值 30：GORM 建行时零值会换成默认值，显式的 0 要再写一次
+		if headroom == 0 {
+			if err := db.Model(&gs).Update("brush_disk_headroom_gb", 0).Error; err != nil {
+				return err
+			}
 		}
 	}
 	events.Publish(events.Event{Type: events.ConfigChanged, Version: time.Now().UnixNano(), Source: "global", At: time.Now()})
@@ -622,11 +642,16 @@ func (s *ConfigStore) UpsertSiteWithRSS(site models.SiteGroup, sc models.SiteCon
 	//    特殊：cookie_and_api_key 要 API Key，Cookie 可选（时魔、签到与只知道种子编号的下载用它）
 	// 3) 对于非预置站点，API URL 必填；预置站点使用常量
 	// 4) RSS 列表可以为空，但如果有则各项字段需合法。
+	// 5) 首选地址为空或是站点定义里的地址之一（NormalizePreferredURL），整份覆盖：不带就回到默认。
 	am := strings.ToLower(strings.TrimSpace(sc.AuthMethod))
 	if am != "cookie" && am != "api_key" && am != "cookie_and_api_key" && am != "passkey" {
 		return errors.New("认证方式必须为 'cookie'、'api_key'、'cookie_and_api_key' 或 'passkey'")
 	}
 	if err := validateHRUploadRatio(sc.HRUploadRatio); err != nil {
+		return err
+	}
+	preferredURL, err := NormalizePreferredURL(string(site), sc.PreferredURL)
+	if err != nil {
 		return err
 	}
 
@@ -749,6 +774,7 @@ func (s *ConfigStore) UpsertSiteWithRSS(site models.SiteGroup, sc models.SiteCon
 		row.SeedingCapacityGB = sc.SeedingCapacityGB
 		row.HRSeedTimeH = max(sc.HRSeedTimeH, 0)
 		row.HRUploadRatio = sc.HRUploadRatio
+		row.PreferredURL = preferredURL
 		if err := tx.Save(&row).Error; err != nil {
 			return err
 		}
@@ -1046,7 +1072,7 @@ func (s *ConfigStore) ListSites() (map[models.SiteGroup]models.SiteConfig, error
 		if err != nil {
 			return nil, err
 		}
-		sc := models.SiteConfig{Enabled: boolPtr(ss.Enabled), AuthMethod: ss.AuthMethod, Cookie: cookie, APIKey: ss.APIKey, APIUrl: ss.APIUrl, Passkey: ss.Passkey, UploadLimitKBs: ss.UploadLimitKBs, DownloadLimitKBs: ss.DownloadLimitKBs, SeedingCapacityGB: ss.SeedingCapacityGB, HRSeedTimeH: ss.HRSeedTimeH, HRUploadRatio: ss.HRUploadRatio, RSS: []models.RSSConfig{}}
+		sc := siteConfigOf(ss, cookie)
 		var rss []models.RSSSubscription
 		if err := s.db.DB.Where("site_id = ?", ss.ID).Find(&rss).Error; err != nil {
 			return nil, err
@@ -1148,7 +1174,7 @@ func (s *ConfigStore) GetSiteConf(name models.SiteGroup) (models.SiteConfig, err
 	if err != nil {
 		return models.SiteConfig{}, err
 	}
-	sc := models.SiteConfig{Enabled: boolPtr(ss.Enabled), AuthMethod: ss.AuthMethod, Cookie: cookie, APIKey: ss.APIKey, APIUrl: ss.APIUrl, Passkey: ss.Passkey, UploadLimitKBs: ss.UploadLimitKBs, DownloadLimitKBs: ss.DownloadLimitKBs, SeedingCapacityGB: ss.SeedingCapacityGB, HRSeedTimeH: ss.HRSeedTimeH, HRUploadRatio: ss.HRUploadRatio, RSS: []models.RSSConfig{}}
+	sc := siteConfigOf(ss, cookie)
 	var rss []models.RSSSubscription
 	if err := s.db.DB.Where("site_id = ?", ss.ID).Find(&rss).Error; err != nil {
 		return models.SiteConfig{}, err

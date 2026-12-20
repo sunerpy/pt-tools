@@ -1205,6 +1205,56 @@ func TestFetchFailureRetriesSooner(t *testing.T) {
 	assert.True(t, next.After(start.Add(90*time.Minute)), "按平常的下次时间：%s", next)
 }
 
+// 推送被磁盘空间保护拦下（空间不足、种子放不下）：下次搜索不等定时，提前到 30 分钟以后，接着拦下一次间隔翻倍；
+// 空间够了推上以后按平常的时间（2026-12-19《喜人奇妙夜》E03 被拦了 18 小时，等的是 6 小时一次的定时）。
+func TestDiskRejectionRetriesSooner(t *testing.T) {
+	for _, st := range []ptinternal.PushStatus{ptinternal.PushStatusRejectedDisk, ptinternal.PushStatusRejectedTooLarge} {
+		t.Run(string(st), func(t *testing.T) {
+			e := newEnv(t)
+			sub := e.follow(func(in *SubscriptionInput) { in.LockVersion = off() })
+			e.enable(nil)
+			e.search.set(e.item("mteam", "981", "Natural.High.S04E01.2023.2160p.WEB-DL.H.265-HHWEB", "", 2, 90))
+			e.pushRes = &ptinternal.PushTorrentResult{Status: st, Message: "磁盘空间不足 (有效 49.9 GB <= 50.0 GB)，暂停推送"}
+			start := e.Now()
+
+			_, err := e.svc.SearchNow(e.ctx, sub.ID)
+			require.NoError(t, err)
+			run := e.runs(sub.ID)[0]
+			assert.Equal(t, models.MediaRunFailed, run.Status)
+			assert.Contains(t, stepsOf(run), "磁盘空间不够，有的集没推上，")
+			sameTime(t, start.Add(30*time.Minute), *e.subRow(sub.ID).NextSearchAt)
+
+			// 接着被拦：间隔翻倍
+			_, err = e.svc.SearchNow(e.ctx, sub.ID)
+			require.NoError(t, err)
+			sameTime(t, start.Add(time.Hour), *e.subRow(sub.ID).NextSearchAt)
+
+			// 空间够了：推上，按平常的时间
+			e.pushRes = nil
+			_, err = e.svc.SearchNow(e.ctx, sub.ID)
+			require.NoError(t, err)
+			assert.Equal(t, models.MediaRunOK, e.runs(sub.ID)[0].Status)
+			next := *e.subRow(sub.ID).NextSearchAt
+			assert.True(t, next.After(start.Add(90*time.Minute)), "按平常的下次时间：%s", next)
+		})
+	}
+}
+
+// 别的原因没推上（站点做种容量满了等）：不提前，按平常的时间。
+func TestOtherPushRejectionKeepsSchedule(t *testing.T) {
+	e := newEnv(t)
+	sub := e.follow(func(in *SubscriptionInput) { in.LockVersion = off() })
+	e.enable(nil)
+	e.search.set(e.item("mteam", "985", "Natural.High.S04E01.2023.2160p.WEB-DL.H.265-HHWEB", "", 2, 90))
+	e.pushRes = &ptinternal.PushTorrentResult{Status: ptinternal.PushStatusRejectedCapacity, Message: "站点做种容量已满"}
+	start := e.Now()
+	_, err := e.svc.SearchNow(e.ctx, sub.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, stepsOf(e.runs(sub.ID)[0]), "磁盘空间不够")
+	next := *e.subRow(sub.ID).NextSearchAt
+	assert.True(t, next.After(start.Add(90*time.Minute)), "按平常的下次时间：%s", next)
+}
+
 // 推满了一轮的上限、还有缺的集：30 分钟以后接着推。
 func TestRoundCapRetriesSooner(t *testing.T) {
 	old := maxPushesPerRound

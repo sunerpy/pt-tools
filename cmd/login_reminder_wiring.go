@@ -97,7 +97,7 @@ func (r loginReminderResolver) Resolve(setting models.SiteSetting) (*v2.SiteDefi
 			APIKey:  setting.APIKey,
 			Passkey: setting.Passkey,
 		},
-		setting.APIUrl,
+		v2.SettingRequestBaseURL(setting),
 	)
 	if err != nil {
 		return nil, nil, err

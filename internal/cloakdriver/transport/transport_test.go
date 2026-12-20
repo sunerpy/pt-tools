@@ -44,9 +44,15 @@ var (
 	unit3dDef = &v2.SiteDefinition{ID: "u3d", Schema: v2.SchemaUnit3D, URLs: []string{"https://u3d.example/"}}
 	gazDef    = &v2.SiteDefinition{ID: "mooko", Schema: v2.SchemaGazelle, URLs: []string{"https://mooko.example/"}}
 	mteamDef  = &v2.SiteDefinition{ID: "mteam", Schema: v2.SchemaMTorrent, URLs: []string{"https://api.m-team.cc/"}, WebURL: "https://kp.m-team.cc/"}
+	multiDef  = &v2.SiteDefinition{ID: "multi", Schema: v2.SchemaNexusPHP, URLs: []string{"https://pt.multi.example/", "https://t.mirror.example/"}}
+	// splitDef 另有网页地址：和 M-Team 一样不能选首选地址
+	splitDef = &v2.SiteDefinition{
+		ID: "split", Schema: v2.SchemaNexusPHP,
+		URLs: []string{"https://api.split.example/", "https://www.split.example/"}, WebURL: "https://www.split.example/",
+	}
 )
 
-// M1d：导航地址与主通道访问同一个站点地址（APIUrl 优先，否则定义的默认地址）；M-Team 的网页固定用 WebURL。
+// M1d：导航地址与主通道访问同一个站点地址（首选地址优先，其次 APIUrl，否则定义的默认地址）；M-Team 的网页固定用 WebURL。
 func TestNavigationURL(t *testing.T) {
 	id := Identity{UserID: "93012", Username: "qa user"}
 	custom := models.SiteSetting{APIUrl: "https://mirror.example/"}
@@ -70,6 +76,12 @@ func TestNavigationURL(t *testing.T) {
 		{"hddolby has no fallback", models.SiteSetting{}, &v2.SiteDefinition{ID: "hddolby", Schema: v2.SchemaHDDolby, URLs: []string{"https://x/"}}, id, "", false},
 		{"rousi has no fallback", models.SiteSetting{}, &v2.SiteDefinition{ID: "rousipro", Schema: v2.SchemaRousi, URLs: []string{"https://x/"}}, id, "", false},
 		{"no address", models.SiteSetting{}, &v2.SiteDefinition{ID: "x", Schema: v2.SchemaNexusPHP}, id, "", false},
+		// 首选地址（#1001）：与主通道一样访问用户选的那个地址；不在定义里的不用
+		{"nexusphp preferred url", models.SiteSetting{PreferredURL: "https://T.MIRROR.example"}, multiDef, id, "https://t.mirror.example/userdetails.php?id=93012", true},
+		{"preferred url beats api url", models.SiteSetting{APIUrl: "https://mirror.example/", PreferredURL: "https://t.mirror.example/"}, multiDef, id, "https://t.mirror.example/userdetails.php?id=93012", true},
+		{"preferred url not in definition", models.SiteSetting{PreferredURL: "https://evil.example/"}, multiDef, id, "https://pt.multi.example/userdetails.php?id=93012", true},
+		{"mteam preferred url keeps the web url", models.SiteSetting{PreferredURL: "https://api.m-team.cc/"}, mteamDef, Identity{}, "https://kp.m-team.cc/profile", true},
+		{"web url site ignores preferred url", models.SiteSetting{PreferredURL: "https://www.split.example/"}, splitDef, id, "https://api.split.example/userdetails.php?id=93012", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

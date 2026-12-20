@@ -671,6 +671,8 @@ func TestBrushMonitor_RealDiskGateSkipsTooLarge(t *testing.T) {
 	ds := models.DownloaderSetting{Name: "qb", Type: "qbittorrent", URL: "http://127.0.0.1:1", Enabled: true}
 	require.NoError(t, r.db.DB.Create(&ds).Error)
 	require.NoError(t, r.db.DB.Create(&models.SettingsGlobal{DownloadDir: t.TempDir(), CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 10}).Error)
+	// 这里只测保底线：刷流额外保留空间（默认 30 GB）设成 0，见 TestBrushMonitor_RealPushGateKeepsHeadroom
+	require.NoError(t, r.db.DB.Model(&models.SettingsGlobal{}).Where("1 = 1").Update("brush_disk_headroom_gb", 0).Error)
 	restore := ptinternal.SwapPushDownloaderFactory(func(models.DownloaderSetting) (downloader.Downloader, error) { return dl, nil })
 	t.Cleanup(restore)
 	ptinternal.GetDiskBudget().Reset()

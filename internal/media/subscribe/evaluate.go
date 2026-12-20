@@ -955,6 +955,14 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		if res != nil && res.Message != "" {
 			reason = res.Message
 		}
+		// 磁盘空间不够：空间可能过一会儿就有了（刷流删种、下完的移走），不等下一个定时，按 retrySoon 提前再搜
+		if res != nil && (res.Status == ptinternal.PushStatusRejectedDisk || res.Status == ptinternal.PushStatusRejectedTooLarge) {
+			markRun(ctx, func(rl *runLog) {
+				if rl.unfinished == "" {
+					rl.unfinished = "磁盘空间不够，有的集没推上"
+				}
+			})
+		}
 		return fmt.Sprintf("推送 %s 失败：%s", o.c.Item.Title, reason)
 	}
 	var kept, skipped []int

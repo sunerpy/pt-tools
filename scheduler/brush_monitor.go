@@ -1238,6 +1238,8 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			Source:       brushSource,
 			IMDbID:       it.IMDbID,
 			DoubanID:     it.DoubanID,
+			// 刷流在磁盘保底之外再留出「刷流额外保留空间」，给追剧、RSS、手动推送用
+			KeepDiskHeadroom: true,
 			Meta: &ptinternal.PushTorrentMeta{
 				SizeBytes: size, HasHR: hasHR, HRSeedTimeH: hrHours,
 				IsFree: v2.IsFreeTorrent(it.DiscountLevel), FreeLevel: string(it.DiscountLevel), FreeEndTime: freeEnd,

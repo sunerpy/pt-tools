@@ -95,6 +95,8 @@ export interface GlobalSettings {
   /** 空间低于下限时紧急清理（多挑种子删、推送遇到空间不足时提前开始一轮）；只在 cleanup_disk_protect 开着时起作用 */
   cleanup_emergency?: boolean;
   cleanup_min_disk_space_gb?: number;
+  /** 刷流额外保留空间（GB）：刷流要在 cleanup_min_disk_space_gb 之外再留这么多才加种；没带时后端不改 */
+  brush_disk_headroom_gb?: number;
   cleanup_protect_dl?: boolean;
   cleanup_protect_hr?: boolean;
   cleanup_min_retain_h?: number;
@@ -152,6 +154,8 @@ export interface SiteConfig {
   hr_upload_ratio?: number;
   rss: RSSConfig[];
   urls?: string[];
+  /** 首选地址（#1001）：urls 里的一个，空串是用第一个；保存时整份覆盖，不带就回到默认 */
+  preferred_url?: string;
   web_url?: string;
   unavailable?: boolean;
   unavailable_reason?: string;
@@ -1595,6 +1599,8 @@ export interface TorrentPushRequest {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  /** 搜索结果里这个种子带 H&R 标记：加进下载器以后记进种子记录，自动删种按它保护 */
+  hasHR?: boolean;
   /** 条目（按条目搜索的结果里推送时带上）：写进种子记录，整理入库按它整理 */
   mediaType?: MediaKind;
   tmdbId?: number;
@@ -1652,6 +1658,7 @@ export interface TorrentPushItem {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  hasHR?: boolean;
 }
 
 export interface BatchTorrentPushRequest {
