@@ -1,8 +1,8 @@
 # Supported sites
 
-**79** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
+**80** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
 
-### NexusPHP sites (71)
+### NexusPHP sites (72)
 
 | Site                  | Sign-in | Features                                   | Status | Notes                                                                                                                     |
 | --------------------- | ------- | ------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------- |
@@ -77,6 +77,7 @@
 | **葡萄**              | Cookie  | RSS, search, user info, class requirements | ✅     | PuTao, the SJTU campus tracker (pt.sjtu.edu.cn; no H&R in its rules; free torrents show no end time; issue #931)          |
 | **烧包**              | Cookie  | RSS, search, user info, class requirements | ✅     | PTSBao (ptsbao.club; newer NexusPHP; no sign that H&R is turned on; no automatic sign-in yet; issue #995)                 |
 | **HDU**               | Cookie  | RSS, search, user info, class requirements | ✅     | pt.hdupt.com (older NexusPHP; site-wide H&R; no automatic sign-in yet; issue #1028)                                       |
+| **PT分享站**          | Cookie  | RSS, search, user info, class requirements | ✅     | pt.itzmx.com (older NexusPHP; no H&R; no sign-in; not yet run against the live site; issue #988)                          |
 
 > [!WARNING]
 > TJUPT warns or permanently bans accounts used by programs or scripts that access the site with your cookie unless the program is on its whitelist; the site's own RSS feed needs no registration. Before turning the site on, register pt-tools in the 机器人爬虫/程序脚本报备专帖 topic on the TJUPT forum (purpose, user ID, IP range, User-Agent, pages visited and how often), and turn it on in pt-tools after the staff approve it.
@@ -120,6 +121,19 @@
 > - **Classes**: a promotion needs all three of the weeks since registering, download and ratio (see the site's FAQ), and class progress is worked out from these three. The profile page writes the class as a Chinese name followed by English, such as 初窥门径power; pt-tools recognises Power User, and how the other classes are written has not been checked against a sample.
 > - **Seeding size**: taken from the 做种体积 (seeding size) line on the profile page; the site has no seeding points.
 > - **Upload speed**: the rules say the system monitors upload speed against 200 MiB/s and seedbox users should limit their speed; set an upload limit in your downloader before brushing.
+
+> [!NOTE]
+> PT分享站 (pt.itzmx.com; supported in 2026-12 from the pages collected in issue #988, not yet run against the live site):
+>
+> - **Cookie**: the login page asks for an image captcha, so pt-tools uses only the cookie. The login cookies are `c_secure_uid`, `c_secure_pass` and `c_secure_tracker_ssl`. Sync them with the browser extension or copy the whole cookie.
+> - **Numbers not checked**: the account used for the capture was newly registered, so upload, download, ratio, bonus points, bonus per hour and seeding were all 0. pt-tools reads them the way NexusPHP usually writes them: the ratio from 分享率 (ratio) in the user bar at the top of every page, upload and download from the 传输 (transfer) cell on the profile page, bonus points from the 魔力值 (bonus) line on the profile page, and bonus per hour from 你当前每小时能获取…个魔力值 (bonus points you currently get per hour) on the bonus page. How these places look once the account has traffic has not been checked; if the numbers look wrong, collect the pages again and open an issue.
+> - **Seeding size**: read from the NexusPHP seeding list. The list was empty at capture time, so how it looks with torrents in it has not been checked. The site has no seeding points, and the profile page has no actual upload or actual download.
+> - **Promotions**: the collected pages contain Free, 2X Free and 2X. Neither the list nor the details page says when a promotion ends (the rules describe random promotions without a duration). pt-tools treats such torrents as free with an unknown end time, so RSS rules and brush tasks that require free torrents skip them.
+> - **Sign-in**: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there.
+> - **H&R**: neither the rules nor the FAQ has an H&R clause, and the torrent list and details pages carry no H&R mark, so pt-tools does not treat its torrents as H&R.
+> - **Keeping the account**: the rules delete an account that has not logged in for 90 days in a row (300 days when parked), and an account that has never uploaded or downloaded anything once it is 7 days old; Elite User (连长) and above are not deleted while parked, and Veteran User (旅长) and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
+> - **Classes**: a promotion needs all three of the weeks since registering, download and ratio (see the site's FAQ), and class progress is worked out from these three. The profile page writes the class as (士兵)User; the other classes are matched by the names in the FAQ and have not been checked against a sample.
+> - **Download**: the first download with a cookie returns the site's first-download notice page; pt-tools downloads again the way the notice page's button does, without changing the notice setting on your account.
 
 > [!NOTE]
 > 52PT (52pt.site), checked against the capture in issue #937 (2026-11-26):
