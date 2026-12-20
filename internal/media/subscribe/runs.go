@@ -61,7 +61,7 @@ type runLog struct {
 	// fetchFailed 是种子文件没下载下来的次数，siteFetchFails 是每个站点这一轮连着没下载下来的次数（下载成一次就清零）
 	fetchFailed    int
 	siteFetchFails map[string]int
-	// unfinished 不为空时这一轮没推完就停了（时间用完了、推满了一轮的上限），是原因
+	// unfinished 不为空时这一轮没推完就停了（时间用完了、推满了一轮的上限、磁盘空间不够），是原因：retrySoon 按它提前再搜
 	unfinished string
 	// reviews 是这一轮问了几次 AI 复核；reviewFull 是问满了；reviewDown 不为空时这一轮复核出过错（后面的候选不再复核），是原因
 	reviews    int
