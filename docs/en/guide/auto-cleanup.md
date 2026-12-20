@@ -109,6 +109,7 @@ A torrent with many seeders and few leechers rarely uploads much more. With Act 
 | --------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------- |
 | **Enable disk space protection (启用磁盘空间保护)**                   | On      |                                                                              |
 | **Minimum free space (最低剩余空间（GB）)**                           | 50 GB   | New pushes stop when free space falls below this                             |
+| **Extra space kept from brushing (刷流额外保留空间（GB）)**           | 30 GB   | Brush tasks add only while this much is free on top of the minimum; 0 off    |
 | **Emergency cleanup when below the minimum (空间低于下限时紧急清理)** | On      | Below the minimum, delete extra torrents by priority and start a check early |
 
 Disk space protection works in **two ways**:
@@ -120,6 +121,8 @@ Disk space protection works in **two ways**:
    - a long seeding time
    - inactive (not uploading at the moment)
    - a large size (frees the most space)
+
+**Extra space kept from brushing** (刷流额外保留空间): brush tasks keep the space above the minimum full; each torrent a task removes is replaced in the next round, so new episodes of followed series, RSS downloads and manual pushes keep being stopped at the minimum. A brush push therefore needs free space, after the torrent, to stay at or above the minimum plus this amount, while followed series, RSS, manual pushes and free watches still check only the minimum. When free space falls inside that band, the brush round stops adding and the run history says why; space is not below the minimum, so this does not count as low space and does not start an emergency cleanup. When long-term seeding data fills most of the disk, brush tasks stay stopped until more space frees up. Set it to 0 to keep nothing extra, so brushing checks only the minimum like every other push.
 
 > **Note**: emergency cleanup strictly respects the management scope. If the deletable torrents within the scope cannot free enough space, nothing outside the scope is deleted; push blocking then keeps new torrents out, so the disk fills no further.
 
