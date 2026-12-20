@@ -237,6 +237,7 @@ func (s *ConfigStore) GetGlobalOnly() (models.SettingsGlobal, error) {
 	out.CleanupDiskProtect = true
 	out.CleanupEmergency = true
 	out.CleanupMinDiskSpaceGB = 50
+	out.BrushDiskHeadroomGB = models.DefaultBrushDiskHeadroomGB
 	return out, nil
 }
 
@@ -295,6 +296,7 @@ func (s *ConfigStore) GetGlobalSettings() (models.SettingsGlobal, error) {
 		gs.CleanupDiskProtect = true
 		gs.CleanupEmergency = true
 		gs.CleanupMinDiskSpaceGB = 50
+		gs.BrushDiskHeadroomGB = models.DefaultBrushDiskHeadroomGB
 		return gs, nil
 	}
 	return gs, nil
@@ -309,6 +311,9 @@ type GlobalSettingsPatch struct {
 	RetainHours        *int
 	MaxRetry           *int
 	DefaultConcurrency *int32
+	// BrushDiskHeadroomGB 是刷流额外保留空间：只经这里改，没带时不动库里的值（patch 为 nil 时也不动）；
+	// 空库第一次保存没带时用 models.DefaultBrushDiskHeadroomGB
+	BrushDiskHeadroomGB *float64
 }
 
 func (s *ConfigStore) SaveGlobalSettings(gs models.SettingsGlobal) error {
@@ -360,6 +365,9 @@ func (s *ConfigStore) SaveGlobalSettingsWithPatch(gs models.SettingsGlobal, patc
 			if patch.DefaultConcurrency != nil {
 				cur.DefaultConcurrency = *patch.DefaultConcurrency
 			}
+			if patch.BrushDiskHeadroomGB != nil {
+				cur.BrushDiskHeadroomGB = *patch.BrushDiskHeadroomGB
+			}
 		} else {
 			cur.DefaultEnabled = gs.DefaultEnabled
 			cur.RetainHours = gs.RetainHours
@@ -399,8 +407,20 @@ func (s *ConfigStore) SaveGlobalSettingsWithPatch(gs models.SettingsGlobal, patc
 		if patch != nil {
 			applyGlobalPatchOnInsert(&gs, patch)
 		}
+		// 刷流额外保留空间只经 patch 写：gs 里带的值不算（和更新分支一致）
+		headroom := models.DefaultBrushDiskHeadroomGB
+		if patch != nil && patch.BrushDiskHeadroomGB != nil {
+			headroom = *patch.BrushDiskHeadroomGB
+		}
+		gs.BrushDiskHeadroomGB = headroom
 		if err := db.Create(&gs).Error; err != nil {
 			return err
+		}
+		// 列有默认值 30：GORM 建行时零值会换成默认值，显式的 0 要再写一次
+		if headroom == 0 {
+			if err := db.Model(&gs).Update("brush_disk_headroom_gb", 0).Error; err != nil {
+				return err
+			}
 		}
 	}
 	events.Publish(events.Event{Type: events.ConfigChanged, Version: time.Now().UnixNano(), Source: "global", At: time.Now()})

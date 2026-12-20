@@ -55,7 +55,7 @@ var globalFields = []string{
 	"max_retry", "cleanup_enabled", "cleanup_interval_min", "cleanup_scope", "cleanup_scope_tags", "cleanup_remove_data",
 	"cleanup_condition_mode", "cleanup_max_seed_time_h", "cleanup_min_ratio", "cleanup_max_inactive_h",
 	"cleanup_slow_seed_time_h", "cleanup_slow_max_ratio", "cleanup_del_free_expired", "cleanup_disk_protect",
-	"cleanup_emergency", "cleanup_min_disk_space_gb", "cleanup_protect_dl", "cleanup_protect_hr", "cleanup_min_retain_h",
+	"cleanup_emergency", "cleanup_min_disk_space_gb", "brush_disk_headroom_gb", "cleanup_protect_dl", "cleanup_protect_hr", "cleanup_min_retain_h",
 	"cleanup_protect_tags", "free_end_advance_minutes", "default_filter_mode", "peer_ratio_enabled",
 	"peer_ratio_max_sl", "peer_ratio_remove_data",
 }
@@ -101,6 +101,7 @@ func (s *Server) configResources() []*configResource {
 				"peer_ratio_max_sl":        "做种人数比下载人数的上限（S/L），超过算竞争度过高；最小 1",
 				"peer_ratio_remove_data":   "true 删除（连不连数据跟着 cleanup_remove_data），false 只暂停",
 				"cleanup_emergency":        "剩余空间低于 cleanup_min_disk_space_gb 时按优先级多删种子腾空间；要开着 cleanup_disk_protect",
+				"brush_disk_headroom_gb":   "刷流在 cleanup_min_disk_space_gb 之外再留出的空间（GB，0–10000，默认 30），只给追剧、RSS、手动推送等用；要开着 cleanup_disk_protect",
 			},
 			Labels: map[string]string{
 				// 和网页「全局设置」上的叫法一样
@@ -111,6 +112,7 @@ func (s *Server) configResources() []*configResource {
 				"cleanup_enabled": "自动删种", "cleanup_remove_data": "删种时删数据",
 				"free_end_advance_minutes": "免费期结束前提前处理（分钟）", "default_filter_mode": "默认下载模式", "peer_ratio_enabled": "做种竞争度",
 				"peer_ratio_max_sl": "S/L 上限", "peer_ratio_remove_data": "竞争度超标时删除", "cleanup_emergency": "空间低于下限时紧急清理",
+				"brush_disk_headroom_gb": "刷流额外保留空间（GB）",
 			},
 			Impact: []string{
 				impactReload,

@@ -512,6 +512,97 @@ func TestPushTorrent_DiskProtectInsufficientSpace(t *testing.T) {
 	assert.Contains(t, res.Message, "磁盘空间不足")
 }
 
+// headroomSetup 存一份开着磁盘空间保护的全局设置：保底 minGB、刷流额外保留 headroomGB。
+func headroomSetup(t *testing.T, minGB, headroomGB float64) {
+	t.Helper()
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	GetDiskBudget().Reset()
+	t.Cleanup(func() { GetDiskBudget().Reset() })
+	require.NoError(t, core.NewConfigStore(db).SaveGlobalSettingsWithPatch(models.SettingsGlobal{
+		DownloadDir: t.TempDir(), CleanupDiskProtect: true, CleanupMinDiskSpaceGB: minGB,
+		CleanupEnabled: true, CleanupEmergency: true,
+	}, &core.GlobalSettingsPatch{BrushDiskHeadroomGB: &headroomGB}))
+}
+
+// 刷流（KeepDiskHeadroom）在保底之外还要留出刷流额外保留空间：有效空间在这一段里时按空间不足拒绝，
+// 不触发紧急清理；别的推送照样能推（这一段就是留给它们的）。
+func TestPushTorrent_BrushKeepsHeadroom(t *testing.T) {
+	headroomSetup(t, 20, 30)
+	_, ch, unsub := events.Subscribe(8)
+	t.Cleanup(unsub)
+
+	// 有效 45 GB：高于保底 20，低于保底加额外保留 50
+	srv := fakeQbitServer(t, false, 45*gb)
+	dlID := seedQbitDownloader(t, srv.URL)
+
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "brush-1", TorrentData: makeSizedTorrentBytes(t, "brush", 1*gb),
+		DownloaderID: dlID, KeepDiskHeadroom: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.Success)
+	assert.Equal(t, PushStatusRejectedDisk, res.Status)
+	assert.Contains(t, res.Message, "刷流要在保底 20.0 GB 之外再留 30.0 GB 给追剧等推送")
+	assert.Equal(t, int64(0), GetDiskBudget().Reserved(), "拒绝时不留预留")
+	select {
+	case ev := <-ch:
+		assert.NotEqual(t, events.DiskSpaceLow, ev.Type, "空间没低于保底：不触发紧急清理")
+	default:
+	}
+
+	// 同样的空间，追剧、手动推送照样推上
+	res, err = PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "follow-1", TorrentData: makeSizedTorrentBytes(t, "follow", 1*gb),
+		DownloaderID: dlID,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.True(t, res.Success, res.Message)
+}
+
+// 刷流的种子放进去以后会低于保底加额外保留：跳过这个种子（后面更小的可能放得下）；放得下的照常推。
+func TestPushTorrent_BrushHeadroomTooLarge(t *testing.T) {
+	headroomSetup(t, 20, 10)
+	srv := fakeQbitServer(t, false, 40*gb)
+	dlID := seedQbitDownloader(t, srv.URL)
+
+	// 40 - 15 = 25 < 20 + 10
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "big-b", TorrentData: makeSizedTorrentBytes(t, "bigb", 15*gb),
+		DownloaderID: dlID, KeepDiskHeadroom: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.False(t, res.Success)
+	assert.Equal(t, PushStatusRejectedTooLarge, res.Status)
+	assert.Contains(t, res.Message, "会低于保底 20.0 GB 加刷流额外保留 10.0 GB")
+
+	// 40 - 5 = 35 >= 30
+	res, err = PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "small-b", TorrentData: makeSizedTorrentBytes(t, "smallb", 5*gb),
+		DownloaderID: dlID, KeepDiskHeadroom: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.True(t, res.Success, res.Message)
+}
+
+// 刷流额外保留空间设成 0：刷流和别的推送一样只看保底。
+func TestPushTorrent_BrushHeadroomZero(t *testing.T) {
+	headroomSetup(t, 20, 0)
+	srv := fakeQbitServer(t, false, 25*gb)
+	dlID := seedQbitDownloader(t, srv.URL)
+	res, err := PushTorrentToDownloader(context.Background(), PushTorrentRequest{
+		SiteID: "springsunday", TorrentID: "brush-0", TorrentData: makeSizedTorrentBytes(t, "brush0", 1*gb),
+		DownloaderID: dlID, KeepDiskHeadroom: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.True(t, res.Success, res.Message)
+}
+
 func TestPushTorrent_AddFailsIncrementsRetry(t *testing.T) {
 	db := setupDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })

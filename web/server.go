@@ -910,6 +910,8 @@ func (s *Server) apiGlobal(w http.ResponseWriter, r *http.Request) {
 			RetainHours            *int    `json:"retain_hours"`
 			MaxRetry               *int    `json:"max_retry"`
 			DefaultConcurrency     *int32  `json:"default_concurrency"`
+			// 刷流额外保留空间（GB）：没带时不改
+			BrushDiskHeadroomGB *float64 `json:"brush_disk_headroom_gb"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -932,6 +934,10 @@ func (s *Server) apiGlobal(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.TorrentMinSizeGB > 0 && req.TorrentSizeGB > 0 && req.TorrentMinSizeGB >= req.TorrentSizeGB {
 			http.Error(w, "最小种子大小必须小于最大种子大小", http.StatusBadRequest)
+			return
+		}
+		if v := req.BrushDiskHeadroomGB; v != nil && (math.IsNaN(*v) || *v < 0 || *v > models.MaxBrushDiskHeadroomGB) {
+			http.Error(w, fmt.Sprintf("刷流额外保留空间要在 0 到 %.0f GB 之间", models.MaxBrushDiskHeadroomGB), http.StatusBadRequest)
 			return
 		}
 		req.FreeEndAdvanceMinutes = max(0, min(req.FreeEndAdvanceMinutes, 60))
@@ -970,10 +976,11 @@ func (s *Server) apiGlobal(w http.ResponseWriter, r *http.Request) {
 			DefaultFilterMode:      models.NormalizeFilterMode(models.FilterMode(req.DefaultFilterMode)),
 		}
 		patch := &core.GlobalSettingsPatch{
-			DefaultEnabled:     req.DefaultEnabled,
-			RetainHours:        req.RetainHours,
-			MaxRetry:           req.MaxRetry,
-			DefaultConcurrency: req.DefaultConcurrency,
+			DefaultEnabled:      req.DefaultEnabled,
+			RetainHours:         req.RetainHours,
+			MaxRetry:            req.MaxRetry,
+			DefaultConcurrency:  req.DefaultConcurrency,
+			BrushDiskHeadroomGB: req.BrushDiskHeadroomGB,
 		}
 		if err := s.store.SaveGlobalSettingsWithPatch(gs, patch); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
