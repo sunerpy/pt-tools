@@ -80,6 +80,9 @@
 > TJUPT warns or permanently bans accounts used by programs or scripts that access the site with your cookie unless the program is on its whitelist; the site's own RSS feed needs no registration. Before turning the site on, register pt-tools in the 机器人爬虫/程序脚本报备专帖 topic on the TJUPT forum (purpose, user ID, IP range, User-Agent, pages visited and how often), and turn it on in pt-tools after the staff approve it.
 
 > [!NOTE]
+> OurBits marks H&R on each torrent: only torrents with the H&R icon in the torrent list and details page are assessed, so pt-tools treats only those as H&R, and brush tasks and subscriptions that exclude H&R still take torrents without the mark (issue #936). The seeding requirement is not in the built-in definition; fill in H&R seeding requirement (hours) (H&R 做种要求（小时）) in the site's settings. Until it is filled in, marked torrents stay protected.
+
+> [!NOTE]
 > HDWinG (hdwing.org) is HDChina relaunched. Its torrent list and details pages leave the promotion out and fetch it from the site after the page opens; pt-tools makes the same extra request when it reads the list or a details page, so Free, 2X, 50% and their end times show as usual. The sign-in button has not been captured yet, so pt-tools does not sign in automatically; sign in on the website. The site has no H&R, and pt-tools does not treat its torrents as H&R.
 
 > [!NOTE]

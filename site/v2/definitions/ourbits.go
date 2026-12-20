@@ -16,7 +16,8 @@ var OurBitsDefinition = &v2.SiteDefinition{
 	TimezoneOffset: "+0800",
 	RateLimit:      0.5,
 	RateBurst:      2,
-	HREnabled:      true,
+	// H&R 按种子标记（#936）：列表与详情页里带 hitandrun 图标的种子才考核，大多数种子没有，整站不是 H&R，不开 HREnabled。
+	// 规则页的做种时长没有采集到，没写进定义：按站点设置里填的「H&R 做种要求」算。
 	UserInfo: &v2.UserInfoConfig{
 		PickLast:     []string{"id"},
 		RequestDelay: 500,
@@ -188,7 +189,8 @@ var OurBitsDefinition = &v2.SiteDefinition{
 			"halfdown":      v2.DiscountPercent50,
 			"twouphalfdown": v2.Discount2x50,
 		},
-		HRKeywords:       []string{"hitandrun", "hit_run.gif", "Hit and Run", "Hit & Run", "H&R"},
+		// 不认「H&R」「Hit & Run」：页面 HTML 里的 & 写成 &amp;，只有脚本这类原样输出的文字会命中，那不是这个种子的标记
+		HRKeywords:       []string{"hitandrun", "hit_run.gif", "Hit and Run"},
 		DiscountSelector: "h1 font.free, h1 font[class]",
 		EndTimeSelector:  "h1 span[title]",
 	},

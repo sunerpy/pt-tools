@@ -81,10 +81,10 @@ function found(over: Partial<TorrentPushReseed>): TorrentPushReseed {
   };
 }
 
-/** 搜索、打开推送弹窗、点推送：第一次推送回 first */
-async function pushOnce(first: object) {
+/** 搜索、打开推送弹窗、点推送：第一次推送回 first；item 改搜索结果里的这个种子 */
+async function pushOnce(first: object, item: object = {}) {
   api.getSites.mockResolvedValue(["xingyunge"]);
-  api.multiSite.mockResolvedValue(result);
+  api.multiSite.mockResolvedValue({ ...result, items: [{ ...result.items[0], ...item }] });
   api.push.mockResolvedValueOnce(first);
   const TorrentSearch = (await import("./TorrentSearch.vue")).default;
   view = mountView(TorrentSearch);
@@ -127,6 +127,21 @@ describe("种子搜索：推送前辅种", () => {
     // 带回弹窗里的原种子：服务端只核对它
     expect(second.reseedDownloaderId).toBe(2);
     expect(second.reseedSourceHash).toBe("aaaa");
+  });
+
+  it("搜索结果标了 H&R 的种子：改为辅种再推一次时也带 hasHR，后端给辅种的记录记上 H&R", async () => {
+    await pushOnce(
+      { success: false, results: [], message: "x", reseed: found({}) },
+      { hasHR: true },
+    );
+    expect(api.push.mock.calls[0]![0].hasHR).toBe(true);
+    await vi.waitFor(() => expect(q("push-reseed-dialog")).not.toBeNull());
+    api.push.mockResolvedValueOnce({ success: true, results: [] });
+    q("push-reseed-as-reseed")!.click();
+    await vi.waitFor(() => expect(api.push).toHaveBeenCalledTimes(2));
+    const second = api.push.mock.calls[1]![0];
+    expect(second.reseed).toBe("reseed");
+    expect(second.hasHR).toBe(true);
   });
 
   it("那个种子还没下完：改为辅种点不了，照常下载带 download 再推一次", async () => {
