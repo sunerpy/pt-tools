@@ -18,6 +18,13 @@ const (
 	MaxConcurrency     int32 = 10 // 最大并发数
 )
 
+// 刷流额外保留空间（SettingsGlobal.BrushDiskHeadroomGB）：默认 30 GB，0 不留，最多 10000 GB。
+// 默认值同时写在列的 gorm default 里（已有的安装加列时用它），两处要一致。
+const (
+	DefaultBrushDiskHeadroomGB = 30.0
+	MaxBrushDiskHeadroomGB     = 10000.0
+)
+
 // 任务记录自动清理的保留天数（SettingsGlobal.TaskRecordRetentionDays）：默认 30 天，0 不自动清理，最多 3650 天。
 // 默认值同时写在列的 gorm default 里（已有的安装加列时用它），两处要一致。
 const (
@@ -94,6 +101,10 @@ type SettingsGlobal struct {
 	CleanupDelFreeExpired bool    `json:"cleanup_del_free_expired" gorm:"default:true"`
 	CleanupDiskProtect    bool    `json:"cleanup_disk_protect" gorm:"default:true"`
 	CleanupMinDiskSpaceGB float64 `json:"cleanup_min_disk_space_gb" gorm:"default:50"`
+	// BrushDiskHeadroomGB 是刷流额外保留空间：刷流推送要在磁盘保底之外再留出这么多，这一段只给追剧、RSS、手动推送等用
+	// （刷流会把保底线上面的空间一直填满，2026-12-19 追剧的新集因此晚了 18 小时）。只在磁盘空间保护开着时起作用；0 是不留。
+	// 只经 GlobalSettingsPatch 改（没带这个字段的保存不动它）
+	BrushDiskHeadroomGB float64 `json:"brush_disk_headroom_gb" gorm:"default:30"`
 	// CleanupEmergency 是空间低于下限时紧急清理（自动删种按优先级多挑种子删、推送遇到空间不足时提前开始一轮检查）；
 	// 只在 CleanupDiskProtect 开着时起作用。v16 以前没有这个开关，紧急清理跟着磁盘空间保护一起开
 	CleanupEmergency   bool   `json:"cleanup_emergency" gorm:"default:true"`
