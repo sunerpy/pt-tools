@@ -1,8 +1,8 @@
 # Supported sites
 
-**77** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
+**78** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
 
-### NexusPHP sites (69)
+### NexusPHP sites (70)
 
 | Site                  | Sign-in | Features                                   | Status | Notes                                                                                                                     |
 | --------------------- | ------- | ------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------- |
@@ -75,6 +75,7 @@
 | **Kelu**              | Cookie  | RSS, search, user info                     | ✅     | our.kelu.one (adult content; H&R works as on 库非; issue #861)                                                            |
 | **HDWinG**            | Cookie  | RSS, search, user info, class requirements | ✅     | HDChina relaunched (hdwing.org; no H&R; no automatic sign-in yet; issue #910)                                             |
 | **葡萄**              | Cookie  | RSS, search, user info, class requirements | ✅     | PuTao, the SJTU campus tracker (pt.sjtu.edu.cn; no H&R in its rules; free torrents show no end time; issue #931)          |
+| **烧包**              | Cookie  | RSS, search, user info, class requirements | ✅     | PTSBao (ptsbao.club; newer NexusPHP; no sign that H&R is turned on; no automatic sign-in yet; issue #995)                 |
 
 > [!WARNING]
 > TJUPT warns or permanently bans accounts used by programs or scripts that access the site with your cookie unless the program is on its whitelist; the site's own RSS feed needs no registration. Before turning the site on, register pt-tools in the 机器人爬虫/程序脚本报备专帖 topic on the TJUPT forum (purpose, user ID, IP range, User-Agent, pages visited and how often), and turn it on in pt-tools after the staff approve it.
@@ -95,6 +96,17 @@
 > - **H&R**: the rules and the FAQ have no H&R section, and the torrent list and details pages carry no H&R mark, so pt-tools does not treat its torrents as H&R. The site's H&R page was not collected.
 > - **Clients**: the FAQ's list of allowed clients does not include qBittorrent (it names old versions of uTorrent, Azureus, Deluge, Transmission 1.92+, rTorrent and others). Check the site's announcements or forum before seeding with qBittorrent.
 > - **Limits**: the seeding size is not available (the site has no `getusertorrentlistajax.php`, and its seeding list was not collected); the seeding count comes from the 当前活动 box on the page. RSS needs a feed with download links; see [RSS subscriptions](guide/rss-subscription.md).
+
+> [!NOTE]
+> 烧包 (PTSBao, ptsbao.club; supported in 2026-12 from the pages collected in issue #995, not yet run against the live site):
+>
+> - **Cookie**: the login page asks for an image captcha, so pt-tools uses only the cookie. The site runs a newer NexusPHP that sets a single `c_secure_pass` after you log in (there is no `c_secure_uid`). Sync it with the browser extension or copy the whole cookie.
+> - **Promotions**: the collected pages contain Free, 2X Free, 30% and 2X 50%, and the end time of a timed promotion shows as usual; the background colour of pinned torrents is not a promotion. Many free torrents in the list show no time left (most are free permanently); pt-tools treats them as free with an unknown end time, so RSS rules and brush tasks that require free torrents skip them.
+> - **Sign-in**: the home page has a 签到得魔力 (sign in for bonus) link, but the sign-in page and its reply were not collected, so it is not known whether signing in needs a button or a captcha. pt-tools does not sign in automatically yet; sign in on the website.
+> - **H&R**: the site has the H&R feature. Its rules say that when H&R is turned on, the default is seeding for at least 24 hours within 7 days (provisional), a torrent with its own requirement shows it on its details page, and a torrent whose ratio passes 1.1 is not counted. No torrent in the collected list or details pages carries an H&R mark, and neither the page header nor the profile page shows an H&R count, so pt-tools does not treat the whole site as H&R. A torrent that does carry the H&R mark is protected as usual, with the seeding time taken from H&R seeding requirement (hours) (H&R 做种要求（小时）) in the site's settings, and treated as unknown when that is empty; for the ratio rule, set H&R upload target (times) (H&R 上传量达标（倍）) to 1.1.
+> - **Keeping the account**: the rules delete an account that has not logged in for 150 days in a row (400 days when parked), and an account that has never uploaded or downloaded anything after 150 days without logging in or 360 days after registering; Elite User (贵人) and above are not deleted while parked, and Veteran User (妃) and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
+> - **Classes**: a promotion needs all four of the weeks since registering, seeding points, download and ratio (see the site's FAQ), and class progress is worked out from these four.
+> - **RSS**: no RSS sample was collected, so feeds are handled the way NexusPHP feeds usually are. RSS needs a feed with download links; see [RSS subscriptions](guide/rss-subscription.md).
 
 > [!NOTE]
 > 52PT (52pt.site), checked against the capture in issue #937 (2026-11-26):

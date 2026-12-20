@@ -149,6 +149,7 @@ Signing in to HDSky, OpenCD and PTCHDBits requires a captcha or a quiz answer an
 | PigGo        | Sign-in exists only on the website's 签到/万年历 page; the lab API that pt-tools uses has no sign-in                                            |
 | 52PT         | Signing in now starts from 做种会员签到处 on the home page, and the sign-in page asks for a Cloudflare human check (Turnstile)                  |
 | Star-space   | It has no daily sign-in; bonus points come only from seeding or from other users' gifts                                                         |
+| 烧包         | It has a sign-in link, but the sign-in page and its reply have not been collected, so sign-in is not supported yet                              |
 
 Signing in adds one request to the site every day; make sure the site's rules allow automatic sign-in before turning it on.
 

@@ -8,7 +8,7 @@ pt-tools（也写作 PTTools）是一个自托管的 PT（Private Tracker）站�
 
 pt-tools 是一个独立的程序，Web 界面和后台任务在同一个进程里运行，数据保存在本机的 SQLite 数据库中，不依赖任何托管服务。
 
-- **站点**：你添加的每个 PT 站点都使用你自己的 Cookie、API Key 或 Passkey 访问。当前内置 77 个站点，见[支持站点](../sites.md)。
+- **站点**：你添加的每个 PT 站点都使用你自己的 Cookie、API Key 或 Passkey 访问。当前内置 78 个站点，见[支持站点](../sites.md)。
 - **下载器**：支持 qBittorrent 和 Transmission，可以同时添加多个。推送前会检查剩余空间和站点的做种数量上限。
 - **刷流与做种**：[刷流任务](brush.md)用站点凭证直接读种子列表，按条件挑新种做种、按规则删种，不需要 RSS 链接；[IYUU 辅种](reseed.md)让同一份数据在多个站点做种；[转移做种](torrent-transfer.md)把种子搬到另一台下载器。
 - **RSS 订阅（可选）**：后台按设定的间隔拉取订阅，按过滤规则或免费状态筛选种子，再推送到下载器；可以按过滤规则追特定资源，也可以用来刷流，见 [RSS 订阅](rss-subscription.md)。
@@ -18,7 +18,7 @@ pt-tools 是一个独立的程序，Web 界面和后台任务在同一个进程�
 - **AI 助手**：在「系统 → AI 助手设置」接上一个大模型以后，可以在网页、手机 App、Telegram、QQ、飞书或企业微信里用自然语言查数据、搜索和推送种子、管理订阅；改动类操作每次都要你确认才执行。见 [AI 助手](assistant.md)。
 - **手机 App 与接口**：手机 App 在「系统 → 远程访问」扫码配对，经直连或 relay 连回 pt-tools，连接端到端加密，见[手机 App](mobile-app.md)；脚本与 MCP 客户端用 [API 令牌](api-tokens.md)接入，MoviePilot、IYUU、Sonarr 这类工具可以经 [qB 兼容入口](qbit-compat.md)把 pt-tools 当成 qBittorrent，Seerr 可以经 [Servarr 兼容入口](servarr.md)把它当成 Radarr、Sonarr。
 
-1.0 相对 0.48.0 加入的功能见 [1.0 新功能](whats-new-1.0.md)。
+  1.0 相对 0.48.0 加入的功能见 [1.0 新功能](whats-new-1.0.md)。
 
 ## 界面中的页面
 
