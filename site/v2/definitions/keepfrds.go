@@ -25,6 +25,10 @@ var KeepFRDSDefinition = &v2.SiteDefinition{
 	FaviconURL:     "https://pt.keepfrds.com/static/favicon-64x64.png",
 	AuthMethod:     v2.AuthMethodCookie,
 	TimezoneOffset: "+0800",
+	// 首页导航、用户栏、FAQ 与魔力值页的获取方式里都没有签到（#1025）：不按 NexusPHP 默认去试 attendance.php
+	Attendance: &v2.AttendanceConfig{
+		Unsupported: "KEEPFRDS 的页面上没有找到签到入口（首页导航和用户栏都没有，魔力值页列的获取方式里也没有签到），pt-tools 不自动签到",
+	},
 	// 详情页只写「免费」，结束时间只在列表免费图标的提示里（#989）：取详情时到免费列表第一页补
 	DetailFreeEndFromList: true,
 	RateLimit:             0.5,

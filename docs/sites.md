@@ -55,7 +55,7 @@
 | **PTHome**            | Cookie   | RSS、搜索、用户信息           | ✅       | 铂金家（pthome.net，info_block 取上传/下载/魔力/做种积分）                   |
 | **TangPT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 糖果（www.tangpt.top，CHD 模板，issue #456）                                 |
 | **T-Baozi**           | Cookie   | RSS、搜索、用户信息           | ✅       | 包子（p.t-baozi.cc，info_block 取数据，issue #457）                          |
-| **PT@KEEPFRDS**       | Cookie   | RSS、搜索、用户信息           | ✅       | 朋友/FRDS（pt.keepfrds.com，issue #449）                                     |
+| **PT@KEEPFRDS**       | Cookie   | RSS、搜索、用户信息           | ✅       | 朋友/FRDS（pt.keepfrds.com，没有签到，不自动签到，issue #449、#1025）        |
 | **DiscFan**           | Cookie   | RSS、搜索、用户信息           | ✅       | 碟粉（discfan.net，繁体界面，issue #494）                                    |
 | **TCCF**              | Cookie   | RSS、搜索、用户信息           | ✅       | TorrentCCF（et8.org，种子列表含进度列，issue #496）                          |
 | **TLFBits**           | Cookie   | RSS、搜索、用户信息           | ✅       | TLF / The Last Fantasy（pt.eastgame.org，issue #502）                        |
@@ -144,6 +144,9 @@
 
 > [!NOTE]
 > GTKPW 内置了 4 个地址：`pt.gtkpw.xyz`、`pt.gtk.pw`、`pt.gtk.xyz`、`t.myaltbox.com`（issue #1001）。默认用第一个 `pt.gtkpw.xyz`；在你的网络里它打不开、另一个地址能打开时，到站点详情「概览」标签的「首选地址」里换成能打开的那个，用法见下方的[多个地址的站点](#多个地址的站点)。
+
+> [!NOTE]
+> PT@KEEPFRDS（pt.keepfrds.com）按 issue #1025 的采集核对：首页导航和用户栏都没有签到入口，常见问题、规则页和魔力值页列的获取方式里也没有签到，pt-tools 不自动签到，也不再去请求 `attendance.php`。以前打开过 KEEPFRDS 自动签到的，到「站点 → 自动签到」页把它的开关关掉，不然每天都记一条「不支持自动签到」。
 
 ### 其他架构（8）
 

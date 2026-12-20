@@ -55,7 +55,7 @@
 | **PTHome**            | Cookie  | RSS, search, user info                     | ✅     | 铂金家 (pthome.net; upload, download, bonus and seeding points are read from info_block)                                  |
 | **TangPT**            | Cookie  | RSS, search, user info                     | ✅     | 糖果 (www.tangpt.top; CHD template; issue #456)                                                                           |
 | **T-Baozi**           | Cookie  | RSS, search, user info                     | ✅     | 包子 (p.t-baozi.cc; data is read from info_block; issue #457)                                                             |
-| **PT@KEEPFRDS**       | Cookie  | RSS, search, user info                     | ✅     | 朋友 / FRDS (pt.keepfrds.com, issue #449)                                                                                 |
+| **PT@KEEPFRDS**       | Cookie  | RSS, search, user info                     | ✅     | 朋友 / FRDS (pt.keepfrds.com; no sign-in, so no automatic sign-in; issues #449, #1025)                                    |
 | **DiscFan**           | Cookie  | RSS, search, user info                     | ✅     | 碟粉 (discfan.net; Traditional Chinese interface; issue #494)                                                             |
 | **TCCF**              | Cookie  | RSS, search, user info                     | ✅     | TorrentCCF (et8.org; the torrent list has a progress column; issue #496)                                                  |
 | **TLFBits**           | Cookie  | RSS, search, user info                     | ✅     | TLF / The Last Fantasy (pt.eastgame.org, issue #502)                                                                      |
@@ -144,6 +144,9 @@
 
 > [!NOTE]
 > GTKPW comes with 4 built-in addresses: `pt.gtkpw.xyz`, `pt.gtk.pw`, `pt.gtk.xyz` and `t.myaltbox.com` (issue #1001). The first one, `pt.gtkpw.xyz`, is the default. If it cannot be reached from your network but another one can, choose the one that works under Preferred address (首选地址) on the Overview (概览) tab of the site's page; see [Sites with several addresses](#sites-with-several-addresses) below.
+
+> [!NOTE]
+> PT@KEEPFRDS (pt.keepfrds.com), checked against the capture in issue #1025: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there and no longer requests `attendance.php`. If you turned on automatic sign-in for KEEPFRDS before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
 
 ### Other platforms (8)
 

@@ -27,6 +27,7 @@ var attendanceUnsupported = map[string]string{
 	"piggo":        "实验室接口没有签到",
 	"hdwing":       "签到入口",
 	"sjtu":         "没有找到签到入口",
+	"keepfrds":     "没有找到签到入口",
 	"52pt":         "人机验证",
 	"starspace":    "没有每日签到",
 	"ptsbao":       "签到回执",
