@@ -95,6 +95,8 @@ export interface GlobalSettings {
   /** 空间低于下限时紧急清理（多挑种子删、推送遇到空间不足时提前开始一轮）；只在 cleanup_disk_protect 开着时起作用 */
   cleanup_emergency?: boolean;
   cleanup_min_disk_space_gb?: number;
+  /** 刷流额外保留空间（GB）：刷流要在 cleanup_min_disk_space_gb 之外再留这么多才加种；没带时后端不改 */
+  brush_disk_headroom_gb?: number;
   cleanup_protect_dl?: boolean;
   cleanup_protect_hr?: boolean;
   cleanup_min_retain_h?: number;
@@ -152,6 +154,8 @@ export interface SiteConfig {
   hr_upload_ratio?: number;
   rss: RSSConfig[];
   urls?: string[];
+  /** 首选地址（#1001）：urls 里的一个，空串是用第一个；保存时整份覆盖，不带就回到默认 */
+  preferred_url?: string;
   web_url?: string;
   unavailable?: boolean;
   unavailable_reason?: string;
@@ -1595,6 +1599,8 @@ export interface TorrentPushRequest {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  /** 搜索结果里这个种子带 H&R 标记：加进下载器以后记进种子记录，自动删种按它保护 */
+  hasHR?: boolean;
   /** 条目（按条目搜索的结果里推送时带上）：写进种子记录，整理入库按它整理 */
   mediaType?: MediaKind;
   tmdbId?: number;
@@ -1652,6 +1658,7 @@ export interface TorrentPushItem {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  hasHR?: boolean;
 }
 
 export interface BatchTorrentPushRequest {
@@ -2144,6 +2151,20 @@ export interface NotificationConfig {
   secret?: string;
   msg_type?: string;
   allow_private?: boolean;
+  /** 企业微信自建应用：企业 ID、AgentId、默认收件人（| 分隔）与接收消息；secret、token、proxy_url 与上面共用 */
+  corp_id?: string;
+  agent_id?: number;
+  to_user?: string;
+  to_party?: string;
+  to_tag?: string;
+  receive_enabled?: boolean;
+  encoding_aes_key?: string;
+  /** 回调地址的随机段：后端在打开接收消息时生成，只读（保存时不发） */
+  callback_key?: string;
+  /** 只写：为 true 时后端换一个新的回调地址随机段（旧地址随即失效），这个标记不存进配置 */
+  regenerate_callback?: boolean;
+  /** 企业微信智能机器人：Bot ID；Secret、默认会话（default_chat_id）、名单与代理与上面共用 */
+  bot_id?: string;
 }
 
 const NOTIFICATION_BASE_FIELDS = new Set<keyof NotificationConfig>([
@@ -2191,6 +2212,16 @@ const NOTIFICATION_DYNAMIC_FIELDS = [
   "secret",
   "msg_type",
   "allow_private",
+  "corp_id",
+  "agent_id",
+  "to_user",
+  "to_party",
+  "to_tag",
+  "receive_enabled",
+  "encoding_aes_key",
+  "callback_key",
+  "regenerate_callback",
+  "bot_id",
 ] as const;
 
 interface NotificationWireBody {
@@ -2256,9 +2287,9 @@ function unpackNotificationResponse(
     "allowed_users",
   ]);
   // Fields that may come back as numbers (default_chat_id can be int64 OR string; ntfy priority).
-  const numericFields = new Set(["default_chat_id", "priority"]);
-  // 只出站通道的开关（Bark、ntfy 的 allow_private）
-  const booleanFields = new Set(["allow_private"]);
+  const numericFields = new Set(["default_chat_id", "priority", "agent_id"]);
+  // 按字段渲染的通道的开关（Bark、ntfy 的 allow_private，企业微信自建应用的 receive_enabled）
+  const booleanFields = new Set(["allow_private", "receive_enabled"]);
   for (const key of Object.keys(raw) as (keyof typeof raw)[]) {
     if (NOTIFICATION_BASE_FIELDS.has(key as keyof NotificationConfig)) continue;
     if (key === "config_json") continue;

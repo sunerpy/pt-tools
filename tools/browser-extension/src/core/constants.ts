@@ -719,6 +719,39 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "cookie",
   },
   {
+    // 烧包是新版 NexusPHP：issue #995 采集时登录后的浏览器里只有一个 c_secure_pass（新版登录只设这一个），
+    // 没有 c_secure_uid、c_secure_tracker_ssl，所以只要求它
+    id: "ptsbao",
+    name: "烧包",
+    domains: ["ptsbao.club"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_pass"],
+    syncField: "cookie",
+  },
+  {
+    // HDU 是改过的旧版 NexusPHP（UpxinPT）：issue #1028 采集时登录后的浏览器里有 c_secure_uid、c_secure_pass、
+    // c_secure_tracker_ssl 这一套。pt.upxin.net 是站点自己只走 IPv4 的地址（详情页的直接下载链接给了它），在那边登录的也认
+    id: "hdupt",
+    name: "HDU",
+    domains: ["pt.hdupt.com", "pt.upxin.net"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
+    // PT分享站是旧版 NexusPHP：issue #988 采集时登录后的浏览器里有 c_secure_uid、c_secure_pass、c_secure_tracker_ssl
+    // （另有 c_secure_login、c_secure_ssl），按常见的三个认
+    id: "itzmx",
+    name: "PT分享站",
+    domains: ["pt.itzmx.com"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
     // Star-space 是站点自己写的程序 FireFly（不是 NexusPHP）：2026-11-30 登录后的浏览器里，ffid 是自己的用户编号，
     // ff1、ff2 是两段令牌，另有 PHPSESSID（整组一起同步）。只登记 star-space.net；PT-depiler 记的旧域名没在站点上核实，不写。
     id: "starspace",

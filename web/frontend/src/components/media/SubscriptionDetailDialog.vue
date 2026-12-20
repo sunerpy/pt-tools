@@ -6,6 +6,7 @@
  * 整理没成的种子能「重新整理」，下完了、还没整理的能「整理入库」，整理好的能「重新刮削」（整季包与单集一样，一个种子一个按钮）；
  * 在下载器里下完、等整理入库的种子与集写「已下完 · 等整理入库」，格子和下载中同色、加斜纹；
  * 站点上下的种子能「不要这个种子」（拉黑，可顺手从下载器删掉、把制作组加进标题排除词）。
+ * 底部的「删除」交给打开它的页面，打开条目的删除弹窗（只删订阅、下载器删除、彻底删除）。
  */
 import {
   type DownloaderSetting,
@@ -65,6 +66,8 @@ const emit = defineEmits<{
   (e: "update:modelValue", v: boolean): void;
   /** 跳过、换版本、改集号规则以后：列表要重新读进度 */
   (e: "changed"): void;
+  /** 点了底部的「删除」（详情已经关上）：页面打开删除弹窗 */
+  (e: "delete", sub: SubscriptionDetail): void;
 }>();
 
 const RUN_PAGE = 20;
@@ -252,6 +255,12 @@ async function loadRuns(more = false) {
   } finally {
     loadingRuns.value = false;
   }
+}
+
+/** 底部的「删除」：关上详情，交给页面打开删除弹窗 */
+function askDelete(d: SubscriptionDetail) {
+  visible.value = false;
+  emit("delete", d);
 }
 
 // ---- 立即搜索：推送失败、没找到时重试 ----
@@ -812,12 +821,32 @@ watch(
       :busy="blockBusy"
       @confirm="confirmBlock" />
     <template #footer>
-      <el-button @click="visible = false">关闭</el-button>
+      <div class="sdd__foot">
+        <el-button
+          v-if="detail"
+          type="danger"
+          plain
+          data-testid="sub-detail-delete"
+          @click="askDelete(detail)"
+          >删除</el-button
+        >
+        <el-button class="sdd__close" @click="visible = false">关闭</el-button>
+      </div>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
+.sdd__foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sdd__close {
+  margin-left: auto;
+}
+
 .sdd {
   display: flex;
   flex-direction: column;

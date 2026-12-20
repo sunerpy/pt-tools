@@ -27,7 +27,8 @@ import {
   OUTBOUND_CHANNELS,
   apiErrorDetail,
   outboundChannel,
-  outboundFieldKeys,
+  outboundFieldShown,
+  outboundPayload,
   outboundProblem,
 } from "@/utils/notifyChannels";
 
@@ -656,8 +657,15 @@ function createBody(): Omit<NotificationConfig, "id"> {
     name: newChannel.value.name,
     enabled: newChannel.value.enabled,
   };
-  const keys = outboundChannel(type) ? outboundFieldKeys(type) : (CREATE_FIELDS[type] ?? []);
-  for (const k of keys) {
+  if (outboundChannel(type)) {
+    // 按字段渲染的通道：没填的不发（后端按默认值处理），名单拆成数组
+    for (const [k, v] of Object.entries(outboundPayload(type, c))) {
+      if (v === "" || (Array.isArray(v) && v.length === 0)) continue;
+      body[k] = v;
+    }
+    return body as unknown as Omit<NotificationConfig, "id">;
+  }
+  for (const k of CREATE_FIELDS[type] ?? []) {
     const v = typeof c[k] === "string" ? (c[k] as string).trim() : c[k];
     if (v !== undefined && v !== "") body[k] = v;
   }
@@ -1202,11 +1210,17 @@ function getChannelLabel(type: string) {
           </el-form-item>
         </template>
 
-        <!-- 只出站的通道：新建时就填全部字段，自建服务器的地址与鉴权不用等创建后再补 -->
+        <!-- 按字段渲染的通道：新建时就填全部字段，自建服务器的地址与鉴权不用等创建后再补 -->
         <template v-for="f in outboundChannel(newChannel.channel_type)?.fields ?? []" :key="f.key">
-          <el-form-item :label="f.label" :required="f.required">
+          <el-form-item
+            v-if="outboundFieldShown(f, newChannel as Record<string, unknown>)"
+            :label="f.label"
+            :required="f.required">
+            <span v-if="f.kind === 'callback'" class="field-tip">
+              创建以后到通道详情里复制（随机生成，只有知道它的请求才会被处理）
+            </span>
             <el-switch
-              v-if="f.kind === 'switch'"
+              v-else-if="f.kind === 'switch'"
               :model-value="newField(f.key) === true"
               :data-testid="`new-${f.key}`"
               @update:model-value="
@@ -1260,6 +1274,35 @@ function getChannelLabel(type: string) {
               rel="noopener noreferrer"
               >飞书应用机器人文档</a
             >第 5–7 节。
+          </span>
+        </div>
+        <div v-if="newChannel.channel_type === 'wecom_app'" class="pt-note">
+          <PtIcon name="info" :size="14" class="pt-note__icon" />
+          <span>
+            先在企业微信管理后台「应用管理」里创建自建应用，把收通知的人加进可见范围，再把 pt-tools
+            的出口 IP
+            加进应用的「企业可信IP」；打开「接收消息」以后，回调地址要经反向代理放到公网上。步骤见
+            <a
+              href="https://github.com/sunerpy/pt-tools/blob/main/docs/guide/notify-channels.md#企业微信自建应用"
+              target="_blank"
+              rel="noopener noreferrer"
+              >企业微信自建应用文档</a
+            >。
+          </span>
+        </div>
+        <div v-if="newChannel.channel_type === 'wecom_aibot'" class="pt-note">
+          <PtIcon name="info" :size="14" class="pt-note__icon" />
+          <span>
+            在企业微信客户端「工作台 → 智能机器人」里创建机器人，选「API
+            模式」与「使用长连接」，把显示的 Bot ID 与 Secret 填进来。pt-tools
+            主动连企业微信，不需要公网地址；同一个机器人只能给一个程序用。通知只能推送到给机器人发过消息的会话：
+            创建以后先在企业微信里给机器人发一条消息。步骤见
+            <a
+              href="https://github.com/sunerpy/pt-tools/blob/main/docs/guide/notify-channels.md#企业微信智能机器人"
+              target="_blank"
+              rel="noopener noreferrer"
+              >企业微信智能机器人文档</a
+            >。
           </span>
         </div>
       </el-form>

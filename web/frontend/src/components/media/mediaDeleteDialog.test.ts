@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   deleteItem: vi.fn(),
   startLinkScan: vi.fn(),
   linkScan: vi.fn(),
+  remove: vi.fn(),
 }));
 const ui = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 
@@ -739,6 +740,107 @@ describe("删除方式", () => {
     expect(text("delete-summary")).toBe(
       "将删除 6 个库文件、1 个种子（连数据）、其他位置的 1 个硬链接，暂停追剧",
     );
+  });
+
+  it("从追剧与订阅打开：默认「只删订阅」，什么都不勾、种子不能勾，只删订阅；换成彻底删除照样查找，订阅仍是删除", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { done } = await mountDialog(itemTarget({ preset: { kind: "item", subscription: 5 } }));
+      expect(
+        qa("delete-mode")[0]!.querySelectorAll(".el-segmented__item").item(0).textContent?.trim(),
+      ).toBe("只删订阅");
+      expect(segment("只删订阅").classList.contains("is-selected")).toBe(true);
+      expect(text("delete-mode-desc")).toBe(
+        "只删除订阅，以后不再找；下载器里的种子和库里的文件都留着",
+      );
+      expect(box(q("delete-files-check")!).checked).toBe(false);
+      expect(box(q("delete-files-check")!).disabled).toBe(true);
+      expect(text("delete-files-kept")).toBe("只删订阅不动库里的文件：要腾出空间，用「彻底删除」");
+      const checks = qa("delete-torrent-check").map(box);
+      expect(checks.map((c) => c.checked)).toEqual([false, false, false]);
+      expect(
+        checks.every((c) => c.disabled),
+        "只删订阅时种子不能勾",
+      ).toBe(true);
+      expect(q("delete-torrent-force"), "也没有「仍然删除」").toBeNull();
+      expect(q("delete-torrent-how")).toBeNull();
+      expect(box(q("delete-sub-delete")!).checked).toBe(true);
+      expect(text("delete-summary")).toBe("只删除订阅");
+
+      // 换成彻底删除：库里的文件与能删的种子都勾上，开始查找，订阅仍是删除
+      api.startLinkScan.mockResolvedValue(scanOf({ status: "running" }));
+      segment("彻底删除").click();
+      await flush();
+      expect(api.startLinkScan).toHaveBeenCalledTimes(1);
+      expect(box(q("delete-files-check")!).checked).toBe(true);
+      expect(box(q("delete-sub-delete")!).checked).toBe(true);
+      expect(box(qa("delete-torrent-check")[0]!).disabled).toBe(false);
+
+      segment("只删订阅").click();
+      await flush();
+      api.deleteItem.mockResolvedValue({
+        steps: [
+          {
+            kind: "subscription",
+            target: "长夜将尽 第 2 季",
+            id: 5,
+            ok: true,
+            message: "删除了订阅",
+          },
+        ],
+        failed: 0,
+      });
+      q("delete-run")!.click();
+      await vi.waitFor(() => expect(q("delete-steps")).not.toBeNull());
+      expect(api.deleteItem).toHaveBeenCalledWith({
+        media_type: "tv",
+        tmdb_id: 100088,
+        season: 2,
+        history_ids: [],
+        allow_existing: false,
+        torrents: [],
+        confirm_protected: [],
+        subscription: "delete",
+      });
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("从追剧与订阅打开、预览读不到时：还能只删这个订阅", async () => {
+    api.deletePreview.mockRejectedValue(new Error("整理入库服务没有启动"));
+    api.remove.mockResolvedValue({ ok: true });
+    const Dialog = (await import("./MediaDeleteDialog.vue")).default;
+    const done = vi.fn();
+    const open = ref(true);
+    view = mountView(
+      defineComponent({
+        setup: () => () =>
+          h(Dialog, {
+            modelValue: open.value,
+            "onUpdate:modelValue": (v: boolean) => (open.value = v),
+            target: itemTarget({ preset: { kind: "item", subscription: 5 } }),
+            onDone: done,
+          }),
+      }),
+    );
+    await vi.waitFor(() => expect(q("delete-error")).not.toBeNull());
+    q("delete-sub-only")!.click();
+    await vi.waitFor(() => expect(api.remove).toHaveBeenCalledWith(5));
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    expect(ui.success).toHaveBeenCalledWith("已删除订阅");
+    expect(open.value).toBe(false);
+  });
+
+  it("别处打开、预览读不到时没有「只删除订阅」", async () => {
+    api.deletePreview.mockRejectedValue(new Error("整理入库服务没有启动"));
+    const Dialog = (await import("./MediaDeleteDialog.vue")).default;
+    view = mountView(
+      defineComponent({ setup: () => () => h(Dialog, { modelValue: true, target: itemTarget() }) }),
+    );
+    await vi.waitFor(() => expect(q("delete-error")).not.toBeNull());
+    expect(q("delete-sub-only")).toBeNull();
   });
 
   it("「删除这个种子」与「处理」打开时没有删除方式", async () => {

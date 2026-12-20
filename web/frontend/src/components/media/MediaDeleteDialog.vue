@@ -4,7 +4,8 @@
  * 库里的文件不见了与媒体服务器里删了的「处理」都打开它。打开时读删除预览（库里的文件、关联的种子与能不能删、订阅），
  * 按勾选删，每一步单独写结果。服务端执行时不信预览：现读下载器、重新算保护，预览以后才变成受保护的照样不删。
  * 大图的「删除」顶上有三种删除方式：下载器删除、彻底删除（先在后台查找其他位置的硬链接与用着同一份文件的辅种，找完才能删）、
- * 自定义（逐项勾）。桌面是 600 宽的弹窗，手机是全屏页。
+ * 自定义（逐项勾）。追剧与订阅（列表、订阅详情）的「删除」也打开它：最前面多一种「只删订阅」并默认选它，订阅默认删除；
+ * 预览读不到时还能只删这个订阅。桌面是 600 宽的弹窗，手机是全屏页。
  */
 import {
   type DeletePreview,
@@ -16,7 +17,6 @@ import {
 import PtIcon from "@/components/PtIcon";
 import { useIsMobile } from "@/composables/useIsMobile";
 import {
-  DELETE_MODES,
   type DeleteChoice,
   type DeleteMode,
   type DeleteTarget,
@@ -24,6 +24,7 @@ import {
   addLinked,
   canDelete,
   defaultChoice,
+  deleteModes,
   deleteRequest,
   deleteSummary,
   deleteTitle,
@@ -36,6 +37,7 @@ import {
   fileMeta,
   filesView,
   heldLinks,
+  initialMode,
   issueLine,
   linkedRows,
   linkedSub,
@@ -88,8 +90,14 @@ let scanSeq = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let polling = false;
 
-/** 删除方式只在大图的「删除」里给（「删除这个种子」与「处理」照旧逐项勾） */
+/** 删除方式只在大图与追剧与订阅的「删除」里给（「删除这个种子」与「处理」照旧逐项勾） */
 const showModes = computed(() => props.target?.preset.kind === "item");
+const modes = computed(() => (props.target ? deleteModes(props.target.preset) : []));
+/** 从追剧与订阅打开时是那个订阅的编号（预览读不到时能只删它） */
+const subOnlyID = computed(() => {
+  const p = props.target?.preset;
+  return p?.kind === "item" ? (p.subscription ?? 0) : 0;
+});
 const purging = computed(() => mode.value === "purge");
 const scanDone = computed(() => scan.value?.status === "done");
 const linked = computed(() => (purging.value ? linkedRows(scan.value) : []));
@@ -160,7 +168,7 @@ function setMode(m: DeleteMode) {
   const p = preview.value;
   mode.value = m;
   if (!t || !p) return;
-  choice.value = modeChoice(p, m, t.selector.media_type, linkedRows(scan.value));
+  choice.value = modeChoice(p, m, t.selector.media_type, linkedRows(scan.value), t.preset);
   if (m === "purge") void startScan();
   else stopScan();
 }
@@ -200,7 +208,7 @@ watch(
   () => (props.modelValue ? props.target : null),
   (t, old) => {
     if (t) {
-      if (t !== old) mode.value = "custom";
+      if (t !== old) mode.value = initialMode(t.preset);
       void load();
     } else stopScan();
   },
@@ -294,6 +302,23 @@ function setForce(t: TorrentKey, v: boolean) {
   p.on = v;
 }
 
+/** 预览读不到时只删订阅（同以前追剧与订阅列表里的删除） */
+async function removeSubOnly() {
+  const id = subOnlyID.value;
+  if (!id || running.value) return;
+  running.value = true;
+  try {
+    await subscribeApi.remove(id);
+    ElMessage.success("已删除订阅");
+    emit("done");
+    visible.value = false;
+  } catch (e) {
+    ElMessage.error(errText(e, "删除失败"));
+  } finally {
+    running.value = false;
+  }
+}
+
 async function run() {
   const r = req.value;
   if (!r || !ready.value || running.value) return;
@@ -331,6 +356,15 @@ async function run() {
       <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
       <span>{{ error }}</span>
       <button type="button" class="md-link" @click="load">重试</button>
+      <button
+        v-if="subOnlyID"
+        type="button"
+        class="md-link"
+        :disabled="running"
+        data-testid="delete-sub-only"
+        @click="removeSubOnly">
+        只删除订阅
+      </button>
     </div>
 
     <template v-else-if="result">
@@ -391,7 +425,7 @@ async function run() {
       <div v-if="showModes" class="md-modes" data-testid="delete-modes">
         <el-segmented
           :model-value="mode"
-          :options="DELETE_MODES"
+          :options="modes"
           block
           aria-label="删除方式"
           data-testid="delete-mode"
@@ -426,10 +460,12 @@ async function run() {
             <div class="md-row__sub">{{ files.line }}</div>
             <div v-for="n in files.notes" :key="n" class="md-row__sub">{{ n }}</div>
             <div
-              v-if="mode === 'downloader' && preview.files.length"
+              v-if="(mode === 'downloader' || mode === 'subscription') && preview.files.length"
               class="md-row__sub"
               data-testid="delete-files-kept">
-              下载器删除不动库里的文件：要腾出空间，用「彻底删除」
+              {{
+                mode === "downloader" ? "下载器删除" : "只删订阅"
+              }}不动库里的文件：要腾出空间，用「彻底删除」
             </div>
           </div>
           <button
@@ -530,7 +566,7 @@ async function run() {
           <el-checkbox
             :model-value="pick(t).on"
             class="md-check"
-            :disabled="!t.deletable && !pick(t).force"
+            :disabled="mode === 'subscription' || (!t.deletable && !pick(t).force)"
             :aria-label="`删除种子 ${t.title}`"
             data-testid="delete-torrent-check"
             @update:model-value="(v: string | number | boolean) => (pick(t).on = Boolean(v))" />
@@ -555,7 +591,8 @@ async function run() {
                 {{ sharedNotes[torrentKey(t)] }}
               </div>
             </div>
-            <div class="md-tor__acts">
+            <!-- 只删订阅时种子都不删：不给连不连数据与「仍然删除」 -->
+            <div v-if="mode !== 'subscription'" class="md-tor__acts">
               <el-select
                 v-if="t.deletable || pick(t).force"
                 class="md-how"

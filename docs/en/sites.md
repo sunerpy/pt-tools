@@ -1,8 +1,8 @@
 # Supported sites
 
-**77** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
+**80** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
 
-### NexusPHP sites (69)
+### NexusPHP sites (72)
 
 | Site                  | Sign-in | Features                                   | Status | Notes                                                                                                                     |
 | --------------------- | ------- | ------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------- |
@@ -75,9 +75,15 @@
 | **Kelu**              | Cookie  | RSS, search, user info                     | ✅     | our.kelu.one (adult content; H&R works as on 库非; issue #861)                                                            |
 | **HDWinG**            | Cookie  | RSS, search, user info, class requirements | ✅     | HDChina relaunched (hdwing.org; no H&R; no automatic sign-in yet; issue #910)                                             |
 | **葡萄**              | Cookie  | RSS, search, user info, class requirements | ✅     | PuTao, the SJTU campus tracker (pt.sjtu.edu.cn; no H&R in its rules; free torrents show no end time; issue #931)          |
+| **烧包**              | Cookie  | RSS, search, user info, class requirements | ✅     | PTSBao (ptsbao.club; newer NexusPHP; no sign that H&R is turned on; no automatic sign-in yet; issue #995)                 |
+| **HDU**               | Cookie  | RSS, search, user info, class requirements | ✅     | pt.hdupt.com (older NexusPHP; site-wide H&R; no automatic sign-in yet; issue #1028)                                       |
+| **PT分享站**          | Cookie  | RSS, search, user info, class requirements | ✅     | pt.itzmx.com (older NexusPHP; no H&R; no sign-in; not yet run against the live site; issue #988)                          |
 
 > [!WARNING]
 > TJUPT warns or permanently bans accounts used by programs or scripts that access the site with your cookie unless the program is on its whitelist; the site's own RSS feed needs no registration. Before turning the site on, register pt-tools in the 机器人爬虫/程序脚本报备专帖 topic on the TJUPT forum (purpose, user ID, IP range, User-Agent, pages visited and how often), and turn it on in pt-tools after the staff approve it.
+
+> [!NOTE]
+> OurBits marks H&R on each torrent: only torrents with the H&R icon in the torrent list and details page are assessed, so pt-tools treats only those as H&R, and brush tasks and subscriptions that exclude H&R still take torrents without the mark (issue #936). The seeding requirement is not in the built-in definition; fill in H&R seeding requirement (hours) (H&R 做种要求（小时）) in the site's settings. Until it is filled in, marked torrents stay protected.
 
 > [!NOTE]
 > HDWinG (hdwing.org) is HDChina relaunched. Its torrent list and details pages leave the promotion out and fetch it from the site after the page opens; pt-tools makes the same extra request when it reads the list or a details page, so Free, 2X, 50% and their end times show as usual. The sign-in button has not been captured yet, so pt-tools does not sign in automatically; sign in on the website. The site has no H&R, and pt-tools does not treat its torrents as H&R.
@@ -94,11 +100,50 @@
 > - **Limits**: the seeding size is not available (the site has no `getusertorrentlistajax.php`, and its seeding list was not collected); the seeding count comes from the 当前活动 box on the page. RSS needs a feed with download links; see [RSS subscriptions](guide/rss-subscription.md).
 
 > [!NOTE]
+> 烧包 (PTSBao, ptsbao.club; supported in 2026-12 from the pages collected in issue #995, not yet run against the live site):
+>
+> - **Cookie**: the login page asks for an image captcha, so pt-tools uses only the cookie. The site runs a newer NexusPHP that sets a single `c_secure_pass` after you log in (there is no `c_secure_uid`). Sync it with the browser extension or copy the whole cookie.
+> - **Promotions**: the collected pages contain Free, 2X Free, 30% and 2X 50%, and the end time of a timed promotion shows as usual; the background colour of pinned torrents is not a promotion. Many free torrents in the list show no time left (most are free permanently); pt-tools treats them as free with an unknown end time, so RSS rules and brush tasks that require free torrents skip them.
+> - **Sign-in**: the home page has a 签到得魔力 (sign in for bonus) link, but the sign-in page and its reply were not collected, so it is not known whether signing in needs a button or a captcha. pt-tools does not sign in automatically yet; sign in on the website.
+> - **H&R**: the site has the H&R feature. Its rules say that when H&R is turned on, the default is seeding for at least 24 hours within 7 days (provisional), a torrent with its own requirement shows it on its details page, and a torrent whose ratio passes 1.1 is not counted. No torrent in the collected list or details pages carries an H&R mark, and neither the page header nor the profile page shows an H&R count, so pt-tools does not treat the whole site as H&R. A torrent that does carry the H&R mark is protected as usual, with the seeding time taken from H&R seeding requirement (hours) (H&R 做种要求（小时）) in the site's settings, and treated as unknown when that is empty; for the ratio rule, set H&R upload target (times) (H&R 上传量达标（倍）) to 1.1.
+> - **Keeping the account**: the rules delete an account that has not logged in for 150 days in a row (400 days when parked), and an account that has never uploaded or downloaded anything after 150 days without logging in or 360 days after registering; Elite User (贵人) and above are not deleted while parked, and Veteran User (妃) and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
+> - **Classes**: a promotion needs all four of the weeks since registering, seeding points, download and ratio (see the site's FAQ), and class progress is worked out from these four.
+> - **RSS**: no RSS sample was collected, so feeds are handled the way NexusPHP feeds usually are. RSS needs a feed with download links; see [RSS subscriptions](guide/rss-subscription.md).
+
+> [!NOTE]
+> HDU (pt.hdupt.com; supported in 2026-12 from the pages collected in issue #1028, not yet run against the live site):
+>
+> - **Address and cookie**: the login page asks for an image captcha, so pt-tools uses only the cookie. The site also has an IPv4-only address, pt.upxin.net; both addresses are recognised when pt-tools matches a torrent's tracker address and when the browser extension syncs cookies, and pt-tools itself visits pt.hdupt.com. The login cookies are `c_secure_uid`, `c_secure_pass` and `c_secure_tracker_ssl`. Sync them with the browser extension or copy the whole cookie.
+> - **Promotions**: the collected pages contain Free, 2X Free, 2X, 30%, 50% and 2X 50%, and the end time of a timed promotion shows as usual; 50% is permanent and has no end time. The details page says only 免费 (free) without the time left, so when pt-tools reads a torrent's details it looks up the end time by torrent ID on the first page of the free torrent list. 2X Free torrents are not in that list; when the end time cannot be found, pt-tools treats the torrent as free with an unknown end time, so RSS rules and brush tasks that require free torrents skip it.
+> - **Sign-in**: the home page has a 签到 (sign in) button that the page's script submits to the site, but the site's reply and how the home page looks once you have signed in were not collected, so pt-tools cannot tell whether a sign-in worked. It does not sign in automatically yet; sign in on the website.
+> - **H&R**: the whole site is H&R. The rules say every completed torrent should reach a ratio of 1:1, and one that does not must be seeded for 72 hours in total within two weeks, or the account is warned or banned. pt-tools protects such torrents for 72 hours; for the ratio rule, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
+> - **Keeping the account**: the rules delete an account that has not logged in for 120 days in a row (365 days when parked), and an account that has never uploaded or downloaded anything after 3 days without logging in; Elite User (略有小成) and above are not deleted while parked, and Veteran User (炉火纯青) and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
+> - **Classes**: a promotion needs all three of the weeks since registering, download and ratio (see the site's FAQ), and class progress is worked out from these three. The profile page writes the class as a Chinese name followed by English, such as 初窥门径power; pt-tools recognises Power User, and how the other classes are written has not been checked against a sample.
+> - **Seeding size**: taken from the 做种体积 (seeding size) line on the profile page; the site has no seeding points.
+> - **Upload speed**: the rules say the system monitors upload speed against 200 MiB/s and seedbox users should limit their speed; set an upload limit in your downloader before brushing.
+
+> [!NOTE]
+> PT分享站 (pt.itzmx.com; supported in 2026-12 from the pages collected in issue #988, not yet run against the live site):
+>
+> - **Cookie**: the login page asks for an image captcha, so pt-tools uses only the cookie. The login cookies are `c_secure_uid`, `c_secure_pass` and `c_secure_tracker_ssl`. Sync them with the browser extension or copy the whole cookie.
+> - **Numbers not checked**: the account used for the capture was newly registered, so upload, download, ratio, bonus points, bonus per hour and seeding were all 0. pt-tools reads them the way NexusPHP usually writes them: the ratio from 分享率 (ratio) in the user bar at the top of every page, upload and download from the 传输 (transfer) cell on the profile page, bonus points from the 魔力值 (bonus) line on the profile page, and bonus per hour from 你当前每小时能获取…个魔力值 (bonus points you currently get per hour) on the bonus page. How these places look once the account has traffic has not been checked; if the numbers look wrong, collect the pages again and open an issue.
+> - **Seeding size**: read from the NexusPHP seeding list. The list was empty at capture time, so how it looks with torrents in it has not been checked. The site has no seeding points, and the profile page has no actual upload or actual download.
+> - **Promotions**: the collected pages contain Free, 2X Free and 2X. Neither the list nor the details page says when a promotion ends (the rules describe random promotions without a duration). pt-tools treats such torrents as free with an unknown end time, so RSS rules and brush tasks that require free torrents skip them.
+> - **Sign-in**: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there.
+> - **H&R**: neither the rules nor the FAQ has an H&R clause, and the torrent list and details pages carry no H&R mark, so pt-tools does not treat its torrents as H&R.
+> - **Keeping the account**: the rules delete an account that has not logged in for 90 days in a row (300 days when parked), and an account that has never uploaded or downloaded anything once it is 7 days old; Elite User (连长) and above are not deleted while parked, and Veteran User (旅长) and above are kept permanently. The last access in user info comes from 最近动向 on the profile page; whether visiting the website counts as logging in under these rules has not been confirmed.
+> - **Classes**: a promotion needs all three of the weeks since registering, download and ratio (see the site's FAQ), and class progress is worked out from these three. The profile page writes the class as (士兵)User; the other classes are matched by the names in the FAQ and have not been checked against a sample.
+> - **Download**: the first download with a cookie returns the site's first-download notice page; pt-tools downloads again the way the notice page's button does, without changing the notice setting on your account.
+
+> [!NOTE]
 > 52PT (52pt.site), checked against the capture in issue #937 (2026-11-26):
 >
 > - **Sign-in**: signing in now starts from 做种会员签到处 (sign-in for seeding members) in the drop-down menu at the top of the home page. Its address changes from time to time, the sign-in page asks for a Cloudflare human check (Turnstile), and after signing in the entry turns into nebuirobot.php. The issue reports that only members seeding enough torrents can sign in; the exact threshold has not been checked. pt-tools cannot pass the human check, so it does not sign in automatically and no longer opens bakatest.php, the old quiz sign-in page; sign in on the website. If you turned on automatic sign-in for 52PT before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
 > - **H&R**: site-wide. Within 5 days of finishing a download, a torrent meets H&R once it has been seeded for 24 hours in total or its actual ratio reaches 1; 4 unmet H&Rs suspend downloading. pt-tools protects torrents for 24 hours; for the ratio option, set H&R upload target (times) (H&R 上传量达标（倍）) to 1 in the site's settings.
 > - **Keeping the account**: the home page notice of 2026-05-21 says accounts with no upload or download for more than 30 days (60 days in the system setting) are banned automatically. The last activity (最近动向) that login probes refresh is not what the site uses to judge inactivity.
+
+> [!NOTE]
+> GTKPW comes with 4 built-in addresses: `pt.gtkpw.xyz`, `pt.gtk.pw`, `pt.gtk.xyz` and `t.myaltbox.com` (issue #1001). The first one, `pt.gtkpw.xyz`, is the default. If it cannot be reached from your network but another one can, choose the one that works under Preferred address (首选地址) on the Overview (概览) tab of the site's page; see [Sites with several addresses](#sites-with-several-addresses) below.
 
 > [!NOTE]
 > PT@KEEPFRDS (pt.keepfrds.com), checked against the capture in issue #1025: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there and no longer requests `attendance.php`. If you turned on automatic sign-in for KEEPFRDS before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
@@ -164,6 +209,18 @@
 
 > [!NOTE]
 > HDDolby (高清杜比) has moved to `www.uhddolby.com` and is now called UHDDolby. Its API key is the RSSKEY from the RSS page; see [Getting the UHDDolby RSS key](guide/get-cookie-apikey.md#getting-the-uhddolby-rss-key). Torrents already in your downloader still announce to `t.hddolby.com`: in the [downloader assistant](guide/downloader-assistant.md#replacing-trackers), replace `https://t.hddolby.com` with `https://www.uhddolby.com`, preview first and then apply. The site's staff warn against Transmission's own batch replace, which breaks the tracker addresses.
+
+### Sites with several addresses
+
+Some sites come with several built-in addresses (the 4 addresses of GTKPW, for example). Preferred address (首选地址) on the Overview (概览) tab of the site's page picks the address pt-tools uses for the site. The default is the first one, and the option is shown only for sites with more than one built-in address (except M-Team, see below):
+
+- **Where it is used**: user info, search, downloads, sign-in, login checks and the CookieCloud import all go to the chosen address. Torrent page links in search results, Open site (打开站点) on the site list and the user statistics (用户统计) page, and opening the site from the browser extension use it too.
+- **Built-in addresses only**: no other address can be entered, so the site's cookie and API key are only sent to the site's own built-in addresses. Changes made through the AI assistant or the App API are checked the same way.
+- **No automatic switch**: when the chosen address cannot be reached, pt-tools reports the failure and does not switch to another address; go back to the site's page and choose another one. If a later version drops the address you chose from the site, pt-tools uses the first address.
+- **Cookies**: sign in at the chosen address before syncing the cookie. The browser extension picks, among the site's addresses, the set of sign-in cookies that expires last, so if you have signed in at several addresses, the synced cookie may come from another address.
+- **Site recognition still covers every address**: torrents in your downloaders, pasted download links, IYUU reseeding and the downloader assistant recognize the site by all of its addresses, whichever one you chose.
+
+M-Team has no Preferred address (首选地址): pt-tools reaches M-Team through its API address `api.m-team.cc`, and the other built-in addresses (`kp.m-team.cc`, `zp.m-team.io` and so on) are web addresses that may not serve the API pt-tools uses. Torrent page links and Open site (打开站点) use the web address `kp.m-team.cc`. Setting a preferred address for M-Team through the AI assistant or the App API is refused as well.
 
 > **More sites**: to have another site supported, open an [issue](https://github.com/sunerpy/pt-tools/issues) or a [pull request](https://github.com/sunerpy/pt-tools/pulls).
 >

@@ -162,14 +162,17 @@ func needsIdentity(schema v2.Schema) bool {
 	}
 }
 
-// NavigationURL 按架构构造个人页地址。站点地址与主通道的取法一致：SiteSetting.APIUrl 优先，
-// 为空时用定义的默认地址（与 SiteRegistry.CreateSite 的 customBaseURL 规则相同），否则两条通道会访问不同域名，
-// Cookie 也对不上。M-Team 的 APIUrl 与 URLs[0] 都是 API 地址，网页固定用 WebURL。HDDolby、Rousi 不启用后备。
+// NavigationURL 按架构构造个人页地址。站点地址与主通道的取法一致：首选地址（还在站点定义里、站点能选首选地址时）优先，
+// 其次 SiteSetting.APIUrl，都为空时用定义的默认地址（与 SiteRegistry.CreateSite 的 customBaseURL 规则相同），否则两条通道
+// 会访问不同域名，Cookie 也对不上。M-Team 的 APIUrl 与 URLs[0] 都是 API 地址，网页固定用 WebURL。HDDolby、Rousi 不启用后备。
 func NavigationURL(setting models.SiteSetting, def *v2.SiteDefinition, id Identity) (string, bool) {
 	if def == nil {
 		return "", false
 	}
 	base := strings.TrimRight(strings.TrimSpace(setting.APIUrl), "/")
+	if preferred, ok := def.MatchURL(setting.PreferredURL); ok && def.AllowsPreferredURL() {
+		base = strings.TrimRight(preferred, "/")
+	}
 	if base == "" && len(def.URLs) > 0 {
 		base = strings.TrimRight(def.URLs[0], "/")
 	}

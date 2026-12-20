@@ -36,7 +36,7 @@ A site's state is one of: not enabled (enabled by the import), cookie changed, o
 
 ### How cookies are picked
 
-pt-tools picks cookies by the host name of the address it uses for the site:
+pt-tools picks cookies by the host name of the address it uses for the site (the [preferred address](../sites.md#sites-with-several-addresses) when one is chosen on the site's page):
 
 - A cookie whose domain starts with a dot (such as `.hdsky.me`) works for that domain and its subdomains; one without the dot works only for the same host name.
 - Cookies with a path other than `/`, and expired ones, are left out.
