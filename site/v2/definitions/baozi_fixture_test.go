@@ -249,6 +249,22 @@ func testBaoziUserInfo(t *testing.T) {
 		}
 	})
 
+	t.Run("IndexPageNewUI", func(t *testing.T) {
+		const newUIHTML = `<html><body><div id="info_block"><a class="userbar__bonus-value" href="mybonus.php">45,891<wbr/>.2</a></div></body></html>`
+		doc := FixtureDoc(t, "baozi_index_new_ui", newUIHTML)
+		sel, ok := def.UserInfo.Selectors["bonus"]
+		require.True(t, ok)
+		assert.Equal(t, "45891.2", driver.ExtractFieldValuePublic(doc, sel))
+	})
+
+	t.Run("MyBonusPage", func(t *testing.T) {
+		const myBonusHTML = `<html><body><div id="outer"><table><tr><td>合计</td><td rowspan="3">138.628</td></tr></table></div></body></html>`
+		doc := FixtureDoc(t, "baozi_mybonus", myBonusHTML)
+		sel, ok := def.UserInfo.Selectors["bonusPerHour"]
+		require.True(t, ok)
+		assert.Equal(t, "138.628", driver.ExtractFieldValuePublic(doc, sel))
+	})
+
 	// Login-state probe (保号) depends on lastAccessAt → LastAccess > 0 (Pitfall #16)
 	t.Run("LastAccess", func(t *testing.T) {
 		doc := FixtureDoc(t, "baozi_userdetails", baoziUserdetailsFixture)
