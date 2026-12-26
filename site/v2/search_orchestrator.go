@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,16 @@ type SearchOrchestrator struct {
 	ranker     *Ranker
 	logger     *zap.Logger
 	mu         sync.RWMutex
+	// 站点更新从底层和带缓存的搜索器都能进来。changedAt 记每个站点最后一次
+	// 新增、换地址或注销时的序号，注销后保留，供之前发出的多站点搜索核对。
+	revision  uint64
+	changedAt map[string]uint64
+}
+
+func sameSearchAddress(a, b Site) bool {
+	old, ok1 := a.(registeredSearchSite)
+	next, ok2 := b.(registeredSearchSite)
+	return ok1 && ok2 && old.searchAddress() != (searchOrigin{}) && old.searchAddress() == next.searchAddress()
 }
 
 // SearchOrchestratorConfig holds configuration for SearchOrchestrator
@@ -79,6 +90,7 @@ func NewSearchOrchestrator(config SearchOrchestratorConfig) *SearchOrchestrator 
 
 	return &SearchOrchestrator{
 		sites:      make(map[string]Site),
+		changedAt:  make(map[string]uint64),
 		normalizer: NewNormalizer(),
 		deduper:    NewDeduper(),
 		ranker:     NewRanker(RankerConfig{}),
@@ -90,6 +102,10 @@ func NewSearchOrchestrator(config SearchOrchestratorConfig) *SearchOrchestrator 
 func (o *SearchOrchestrator) RegisterSite(site Site) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if !sameSearchAddress(o.sites[site.ID()], site) {
+		o.revision++
+		o.changedAt[strings.ToLower(site.ID())] = o.revision
+	}
 	o.sites[site.ID()] = site
 	o.logger.Info("Registered site for search", zap.String("site", site.ID()))
 }
@@ -98,6 +114,11 @@ func (o *SearchOrchestrator) RegisterSite(site Site) {
 func (o *SearchOrchestrator) UnregisterSite(siteID string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if _, ok := o.sites[siteID]; !ok {
+		return
+	}
+	o.revision++
+	o.changedAt[strings.ToLower(siteID)] = o.revision
 	delete(o.sites, siteID)
 	o.logger.Info("Unregistered site from search", zap.String("site", siteID))
 }
@@ -123,7 +144,12 @@ func (o *SearchOrchestrator) GetSite(siteID string) Site {
 // Search performs a concurrent search across multiple sites
 func (o *SearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQuery) (*MultiSiteSearchResult, error) {
 	start := time.Now()
+	items, errs := o.searchSites(ctx, query)
+	return o.searchResult(start, query, items, errs), nil
+}
 
+// searchSites 只收集各站点原始结果，供带缓存的搜索在去重以前排除已失效的来源。
+func (o *SearchOrchestrator) searchSites(ctx context.Context, query MultiSiteSearchQuery) ([]TorrentItem, []SearchError) {
 	// Apply timeout if specified
 	if query.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -134,16 +160,13 @@ func (o *SearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQu
 	// Determine which sites to search
 	sitesToSearch := o.getSitesToSearch(query.Sites)
 	if len(sitesToSearch) == 0 {
-		return &MultiSiteSearchResult{
-			Items:       []TorrentItem{},
-			SiteResults: make(map[string]int),
-			Duration:    time.Since(start),
-		}, nil
+		return []TorrentItem{}, nil
 	}
 
-	// Execute concurrent searches
-	results, errors := o.searchConcurrently(ctx, sitesToSearch, query.SearchQuery, query.SiteFilters)
+	return o.searchConcurrently(ctx, sitesToSearch, query.SearchQuery, query.SiteFilters)
+}
 
+func (o *SearchOrchestrator) searchResult(start time.Time, query MultiSiteSearchQuery, results []TorrentItem, errors []SearchError) *MultiSiteSearchResult {
 	// Normalize titles
 	if !query.RawTitles {
 		for i := range results {
@@ -175,7 +198,7 @@ func (o *SearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQu
 		SiteResults:  siteResults,
 		Errors:       errors,
 		Duration:     time.Since(start),
-	}, nil
+	}
 }
 
 // getSitesToSearch returns the sites to search based on the query

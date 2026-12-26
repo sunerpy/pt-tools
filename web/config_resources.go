@@ -632,6 +632,9 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 		if err := s.store.UpdateSiteOptions(models.SiteGroup(id), o); err != nil {
 			return "", configBad("%v", err)
 		}
+		if o.PreferredURL != nil || o.Enabled != nil {
+			s.refreshPreferredAddress(models.SiteGroup(id), nil)
+		}
 	}
 	if v, ok := changed["attendance_enabled"]; ok {
 		on, err := configBool("attendance_enabled", v)
