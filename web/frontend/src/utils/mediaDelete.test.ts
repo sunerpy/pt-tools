@@ -18,6 +18,7 @@ import {
   canDelete,
   defaultChoice,
   deleteRequest,
+  deleteLocations,
   deleteModes,
   deleteSummary,
   deleteTitle,
@@ -541,6 +542,110 @@ const scan = (over: Partial<LinkScan> = {}): LinkScan => ({
 });
 
 describe("删除方式与彻底删除", () => {
+  it("会删掉的位置：库里的文件按目录、种子的数据按路径；不删的库文件与只删种子的数据写进留着", () => {
+    const withPath = torrent({ path: "/downloads/The.Long.Night.S02E01-E04" });
+    const p = preview({ torrents: [withPath, hr, dl] });
+    const dir = "/media/tv/长夜将尽 (2025)/Season 02";
+    const lib = {
+      label: "库里的文件（连字幕、NFO 与图片）",
+      path: dir,
+      meta: "6 个文件 · 41.2 GB",
+    };
+    const data = {
+      label: "种子的数据 · OurBits · qb",
+      path: "/downloads/The.Long.Night.S02E01-E04",
+      meta: "27.3 GB",
+    };
+
+    const custom = deleteRequest(sel, p, defaultChoice(p, { kind: "item" }, "tv"));
+    expect(deleteLocations(custom, p, null, false)).toEqual({
+      del: [lib, data],
+      keep: [],
+      pending: false,
+    });
+
+    // 下载器删除：库里的文件留着
+    const down = deleteRequest(sel, p, modeChoice(p, "downloader", "tv"));
+    expect(deleteLocations(down, p, null, false)).toEqual({
+      del: [data],
+      keep: [{ label: "库里的文件", path: dir, meta: "6 个文件 · 41.2 GB" }],
+      pending: false,
+    });
+
+    // 只删订阅：什么都不删，库里的文件留着
+    const only = deleteRequest(
+      sel,
+      p,
+      modeChoice(p, "subscription", "tv", [], { kind: "item", subscription: 5 }),
+    );
+    expect(deleteLocations(only, p, null, false).del).toEqual([]);
+
+    // 还有别的种子用着这份数据：只删种子，数据留着
+    const shared = preview({
+      torrents: [torrent({ path: "/downloads/A", shares: [{ hash: "zz", name: "Other" }] })],
+    });
+    const sreq = deleteRequest(sel, shared, defaultChoice(shared, { kind: "item" }, "tv"));
+    expect(deleteLocations(sreq, shared, null, false).keep).toEqual([
+      { label: "种子的数据 · OurBits · qb", path: "/downloads/A", meta: "只删种子、数据留着" },
+    ]);
+  });
+
+  it("彻底删除会删掉的位置：加上辅种的数据与其他位置的链接（不删的不算）；查找完以前写明还要等；复查出只删种子的写进留着", () => {
+    const p = preview({ torrents: [torrent({ path: "/downloads/The.Long.Night.S02E01-E04" })] });
+    const target = {
+      key: "k",
+      file_id: "k:1:2",
+      size: GB,
+      nlink_known: true,
+      sources: [{ kind: "record" as const, record_id: 1, path: "/media/tv/S02E01.mkv" }],
+      known: ["/downloads/a.mkv", "/media/tv/S02E01.mkv"],
+      extra: [
+        { path: "/downloads/copies/e01.mkv", root: "/downloads" },
+        { path: "/other/a.mkv", root: "/other" },
+        { path: "/other/b.mkv", root: "/other" },
+        { path: "/held/c.mkv", root: "/held" },
+      ],
+      missing: 0,
+    };
+    const s = scan({
+      targets: [target],
+      extra_links: 4,
+      extra_bytes: GB,
+      linked_torrents: [linkedView()],
+      unknown: [{ ...linkedView({ hash: "u1", name: "可能在用" }), paths: ["/held/c.mkv"] }],
+    });
+    const linked = linkedRows(s);
+    const req = deleteRequest(sel, p, modeChoice(p, "purge", "tv", linked), {
+      scanID: "s1",
+      linked,
+    });
+    const w = deleteLocations(req, p, s, true, heldLinks(s, req));
+    expect(w.pending).toBe(false);
+    expect(w.del.map((l) => [l.label, l.path, l.meta])).toEqual([
+      [
+        "库里的文件（连字幕、NFO 与图片）",
+        "/media/tv/长夜将尽 (2025)/Season 02",
+        "6 个文件 · 41.2 GB",
+      ],
+      ["种子的数据 · OurBits · qb", "/downloads/The.Long.Night.S02E01-E04", "27.3 GB"],
+      ["辅种的数据 · The.Long.Night.S02E01.Other · qb", "/downloads/copies", "1 个文件"],
+      ["其他位置的硬链接", "/other", "2 个链接"],
+    ]);
+
+    expect(deleteLocations(req, p, scan({ status: "running" }), true).pending).toBe(true);
+    expect(deleteLocations(req, p, null, true).pending).toBe(true);
+
+    const keepData = scan({ ...s, keep_data: [{ downloader_id: 1, hash: "aaa", reason: "x" }] });
+    const k = deleteLocations(req, p, keepData, true, heldLinks(keepData, req));
+    expect(k.keep).toEqual([
+      {
+        label: "种子的数据 · OurBits · qb",
+        path: "/downloads/The.Long.Night.S02E01-E04",
+        meta: "只删种子、数据留着",
+      },
+    ]);
+  });
+
   it("从追剧与订阅打开：多一种「只删订阅」并默认选它，订阅默认删除；别处打开时没有这一种", () => {
     const fromSub = { kind: "item" as const, subscription: 5 };
     expect(deleteModes(fromSub).map((m) => m.label)).toEqual([
@@ -762,6 +867,32 @@ describe("删除方式与彻底删除", () => {
       "正在查找其他位置的硬链接：已看 42 个文件…",
     );
     expect(scanNotes(scan())).toEqual({ found: "没有找到其他位置的硬链接", warn: [] });
+    // 每个文件的链接都对得上（种子的数据与库里的文件）：写明只在这几处
+    const whole = {
+      key: "k",
+      file_id: "k:1:2",
+      size: GB,
+      nlink: 2,
+      nlink_known: true,
+      sources: [
+        { kind: "record" as const, record_id: 1, path: "/media/tv/S02E01.mkv" },
+        { kind: "torrent" as const, downloader_id: 1, hash: "aaa", path: "/downloads/a.mkv" },
+      ],
+      known: ["/downloads/a.mkv", "/media/tv/S02E01.mkv"],
+      extra: [],
+      missing: 0,
+    };
+    expect(scanNotes(scan({ targets: [whole] })).found).toBe(
+      "没有其他位置的硬链接：这些文件只在种子的数据和库里（见下面「会删掉这些位置的内容」）",
+    );
+    expect(
+      scanNotes(scan({ targets: [{ ...whole, sources: [whole.sources[0]!] }] })).found,
+      "只有库里的文件",
+    ).toBe("没有其他位置的硬链接：这些文件只在库里（见下面「会删掉这些位置的内容」）");
+    expect(
+      scanNotes(scan({ targets: [{ ...whole, missing: null }] })).found,
+      "链接数不知道时不这么写",
+    ).toBe("没有找到其他位置的硬链接");
     const target = {
       key: "k",
       file_id: "k:1:2",

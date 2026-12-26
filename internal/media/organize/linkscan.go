@@ -917,7 +917,7 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 			out.unreachable = append(out.unreachable, fmt.Sprintf("读不到下载器「%s」的路径映射", setting.Name))
 			continue
 		}
-		unmapped := 0
+		unmapped, guessed := 0, 0
 		for _, t := range all {
 			if skip[LinkTorrent{DownloaderID: setting.ID, Hash: t.InfoHash}.key()] {
 				continue
@@ -932,6 +932,7 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 				unmapped++
 				if u, ok := idx.guess(dl, t, ref); ok {
 					out.unknown = append(out.unknown, u)
+					guessed++
 				}
 				continue
 			}
@@ -971,8 +972,12 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 				out.linked = append(out.linked, ref)
 			}
 		}
-		if unmapped > 0 {
-			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子的路径换不成本地路径（没有对应的路径映射）：只按种子名、文件名与大小判断它们在不在用这些文件，配上路径映射才认得准", setting.Name, unmapped))
+		// 一个都对不上时（多半是在没挂进 pt-tools 的另一块盘上，硬链接跨不了盘）写明不影响这次删除，不让人以为要去配映射
+		switch {
+		case unmapped > 0 && guessed == 0:
+			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子在 pt-tools 看不到的目录里（没挂进 pt-tools，或者没配路径映射）：按种子名、文件名与大小都对不上这次的文件，不影响这次删除", setting.Name, unmapped))
+		case unmapped > 0:
+			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子的路径换不成本地路径（没有对应的路径映射）：只按种子名、文件名与大小判断它们在不在用这些文件，其中 %d 个对得上、当成可能在用，配上路径映射才认得准", setting.Name, unmapped, guessed))
 		}
 	}
 	return out

@@ -135,6 +135,7 @@ func TestPreviewDelete(t *testing.T) {
 	assert.Equal(t, "E01", h1.Episodes)
 	assert.False(t, h1.CoversMore)
 	assert.Empty(t, h1.Shares)
+	assert.Equal(t, "/downloads/h1", h1.Path, "种子的数据在下载器里的路径（删除弹窗写明会删哪里）")
 	h2 := got[TorrentKey{1, "h2"}]
 	assert.True(t, h2.Deletable)
 	assert.Equal(t, []ShareRef{{Hash: "x9", Name: "x9"}}, h2.Shares, "和辅种共用数据")
@@ -704,5 +705,20 @@ func TestDeleteAllSeasons(t *testing.T) {
 	assert.Zero(t, left)
 	for _, p := range []string{target, f.e01.TargetPath, f.e02.TargetPath} {
 		assert.NoFileExists(t, p)
+	}
+}
+
+// 种子的数据路径：有内容路径用内容路径，没有时是保存路径 + 名字，都没有时为空。
+func TestTorrentDataPath(t *testing.T) {
+	for _, c := range []struct {
+		t    downloader.Torrent
+		want string
+	}{
+		{downloader.Torrent{ContentPath: "/medias/initial/Tv/A", SavePath: "/medias/initial/Tv", Name: "A"}, "/medias/initial/Tv/A"},
+		{downloader.Torrent{SavePath: "/medias/initial/Tv/", Name: "B.mkv"}, "/medias/initial/Tv/B.mkv"},
+		{downloader.Torrent{SavePath: `D:\dl\`, Name: "C"}, `D:\dl\C`},
+		{downloader.Torrent{Name: "D"}, ""},
+	} {
+		assert.Equal(t, c.want, torrentDataPath(c.t), "%+v", c.t)
 	}
 }

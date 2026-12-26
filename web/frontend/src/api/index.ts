@@ -5627,6 +5627,8 @@ export interface DeleteFile {
  * （默认不勾）；shares 是同一台下载器里和它共用数据的种子
  */
 export interface DeleteTorrent extends ItemTorrent {
+  /** 种子的数据在下载器里的路径（内容路径，没有时是保存路径 + 名字）：连数据删时删的就是它 */
+  path?: string;
   rule?: string;
   why?: string;
   covers_more: boolean;

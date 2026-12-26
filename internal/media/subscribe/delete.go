@@ -214,6 +214,8 @@ type DeletePreview struct {
 // （CoversMore，默认不勾），以及同一台下载器里和它共用数据的种子（Shares：要连数据删，得这几个也一起删）。
 type DeleteTorrent struct {
 	ItemTorrent
+	// Path 是种子的数据在下载器里的路径（内容路径，没有时是保存路径 + 名字）：弹窗写明连数据删时删的是哪里
+	Path string `json:"path,omitempty"`
 	Rule string `json:"rule,omitempty"`
 	// Why 是受保护的短句，弹窗写在「受保护：」后面（完整的原因在 Protection）
 	Why        string     `json:"why,omitempty"`
@@ -345,7 +347,7 @@ func (s *Service) PreviewDelete(ctx context.Context, in DeleteSelector) (*Delete
 			liveView(&v, t)
 			p := guardView(&v, t, g)
 			v.Version = versionLabel(s.parse(ctx, v.Title, ""))
-			dt := DeleteTorrent{ItemTorrent: v, Rule: p.Rule, Why: protectWhy(p, t), Shares: []ShareRef{}}
+			dt := DeleteTorrent{ItemTorrent: v, Path: torrentDataPath(t), Rule: p.Rule, Why: protectWhy(p, t), Shares: []ShareRef{}}
 			dt.CoversMore, dt.More = sel.coversMore(r)
 			sure, unsure := live.sharing.Check(t)
 			for _, o := range sure {
@@ -368,6 +370,22 @@ func (s *Service) PreviewDelete(ctx context.Context, in DeleteSelector) (*Delete
 		}
 	}
 	return out, nil
+}
+
+// torrentDataPath 是种子的数据在下载器里的路径：内容路径，没有时是保存路径 + 名字（Windows 路径用 \ 接；都没有时为空）。
+func torrentDataPath(t downloader.Torrent) string {
+	if p := strings.TrimSpace(t.ContentPath); p != "" {
+		return p
+	}
+	save := strings.TrimSpace(t.SavePath)
+	if save == "" || t.Name == "" {
+		return ""
+	}
+	sep := "/"
+	if strings.Contains(save, "\\") && !strings.Contains(save, "/") {
+		sep = "\\"
+	}
+	return strings.TrimRight(save, "/\\") + sep + t.Name
 }
 
 // refsByDownloader 把关联的种子按下载器分组（下载器按第一次出现的顺序）。
