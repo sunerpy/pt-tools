@@ -1932,6 +1932,13 @@ components:
         keep_data:
           type: string
           description: 不为空时删的时候只删种子、数据留着（写原因，例如数据还有不删的种子在用、种子里还有别的内容）
+        data_group:
+          type: integer
+          minimum: 1
+          description: 本次查找中共用同一下载路径的任务组编号。组内任一任务保留数据时，整组保留数据
+        uses_library_path:
+          type: boolean
+          description: 任务直接使用本次要删的库文件所在路径。保留这份数据时不能执行彻底删除
     AppPurgeFile:
       type: object
       required: [id, name, mode, size, season, episode, deletable]
@@ -2018,7 +2025,7 @@ components:
           items: { $ref: "#/components/schemas/AppPurgeFile" }
         extras:
           type: array
-          description: 找到的其他位置的链接
+          description: 其他位置的链接。固定保留且无法用 used_by 表达的链接列入 notes
           items: { $ref: "#/components/schemas/AppPurgeExtra" }
         kept:
           type: array

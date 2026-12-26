@@ -2158,8 +2158,32 @@ abstract class S {
   /// No description provided for @purgeSectionTorrents.
   ///
   /// In zh, this message translates to:
-  /// **'种子（连数据一起删）'**
+  /// **'种子与下载数据'**
   String get purgeSectionTorrents;
+
+  /// No description provided for @purgeDeleteData.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除种子和下载数据'**
+  String get purgeDeleteData;
+
+  /// No description provided for @purgeStay.
+  ///
+  /// In zh, this message translates to:
+  /// **'保留种子和下载数据'**
+  String get purgeStay;
+
+  /// No description provided for @purgeShared.
+  ///
+  /// In zh, this message translates to:
+  /// **'只删种子，保留共用的下载数据'**
+  String get purgeShared;
+
+  /// No description provided for @purgeConflict.
+  ///
+  /// In zh, this message translates to:
+  /// **'库文件和要保留的下载数据在同一位置，无法彻底删除。请核对「{names}」和共用这份数据的种子'**
+  String purgeConflict(String names);
 
   /// No description provided for @purgeRelated.
   ///
@@ -2218,8 +2242,32 @@ abstract class S {
   /// No description provided for @purgeNoExtras.
   ///
   /// In zh, this message translates to:
-  /// **'没有找到其他位置的硬链接'**
+  /// **'没有其他待删的硬链接'**
   String get purgeNoExtras;
+
+  /// No description provided for @purgeExtrasKept.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），本次全部保留'**
+  String purgeExtrasKept(int count, String size);
+
+  /// No description provided for @purgeExtrasKeptSome.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），删其中 {deleted} 个，保留 {kept} 个'**
+  String purgeExtrasKeptSome(int count, String size, int deleted, int kept);
+
+  /// No description provided for @purgeExtraUnverified.
+  ///
+  /// In zh, this message translates to:
+  /// **'{path}（不删：未能核实关联种子）'**
+  String purgeExtraUnverified(String path);
+
+  /// No description provided for @purgeExtrasBlocked.
+  ///
+  /// In zh, this message translates to:
+  /// **'找到 {count} 个（{size}），本次无法删除'**
+  String purgeExtrasBlocked(int count, String size);
 
   /// No description provided for @purgeExtrasSome.
   ///

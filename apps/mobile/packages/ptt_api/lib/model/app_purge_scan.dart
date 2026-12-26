@@ -65,7 +65,7 @@ class AppPurgeScan {
 
   List<AppPurgeFile> files;
 
-  /// 找到的其他位置的链接
+  /// 其他位置的链接。固定保留且无法用 used_by 表达的链接列入 notes
   List<AppPurgeExtra> extras;
 
   /// 找到的链接里别的整理记录在库里的文件（例如辅种的原种子整理进库的那一集）：不删，删完还在，要删到它的条目详情里删
