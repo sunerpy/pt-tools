@@ -15,6 +15,7 @@ const (
 	EventDoubanFailed        = "subscribe.douban_failed"
 	EventFollowFound         = "media.followshow.found"
 	EventFollowWaiting       = "media.followshow.waiting"
+	EventFollowMissing       = "media.followshow.missing"
 	EventFollowFailed        = "media.followshow.failed"
 	EventMediaOrganized      = "media.organized"
 	EventCalendarToday       = "media.calendar.today"
@@ -211,6 +212,19 @@ var notifyEvents = []EventSpec{
 		},
 		SampleTitle: "追剧等版本：现在就出发 (2023) 第 4 季",
 		SampleText:  "E05 播出 7 天了，还没有 HHWEB 1080p 的版本，会接着等。要这一集换别的版本：/unlock 12 5",
+	},
+	{
+		Type: EventFollowMissing, Name: "追剧缺集提醒", Desc: "追剧确认已播出的集连续缺少至少 14 天",
+		Vars: []Var{
+			{Key: "subscription", Type: VarString, Desc: "追剧（带年份与季）", Sample: "现在就出发 (2023) 第 4 季"},
+			{Key: "subscription_id", Type: VarInt, Desc: "追剧的编号", Sample: int64(12)},
+			{Key: "season", Type: VarInt, Desc: "季", Sample: int64(4)},
+			{Key: "episodes", Type: VarString, Desc: "本次提醒的缺集", Sample: "E19、E20"},
+			{Key: "days", Type: VarInt, Desc: "这批集连续缺少的最短天数", Sample: int64(14)},
+			{Key: "sites", Type: VarString, Desc: "当前追剧限定的站点", Sample: "springsunday"},
+		},
+		SampleTitle: "追剧缺集提醒：现在就出发 (2023) 第 4 季",
+		SampleText:  "E19、E20 已播出，连续缺少至少 14 天。\n订阅限定站点：springsunday。请检查站点选择、质量档案和关键词筛选。",
 	},
 	{
 		Type: EventFollowFailed, Name: "追剧出错", Desc: "追剧连续几次没有搜成",

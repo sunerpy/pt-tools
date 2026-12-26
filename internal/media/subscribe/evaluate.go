@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 
+	"gorm.io/gorm"
+
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
@@ -99,7 +101,7 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 		msg := s.evaluate(rctx, sub, []Candidate{c}, set)
 		s.mu.Unlock()
 		// 种子文件没下载下来：不等平常的下次搜索，提前主动搜一次
-		if soon, why := s.retrySoon(ctx, sub, runOf(rctx)); !soon.IsZero() && s.pullSearch(ctx, sub.ID, soon) {
+		if soon, why := s.retrySoon(ctx, sub, runOf(rctx)); !soon.IsZero() && s.pullSearch(ctx, sub, soon) {
 			step(rctx, stepInfo, "%s，%s 主动搜一次", why, soon.In(time.Local).Format("01-02 15:04"))
 		}
 		// RSS 一天能送来很多个：只有真的做了什么（推送、拒绝、等版本）才留下这次的记录
@@ -136,8 +138,8 @@ func (s *Service) rulesOf(ctx context.Context, subs []models.MediaSubscription) 
 func (s *Service) searchDue(ctx context.Context, set Settings) {
 	var subs []models.MediaSubscription
 	if err := s.cfg.DB.WithContext(ctx).
-		Where("status = ? AND (next_search_at IS NULL OR next_search_at <= ?)", models.MediaSubActive, s.cfg.Now()).
-		Order("next_search_at").Limit(maxSearchPerTick).Find(&subs).Error; err != nil {
+		Where("status = ? AND (next_search_at IS NULL OR julianday(next_search_at) <= julianday(?))", models.MediaSubActive, s.cfg.Now()).
+		Order("julianday(next_search_at), id").Limit(maxSearchPerTick).Find(&subs).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 读取到期的订阅失败: %v", err)
 		return
 	}
@@ -245,6 +247,15 @@ func (s *Service) searchSites(sub *models.MediaSubscription, set Settings) []str
 	return out
 }
 
+// currentSearchPlan 限定为读到的那份排期。一次取出的订阅依次搜站，排队期间可能已暂停、改定时或手动搜过。
+// SQLite 里的时间带时区。IS 也能比较尚未搜过时的两个 NULL。
+func (s *Service) currentSearchPlan(ctx context.Context, sub *models.MediaSubscription) *gorm.DB {
+	return s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).
+		Where("id = ? AND status = ? AND schedule_kind = ?", sub.ID, models.MediaSubActive, sub.ScheduleKind).
+		Where("julianday(last_search_at) IS julianday(?) AND julianday(next_search_at) IS julianday(?)", sub.LastSearchAt, sub.NextSearchAt).
+		Where("julianday(airtime_plan_at) IS julianday(?)", sub.AirtimePlanAt)
+}
+
 // searchOne 搜一个订阅并评估结果；先把下次搜索的时间排好（出错也不会每一拍都搜）。返回结果说明并写进订阅，
 // 这次运行写进运行记录（trigger 是怎么开始的）。按播出时间的追剧搜完以后按新的台账重排下次时间；这一轮没做完的
 // （种子文件没下载下来、时间用完了、推满了上限）提前再搜。
@@ -255,17 +266,35 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 		lg, _ = s.ledgerRows(ctx, sub)
 		lg = s.withForecast(ctx, sub, lg)
 	}
-	next := s.nextSearch(sub, set, lg, now)
-	s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).
-		Updates(map[string]any{"last_search_at": now, "next_search_at": next})
+	due := sub.NextSearchAt
+	plan := func(lg *ledger) time.Time {
+		next := s.nextSearch(sub, set, lg, now)
+		if trigger == models.MediaRunSchedule && sub.ScheduleKind == models.MediaScheduleAirtime {
+			return dailyAnchor(due, now, next)
+		}
+		return next
+	}
+	next := plan(lg)
+	res := s.currentSearchPlan(ctx, sub).Updates(map[string]any{"last_search_at": now, "next_search_at": next, "airtime_plan_at": nil})
+	if res.Error != nil {
+		s.cfg.Logger.Warnf("[订阅] 保存「%s」的搜索排期失败: %v", sub.Title, res.Error)
+		return "保存搜索排期失败"
+	}
+	if res.RowsAffected == 0 {
+		return "订阅状态或搜索排期已更新，跳过本次搜索"
+	}
+	reservedAt := next
+	reserved := models.MediaSubscription{ID: sub.ID, ScheduleKind: sub.ScheduleKind, LastSearchAt: &now, NextSearchAt: &reservedAt}
 	rctx, run := s.startRun(ctx, sub, trigger)
-	msg := s.search(rctx, sub, set)
+	// 发布窗口的间隔和站点搜索缓存同为 10 分钟。缓存从上次请求结束起算，准点复用会错过本轮新上的资源。
+	refresh := trigger == models.MediaRunSchedule && sub.ScheduleKind == models.MediaScheduleAirtime
+	msg := s.search(rctx, sub, set, refresh)
 	// 手动搜索有期限：期限到了这次的结果照样记下
 	bctx := context.WithoutCancel(ctx)
 	upd := map[string]any{"message": truncate(msg, 1024), "updated_at": s.cfg.Now()}
 	if sub.MediaType == models.MediaKindTV && sub.ScheduleKind == models.MediaScheduleAirtime {
 		if lg, err := s.ledgerRows(bctx, sub); err == nil {
-			next = s.nextSearch(sub, set, s.withForecast(bctx, sub, lg), now)
+			next = plan(s.withForecast(bctx, sub, lg))
 			upd["next_search_at"] = next
 		}
 	}
@@ -273,7 +302,10 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 		upd["next_search_at"] = soon
 		step(rctx, stepInfo, "%s，%s 再搜一次", why, soon.In(time.Local).Format("01-02 15:04"))
 	}
-	s.cfg.DB.WithContext(bctx).Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).Updates(upd)
+	// 搜索期间刷新、用户修改定时或另一次搜索可能已经重排，不能覆盖新的安排。
+	if err := s.currentSearchPlan(bctx, &reserved).Updates(upd).Error; err != nil {
+		s.cfg.Logger.Warnf("[订阅] 保存「%s」的搜索结果失败: %v", sub.Title, err)
+	}
 	s.finishRun(rctx, sub, run, msg, false)
 	return msg
 }
@@ -311,14 +343,17 @@ func (s *Service) retrySoon(ctx context.Context, sub *models.MediaSubscription, 
 
 // pullSearch 把订阅的下次搜索提前到 at（已经更早的、马上要搜的不动），报告改了没有。时间按 julianday 比较
 // （库里的时间是带时区的文本）。
-func (s *Service) pullSearch(ctx context.Context, id uint, at time.Time) bool {
-	res := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).
-		Where("id = ? AND next_search_at IS NOT NULL AND julianday(next_search_at) > julianday(?)", id, at).
+func (s *Service) pullSearch(ctx context.Context, sub *models.MediaSubscription, at time.Time) bool {
+	res := s.currentSearchPlan(ctx, sub).
+		Where("next_search_at IS NOT NULL AND julianday(next_search_at) > julianday(?)", at).
 		Update("next_search_at", at)
+	if res.Error != nil {
+		s.cfg.Logger.Warnf("[订阅] 更新「%s」的下次搜索失败: %v", sub.Title, res.Error)
+	}
 	return res.Error == nil && res.RowsAffected > 0
 }
 
-func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set Settings) string {
+func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set Settings, refresh bool) string {
 	if s.cfg.Search == nil {
 		return "搜索服务没有启动"
 	}
@@ -332,7 +367,7 @@ func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set
 	for _, kw := range keywords(sub, s.crossRule(ctx, sub)) {
 		sctx, cancel := context.WithTimeout(ctx, searchTimeout)
 		searchedAt := s.cfg.Now()
-		res, err := s.cfg.Search.Search(sctx, v2.MultiSiteSearchQuery{SearchQuery: v2.SearchQuery{Keyword: kw}, Sites: sites, Timeout: searchTimeout, RawTitles: true})
+		res, err := s.cfg.Search.Search(sctx, v2.MultiSiteSearchQuery{SearchQuery: v2.SearchQuery{Keyword: kw}, Sites: sites, Timeout: searchTimeout, RawTitles: true, RefreshCache: refresh})
 		cancel()
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("搜索「%s」失败：%v", kw, err))

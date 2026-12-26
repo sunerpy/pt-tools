@@ -203,7 +203,7 @@ function versionEpisodes(eps: number[]): string {
 const scheduleTip = computed(() => {
   switch (sched.value.kind) {
     case "airtime":
-      return "按 TMDB 上每一集的播出日期：播出后过一会儿开始搜，没找到隔几小时再搜，几天以后还没有就每天搜一次";
+      return "按 TMDB 分集日期和播出时刻搜索。没有播出日期时，可按发布预测提前搜索。日期补齐后会重新排期，保留更早的搜索时间。";
     case "interval":
       return "从上次搜索算起，每隔这么久搜一次（最短 30 分钟，最长 7 天）";
     case "cron":

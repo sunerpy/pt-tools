@@ -236,7 +236,9 @@ func (s *Service) refresh(ctx context.Context) {
 				}
 				lg = nlg
 			}
+			s.replanAirtime(ctx, sub, lg, set)
 			s.remindWaiting(ctx, sub, lg, set)
+			s.remindMissing(ctx, sub, lg, set)
 		}
 		s.checkDone(ctx, sub, set, lg)
 	}

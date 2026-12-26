@@ -760,7 +760,9 @@ onBeforeUnmount(() => clearInterval(autoTimer));
                   data-testid="ms-notify">
                   <el-option v-for="c in channels" :key="c.id" :label="c.name" :value="c.id" />
                 </el-select>
-                <div class="field-tip">下载了订阅的资源、豆瓣想看连续拉取失败时通知</div>
+                <div class="field-tip">
+                  订阅下载、追剧连续缺集 14 天或豆瓣想看连续拉取失败时通知
+                </div>
               </el-form-item>
               <el-form-item label="洗版以后的旧种子">
                 <el-select v-model="sform.upgrade_old" data-testid="ms-upgrade-old">

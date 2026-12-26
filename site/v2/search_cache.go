@@ -228,9 +228,10 @@ func NewCachedSearchOrchestrator(orchestrator *SearchOrchestrator, cacheConfig S
 
 // Search performs a cached search
 func (c *CachedSearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQuery) (*MultiSiteSearchResult, error) {
-	// Check cache first
-	if result, ok := c.cache.Get(query); ok {
-		return result, nil
+	if !query.RefreshCache {
+		if result, ok := c.cache.Get(query); ok {
+			return result, nil
+		}
 	}
 
 	// Perform actual search

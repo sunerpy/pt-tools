@@ -16,6 +16,7 @@ describe("后台通知的投递在审计里的读法", () => {
     expect(notifyCommandLabel("notify:daily_report:daily")).toBe("每日战报");
     expect(notifyCommandLabel("notify:attendance:daily")).toBe("签到");
     expect(notifyCommandLabel("notify:media:followshow_found")).toBe("追剧：下载了新的集");
+    expect(notifyCommandLabel("notify:media:followshow_missing")).toBe("追剧：持续缺集");
     expect(notifyCommandLabel("notify:media:organized")).toBe("入库通知");
     expect(notifyCommandLabel("notify:media:playback")).toBe("媒体服务器播放");
     expect(notifyCommandLabel("notify:login:tier")).toBe("保号提醒");

@@ -1149,6 +1149,15 @@ describe("订阅", () => {
     expect(q("douban-items")!.textContent).toContain("订阅已删除");
   });
 
+  it("追剧设置说明缺集提醒和缺少日期时的搜索方式", async () => {
+    await mountPage({ subs: [follow] });
+    expect(document.body.textContent).toContain("连续缺集 14 天");
+    q("ms-edit-3")!.click();
+    await vi.waitFor(() => expect(q("subscribe-dialog")).not.toBeNull());
+    expect(q("subscribe-dialog")!.textContent).toContain("没有播出日期");
+    expect(q("subscribe-dialog")!.textContent).toContain("发布预测");
+  });
+
   it("追剧：列表画每一集的格子，写明定时与版本锁", async () => {
     await mountPage({ subs: [follow, movie] });
     const strip = q("ms-strip-3")!;
