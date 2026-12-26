@@ -3,6 +3,7 @@ package v2
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"gorm.io/gorm"
@@ -203,6 +204,25 @@ func (r *DBUserInfoRepo) Save(ctx context.Context, info UserInfo) error {
 	}
 
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if info.BonusPerHour == 0 && info.Seeding > 0 {
+			var prev UserInfoRecord
+			if err := tx.Where("site = ?", info.Site).First(&prev).Error; err == nil && prev.LastUpdate > 0 {
+				dtSec := now.Unix() - prev.LastUpdate
+				if prev.Bonus > 0 && info.Bonus > prev.Bonus && dtSec >= 300 && dtSec <= 48*3600 {
+					rate := (info.Bonus - prev.Bonus) / (float64(dtSec) / 3600.0)
+					// Guard against short-window reward spikes (e.g. daily attendance / upload bonus)
+					if prev.BonusPerHour > 0 && dtSec < 3600 && rate > prev.BonusPerHour*5 {
+						info.BonusPerHour = prev.BonusPerHour
+					} else {
+						info.BonusPerHour = math.Round(rate*100) / 100
+					}
+					record.BonusPerHour = info.BonusPerHour
+				} else if prev.BonusPerHour > 0 && dtSec < 24*3600 {
+					info.BonusPerHour = prev.BonusPerHour
+					record.BonusPerHour = info.BonusPerHour
+				}
+			}
+		}
 		// Use upsert: update if exists, insert if not
 		if err := tx.Where("site = ?", info.Site).Assign(record).FirstOrCreate(&record).Error; err != nil {
 			return err
