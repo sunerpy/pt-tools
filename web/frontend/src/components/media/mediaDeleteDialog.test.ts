@@ -843,6 +843,61 @@ describe("删除方式", () => {
     expect(q("delete-sub-only")).toBeNull();
   });
 
+  it("会删掉这些位置的内容：跟着删除方式写库里的目录、种子的数据路径、辅种与其他位置的链接；不删的写进这次留着", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const preview: DeletePreview = {
+        ...board,
+        torrents: board.torrents.map((t, i) => ({ ...t, path: `/downloads/t${i}` })),
+      };
+      const rows = (id: string) =>
+        qa(id).map((el) =>
+          [".md-row__title", ".md-file__meta", ".md-file__path"]
+            .map((c) => (el.querySelector(c)?.textContent ?? "").trim())
+            .join(" "),
+        );
+      await mountDialog(itemTarget({ preset: { kind: "item", subscription: 5 } }), preview);
+      // 只删订阅：不删文件，库里的文件留着
+      expect(text("delete-where-none")).toBe("不删任何文件");
+      expect(rows("delete-where-keep")).toEqual([
+        "库里的文件 6 个文件 · 41.2 GB /media/tv/长夜将尽 (2025)/Season 02",
+      ]);
+
+      segment("下载器删除").click();
+      await flush();
+      expect(rows("delete-where-row")).toEqual(["种子的数据 · OurBits · qb 27.3 GB /downloads/t0"]);
+      expect(rows("delete-where-keep")).toHaveLength(1);
+
+      segment("自定义").click();
+      await flush();
+      expect(rows("delete-where-row")).toEqual([
+        "库里的文件（连字幕、NFO 与图片） 6 个文件 · 41.2 GB /media/tv/长夜将尽 (2025)/Season 02",
+        "种子的数据 · OurBits · qb 27.3 GB /downloads/t0",
+      ]);
+      expect(q("delete-where-keep")).toBeNull();
+
+      // 彻底删除：查找完以前写明还要等，找完以后加上辅种的数据与其他位置的链接
+      api.startLinkScan.mockResolvedValue(scanOf({ status: "running", targets: [] }));
+      api.linkScan.mockResolvedValue(scanOf());
+      segment("彻底删除").click();
+      await vi.waitFor(() => expect(api.startLinkScan).toHaveBeenCalled());
+      await flush();
+      expect(text("delete-where-pending")).toBe("其他位置的硬链接：查找完才知道");
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+      await flush();
+      expect(q("delete-where-pending")).toBeNull();
+      expect(rows("delete-where-row")).toEqual([
+        "库里的文件（连字幕、NFO 与图片） 6 个文件 · 41.2 GB /media/tv/长夜将尽 (2025)/Season 02",
+        "种子的数据 · OurBits · qb 27.3 GB /downloads/t0",
+        "辅种的数据 · The.Long.Night.S02E01.Other · qb 1 个文件 /downloads/copies",
+        "其他位置的硬链接 1 个链接 /media/backup",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("「删除这个种子」与「处理」打开时没有删除方式", async () => {
     await mountDialog(
       itemTarget({ preset: { kind: "torrent", key: { downloader_id: 1, hash: "aaa" } } }),

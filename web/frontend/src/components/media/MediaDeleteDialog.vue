@@ -5,7 +5,8 @@
  * 按勾选删，每一步单独写结果。服务端执行时不信预览：现读下载器、重新算保护，预览以后才变成受保护的照样不删。
  * 大图的「删除」顶上有三种删除方式：下载器删除、彻底删除（先在后台查找其他位置的硬链接与用着同一份文件的辅种，找完才能删）、
  * 自定义（逐项勾）。追剧与订阅（列表、订阅详情）的「删除」也打开它：最前面多一种「只删订阅」并默认选它，订阅默认删除；
- * 预览读不到时还能只删这个订阅。桌面是 600 宽的弹窗，手机是全屏页。
+ * 预览读不到时还能只删这个订阅。最下面写明会删掉哪些位置的内容（库里的目录、种子的数据路径、辅种与其他位置的链接）与这次留着的。
+ * 桌面是 600 宽的弹窗，手机是全屏页。
  */
 import {
   type DeletePreview,
@@ -24,6 +25,7 @@ import {
   addLinked,
   canDelete,
   defaultChoice,
+  deleteLocations,
   deleteModes,
   deleteRequest,
   deleteSummary,
@@ -254,6 +256,18 @@ const notes = computed(() =>
     : null,
 );
 const links = computed(() => extraPaths(scan.value));
+/** 会删掉这些位置的内容与这次留着的（见 deleteLocations） */
+const where = computed(() =>
+  req.value && preview.value
+    ? deleteLocations(
+        req.value,
+        preview.value,
+        purging.value ? scan.value : null,
+        purging.value,
+        held.value,
+      )
+    : null,
+);
 const purged = computed(() =>
   result.value?.links ? purgeResult(result.value.links, scan.value) : null,
 );
@@ -670,6 +684,45 @@ async function run() {
           </div>
         </el-radio-group>
       </section>
+
+      <!-- 会删掉这些位置的内容：库里的目录、种子的数据、辅种与其他位置的链接；不删的另写「这次留着」 -->
+      <section v-if="where" class="md-sec md-sec--where" data-testid="delete-where">
+        <div class="md-sec__title">会删掉这些位置的内容</div>
+        <div
+          v-if="!where.del.length && !where.pending"
+          class="md-row__sub md-empty"
+          data-testid="delete-where-none">
+          不删任何文件
+        </div>
+        <div
+          v-for="(l, i) in where.del"
+          :key="`del-${i}`"
+          class="md-where"
+          data-testid="delete-where-row">
+          <div class="md-where__head">
+            <span class="md-row__title">{{ l.label }}</span>
+            <span class="md-file__meta">{{ l.meta }}</span>
+          </div>
+          <div class="md-file__path">{{ l.path }}</div>
+        </div>
+        <div v-if="where.pending" class="md-row__sub md-empty" data-testid="delete-where-pending">
+          其他位置的硬链接：查找完才知道
+        </div>
+        <template v-if="where.keep.length">
+          <div class="md-sec__title md-where__keep">这次留着</div>
+          <div
+            v-for="(l, i) in where.keep"
+            :key="`keep-${i}`"
+            class="md-where"
+            data-testid="delete-where-keep">
+            <div class="md-where__head">
+              <span class="md-row__title">{{ l.label }}</span>
+              <span class="md-file__meta">{{ l.meta }}</span>
+            </div>
+            <div class="md-file__path">{{ l.path }}</div>
+          </div>
+        </template>
+      </section>
     </template>
 
     <template #footer>
@@ -746,6 +799,29 @@ async function run() {
 
 .md-sec--subs {
   padding-bottom: 25px;
+}
+
+.md-sec--where {
+  padding-bottom: 13px;
+}
+
+.md-where {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 0;
+}
+
+.md-where__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+
+.md-where__keep {
+  margin-top: 10px;
 }
 
 .md-sec__title {

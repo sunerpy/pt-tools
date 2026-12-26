@@ -589,11 +589,14 @@ export function scanNotes(
   names: Map<string, string> = new Map(),
   held: Set<string> = heldLinks(s),
 ): { found: string; warn: string[] } {
+  const where = s.extra_links || s.unsupported ? "" : onlyIn(s);
   const found = s.extra_links
     ? `找到其他位置的 ${s.extra_links} 个硬链接（${shortSize(s.extra_bytes)}），${foundHow(s, held)}`
     : s.unsupported
       ? "这个系统上找不了其他位置的硬链接"
-      : "没有找到其他位置的硬链接";
+      : where
+        ? `没有其他位置的硬链接：这些文件只在${where}（见下面「会删掉这些位置的内容」）`
+        : "没有找到其他位置的硬链接";
   const warn: string[] = [];
   const blocked = s.unreachable ?? [];
   if (blocked.length) {
@@ -634,6 +637,111 @@ export function scanNotes(
   if (s.incomplete) warn.push("没找完（文件太多或用时太长）：没找到的链接不会删");
   warn.push(...(s.notes ?? []));
   return { found, warn };
+}
+
+/**
+ * 每个文件的链接数都知道、都对得上记着的路径（没有看不到的、没有别的整理记录在用的）时，这些文件只在哪里：「种子的数据和库里」
+ * 「库里」「种子的数据里」；对不全时为空。
+ */
+function onlyIn(s: LinkScan): string {
+  if (!s.targets.length || (s.kept ?? []).length) return "";
+  const kinds = new Set<string>();
+  for (const t of s.targets) {
+    if (!t.nlink_known || t.missing !== 0 || (t.kept ?? []).length) return "";
+    for (const src of t.sources ?? []) kinds.add(src.kind);
+  }
+  if (kinds.has("record") && kinds.has("torrent")) return "种子的数据和库里";
+  if (kinds.has("record")) return "库里";
+  return kinds.has("torrent") ? "种子的数据里" : "";
+}
+
+/** 会删掉（或这次留着）的一处：label 是什么，path 是目录或路径，meta 是几个文件、多大 */
+export interface DeleteLocation {
+  label: string;
+  path: string;
+  meta: string;
+}
+
+/** 一组里最多列几个目录，多的并成一行「另外 N 个目录」 */
+const MAX_DIRS = 5;
+
+const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "") || p;
+
+/** 按目录归并：每个目录一行（目录按字母排），meta 由那几个路径算 */
+function byDir(
+  label: string,
+  paths: readonly string[],
+  meta: (ps: string[]) => string,
+): DeleteLocation[] {
+  const dirs = new Map<string, string[]>();
+  for (const p of paths) dirs.set(dirOf(p), [...(dirs.get(dirOf(p)) ?? []), p]);
+  const keys = [...dirs.keys()].sort();
+  const out = keys.slice(0, MAX_DIRS).map((d) => ({ label, path: d, meta: meta(dirs.get(d)!) }));
+  if (keys.length > MAX_DIRS) {
+    const rest = keys.slice(MAX_DIRS).flatMap((d) => dirs.get(d)!);
+    out.push({ label, path: `另外 ${keys.length - MAX_DIRS} 个目录`, meta: meta(rest) });
+  }
+  return out;
+}
+
+/**
+ * 这次删除会删掉哪些位置的内容（del）与这次留着的（keep）：库里的文件按目录（连整理时放进去的字幕、NFO 与图片），没勾的写进留着；
+ * 连数据删的种子写它的数据在下载器里的路径，只删种子、数据留着的（共用数据、彻底删除复查出要留着的）写进留着；彻底删除再加上
+ * 查找到的辅种的数据与其他位置的硬链接（不删的、算在辅种里的不重复列）。彻底删除还没查找完时 pending 为真。
+ */
+export function deleteLocations(
+  req: DeleteRequest,
+  p: DeletePreview,
+  s: LinkScan | null,
+  purge: boolean,
+  held: Set<string> = heldLinks(s, req),
+): { del: DeleteLocation[]; keep: DeleteLocation[]; pending: boolean } {
+  const ids = new Set(req.history_ids);
+  const filesMeta = (files: DeleteFile[]) => (ps: string[]) => {
+    const picked = files.filter((f) => ps.includes(f.path));
+    return `${picked.length} 个文件 · ${shortSize(sizeOf(picked))}`;
+  };
+  const shown = p.files.filter((f) => f.deletable && f.state !== "missing");
+  const delFiles = shown.filter((f) => ids.has(f.id));
+  const keepFiles = shown.filter((f) => !ids.has(f.id));
+  const del = byDir(
+    "库里的文件（连字幕、NFO 与图片）",
+    delFiles.map((f) => f.path),
+    filesMeta(delFiles),
+  );
+  const keep = byDir(
+    "库里的文件",
+    keepFiles.map((f) => f.path),
+    filesMeta(keepFiles),
+  );
+  const done = s?.status === "done";
+  const keepData = new Set((done ? (s?.keep_data ?? []) : []).map(torrentKey));
+  const picked = new Map(req.torrents.map((t) => [torrentKey(t), t]));
+  for (const t of p.torrents) {
+    const r = picked.get(torrentKey(t));
+    if (!r) continue;
+    const row = {
+      label: ["种子的数据", t.site, t.downloader].filter(Boolean).join(" · "),
+      path: t.path || t.title,
+    };
+    if (r.delete_data && !keepData.has(torrentKey(t)))
+      del.push({ ...row, meta: shortSize(t.size) });
+    else keep.push({ ...row, meta: "只删种子、数据留着" });
+  }
+  if (purge && done && s) {
+    const covered = new Set<string>();
+    for (const l of s.linked_torrents) {
+      const k = torrentKey(l);
+      if (!l.present || !picked.has(k)) continue;
+      for (const path of l.paths) covered.add(path);
+      const label = ["辅种的数据", l.name || l.hash, l.downloader].filter(Boolean).join(" · ");
+      if (keepData.has(k)) keep.push(...byDir(label, l.paths, () => "只删种子、数据留着"));
+      else del.push(...byDir(label, l.paths, (ps) => `${ps.length} 个文件`));
+    }
+    const links = extraPaths(s).filter((path) => !held.has(path) && !covered.has(path));
+    del.push(...byDir("其他位置的硬链接", links, (ps) => `${ps.length} 个链接`));
+  }
+  return { del, keep, pending: purge && !done };
 }
 
 /** 查找结果里有做不了的原因时，彻底删除不能点 */
