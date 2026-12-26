@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0](https://github.com/sunerpy/pt-tools/compare/v1.5.0...v1.6.0) (2026-12-26)
+
+
+### Features
+
+* **brush:** 刷流在磁盘保底之外留出空间给追剧等推送，追剧被磁盘拦下时 30 分钟后再搜 ([#1058](https://github.com/sunerpy/pt-tools/issues/1058)) ([846fc92](https://github.com/sunerpy/pt-tools/commit/846fc925db74fa1ba9c8cbb9caa82786d0407dca))
+* **media:** 删除前列出媒体库、种子和硬链接中将删除与保留的位置 ([#1070](https://github.com/sunerpy/pt-tools/issues/1070)) ([121fcf8](https://github.com/sunerpy/pt-tools/commit/121fcf8b7ead7e4c4669d4e8f3f905aee2ba3223))
+* **notify:** 新增企业微信智能机器人通道，经长连接收发命令与通知 ([#1054](https://github.com/sunerpy/pt-tools/issues/1054)) ([a736b86](https://github.com/sunerpy/pt-tools/commit/a736b866285aa20ab2d1ee57282ff1da6e48a91b)), refs [#1031](https://github.com/sunerpy/pt-tools/issues/1031)
+* **notify:** 新增企业微信自建应用通知通道，打开接收消息以后能收命令 ([#1053](https://github.com/sunerpy/pt-tools/issues/1053)) ([6d16ea0](https://github.com/sunerpy/pt-tools/commit/6d16ea005f848c334b0995cdc6b0c10e20bca9f8))
+* **site:** 多地址站点可以在站点设置里选首选地址 ([#1057](https://github.com/sunerpy/pt-tools/issues/1057)) ([fa2989d](https://github.com/sunerpy/pt-tools/commit/fa2989dfdfabe347b6bc7984c01bf4d81d3be33c))
+* **site:** 新增 HDU（pt.hdupt.com） ([#1052](https://github.com/sunerpy/pt-tools/issues/1052)) ([05c4d49](https://github.com/sunerpy/pt-tools/commit/05c4d49e1053cfcf3671c432fbaa7f3779aeaf55))
+* **site:** 新增 PT分享站（pt.itzmx.com） ([#1056](https://github.com/sunerpy/pt-tools/issues/1056)) ([73c351c](https://github.com/sunerpy/pt-tools/commit/73c351c8473ecf12a6116abebb238f3a1cb59722))
+* **site:** 新增烧包（ptsbao.club） ([#1051](https://github.com/sunerpy/pt-tools/issues/1051)) ([909d8b1](https://github.com/sunerpy/pt-tools/commit/909d8b1aa03a9d51526010249f4b6311c21ca9d1))
+
+
+### Bug Fixes
+
+* **site:** KEEPFRDS 标为不支持自动签到，不再请求 attendance.php ([#1055](https://github.com/sunerpy/pt-tools/issues/1055)) ([27c8941](https://github.com/sunerpy/pt-tools/commit/27c89413a26cc58c5af8e61671866b09a425f75d))
+* **site:** OurBits 的 H&R 只看种子标记，网页搜索推送记下种子的 H&R ([#960](https://github.com/sunerpy/pt-tools/issues/960)) ([04593d9](https://github.com/sunerpy/pt-tools/commit/04593d944251b8564de1de19979b114d4728ffb8))
+* **web:** 追剧与订阅、订阅详情的「删除」打开条目删除弹窗，默认只删订阅，也能连文件和硬链接一起删 ([#1060](https://github.com/sunerpy/pt-tools/issues/1060)) ([071b196](https://github.com/sunerpy/pt-tools/commit/071b1965d8c58dd620cbe3e5f8d1d3cb2cd7af43))
+
 ## [1.5.0](https://github.com/sunerpy/pt-tools/compare/v1.4.0...v1.5.0) (2026-12-19)
 
 
