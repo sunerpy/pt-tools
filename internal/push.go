@@ -46,6 +46,8 @@ type PushTorrentRequest struct {
 	Source string
 	// Meta 是调用方已经知道的种子信息（刷流从搜索结果里带来）；为空时不覆盖库里已有的值。
 	Meta *PushTorrentMeta
+	// ManualHR 只有网页搜索的 H&R 信息，不参加免费资格、体积或入场判断。
+	ManualHR *ManualPushHR
 	// ReuseExistingData 用于转移做种与辅种：数据已经在盘上。强制暂停添加（校验完才开始），
 	// 跳过磁盘预留，站点容量闸门照常（辅种记录里的原种子还在这台下载器里时不占容量，见 siteSeedingUsage）；
 	// 不写种子记录，成功后由调用方更新。
@@ -266,6 +268,11 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		// 停下这一轮）
 		key := PushReseedKey{Site: req.SiteID, Hash: torrentHash, TorrentID: cmp.Or(req.DetailID, req.TorrentID)}
 		if st := PushReseedStateOf(ctx, key); st.Result == "active" && st.DownloaderID == target.ID {
+			if req.ReseedCheck == ReseedCheckForce && req.ManualHR != nil && req.ManualHR.HasHR {
+				if rerr := upsertPushRecordTx(global.GlobalDB.DB, req, torrentHash, true); rerr != nil {
+					return nil, fmt.Errorf("已有辅种任务，补上 H&R 记录失败: %w", rerr)
+				}
+			}
 			msg := cmp.Or(st.Message, "已在下载器 "+target.Name+" 里辅种，这次没有推送")
 			return &PushTorrentResult{
 				TorrentHash: torrentHash, Status: PushStatusReseedQueued, Message: msg,
@@ -284,6 +291,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Infof("[PushTorrent] 种子已存在于下载器中，跳过: site=%s, id=%s, hash=%s, downloader=%s",
 			req.SiteID, req.TorrentID, torrentHash, target.Name)
+		if herr := req.verifyExistingHR(torrentHash); herr != nil {
+			return nil, herr
+		}
 		// 只更新已有的记录：没有记录说明不是经 pt-tools 推送的，不为编号新建一条
 		mergeTorrentExternalIDs(req.SiteID, req.TorrentID, req.IMDbID, req.DoubanID, req.Media)
 		return &PushTorrentResult{
@@ -538,6 +548,23 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 	}
 
+	// 已知有 H&R 的手动推送：下载器收下以后、记账以前进程中断，自动清理也要能保护它。
+	if record && req.ManualHR != nil && req.ManualHR.HasHR {
+		res := global.GlobalDB.DB.Model(&models.TorrentInfo{}).
+			Where("site_name = ? AND torrent_id = ? AND hr_unverified = ? AND COALESCE(has_hr, 0) = 0", req.SiteID, req.TorrentID, false).
+			UpdateColumn("hr_unverified", true)
+		if res.Error != nil {
+			release()
+			return nil, fmt.Errorf("写入 H&R 保护失败: %w", res.Error)
+		}
+		if res.RowsAffected > 0 {
+			if undo == nil {
+				undo = map[string]any{}
+			}
+			undo["hr_unverified"] = false
+		}
+	}
+
 	// 推送种子到下载器
 	// 下载器支持按 ctx 添加时用它：调用方的超时、关闭时的取消能让上传停下
 	var result downloader.AddTorrentResult
@@ -618,6 +645,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Infof("[PushTorrent] 下载器里已有这个种子，跳过: site=%s, id=%s, hash=%s, downloader=%s",
 			req.SiteID, req.TorrentID, torrentHash, target.Name)
+		if herr := req.verifyExistingHR(torrentHash); herr != nil {
+			return nil, herr
+		}
 		return &PushTorrentResult{
 			Success:     true,
 			Skipped:     true,
@@ -642,6 +672,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		taskID = torrentHash
 	}
 	cols := pushedColumns(target, taskID, req.Policy, snap, decision)
+	if hr := req.ManualHR; hr != nil && hr.HasHR {
+		cols["has_hr"], cols["hr_seed_time_h"], cols["hr_unverified"] = true, hr.hours(), false
+	}
 	maps.Copy(cols, FreshAddColumns())
 	if snap == nil {
 		maps.Copy(cols, staleFreeColumns(req.Policy.Now()))
@@ -767,6 +800,12 @@ func (k *keyedMutex) lock(key string) (unlock func()) {
 // upsertPushRecord 建或更新这次推送的种子记录（站点 + 编号）：标题、标签、分类、来源，调用方给了的体积与 H&R。
 // 不写推送状态与免费资格：那些在加入成功以后写。
 func upsertPushRecord(req PushTorrentRequest, torrentHash string) error {
+	return global.GlobalDB.WithTransaction(func(tx *gorm.DB) error {
+		return upsertPushRecordTx(tx, req, torrentHash, false)
+	})
+}
+
+func upsertPushRecordTx(tx *gorm.DB, req PushTorrentRequest, torrentHash string, onlyHR bool) error {
 	now := time.Now()
 	source := req.Source
 	if source == "" {
@@ -790,13 +829,22 @@ func upsertPushRecord(req PushTorrentRequest, torrentHash string) error {
 		torrentInfo.HRSeedTimeH = m.HRSeedTimeH
 		updateCols = append(updateCols, "torrent_size", "has_hr", "hr_seed_time_h")
 	}
-	err := global.GlobalDB.WithTransaction(func(tx *gorm.DB) error {
-		// 使用 upsert 创建或更新记录
-		return tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},
-			DoUpdates: clause.AssignmentColumns(updateCols),
-		}).Create(torrentInfo).Error
-	})
+	updates := clause.AssignmentColumns(updateCols)
+	// 改为辅种：登记任务时就记下标记，后续不会走普通推送的成功记账。
+	if hr := req.ManualHR; req.ReseedCheck == ReseedCheckForce && hr != nil && hr.HasHR {
+		torrentInfo.HasHR, torrentInfo.HRSeedTimeH = true, hr.SeedTimeH
+		if onlyHR {
+			// 任务已经在进行，只补标，保留原来的标题、来源等。
+			updates = nil
+		}
+		updates = append(updates, clause.Assignments(map[string]any{
+			"has_hr": true, "hr_seed_time_h": hr.hours(), "hr_unverified": false,
+		})...)
+	}
+	err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},
+		DoUpdates: updates,
+	}).Create(torrentInfo).Error
 	if err != nil {
 		return fmt.Errorf("保存种子记录失败: %w", err)
 	}

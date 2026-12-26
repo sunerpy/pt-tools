@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/transfer"
@@ -244,6 +245,22 @@ func TestPushReseedSameHashElsewhere(t *testing.T) {
 }
 
 // 文件完全相同、已经下完的种子 A：在 A 所在的下载器里建辅种任务，同一个事务里写辅种记录；再查时不重复建。
+func TestPushReseedRollsBackWithoutHRRecord(t *testing.T) {
+	p := newPushEnv(t)
+	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)
+	req := p.query()
+	req.OnEnqueue = func(tx *gorm.DB) error {
+		return errors.New("H&R 写入失败")
+	}
+	_, err := p.svc.CheckPushReseed(p.ctx, req)
+	require.ErrorContains(t, err, "H&R 写入失败")
+	for _, model := range []any{&models.TorrentTransferJob{}, &models.ReseedRecord{}} {
+		var n int64
+		require.NoError(t, p.db.Model(model).Count(&n).Error)
+		assert.Zero(t, n)
+	}
+}
+
 func TestPushReseedCreatesJob(t *testing.T) {
 	p := newPushEnv(t)
 	p.dls[2].add("aaaa", "Movie", onDisk("Movie"), 1, downloader.TorrentSeeding)

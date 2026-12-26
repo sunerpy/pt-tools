@@ -632,6 +632,9 @@ func (s *Service) deleteOld(ctx context.Context, p *models.MediaSubscriptionTorr
 	if info.ID == 0 {
 		return "旧种子没有删（找不到种子记录，不知道有没有 H&R 要求）"
 	}
+	if info.HRUnverified {
+		return "旧种子的 H&R 标记待核实，留着做种"
+	}
 	if info.HasHR {
 		return "旧种子有 H&R 要求，留着做种"
 	}

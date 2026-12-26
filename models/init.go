@@ -64,10 +64,12 @@ type TorrentInfo struct {
 	TorrentSize      int64      `gorm:"default:0" json:"torrentSize"`             // 种子大小（字节）
 	DownloaderTaskID string     `gorm:"size:128;default:''" json:"downloaderTaskId"`
 	HasHR            bool       `gorm:"default:false" json:"hasHR"`
-	HRSeedTimeH      int        `gorm:"default:0" json:"hrSeedTimeH"` // 下载器中的任务 ID（用于暂停/删除操作）
-	CheckCount       int        `gorm:"default:0" json:"checkCount"`  // 进度检查次数
-	Seeders          int        `gorm:"default:0" json:"seeders"`
-	Leechers         int        `gorm:"default:0" json:"leechers"`
+	// HRUnverified 表示旧版漏记了单种 H&R 或推送结果未确认。不是已确认的无 H&R。
+	HRUnverified bool `gorm:"not null;default:false" json:"-"`
+	HRSeedTimeH  int  `gorm:"default:0" json:"hrSeedTimeH"` // 下载器中的任务 ID（用于暂停/删除操作）
+	CheckCount   int  `gorm:"default:0" json:"checkCount"`  // 进度检查次数
+	Seeders      int  `gorm:"default:0" json:"seeders"`
+	Leechers     int  `gorm:"default:0" json:"leechers"`
 	// PeerPauseOverridden 是做种竞争度暂停过、用户又手动开始了的种子（在下载器里或「暂停任务」页）：
 	// 自动删种的竞争度不再暂停它，其他删除条件照常
 	PeerPauseOverridden bool `gorm:"default:false" json:"peerPauseOverridden"`
@@ -145,6 +147,7 @@ type TorrentInfoArchive struct {
 	TorrentSize        int64      `json:"torrentSize"`
 	DownloaderTaskID   string     `json:"downloaderTaskId"`
 	HasHR              bool       `json:"hasHR"`
+	HRUnverified       bool       `gorm:"not null;default:false" json:"-"`
 	HRSeedTimeH        int        `json:"hrSeedTimeH"`
 	CheckCount         int        `json:"checkCount"`
 	IMDbID             string     `gorm:"column:imdb_id;size:16;default:''" json:"imdbId"`

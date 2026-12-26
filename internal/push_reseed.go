@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
@@ -76,6 +78,8 @@ type PushReseedQuery struct {
 	WaitHours int
 	// Chosen 是改为辅种（ReseedCheckForce）时用户在弹窗里同意的那个原种子（先问时报出的）；为空时自己挑
 	Chosen *PushReseedSource
+	// OnEnqueue 在新建任务的事务里登记种子，确保任务一旦可见就有 H&R 保护。只看、不建任务时不调用。
+	OnEnqueue func(tx *gorm.DB) error
 }
 
 // PushReseedSource 认一个原种子：所在的下载器与它的 info hash（网页先问时报出，用户选了改为辅种时带回来）。
@@ -242,17 +246,24 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	if len(req.ReseedTargets) > 0 {
 		targets = req.ReseedTargets
 	}
-	res, err := r.CheckPushReseed(ctx, PushReseedQuery{
+	q := PushReseedQuery{
 		Mode: req.ReseedCheck, Source: req.Policy.SourceKind, SiteID: req.SiteID, TorrentID: req.TorrentID, DetailID: req.DetailID,
 		Title: req.Title, Category: req.Category, Tags: req.Tags, InfoHash: hash, TorrentData: req.TorrentData,
 		TargetDownloaderIDs: targets, WaitHours: PushReseedWaitHours(), Chosen: req.ReseedSource,
-	})
+	}
+	if !req.KeepRecord && req.ReseedCheck == ReseedCheckForce && req.ManualHR != nil && req.ManualHR.HasHR {
+		q.OnEnqueue = func(tx *gorm.DB) error { return upsertPushRecordTx(tx, req, hash, false) }
+	}
+	res, err := r.CheckPushReseed(ctx, q)
 	if err != nil {
 		return nil, true, fmt.Errorf("推送前辅种失败: %w", err)
 	}
 	out := &PushTorrentResult{TorrentHash: hash, Message: res.Message, Reseed: &res}
 	switch res.Action {
 	case PushReseedElsewhere:
+		if err := req.verifyExistingHR(hash); err != nil {
+			return nil, true, err
+		}
 		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedElsewhere
 	case PushReseedSameData:
 		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedSameData
@@ -260,7 +271,11 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 		// 等免费、订阅这类入口的 H&R、体积、条目要记下来：辅种成了以后按这条记录认种子。写不进去时只记日志、照常回改为辅种：
 		// 任务已经建好（或认领了进行中的），报错的话入口会当成推送失败、再去推送（#973 第八轮评审）；辅种收尾时记录不在
 		// 会照 IYUU 辅种新建一条
-		if !req.KeepRecord {
+		if q.OnEnqueue != nil && !res.Created {
+			if rerr := upsertPushRecordTx(global.GlobalDB.DB, req, hash, true); rerr != nil {
+				return nil, true, fmt.Errorf("已有辅种任务，补上 H&R 记录失败: %w", rerr)
+			}
+		} else if !req.KeepRecord && q.OnEnqueue == nil {
 			if err := upsertPushRecord(req, hash); err != nil {
 				sLogger().Warnf("[推送前辅种] 改为辅种以后写种子记录失败: site=%s torrent_id=%s: %v", req.SiteID, req.TorrentID, err)
 			}
