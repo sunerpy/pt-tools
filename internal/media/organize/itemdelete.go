@@ -2,12 +2,15 @@ package organize
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 
 	"github.com/sunerpy/pt-tools/internal/media/serverindex"
+	"github.com/sunerpy/pt-tools/internal/media/transfer"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -31,6 +34,8 @@ const (
 	FileMissing = "missing"
 	// FileChanged 是换成了别的文件或改过：删的时候留着
 	FileChanged = "changed"
+	// FileUnknown 表示无法检查文件（例如暂时无法访问的挂载点）。
+	FileUnknown = "unknown"
 )
 
 // LibraryFile 是删除预览里的一条整理记录在库里的文件。Deletable 为假时不能在这里连文件删（Note 写明原因）；
@@ -48,9 +53,88 @@ type LibraryFile struct {
 	State      string `json:"state"`
 	Deletable  bool   `json:"deletable"`
 	Note       string `json:"note,omitempty"`
+	// RelatedFiles 只带库里的路径和状态，不返回下载源、文件编号或摘要。空数组表示已核对，无附属文件。
+	RelatedFiles []RelatedFile `json:"related_files"`
+	// RemovalKeys 仅包含本次确认可删的目标。即使没有可删文件也返回空数组。
+	RemovalKeys []string `json:"removal_keys"`
 	// DownloaderID、InfoHash 是整理的种子（目录监控与导入的没有下载器）
 	DownloaderID uint   `json:"downloader_id,omitempty"`
 	InfoHash     string `json:"info_hash,omitempty"`
+}
+
+// RelatedFile 是删除整理记录可能涉及的字幕、刮削产物或原盘文件。
+// Conditional 是目录级的刮削文件，只有目录中不再有视频时才会清理。
+type RelatedFile struct {
+	Path        string `json:"path"`
+	Kind        string `json:"kind"`
+	State       string `json:"state"`
+	Conditional bool   `json:"conditional,omitempty"`
+}
+
+func removalState(dst, mode, id, src string) string {
+	err := transfer.CheckRemoval(dst, mode, id, src)
+	switch {
+	case err == nil:
+		return FileOurs
+	case errors.Is(err, os.ErrNotExist):
+		return FileMissing
+	case errors.Is(err, transfer.ErrNotOurs):
+		return FileChanged
+	default:
+		return FileUnknown
+	}
+}
+
+// removalKey 与 CheckRemoval 用同一种归属判断。只传短摘要，不暴露源路径或文件编号。
+func removalKey(id uint, dst, mode, fileID, src string) string {
+	if mode == models.MediaModeSymlink {
+		fileID = src
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%q|%q|%q", id, dst, mode, fileID)))
+	return base64.RawURLEncoding.EncodeToString(sum[:16])
+}
+
+// removalFiles 和 removeLibraryFiles 一样逐个检查。原盘的 TargetPath 指向目录，实际删除的是记录中的原盘文件。
+func removalFiles(r *models.MediaTransferHistory) (string, []RelatedFile, []string) {
+	_, disc := discMain(r)
+	state := FileMissing
+	keys := []string{}
+	if !disc && r.TargetPath != "" {
+		state = removalState(r.TargetPath, r.Mode, r.TargetFileID, r.SourcePath)
+		if state == FileOurs {
+			keys = append(keys, removalKey(r.ID, r.TargetPath, r.Mode, r.TargetFileID, r.SourcePath))
+		}
+	}
+	extras := decodeExtras(r.Extras)
+	out := make([]RelatedFile, 0, len(extras))
+	for _, e := range extras {
+		if e.Target == "" {
+			continue
+		}
+		kind, mode := "subtitle", r.Mode
+		switch e.Kind {
+		case extraMeta:
+			kind, mode = "meta", models.MediaModeCopy
+		case extraSiteSub:
+			mode = models.MediaModeCopy
+		case extraDisc:
+			kind = "disc"
+		}
+		v := RelatedFile{Path: e.Target, Kind: kind, State: removalState(e.Target, mode, e.FileID, e.Source), Conditional: dirShared(e, disc)}
+		if v.State == FileOurs {
+			id := r.ID
+			if v.Conditional {
+				// 同批删除时，共享海报或 NFO 会由先删的记录移交给下一条。
+				id = 0
+			}
+			keys = append(keys, removalKey(id, e.Target, mode, e.FileID, e.Source))
+		}
+		if e.Kind == extraDisc && e.Main {
+			state = v.State
+		}
+		out = append(out, v)
+	}
+	return state, out, keys
 }
 
 // Matches 报告整理记录是不是这个条目（剧集是这一季、选了集时和这几集有交集）的。
@@ -100,33 +184,25 @@ func (s *Service) LibraryFiles(ctx context.Context, q FileQuery) ([]LibraryFile,
 		if !hasLibraryFiles(r) || !q.Matches(*r) {
 			continue
 		}
+		state, related, keys := removalFiles(r)
 		f := LibraryFile{
 			ID: r.ID, Path: r.TargetPath, Library: names[r.LibraryID], Mode: r.Mode, Existing: r.Mode == models.MediaModeExisting,
-			Size: r.Size, Season: r.Season, Episode: r.Episode, EpisodeEnd: r.EpisodeEnd, State: fileState(r), Deletable: true,
-			DownloaderID: r.DownloaderID, InfoHash: r.InfoHash,
+			Size: r.Size, Season: r.Season, Episode: r.Episode, EpisodeEnd: r.EpisodeEnd, State: state, Deletable: true, RelatedFiles: related,
+			DownloaderID: r.DownloaderID, InfoHash: r.InfoHash, RemovalKeys: keys,
 		}
 		switch {
 		case r.Mode == models.MediaModeMove:
 			f.Deletable, f.Note = false, "移动整理的文件是唯一的一份，不在这里删"
 		case f.State == FileChanged:
-			f.Note = "库里的文件换成了别的或改过，删的时候留着它，只删记录"
+			f.Note = "主文件已更换或无法确认归属，留着主文件，附属文件单独核对"
 		case f.State == FileMissing:
-			f.Note = "库里已经没有这个文件了，删的是记录"
+			f.Note = "主文件已不在库里，附属文件单独核对"
+		case f.State == FileUnknown:
+			f.Note = "无法核实主文件，执行时将重新检查"
 		}
 		out = append(out, f)
 	}
 	return out, nil
-}
-
-// fileState 是整理记录在库里的文件现在的样子（见 FileOurs 等）。
-func fileState(r *models.MediaTransferHistory) string {
-	if !libraryFilePresent(r) {
-		return FileMissing
-	}
-	if ours(r) {
-		return FileOurs
-	}
-	return FileChanged
 }
 
 // libraryFilePresent 报告记录在库里的文件还在不在：原盘看主文件，软链接要指向的文件也在，别的看文件本身。

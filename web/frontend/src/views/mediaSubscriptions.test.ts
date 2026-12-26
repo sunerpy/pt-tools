@@ -402,7 +402,12 @@ describe("订阅", () => {
     q("delete-run")!.click();
     await vi.waitFor(() =>
       expect(api.deleteItem).toHaveBeenCalledWith(
-        expect.objectContaining({ subscription: "delete", history_ids: [], torrents: [] }),
+        expect.objectContaining({
+          subscription: "delete",
+          expected_subscription_ids: [1],
+          history_ids: [],
+          torrents: [],
+        }),
       ),
     );
     await vi.waitFor(() => expect(api.list.mock.calls.length).toBeGreaterThan(before));

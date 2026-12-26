@@ -37,7 +37,7 @@ import { useIsMobile } from "@/composables/useIsMobile";
 import { useTmdbImageBase } from "@/composables/useTmdbImageBase";
 import { formatShortDateTime } from "@/utils/format";
 import { posterURL } from "@/utils/media";
-import type { DeleteTarget } from "@/utils/mediaDelete";
+import { type DeleteTarget, subscriptionDeleteTarget } from "@/utils/mediaDelete";
 import { itemLink } from "@/utils/mediaItem";
 import {
   SUB_FILTERS,
@@ -119,15 +119,7 @@ const deleteOpen = ref(false);
 const deleteTarget = ref<DeleteTarget | null>(null);
 /** 删除：打开删除弹窗，范围是这部电影或这一季，默认只删订阅（见 MediaDeleteDialog） */
 function removeSub(s: Pick<Subscription, "id" | "media_type" | "tmdb_id" | "season" | "title">) {
-  deleteTarget.value = {
-    selector: {
-      media_type: s.media_type,
-      tmdb_id: s.tmdb_id,
-      season: s.media_type === "tv" ? s.season : 0,
-    },
-    title: s.title,
-    preset: { kind: "item", subscription: s.id },
-  };
+  deleteTarget.value = subscriptionDeleteTarget(s);
   deleteOpen.value = true;
 }
 

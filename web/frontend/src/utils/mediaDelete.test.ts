@@ -352,6 +352,7 @@ describe("请求体与摘要", () => {
     expect(req).toEqual({
       ...sel,
       history_ids: [1, 2, 3, 4, 5, 6],
+      expected_subscription_ids: [5],
       allow_existing: false,
       torrents: [{ downloader_id: 1, hash: "AAA", delete_data: true }],
       confirm_protected: [],

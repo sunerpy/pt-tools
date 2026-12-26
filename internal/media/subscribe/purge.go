@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sunerpy/pt-tools/internal/media/organize"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // 「彻底删除」（条目详情）：删除一部片的范围里，库里的全部文件、种子连数据、用着同一份文件的关联种子，以及在 pt-tools 看得到的
@@ -24,11 +25,12 @@ type ItemLinkScanRequest struct {
 // LinkedView 是查找到的关联种子现在的样子：能不能删按保护规则（读不到保护规则时一律受保护）；不在下载器里了的 Present 为假。
 type LinkedView struct {
 	organize.LinkedTorrent
-	Present    bool   `json:"present"`
-	Deletable  bool   `json:"deletable"`
-	Rule       string `json:"rule,omitempty"`
-	Why        string `json:"why,omitempty"`
-	Protection string `json:"protection,omitempty"`
+	LocationKey string `json:"location_key,omitempty"`
+	Present     bool   `json:"present"`
+	Deletable   bool   `json:"deletable"`
+	Rule        string `json:"rule,omitempty"`
+	Why         string `json:"why,omitempty"`
+	Protection  string `json:"protection,omitempty"`
 }
 
 // ItemLinkScan 是一次查找：查找的进度与结果，做完以后带上关联种子能不能删。
@@ -37,6 +39,11 @@ type ItemLinkScan struct {
 	LinkedTorrents []LinkedView `json:"linked_torrents"`
 	// KeepData 是做完以后现在复查出的、不管这次怎么勾都只删种子、数据留着的种子（见 definiteKeep）
 	KeepData []KeepDataNote `json:"keep_data"`
+	// SharedData 按映射后的实际文件路径分组，任一成员要保留数据时，整组都只能删任务。
+	SharedData [][]TorrentKey `json:"shared_data,omitempty"`
+	// 仅供 App 投影，复用复查已规范化的路径，避免重新访问磁盘。
+	LibraryPaths    map[string]bool `json:"-"`
+	UsesLibraryPath map[string]bool `json:"-"`
 }
 
 // KeepDataNote 是一个连数据删时只删种子、数据留着的种子与原因。
@@ -47,27 +54,52 @@ type KeepDataNote struct {
 }
 
 // withRecheck 做完的查找现在再复查一次（见 organize.PurgeCheck）：现在读不到的下载器加进 Unreachable（删除按钮跟着不能点），
-// 写上确定只删种子的种子。复查本身做不了时（查找不在了）原样回。
-func (s *Service) withRecheck(ctx context.Context, v *ItemLinkScan) {
+// 只允许勾选查找时列出、本次仍然确认的辅种。复查本身做不了时也不开放删除。
+func (s *Service) withRecheck(ctx context.Context, v *ItemLinkScan, tasks map[string]organize.PurgeTask) {
 	v.KeepData = []KeepDataNote{}
-	if v.Status != organize.LinkDone {
+	if v.Status != organize.LinkDone || len(v.Unreachable) != 0 {
 		return
 	}
 	chk, err := s.cfg.Deleter.PurgeCheck(ctx, v.ID)
 	if err != nil {
+		v.Unreachable = append(v.Unreachable, "复查没有完成，请重新查找")
 		return
 	}
-	v.Unreachable = slices.Clone(v.Unreachable)
-	for _, u := range chk.Unreachable {
-		if !slices.Contains(v.Unreachable, u) {
-			v.Unreachable = append(v.Unreachable, u)
+	v.Unreachable = chk.Unreachable
+	v.LibraryPaths = make(map[string]bool, len(chk.RecordIDs))
+	v.UsesLibraryPath = map[string]bool{}
+	for p, ids := range chk.RecordIDs {
+		if len(ids) > 0 {
+			v.LibraryPaths[p] = true
 		}
 	}
+	for k, paths := range chk.Uses {
+		if slices.ContainsFunc(paths, func(p string) bool { return v.LibraryPaths[p] }) {
+			v.UsesLibraryPath[k] = true
+		}
+	}
+	// 查找结果可能复用，无法映射的种子、停用目录与共用关系以本次复查为准。
+	v.Notes, v.RetainedPaths = chk.Notes, chk.RetainedPaths()
+	v.Partial, v.Unknown = chk.Partial, chk.Unknown
+	listed := map[string]bool{}
+	for _, l := range v.Linked {
+		listed[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = true
+	}
+	v.Linked = []organize.LinkedTorrent{}
+	for _, l := range chk.Linked {
+		if listed[organize.TorrentUseKey(l.DownloaderID, l.Hash)] {
+			v.Linked = append(v.Linked, l)
+		} else {
+			l.Reason = "查找结束后才发现，本次保留"
+			v.Unknown = append(v.Unknown, l)
+		}
+	}
+	v.LinkedTorrents = s.linkedViews(ctx, v.Linked, tasks)
+	v.SharedData = sharedDataGroups(chk.Uses)
 	keep := definiteKeep(chk)
 	for _, k := range slices.Sorted(maps.Keys(keep)) {
-		dl, hash, _ := strings.Cut(k, "|")
-		id, _ := strconv.ParseUint(dl, 10, 64)
-		v.KeepData = append(v.KeepData, KeepDataNote{DownloaderID: uint(id), Hash: hash, Reason: keep[k]})
+		key := useKey(k)
+		v.KeepData = append(v.KeepData, KeepDataNote{DownloaderID: key.DownloaderID, Hash: key.Hash, Reason: keep[k]})
 	}
 }
 
@@ -158,15 +190,12 @@ func (s *Service) LinkScan(ctx context.Context, id string) (*ItemLinkScan, error
 // 按保护规则写能不能删，再复查一次（见 withRecheck）。
 func (s *Service) itemScanView(ctx context.Context, v organize.LinkScanView) *ItemLinkScan {
 	out := &ItemLinkScan{LinkScanView: v, LinkedTorrents: []LinkedView{}, KeepData: []KeepDataNote{}}
-	if v.Status == organize.LinkDone {
-		out.LinkedTorrents = s.linkedViews(ctx, v.Linked)
-		s.withRecheck(ctx, out)
-	}
+	s.withRecheck(ctx, out, nil)
 	return out
 }
 
 // linkedViews 现读这些种子所在的下载器，写上还在不在、按保护规则能不能删（读不到保护规则时一律受保护）。
-func (s *Service) linkedViews(ctx context.Context, list []organize.LinkedTorrent) []LinkedView {
+func (s *Service) linkedViews(ctx context.Context, list []organize.LinkedTorrent, tasks map[string]organize.PurgeTask) []LinkedView {
 	out := make([]LinkedView, 0, len(list))
 	if len(list) == 0 {
 		return out
@@ -182,21 +211,29 @@ func (s *Service) linkedViews(ctx context.Context, list []organize.LinkedTorrent
 		}
 		if live != nil {
 			if t, found := live.byHash[strings.ToLower(l.Hash)]; found {
-				lv.Present = true
-				if g == nil {
-					lv.Rule, lv.Why = "unknown", "读不到删种的保护规则"
-					if gerr != nil {
-						lv.Protection = gerr.Error()
-					}
-				} else {
-					p := g.Check(t)
-					lv.Deletable, lv.Rule, lv.Why, lv.Protection = p.Rule == "", p.Rule, protectWhy(p, t), p.Text
-				}
+				lv.inspect(t, g, gerr, tasks)
+				lv.LocationKey = torrentLocationKey(t)
 			}
 		}
 		out = append(out, lv)
 	}
 	return out
+}
+
+func (v *LinkedView) inspect(t downloader.Torrent, g Guard, gerr error, tasks map[string]organize.PurgeTask) {
+	v.Present = true
+	if g == nil {
+		v.Rule, v.Why = "unknown", "读不到删种的保护规则"
+		if gerr != nil {
+			v.Protection = gerr.Error()
+		}
+	} else {
+		p := g.Check(t)
+		v.Deletable, v.Rule, v.Why, v.Protection = p.Rule == "", p.Rule, protectWhy(p, t), p.Text
+	}
+	if tasks != nil {
+		tasks[organize.TorrentUseKey(v.DownloaderID, v.Hash)] = organize.PurgeTask{Location: organize.PurgeLocationOf(t), Protected: !v.Deletable}
+	}
 }
 
 // checkPurge 核对彻底删除的请求：查找做完了、范围没变（指纹相同）、库里能删的文件全选了；回现在仍在用这些文件的关联种子
@@ -243,6 +280,58 @@ func (s *Service) purgeCheck(ctx context.Context, id string) (*organize.PurgeChe
 	return chk, nil
 }
 
+// useKey 解析由 organize.TorrentUseKey 生成的内部键。
+func useKey(k string) TorrentKey {
+	dl, hash, _ := strings.Cut(k, "|")
+	id, _ := strconv.ParseUint(dl, 10, 64)
+	return TorrentKey{DownloaderID: uint(id), Hash: hash}
+}
+
+func usersByPath(uses map[string][]string) map[string][]string {
+	users := map[string][]string{}
+	for k, paths := range uses {
+		for _, p := range paths {
+			users[p] = append(users[p], k)
+		}
+	}
+	return users
+}
+
+// sharedDataGroups 按实际路径分组，不同路径的硬链接各自处理。整季包可能分别与两个单集共用文件，
+// 任一个单集需要保留时，整季包和另一个单集也不能连数据删除。每个实际路径只展开一次。
+func sharedDataGroups(uses map[string][]string) [][]TorrentKey {
+	users := usersByPath(uses)
+	seen := map[string]bool{}
+	var out [][]TorrentKey
+	for _, k := range slices.Sorted(maps.Keys(uses)) {
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		group := []string{k}
+		for i := 0; i < len(group); i++ {
+			for _, p := range uses[group[i]] {
+				for _, other := range users[p] {
+					if !seen[other] {
+						seen[other] = true
+						group = append(group, other)
+					}
+				}
+				delete(users, p)
+			}
+		}
+		if len(group) > 1 {
+			slices.Sort(group)
+			keys := make([]TorrentKey, 0, len(group))
+			for _, key := range group {
+				keys = append(keys, useKey(key))
+			}
+			out = append(out, keys)
+		}
+	}
+	return out
+}
+
 // definiteKeep 是不管这次怎么勾都要留数据的种子（下载器编号|hash → 原因）：种子里还有这次没选的内容（Restricted）；数据文件是范围以外的
 // 整理记录在用的（Pinned）；数据在停用的下载器的目录里；用着同一个路径的还有只用着一部分、可能在用的种子（这两种不删）。
 func definiteKeep(chk *organize.PurgeCheck) map[string]string {
@@ -251,12 +340,7 @@ func definiteKeep(chk *organize.PurgeCheck) map[string]string {
 	for _, l := range slices.Concat(chk.Partial, chk.Unknown) {
 		never[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = l.Name
 	}
-	users := map[string][]string{}
-	for k, paths := range chk.Uses {
-		for _, p := range paths {
-			users[p] = append(users[p], k)
-		}
-	}
+	users := usersByPath(chk.Uses)
 	for k, paths := range chk.Uses {
 		if _, skip := never[k]; skip {
 			continue
@@ -275,6 +359,10 @@ func definiteKeep(chk *organize.PurgeCheck) map[string]string {
 			}
 			if z := chk.ZoneOf(p); z != "" {
 				reason = "数据在停用的下载器「" + z + "」的目录里"
+				break
+			}
+			if why := chk.Retained[p]; why != "" {
+				reason = why
 				break
 			}
 			for _, u := range users[p] {
@@ -308,18 +396,18 @@ func (s *Service) keepDataOf(ctx context.Context, chk *organize.PurgeCheck, allo
 			list = append(list, organize.LinkedTorrent{DownloaderID: t.DownloaderID, Hash: t.Hash})
 		}
 	}
+	return keepDataForViews(chk, allowed, torrents, confirmed, s.linkedViews(ctx, list, nil))
+}
+
+// 复用刚核对过任务和保护状态的下载器快照，避免两份判断来自不同的任务。
+func keepDataForViews(chk *organize.PurgeCheck, allowed []*torrentRef, torrents []DeleteTorrentReq, confirmed map[TorrentKey]bool, views []LinkedView) map[TorrentKey]string {
+	out := map[TorrentKey]string{}
 	// 会连数据删的：请求里连数据删的、能删的、现在还在、不受保护或确认了的
-	will := map[string]bool{}
-	for _, v := range s.linkedViews(ctx, list) {
+	will := map[TorrentKey]bool{}
+	for _, v := range views {
 		k := TorrentKey{DownloaderID: v.DownloaderID, Hash: strings.ToLower(v.Hash)}
 		if v.Present && (v.Deletable || confirmed[k]) {
-			will[organize.TorrentUseKey(v.DownloaderID, v.Hash)] = true
-		}
-	}
-	users := map[string][]string{}
-	for k, paths := range chk.Uses {
-		for _, p := range paths {
-			users[p] = append(users[p], k)
+			will[k] = true
 		}
 	}
 	names := map[string]string{}
@@ -333,28 +421,26 @@ func (s *Service) keepDataOf(ctx context.Context, chk *organize.PurgeCheck, allo
 	}
 	definite := definiteKeep(chk)
 	for _, t := range torrents {
-		if !t.DeleteData {
-			continue
-		}
 		k := organize.TorrentUseKey(t.DownloaderID, t.Hash)
-		if why := definite[k]; why != "" {
+		if why := definite[k]; t.DeleteData && why != "" {
 			out[t.TorrentKey] = why
+		} else if t.DeleteData && !will[t.TorrentKey] {
+			out[t.TorrentKey] = "未能确认可以删除种子"
+		}
+	}
+	for _, group := range sharedDataGroups(chk.Uses) {
+		i := slices.IndexFunc(group, func(k TorrentKey) bool { return !will[k] || out[k] != "" })
+		if i < 0 {
 			continue
 		}
-		for _, p := range chk.Uses[k] {
-			for _, u := range users[p] {
-				if u == k || will[u] {
-					continue
-				}
-				name := names[u]
-				if name == "" {
-					name = u
-				}
-				out[t.TorrentKey] = "数据还有种子「" + name + "」在用"
-				break
-			}
-			if out[t.TorrentKey] != "" {
-				break
+		k := organize.TorrentUseKey(group[i].DownloaderID, group[i].Hash)
+		name := names[k]
+		if name == "" {
+			name = k
+		}
+		for _, key := range group {
+			if will[key] && out[key] == "" {
+				out[key] = "数据还有种子「" + name + "」在用"
 			}
 		}
 	}
@@ -362,14 +448,23 @@ func (s *Service) keepDataOf(ctx context.Context, chk *organize.PurgeCheck, allo
 }
 
 // purgeLinks 在种子与库文件删完以后删查找到的其他位置的链接，结果写进 res.Links；出错时写一步失败。
-func (s *Service) purgeLinks(ctx context.Context, id string, res *DeleteResult) {
+func (s *Service) purgeLinks(ctx context.Context, id string, res *DeleteResult, uses map[string][]string) {
 	var deleted []organize.LinkTorrent
+	removed := map[string]bool{}
 	for _, st := range res.Steps {
 		if st.Kind == DeleteStepTorrent && st.OK && st.dataDeleted {
 			deleted = append(deleted, organize.LinkTorrent{DownloaderID: st.DownloaderID, Hash: st.Hash})
+			removed[organize.TorrentUseKey(st.DownloaderID, st.Hash)] = true
 		}
 	}
-	p, err := s.cfg.Deleter.PurgeLinks(ctx, id, deleted)
+	// 复查到最后一步之间，没勾的种子也可能被别处移除。仅释放本次确实连数据删除了的任务。
+	var retained []string
+	for k, paths := range uses {
+		if !removed[k] {
+			retained = append(retained, paths...)
+		}
+	}
+	p, err := s.cfg.Deleter.PurgeLinks(ctx, id, deleted, retained...)
 	if err != nil {
 		res.add(DeleteStep{Kind: DeleteStepLinks, Target: "其他位置的硬链接", Message: err.Error()})
 		return

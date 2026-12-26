@@ -5605,6 +5605,14 @@ export interface DeleteSelector {
 }
 
 /** 删除预览里的一条库文件（整理记录）：state 是 ours（当初放的）、missing（不在了）、changed（换成了别的，删的时候留着） */
+export interface DeleteRelatedFile {
+  path: string;
+  kind: "subtitle" | "meta" | "disc";
+  state: "ours" | "missing" | "changed" | "unknown";
+  /** 整个目录共用，删到目录内不再有视频时再清理。 */
+  conditional?: boolean;
+}
+
 export interface DeleteFile {
   id: number;
   path: string;
@@ -5615,7 +5623,10 @@ export interface DeleteFile {
   season: number;
   episode: number;
   episode_end: number;
-  state: "ours" | "missing" | "changed";
+  state: DeleteRelatedFile["state"];
+  related_files?: DeleteRelatedFile[];
+  /** 已核对的可删文件摘要，空数组表示只有记录可以删除。 */
+  removal_keys?: string[];
   deletable: boolean;
   note?: string;
   downloader_id?: number;
@@ -5627,8 +5638,12 @@ export interface DeleteFile {
  * （默认不勾）；shares 是同一台下载器里和它共用数据的种子
  */
 export interface DeleteTorrent extends ItemTorrent {
+  /** 下载任务及位置的摘要，提交时原样返回供主机复查。 */
+  location_key?: string;
   /** 种子的数据在下载器里的路径（内容路径，没有时是保存路径 + 名字）：连数据删时删的就是它 */
   path?: string;
+  /** 下载数据本身也是库文件时的记录编号，普通硬链接的两个路径各自独立。 */
+  library_file_ids?: number[];
   rule?: string;
   why?: string;
   covers_more: boolean;
@@ -5660,8 +5675,12 @@ export type DeleteSubscriptionAction = "pause" | "delete" | "keep";
  */
 export interface DeleteRequest extends DeleteSelector {
   history_ids: number[];
+  /** 预览里的全部订阅编号。空数组表示当时没有订阅，变更后必须重新预览。 */
+  expected_subscription_ids: number[];
+  /** 选中记录的可删文件摘要。未提供时兼容旧版预览。 */
+  expected_removal_keys?: string[];
   allow_existing: boolean;
-  torrents: (TorrentKey & { delete_data: boolean })[];
+  torrents: (TorrentKey & { delete_data: boolean; location_key?: string })[];
   confirm_protected: TorrentKey[];
   subscription: DeleteSubscriptionAction;
   purge?: boolean;
@@ -5750,6 +5769,7 @@ export interface LinkedTorrent {
 
 /** 查找结果里的关联种子现在的样子：不在下载器里了的 present 为假；能不能删按保护规则 */
 export interface LinkedTorrentView extends LinkedTorrent {
+  location_key?: string;
   present: boolean;
   deletable: boolean;
   rule?: string;
@@ -5776,8 +5796,12 @@ export interface LinkScan {
   partial: LinkedTorrent[];
   /** 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载） */
   unreachable: string[];
-  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按种子名、文件名与大小判断） */
+  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，按文件列表中的文件名和大小核对） */
   notes: string[];
+  /** 查找和复查已经确定要保留的文件，目录或种子后来变动也不扩大删除范围。 */
+  retained_paths?: { path: string; reason: string }[];
+  /** 按实际路径分组，一组内任一种子要保留数据就不能删除这组的文件。 */
+  shared_data?: TorrentKey[][];
   /** 做完以后复查出的、不管怎么勾都只删种子、数据留着的种子与原因 */
   keep_data?: { downloader_id: number; hash: string; reason: string }[];
   /** 其他位置的链接数与它们的大小（不算 kept） */

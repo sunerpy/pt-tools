@@ -74,7 +74,7 @@ func TestLinkDetectPartialAndUnmapped(t *testing.T) {
 	assert.Equal(t, "uuuu", v.Unknown[0].Hash)
 	assert.Equal(t, []string{a, pack}, v.Unknown[0].Paths)
 	assert.Equal(t, "路径换不成本地路径，文件名与大小对得上", v.Unknown[0].Reason)
-	assert.Equal(t, []string{"下载器「qb」有 2 个种子的路径换不成本地路径（没有对应的路径映射）：只按种子名、文件名与大小判断它们在不在用这些文件，其中 1 个对得上、当成可能在用，配上路径映射才认得准"}, v.Notes)
+	assert.Equal(t, []string{"下载器「qb」有 2 个种子的路径换不成本地路径（没有对应的路径映射）：逐个核对文件名和大小后，其中 1 个可能在用这些文件，配上路径映射才能确认"}, v.Notes)
 	assert.Empty(t, v.Unreachable)
 
 	chk, err := e.svc.PurgeCheck(e.ctx, v.ID)
@@ -120,7 +120,7 @@ func TestLinkDetectUnmappedNoMatch(t *testing.T) {
 	v = e.waitLink(v.ID)
 	require.Equal(t, LinkDone, v.Status, v.Error)
 	assert.Empty(t, v.Unknown)
-	assert.Equal(t, []string{"下载器「qb」有 1 个种子在 pt-tools 看不到的目录里（没挂进 pt-tools，或者没配路径映射）：按种子名、文件名与大小都对不上这次的文件，不影响这次删除"}, v.Notes)
+	assert.Equal(t, []string{"下载器「qb」有 1 个种子在 pt-tools 看不到的目录里（没挂进 pt-tools，或者没配路径映射）：逐个核对文件名和大小后均未匹配，不影响这次删除"}, v.Notes)
 }
 
 // 按记录认的种子（ByRecords）：正片里有这次没选的集时，只查找和范围里的记录是同一个文件的数据文件，别的集不算，复查里写明它
