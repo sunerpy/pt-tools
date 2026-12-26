@@ -349,6 +349,9 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 	if req.QuietHoursEnd != nil {
 		updates["quiet_hours_end"] = *req.QuietHoursEnd
 	}
+	q := s.db.WithContext(ctx).Model(&models.NotificationConf{}).Where("id = ?", id)
+	guarded := false
+	revoke := req.Enabled != nil && !*req.Enabled
 	// 改了配置或类型时，用合并后的配置按（新的）类型检查一遍再存
 	if req.ChannelType != nil || len(req.ConfigJSON) > 0 {
 		// 合并策略：解密 DB 现有配置 → 与 partial 新值 merge（新值覆盖、缺失键保留）→ 重新加密。
@@ -361,6 +364,13 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 			return fmt.Errorf("查询通道失败: %w", err)
 		}
 
+		typ := existingRow.ChannelType
+		if req.ChannelType != nil {
+			typ = *req.ChannelType
+			if typ != existingRow.ChannelType && (weComChannel(typ) || weComChannel(existingRow.ChannelType)) {
+				return fmt.Errorf("%w: 不能切换企业微信通道类型，请新建通道并重新绑定", ErrInvalidConf)
+			}
+		}
 		existingMap := map[string]json.RawMessage{}
 		var existingPlain []byte
 		if existingRow.ConfigJSON != "" {
@@ -372,6 +382,9 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 			if len(plain) > 0 {
 				if perr := json.Unmarshal(plain, &existingMap); perr != nil {
 					return fmt.Errorf("解析旧配置失败: %w", perr)
+				}
+				if existingMap == nil {
+					existingMap = map[string]json.RawMessage{}
 				}
 			}
 		}
@@ -390,16 +403,22 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 		if merr != nil {
 			return fmt.Errorf("合并配置失败: %w", merr)
 		}
-		typ := existingRow.ChannelType
-		if req.ChannelType != nil {
-			typ = *req.ChannelType
-		}
 		prepared, perr := s.prepareConf(typ, existingPlain, merged)
 		if perr != nil {
 			return perr
 		}
 		if err := s.checkConf(typ, prepared); err != nil {
 			return err
+		}
+		if weComChannel(typ) {
+			guarded = true
+			q, perr = guardWeComIdentity(q, existingRow, existingPlain, prepared)
+			if perr != nil {
+				return perr
+			}
+		}
+		if typ == "wecom_app" && weComCallbackChanged(existingPlain, prepared) {
+			revoke = true
 		}
 		// 补全改了配置（例如换成企业微信自建应用、打开接收消息）时，只改了类型也要存
 		if len(req.ConfigJSON) > 0 || !bytes.Equal(prepared, merged) {
@@ -413,13 +432,18 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 	if len(updates) == 0 {
 		return nil
 	}
-	res := s.db.WithContext(ctx).Model(&models.NotificationConf{}).
-		Where("id = ?", id).Updates(updates)
+	res := q.Updates(updates)
 	if res.Error != nil {
 		return fmt.Errorf("更新通知通道失败: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
+		if guarded {
+			return fmt.Errorf("%w: 通道配置已变化或尚有旧绑定，请刷新后重试。更换身份请新建通道并重新绑定", ErrInvalidConf)
+		}
 		return ErrConfNotFound
+	}
+	if revoke {
+		s.revokeCallback(id)
 	}
 	publishNotificationConfigChanged()
 	return nil
@@ -436,8 +460,16 @@ func (s *notificationService) DeleteConf(ctx context.Context, id uint) error {
 	if res.RowsAffected == 0 {
 		return ErrConfNotFound
 	}
+	s.revokeCallback(id)
 	publishNotificationConfigChanged()
 	return nil
+}
+
+// 配置事件可能延迟或合并。写库成功后同步撤下旧入口，保存失败仍由原通道接收。
+func (s *notificationService) revokeCallback(id uint) {
+	if m, ok := s.manager.(interface{ RevokeCallback(uint) }); ok {
+		m.RevokeCallback(id)
+	}
 }
 
 func (s *notificationService) TestConf(ctx context.Context, id uint) error {

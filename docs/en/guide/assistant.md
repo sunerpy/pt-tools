@@ -183,11 +183,11 @@ With [Voltip](https://voltip.firlab.app/)'s local service connected, the chat pa
 
 With **Notification channels (ChatOps)** turned on in **System → AI assistant settings**, messages from bound Telegram, QQ, Feishu and WeCom accounts that are not commands (do not start with `/`) go to the AI assistant; commands stay commands.
 
-- Each binding keeps using one conversation, so earlier turns are part of the context; send `/newchat` to start a new one (after the previous answer finishes).
-- The answer is generated in the background and sent when it is ready. A binding gets one answer at a time: a message sent while the previous question is still being answered gets a "still answering" reply.
-- Before an action that changes something, the assistant sends "Please confirm: …". Reply "yes" (or "ok", "confirm", 确认) to run it; any other reply cancels the action. If the confirmation wait passes, it does not run and you get a timeout notice.
-- Only admin bindings can run actions; for other bindings the assistant does not get those tools. Today every completed binding is an admin, see [ChatOps quick start](chatops-quickstart.md).
-- Messages to the assistant are recorded in the action audit with the command `assistant` (without the text); executed actions get their own entry with the channel "AI assistant" and the user `chatops:<binding id>`.
+- Each linked account has its own conversation. With the WeCom AI bot, a member has a separate conversation for direct messages and for each group. A reply in a group cannot approve or cancel a pending action in a direct message. Older bot conversations did not distinguish chats, so each chat starts fresh after upgrading.
+- The assistant remembers previous turns and answers one question at a time in each conversation. Once the current answer is ready, send `/newchat` to start over. With the WeCom AI bot this resets only the current chat.
+- When prompted to confirm a change, reply "yes" (or "ok", "confirm", 确认) in the original conversation. A different reply there cancels the action. The action also expires if you do not reply in time.
+- Only administrator bindings have access to tools that make changes. See [ChatOps quick start](chatops-quickstart.md).
+- The action audit records messages under the command `assistant` without storing the text. Executed actions have separate entries with the channel "AI assistant" and the user `chatops:<binding id>`. For the WeCom AI bot, the user field also includes a short identifier that distinguishes chats while keeping the raw chat ID private.
 - Replies in notification channels are plain text; long answers are sent as several messages (up to 4; anything beyond that is left out).
 
 ## In the app

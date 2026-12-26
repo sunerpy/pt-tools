@@ -69,10 +69,11 @@ func deleteHandler(_ context.Context, args []string, src chatops.Source) (chatop
 		return okReply(tr(fsrc.ReplyLang, "已删除 "+torrentID, "deleted "+torrentID)), nil
 	}
 
-	svc.Sessions.Set(src.ChannelType, src.ChannelConfID, src.ChannelUserID, chatops.SessionState{
-		Step:    "confirm_delete",
-		Data:    torrentID,
-		Handler: confirmHandler,
+	svc.Sessions.SetFor(src, chatops.SessionState{
+		AdminOnly: true,
+		Step:      "confirm_delete",
+		Data:      torrentID,
+		Handler:   confirmHandler,
 	}, deleteConfirmTTL)
 
 	zh := "确认删除 " + torrentID

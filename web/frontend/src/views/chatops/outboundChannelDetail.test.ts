@@ -158,4 +158,43 @@ describe("只出站通道的详情", () => {
     const values = [...document.querySelectorAll<HTMLInputElement>("input")].map((i) => i.value);
     expect(values).not.toContain(key);
   });
+
+  it.each([
+    {
+      type: "wecom_app",
+      config: { corp_id: "ww1", agent_id: 123 },
+      fields: ["corp_id", "agent_id"],
+    },
+    { type: "wecom_aibot", config: { bot_id: "bot-1" }, fields: ["bot_id"] },
+  ])("$type 已保存的身份不可改，仍可轮换 Secret", async ({ type, config, fields }) => {
+    api.get.mockResolvedValue({
+      id: 7,
+      channel_type: type,
+      name: "企业微信",
+      enabled: true,
+      config_json: { ...config, secret: "current" },
+    });
+    await mountDetail();
+    await vi.waitFor(() => expect(input("cred-secret").value).toBe("current"));
+    for (const field of fields) expect(input(`cred-${field}`).disabled).toBe(true);
+    expect(input("cred-secret").disabled).toBe(false);
+    expect(document.body.textContent).toContain("新建通道并重新绑定");
+  });
+
+  it("企业微信空配置允许首次填写身份", async () => {
+    api.get.mockResolvedValue({
+      id: 7,
+      channel_type: "wecom_aibot",
+      name: "企业微信",
+      enabled: false,
+      config_json: {},
+    });
+    await mountDetail();
+    await vi.waitFor(() => expect(input("cred-bot_id").disabled).toBe(false));
+    const botID = input("cred-bot_id");
+    botID.value = "bot-1";
+    botID.dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(input("cred-bot_id").value).toBe("bot-1"));
+    expect(botID.disabled).toBe(false);
+  });
 });

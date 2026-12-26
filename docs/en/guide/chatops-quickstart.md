@@ -6,7 +6,7 @@ pt-tools has a built-in ChatOps layer: from a private chat in **QQ**, **Telegram
 
 ## Overview
 
-The idea is the same as in Hermes or MoviePilot: you send a command to a bot in a chat app you already use, the bot calls pt-tools' services and replies with the result. The whole exchange happens in a private chat, so the web UI port never needs to be exposed.
+Send a command to the bot in your chat app. It calls pt-tools' services and replies with the result. Use a private chat or mention the bot in a group on channels that support group chats.
 
 Highlights:
 
@@ -94,6 +94,8 @@ Every command starts with `/` and is sent in the private chat. Commands are case
 | `/today`                 | Episodes of your subscriptions airing today and films released today, and whether each is in the library; `/今日` works too, see [the subscription calendar](media-detail.md#bot-and-daily-report) | User       |
 | `/unlock <id> <episode>` | Lets one episode of a followed show use another version (outside the version lock) and searches right away                                                                                         | Admin      |
 | `/newchat`               | Starts a new AI assistant conversation; later messages carry no earlier context, see [AI assistant](assistant.md)                                                                                  | User       |
+
+> **Multi-step commands** require the same linked account and chat throughout. For example, if you start `/delete` in a private chat, send `YES` there within five minutes. A message in a group cannot confirm or cancel that deletion. Each group has its own pending commands. Start over after linking your account again. You still need admin permission to confirm an admin command.
 
 > **Rate limit**: by default each user can send at most 10 commands a minute. Further commands are silently dropped, with no error reply, so nothing is revealed to the sender.
 

@@ -586,7 +586,8 @@ func TestInbox_QueueFullAsksForRetry(t *testing.T) {
 	f := newFakeWeCom(t)
 	rec := newRecorder()
 	rec.block = make(chan struct{})
-	defer close(rec.block)
+	release := sync.OnceFunc(func() { close(rec.block) })
+	defer release()
 	ch := newReceiver(t, f, 8, receiverConfig(""), rec)
 	ts := strconv.FormatInt(sampleNow.Unix(), 10)
 	post := func(id string) int {
@@ -601,8 +602,116 @@ func TestInbox_QueueFullAsksForRetry(t *testing.T) {
 	// 排着的满了：回 503 让企业微信重发，去重记录不留，重发时照常收
 	assert.Equal(t, http.StatusServiceUnavailable, post("99"))
 	assert.False(t, seen.check(testScopeKey("99")), "没收下的不记进去重表")
+	// 队列跨实例交接，测试结束前也要确认 8 条已接收的消息全部送达。
+	release()
+	for range userQueueSize {
+		assert.Equal(t, "/t", rec.wait(t).Text)
+	}
+	require.Eventually(t, func() bool {
+		inbox.mu.Lock()
+		defer inbox.mu.Unlock()
+		return len(inbox.queues) == 0
+	}, 2*time.Second, time.Millisecond)
 }
 
 func testScopeKey(msgID string) string {
 	return sampleCorpID + "\x00218\x00m:" + msgID
+}
+
+// 旧应用收过的消息还在等交接，新应用下同名成员的消息也到了。
+// 旧队列等不到自己的实例时只能丢弃旧应用的消息。
+func TestInboxAppIdentitySurvivesOtherAppTimeout(t *testing.T) {
+	isolate(t)
+	inbox.setWait(300 * time.Millisecond)
+	f := newFakeWeCom(t)
+	rec := newRecorder()
+	active := newReceiver(t, f, 6, receiverConfig(""), rec)
+	previous := newTestChannel(t, f, 6, strings.Replace(receiverConfig(""), `"agent_id":218`, `"agent_id":219`, 1))
+	// 从通过校验、交给队列的边界进入。旧应用已没有接收实例。
+	send := func(c *Channel, id string) {
+		t.Helper()
+		require.Equal(t, http.StatusOK, c.accept(c.cfg, message{FromUserName: "mycreate", MsgType: "text", Content: id, MsgID: id}))
+	}
+	send(previous, "old")
+	send(active, "new-1")
+	send(active, "new-2")
+	require.Eventually(t, func() bool {
+		inbox.mu.Lock()
+		defer inbox.mu.Unlock()
+		return len(inbox.queues) == 0
+	}, 3*time.Second, 5*time.Millisecond)
+	require.Equal(t, 2, rec.count(), "旧应用超时不应清空新应用的队列")
+	assert.Equal(t, "new-1", rec.wait(t).Text)
+	assert.Equal(t, "new-2", rec.wait(t).Text)
+}
+
+type revokingBody struct {
+	*strings.Reader
+	ch *Channel
+}
+
+func (b revokingBody) Read(p []byte) (int, error) {
+	b.ch.RevokeCallback()
+	return b.Reader.Read(p)
+}
+
+func TestWeComAppCallbackRevokedDuringBodyRead(t *testing.T) {
+	isolate(t)
+	f := newFakeWeCom(t)
+	rec := newRecorder()
+	old := newReceiver(t, f, 1, receiverConfig(""), rec)
+	q, body := samplePost()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, CallbackPrefix+testCallbackKey+"?"+q.Encode(), revokingBody{strings.NewReader(body), old})
+	ServeCallback(w, req, testCallbackKey, "192.0.2.17")
+	require.Equal(t, http.StatusNotFound, w.Code, "读请求体时旧地址已撤销，不能入队或占用去重名额")
+	old.OnInbound(rec.handle)
+	require.Equal(t, http.StatusNotFound, call(http.MethodPost, testCallbackKey, q, body).Code)
+	// 只有新实例能接收，原请求被拒绝后，同一条消息仍能被正确处理一次。
+	newReceiver(t, f, 1, receiverConfig(""), rec)
+	require.Equal(t, http.StatusOK, call(http.MethodPost, testCallbackKey, q, body).Code)
+	require.NotEmpty(t, rec.wait(t).Text)
+	assert.Equal(t, 1, rec.count())
+}
+
+func TestInboxRevokeAfterTrackWaitsForReplacement(t *testing.T) {
+	isolate(t)
+	f, old, next := newFakeWeCom(t), newRecorder(), newRecorder()
+	a := newReceiver(t, f, 8, receiverConfig(""), old)
+	revoked := make(chan struct{})
+	inbox.setAfterTrack(func(c *Channel) {
+		if c == a {
+			c.RevokeCallback()
+			close(revoked)
+		}
+	})
+	q, body := samplePost()
+	require.Equal(t, http.StatusOK, call(http.MethodPost, testCallbackKey, q, body).Code)
+	select {
+	case <-revoked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未等到撤销")
+	}
+	newReceiver(t, f, 8, receiverConfig(""), next)
+	select {
+	case <-old.got:
+		t.Fatal("尚未开始执行的消息被已经撤销的实例接走了")
+	case <-next.got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("未交给新实例")
+	}
+	assert.Zero(t, old.count())
+	assert.Equal(t, 1, next.count())
+}
+
+// 旧队首刚等到超时，同一身份的新实例已上线，且在清队列之前已有新消息入队。
+func TestInboxTimeoutKeepsMessagesOfReconnectedInstance(t *testing.T) {
+	isolate(t)
+	active := newReceiver(t, newFakeWeCom(t), 7, receiverConfig(""), newRecorder())
+	b := newInbox()
+	key := inboxKey{conf: 7, scope: active.cfg.scope(), user: "mycreate"}
+	b.queues[key] = []inboxItem{{msgID: "new"}}
+	b.dropAll(key, inboxItem{msgID: "old"})
+	require.Len(t, b.queues[key], 1, "不清空已经恢复接收的同一身份的队列")
+	assert.Equal(t, "new", b.queues[key][0].msgID)
 }

@@ -49,9 +49,8 @@ type RateLimiterAPI interface {
 
 // SessionStoreAPI abstracts SessionStore for the chain.
 type SessionStoreAPI interface {
-	Pending(channel string, confID uint, userID string) (SessionState, bool)
-	Set(channel string, confID uint, userID string, state SessionState, ttl time.Duration)
-	Clear(channel string, confID uint, userID string)
+	SetFor(src Source, state SessionState, ttl time.Duration)
+	Take(src Source) (SessionState, bool)
 }
 
 // Replier is the channel-side reply egress (implemented by adapters T17-T20).
@@ -187,14 +186,20 @@ func (mc *MessageChain) Process(ctx context.Context, msg notify.InboundMessage) 
 		ChannelUserID: msg.ChannelUserID,
 		Username:      msg.Username,
 		ChatID:        msg.ChatID,
+		MessageType:   msg.MessageType,
 		ReplyLang:     binding.ReplyLang,
 		PtAdmin:       binding.PtAdmin,
 		IsAdmin:       binding.PtAdmin,
 		BindingID:     binding.ID,
 	}
 
-	if state, ok := mc.sessions.Pending(msg.ChannelType, binding.ConfID, msg.ChannelUserID); ok {
-		mc.sessions.Clear(msg.ChannelType, binding.ConfID, msg.ChannelUserID)
+	if state, ok := mc.sessions.Take(src); ok {
+		// 等待回复期间权限可能有变，执行前仍按当前绑定检查。
+		if state.AdminOnly && !binding.PtAdmin {
+			mc.recordAudit(ctx, msg, binding.ConfID, "session:"+state.Step, nil, "denied:not_admin", start)
+			mc.tryReply(ctx, msg, "session:"+state.Step, Reply{Text: "需管理员权限", Failed: true})
+			return nil
+		}
 		if state.Handler != nil {
 			reply, herr := state.Handler(ctx, []string{text}, src)
 			result := "success"
