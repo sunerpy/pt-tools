@@ -603,6 +603,95 @@ func TestPushTorrent_BrushHeadroomZero(t *testing.T) {
 	assert.True(t, res.Success, res.Message)
 }
 
+// 已有全局设置经接口保存后，保底可以是 0。刷流额外保留仍须扣除下载中待占用、预留和这次的体积。
+func TestPushTorrent_BrushHeadroomWithoutMinimum(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		free, pending, reserved int64
+		size                    int64
+		pendingErr              error
+		want                    PushStatus
+	}{
+		{"已低于额外保留", 20, 0, 0, 1, nil, PushStatusRejectedDisk},
+		{"有效空间正好到线", 33, 2, 1, 1, nil, PushStatusRejectedDisk},
+		{"加种以后会低于线", 34, 2, 1, 2, nil, PushStatusRejectedTooLarge},
+		{"加种以后正好留足", 34, 2, 1, 1, nil, PushStatusPushed},
+		{"待占用未知时拒绝", 50, 0, 0, 1, assertDLErr, PushStatusRejectedDisk},
+		{"没有保底不触发紧急清理", 0, 0, 0, 1, nil, PushStatusRejectedDisk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pushRig(t)
+			store := core.NewConfigStore(r.db)
+			extra := 30.0
+			require.NoError(t, store.SaveGlobalSettingsWithPatch(models.SettingsGlobal{
+				DownloadDir: r.base, CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 0,
+				CleanupEnabled: true, CleanupEmergency: true,
+			}, &core.GlobalSettingsPatch{BrushDiskHeadroomGB: &extra}))
+			cfg, err := store.GetGlobalOnly()
+			require.NoError(t, err)
+			require.Zero(t, cfg.CleanupMinDiskSpaceGB)
+			require.Equal(t, extra, cfg.BrushDiskHeadroomGB)
+			_, ch, unsub := events.Subscribe(8)
+			t.Cleanup(unsub)
+			dl := r.dls["qb"]
+			dl.setFree(tc.free * gb)
+			t.Cleanup(SwapPushDownloaderFactory(func(models.DownloaderSetting) (downloader.Downloader, error) {
+				return snapshotDL{Downloader: dl, snap: downloader.PendingSnapshot{Bytes: tc.pending * gb}, err: tc.pendingErr}, nil
+			}))
+			GetDiskBudget().Reserve(tc.reserved * gb)
+			got, err := PushTorrentToDownloader(t.Context(), PushTorrentRequest{
+				SiteID: "springsunday", TorrentID: "brush", TorrentData: makeSizedTorrentBytes(t, "brush", tc.size*gb),
+				DownloaderID: r.dlID("qb"), KeepDiskHeadroom: true, Policy: AdmissionPolicy{SourceKind: SourceKindBrush},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, got.Status, got.Message)
+			if tc.want == PushStatusPushed {
+				assert.Len(t, dl.addCalls(), 1)
+				assert.Equal(t, (tc.reserved+tc.size)*gb, GetDiskBudget().Reserved())
+			} else {
+				assert.Empty(t, dl.addCalls())
+				assert.Equal(t, tc.reserved*gb, GetDiskBudget().Reserved())
+			}
+			select {
+			case ev := <-ch:
+				assert.NotEqual(t, events.DiskSpaceLow, ev.Type)
+			default:
+			}
+		})
+	}
+}
+
+func TestPushTorrent_HeadroomOnlyAppliesToProtectedBrush(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		protect, brush, reuse bool
+		extra                 float64
+	}{
+		{"普通推送", true, false, false, 30},
+		{"关闭保护", false, true, false, 30},
+		{"不留额外空间", true, true, false, 0},
+		{"复用已有数据", true, true, true, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := pushRig(t)
+			require.NoError(t, core.NewConfigStore(r.db).SaveGlobalSettingsWithPatch(models.SettingsGlobal{
+				DownloadDir: r.base, CleanupDiskProtect: tc.protect,
+			}, &core.GlobalSettingsPatch{BrushDiskHeadroomGB: &tc.extra}))
+			r.dls["qb"].setFree(20 * gb)
+			got, err := PushTorrentToDownloader(t.Context(), PushTorrentRequest{
+				SiteID: "springsunday", TorrentID: "control", TorrentData: makeSizedTorrentBytes(t, "control", gb),
+				DownloaderID: r.dlID("qb"), KeepDiskHeadroom: tc.brush, ReuseExistingData: tc.reuse,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.True(t, got.Success, got.Message)
+			assert.Len(t, r.dls["qb"].addCalls(), 1)
+			assert.Zero(t, GetDiskBudget().Reserved())
+		})
+	}
+}
+
 func TestPushTorrent_AddFailsIncrementsRetry(t *testing.T) {
 	db := setupDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })

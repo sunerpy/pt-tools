@@ -370,8 +370,13 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	// 再去接管或记账；记账写成以后也放开，开始并确认（最多几秒）不占着它
 	unlockPush := func() {}
 	defer func() { unlockPush() }()
-	// 数据已经在盘上时不再占用空间，不走磁盘保护
-	diskProtectOn := record && glErr == nil && glOnly.CleanupDiskProtect && glOnly.CleanupMinDiskSpaceGB > 0
+	// 保底可能被设为 0，刷流仍须留出额外空间。其他推送只看保底，复用已有数据不再占用空间。
+	minGB := max(glOnly.CleanupMinDiskSpaceGB, 0)
+	var headroomGB float64
+	if req.KeepDiskHeadroom {
+		headroomGB = max(glOnly.BrushDiskHeadroomGB, 0)
+	}
+	diskProtectOn := record && glErr == nil && glOnly.CleanupDiskProtect && (minGB > 0 || headroomGB > 0)
 	if diskProtectOn {
 		mu := PushMutex()
 		mu.Lock()
@@ -410,21 +415,16 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		if pushTorrentSize <= 0 && req.Meta != nil && req.Meta.SizeBytes > 0 {
 			pushTorrentSize = req.Meta.SizeBytes
 		}
-		minBytes := int64(glOnly.CleanupMinDiskSpaceGB * 1024 * 1024 * 1024)
-		// 刷流在保底之外再留一段（见 PushTorrentRequest.KeepDiskHeadroom）；其他推送只看保底
-		var headroomBytes int64
-		if req.KeepDiskHeadroom && glOnly.BrushDiskHeadroomGB > 0 {
-			headroomBytes = int64(glOnly.BrushDiskHeadroomGB * 1024 * 1024 * 1024)
-		}
+		minBytes, headroomBytes := int64(minGB*gibiByte), int64(headroomGB*gibiByte)
 		effGB := float64(effectiveFreeBytes) / (1024 * 1024 * 1024)
 		tGB := float64(pushTorrentSize) / (1024 * 1024 * 1024)
 		freeGB := float64(freeSpace) / (1024 * 1024 * 1024)
 		pendingGB := float64(pendingBytes) / (1024 * 1024 * 1024)
 		reservedGB := float64(budget.Reserved()) / (1024 * 1024 * 1024)
 		switch {
-		case effectiveFreeBytes <= minBytes:
+		case minBytes > 0 && effectiveFreeBytes <= minBytes:
 			sLogger().Warnf("[磁盘保护] %s: 磁盘空间不足 (qBit可用 %.1f GB - 下载中待占用 %.1f GB - 本进程预留 %.1f GB = 有效 %.1f GB <= 保底 %.1f GB)，暂停推送: site=%s, id=%s",
-				target.Name, freeGB, pendingGB, reservedGB, effGB, glOnly.CleanupMinDiskSpaceGB, req.SiteID, req.TorrentID)
+				target.Name, freeGB, pendingGB, reservedGB, effGB, minGB, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID, "磁盘空间不足，暂停推送")
 			// 让自动删种提前开始一轮（只在打开了「空间低于下限时紧急清理」时）
 			if glOnly.CleanupEnabled && glOnly.CleanupEmergency {
@@ -433,13 +433,13 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			return &PushTorrentResult{
 				Success:     false,
 				TorrentHash: torrentHash,
-				Message:     fmt.Sprintf("磁盘空间不足 (有效 %.1f GB <= %.1f GB)，暂停推送", effGB, glOnly.CleanupMinDiskSpaceGB),
+				Message:     fmt.Sprintf("磁盘空间不足 (有效 %.1f GB <= %.1f GB)，暂停推送", effGB, minGB),
 				Status:      PushStatusRejectedDisk,
 			}, nil
 		case headroomBytes > 0 && effectiveFreeBytes <= minBytes+headroomBytes:
 			// 只是没到刷流该停的线：空间没低于保底，不触发紧急清理
 			msg := fmt.Sprintf("有效空间 %.1f GB，刷流要在保底 %.1f GB 之外再留 %.1f GB 给追剧等推送，暂停加种",
-				effGB, glOnly.CleanupMinDiskSpaceGB, glOnly.BrushDiskHeadroomGB)
+				effGB, minGB, headroomGB)
 			sLogger().Infof("[磁盘保护] %s: %s: site=%s, id=%s", target.Name, msg, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID, msg)
 			return &PushTorrentResult{
@@ -452,7 +452,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			sLogger().Warnf("[磁盘保护] %s: 种子大小未知但有效空间高于保底线，放行推送: site=%s, id=%s", target.Name, req.SiteID, req.TorrentID)
 		case headroomBytes > 0 && effectiveFreeBytes-pushTorrentSize < minBytes+headroomBytes:
 			msg := fmt.Sprintf("种子体积 %.1f GB、有效空间 %.1f GB，放进去以后会低于保底 %.1f GB 加刷流额外保留 %.1f GB，已跳过",
-				tGB, effGB, glOnly.CleanupMinDiskSpaceGB, glOnly.BrushDiskHeadroomGB)
+				tGB, effGB, minGB, headroomGB)
 			sLogger().Infof("[磁盘保护] %s: %s: site=%s, id=%s", target.Name, msg, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID, msg)
 			return &PushTorrentResult{
@@ -463,7 +463,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			}, nil
 		case effectiveFreeBytes-pushTorrentSize < minBytes:
 			sLogger().Warnf("[磁盘保护] %s: 种子体积 %.1f GB 超过当前可用空间 %.1f GB (有效 - 种子 < 保底 %.1f GB)，已跳过: site=%s, id=%s",
-				target.Name, tGB, effGB, glOnly.CleanupMinDiskSpaceGB, req.SiteID, req.TorrentID)
+				target.Name, tGB, effGB, minGB, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID,
 				fmt.Sprintf("种子体积 %.1f GB 超过当前可用空间 %.1f GB，已跳过", tGB, effGB))
 			return &PushTorrentResult{

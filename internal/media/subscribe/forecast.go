@@ -269,8 +269,8 @@ func (s *Service) withForecast(ctx context.Context, sub *models.MediaSubscriptio
 }
 
 // recordRelease 记下推送的种子里每一集第一次出现的时间（见本文件开头）。只记按播出时间搜索的追剧、单集或几集的种子
-// （整季包不算），再推一次补集的不算。
-func (s *Service) recordRelease(ctx context.Context, sub *models.MediaSubscription, o scored) {
+// （整季包不算），再推一次补集的不算。能核对文件时仅采纳标题和实际下载都包含的集，避免占掉缺集的首个样本。
+func (s *Service) recordRelease(ctx context.Context, sub *models.MediaSubscription, o scored, actual ...int) {
 	if sub.MediaType != models.MediaKindTV || sub.ScheduleKind != models.MediaScheduleAirtime || o.repush != nil || o.sp.Whole || o.sp.Start <= 0 {
 		return
 	}
@@ -280,6 +280,9 @@ func (s *Service) recordRelease(ctx context.Context, sub *models.MediaSubscripti
 	}
 	now := s.cfg.Now()
 	for n := o.sp.Start; n <= max(o.sp.End, o.sp.Start); n++ {
+		if len(actual) > 0 && !slices.Contains(actual, n) {
+			continue
+		}
 		row := lg.row(n)
 		if row == nil {
 			continue
