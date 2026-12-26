@@ -165,7 +165,11 @@ type PlanItem struct {
 	failKind string
 	// groupNote 是按追剧选的剧集组换算这个文件的季集的说明（见 regroup）：写进整理记录
 	groupNote string
-	// offsetNote 是按追剧的集号偏移换算这个文件的集号的说明（见 shiftEpisodes）：写进整理记录
+	// retryable 表示 TMDB 暂时读不到分季信息，稍后重试。
+	retryable bool
+	// part 是通过期号索引认出的分段，用来防止不同分段互相覆盖。
+	part periodPart
+	// offsetNote 是按追剧的集号偏移或综艺期号换算这个文件的集号的说明，写进整理记录
 	offsetNote string
 	// unshifted、groupMiss 是跨季换算以前的季集与那时的剧集组说明（见 shiftEpisodes、keepRowEpisodes）
 	unshifted [3]int
@@ -215,6 +219,8 @@ type Plan struct {
 	// Notes 是不挡整理的说明（例如指定的路径是下载器里的种子、改成了按种子整理）
 	Notes []string `json:"notes,omitempty"`
 
+	// retryParts 仅在用户手动重新整理时纠正之前错位的综艺硬链接。
+	retryParts bool
 	// retryable 表示过一会儿再试可能就好了（TMDB 暂时不能访问、文件操作失败）
 	retryable bool
 	// nameHit 是和指定的路径同名的下载器里的种子（pt-tools 看不到那个种子的文件，按名字认的）；
@@ -681,6 +687,7 @@ func (s *Service) finishPlan(ctx context.Context, p *Plan, req Request, t downlo
 		}
 	}
 	p.torrentSubs = len(sel.Subtitles)
+	p.retryParts = !req.Auto
 	s.planItems(ctx, p, sel.Subtitles)
 	return p, nil
 }

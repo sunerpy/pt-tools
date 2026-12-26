@@ -127,20 +127,37 @@ func (s *Service) progress(ctx context.Context, sub *models.MediaSubscription, d
 		return nil, err
 	}
 	if lg.downloaded == nil {
-		if lg.downloaded, err = s.downloadedIDs(ctx, sub.ID); err != nil {
+		if lg.downloaded, lg.unconfirmed, err = s.displayTorrentIDs(ctx, []uint{sub.ID}); err != nil {
 			return nil, err
 		}
+		lg.today, lg.start = s.cfg.Now().In(time.Local).Format(time.DateOnly), sub.StartEpisode
 	}
 	return progressOf(lg, detail), nil
 }
 
 // progressOf 是台账的进度。
 func progressOf(lg *ledger, detail bool) *Progress {
-	p := &Progress{Total: len(lg.rows), Required: len(lg.required), Missing: lg.missing}
+	p := &Progress{Total: len(lg.rows)}
+	if len(lg.unconfirmed) == 0 {
+		p.Required, p.Aired, p.Missing = len(lg.required), lg.aired, lg.missing
+	}
 	if lg.total > p.Total {
 		p.Total = lg.total
 	}
 	for _, r := range lg.rows {
+		if len(lg.unconfirmed) != 0 {
+			// 台账防重时也给未播、跳过的集占了位置，展示时按实际能确认的集重新计数。
+			r = visibleEpisode(r, lg.unconfirmed, lg.start, lg.today)
+			if r.Episode >= lg.start && !r.ManualSkip && r.State != models.MediaEpisodeSkipped {
+				p.Required++
+				if airedOn(r.AirDate, lg.today) || (r.AirDate == "" && (r.State == models.MediaEpisodeLibrary || r.State == models.MediaEpisodeDownloading)) {
+					p.Aired++
+				}
+				if r.State == models.MediaEpisodeMissing || r.State == models.MediaEpisodeWaitingVersion {
+					p.Missing = append(p.Missing, r.Episode)
+				}
+			}
+		}
 		p.States = append(p.States, r.State)
 		switch r.State {
 		case models.MediaEpisodeLibrary:
@@ -167,7 +184,6 @@ func progressOf(lg *ledger, detail bool) *Progress {
 			p.Episodes = append(p.Episodes, e)
 		}
 	}
-	p.Aired = lg.aired
 	return p
 }
 

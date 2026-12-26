@@ -104,6 +104,13 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				{"file_path":"/opp-none.jpg","iso_639_1":null,"vote_average":5}],"backdrops":[{"file_path":"/opp-bd-none.jpg","iso_639_1":null,"vote_average":5}],
 				"logos":[{"file_path":"/opp-logo.svg","iso_639_1":"en","vote_average":9},{"file_path":"/opp-logo-en.png","iso_639_1":"en","vote_average":5},
 				{"file_path":"/opp-logo-zh.png","iso_639_1":"zh","vote_average":4}]}`))
+		case r.URL.Path == "/3/tv/303333":
+			_, _ = w.Write([]byte(`{"id":303333,"name":"喜人奇妙夜","first_air_date":"2024-06-28","genres":[{"id":10764,"name":"真人秀"}]}`))
+		case r.URL.Path == "/3/tv/303333/season/3":
+			_, _ = w.Write([]byte(`{"season_number":3,"episodes":[
+				{"episode_number":1,"name":"第1期上"},{"episode_number":2,"name":"第1期下"},
+				{"episode_number":3,"name":"第2期（上）"},{"episode_number":4,"name":"第2期（下）"},
+				{"episode_number":5,"name":"第3期上"},{"episode_number":6,"name":"第3期中"},{"episode_number":7,"name":"第3期下"}]}`))
 		case r.URL.Path == "/3/tv/100088/images":
 			_, _ = w.Write([]byte(`{"posters":[],"backdrops":[],"logos":[{"file_path":"/tlou-logo.png","iso_639_1":"en","vote_average":5}]}`))
 		case r.URL.Path == "/3/search/tv" && (strings.Contains(q, "Last of Us") || strings.Contains(q, "最后生还者")):

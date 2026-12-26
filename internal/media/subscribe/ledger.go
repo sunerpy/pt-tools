@@ -17,6 +17,7 @@ import (
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/cachectl"
+	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/serverindex"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
@@ -44,6 +45,10 @@ type ledger struct {
 	listErr string
 	// downloaded 是下载中、在下载器里已经下完的订阅种子（编号，进度里数「下完、等整理」的集用）；重建时带上，读台账时为空
 	downloaded map[uint]bool
+	// 展示层不把仅靠季名推断的包算作每集都在下载。后台仍按 covered 防止重复推送。
+	unconfirmed map[uint]bool
+	today       string
+	start       int
 }
 
 func (lg *ledger) row(n int) *models.MediaSubscriptionEpisode {
@@ -243,6 +248,36 @@ func covered(t models.MediaSubscriptionTorrent) func(n int) bool {
 	}
 	sp := spanOf(t)
 	return sp.covers
+}
+
+// unconfirmedPack 是只由季名推断的包，下载器中一集一个种子的目录名也可能只写了季号。
+// 实际选集优先。未核实选集的包仍参与后台防重，但不能用它的进度填满每张集卡。
+func unconfirmedPack(t models.MediaSubscriptionTorrent) bool {
+	if !t.Complete {
+		return false
+	}
+	if t.CoveredEpisodes != "" {
+		var eps []int
+		return json.Unmarshal([]byte(t.CoveredEpisodes), &eps) != nil || len(eps) == 0
+	}
+	return !meta.ExplicitComplete(t.Title, t.Subtitle)
+}
+
+// visibleEpisode 只修改用于展示的副本，台账本身仍按原规则控制补缺与洗版。
+func visibleEpisode(r models.MediaSubscriptionEpisode, unconfirmed map[uint]bool, start int, today string) models.MediaSubscriptionEpisode {
+	if r.State != models.MediaEpisodeDownloading || !unconfirmed[uint(refID(r.Ref))] {
+		return r
+	}
+	r.Source, r.Ref, r.VersionGroup, r.VersionResolution = "", "", "", ""
+	switch {
+	case r.ManualSkip || r.Episode < start:
+		r.State = models.MediaEpisodeSkipped
+	case airedOn(r.AirDate, today):
+		r.State = models.MediaEpisodeMissing
+	default:
+		r.State = models.MediaEpisodeUpcoming
+	}
+	return r
 }
 
 // ---- 下载器里的种子 ----
@@ -554,14 +589,27 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 		return nil, err
 	}
 	start := max(sub.StartEpisode, 1)
+	lg.start, lg.today = start, s.cfg.Now().In(time.Local).Format(time.DateOnly)
+	lg.unconfirmed = map[uint]bool{}
+	for _, t := range linked {
+		if t.Status == models.MediaSubTorrentDownloading && unconfirmedPack(t) {
+			lg.unconfirmed[t.ID] = true
+		}
+	}
 	required := func(n int) bool { return n >= start && n <= lg.total && !old[n].ManualSkip }
 	downloadingAt := func(n int) *models.MediaSubscriptionTorrent {
+		var fallback *models.MediaSubscriptionTorrent
 		for i := range linked {
 			if linked[i].Status == models.MediaSubTorrentDownloading && covered(linked[i])(n) {
-				return &linked[i]
+				if !lg.unconfirmed[linked[i].ID] {
+					return &linked[i]
+				}
+				if fallback == nil {
+					fallback = &linked[i]
+				}
 			}
 		}
-		return nil
+		return fallback
 	}
 	if opt.adopt && sub.Status == models.MediaSubActive && s.cfg.Downloaders != nil {
 		need := func(n int) bool {
@@ -581,7 +629,7 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 			lg.downloaded[t.ID] = true
 		}
 	}
-	today := s.cfg.Now().In(time.Local).Format(time.DateOnly)
+	today := lg.today
 	now := s.cfg.Now()
 	lockG, lockR, locked := lockOf(sub)
 	seen := lockText(lockG, lockR)
