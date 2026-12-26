@@ -61,12 +61,58 @@ type runLog struct {
 	// fetchFailed 是种子文件没下载下来的次数，siteFetchFails 是每个站点这一轮连着没下载下来的次数（下载成一次就清零）
 	fetchFailed    int
 	siteFetchFails map[string]int
-	// unfinished 不为空时这一轮没推完就停了（时间用完了、推满了一轮的上限、磁盘空间不够），是原因：retrySoon 按它提前再搜
+	// unfinished 是这一轮没推完就停了的原因（时间用完了、推满了一轮的上限等）。
 	unfinished string
+	// diskBlocked 是缺集里因磁盘空间没推上的集，后面的候选可能补上其中一部分。
+	diskBlocked map[int]bool
 	// reviews 是这一轮问了几次 AI 复核；reviewFull 是问满了；reviewDown 不为空时这一轮复核出过错（后面的候选不再复核），是原因
 	reviews    int
 	reviewFull bool
 	reviewDown string
+}
+
+// diskRejected 只记下这个候选能补的集。能从文件名确认时用实际选集，不能确认时按标题范围。
+// 电影、洗版没有缺集清单，仍按整次推送重试。调用方持有 rl.mu。
+func (rl *runLog) diskRejected(sp span, want map[int]bool, plan *filePlan) {
+	if want == nil {
+		if rl.unfinished == "" {
+			rl.unfinished = "磁盘空间不够，没能推送"
+		}
+		return
+	}
+	if rl.diskBlocked == nil {
+		rl.diskBlocked = map[int]bool{}
+	}
+	if plan != nil && plan.unmapped == 0 && len(plan.wanted) > 0 {
+		for _, n := range plan.wanted {
+			rl.diskBlocked[n] = true
+		}
+		return
+	}
+	for n := range want {
+		if sp.covers(n) {
+			rl.diskBlocked[n] = true
+		}
+	}
+}
+
+// 只用实际记入订阅的下载（含改为辅种）消掉重试。等待辅种的候选也会从本轮待选集里划掉，
+// 但还没有下载，不能用待选集判断是否补齐。调用方持有 rl.mu。
+func (rl *runLog) clearCoveredDiskRetries(rows []models.MediaSubscriptionTorrent) {
+	for _, row := range rows {
+		if len(rl.diskBlocked) == 0 {
+			return
+		}
+		if row.Status != models.MediaSubTorrentDownloading {
+			continue
+		}
+		has := covered(row)
+		for n := range rl.diskBlocked {
+			if has(n) {
+				delete(rl.diskBlocked, n)
+			}
+		}
+	}
 }
 
 // fetched 记下一次在 site 下载种子文件的结果（调用方持有 rl.mu，见 markRun）。

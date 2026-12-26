@@ -9,6 +9,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/internal/media/epgroup"
 	"github.com/sunerpy/pt-tools/internal/media/epoffset"
+	"github.com/sunerpy/pt-tools/internal/media/epperiod"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
@@ -19,39 +20,14 @@ import (
 // 映射的顺序：这个追剧给这个组设的规则 → 写了 Part 或上下的按（期，部分）找 → 写了日期的按播出日期找
 // （同一天几集时再按部分分）→ 只有 E{n} 的就是 TMDB 的第 n 集。拿不准时不要这个种子（「集号对不上」）。
 
-// TMDB 的类型：真人秀与脱口秀。
-const (
-	genreReality = 10764
-	genreTalk    = 10767
-)
-
-// part 是一期里的部分：上、中、下，加更与会员版排在后面。
-var partOrder = []string{"上", "中", "下", "加更", "会员"}
-
-func partRank(p string) int {
-	if i := slices.Index(partOrder, p); i >= 0 {
-		return i
-	}
-	return len(partOrder)
-}
+const genreReality = epperiod.Reality
 
 var (
-	// 集名里的「第1期上」「第1期（下）」「第 12 期加更」「第3期会员版」
-	periodNameRe = regexp.MustCompile(`第\s*(\d{1,4})\s*期\s*[（(]?\s*(上|中|下|加更|会员版?|纯享版?)?`)
-	// 占位的集名「第 5 集」「Episode 5」：不参与期号索引
-	placeholderRe = regexp.MustCompile(`(?i)^\s*(第\s*\d+\s*集|episode\s*\d+)\s*$`)
-	// 标题里的「E01 Part 2」「E01.Part.2」「E02 part1」
-	partHintRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:S\d{1,4})?E(\d{1,4})[\s._-]*Part[\s._-]*(\d)(?:[^0-9]|$)`)
 	// 标题里的完整日期：20261018、2026.10.18、2026-10-18
 	dateHintRe = regexp.MustCompile(`(?:^|[^0-9])(20\d{2})[.\-]?(0[1-9]|1[0-2])[.\-]?(0[1-9]|[12][0-9]|3[01])(?:[^0-9]|$)`)
 	// 标题里只有月日的「1018期」
 	monthDayHintRe = regexp.MustCompile(`(?:^|[^0-9])(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])\s*期`)
 )
-
-// normPart 把「会员版」「纯享版」规整成会员、纯享。
-func normPart(p string) string {
-	return strings.TrimSuffix(p, "版")
-}
 
 // epHint 是从标题里补充解析出的集号线索（meta.Parse 不认这些写法）。
 type epHint struct {
@@ -74,13 +50,7 @@ func parseHint(title, subtitle string) epHint {
 			continue
 		}
 		if h.period == 0 {
-			if m := partHintRe.FindStringSubmatch(s); m != nil {
-				h.period, _ = strconv.Atoi(m[1])
-				h.part = "#" + m[2]
-			} else if m := periodNameRe.FindStringSubmatch(s); m != nil {
-				h.period, _ = strconv.Atoi(m[1])
-				h.part = normPart(m[2])
-			}
+			h.period, h.part = epperiod.Parse(s)
 			h.periodInSubtitle = h.period > 0 && i == 1
 		}
 		if h.date == "" && h.monthDay == "" {
@@ -94,79 +64,39 @@ func parseHint(title, subtitle string) epHint {
 	return h
 }
 
-// periodKey 是（期号，部分）。
-type periodKey struct {
-	period int
-	part   string
-}
-
 // episodeIndex 是一季的集号映射用的索引。
 type episodeIndex struct {
 	variety bool
-	// byPeriod：（期号，部分）→ TMDB 集号；periods：期号 → 这一期的各集（按部分排好）
-	byPeriod map[periodKey]int
-	periods  map[int][]int
+	// periods 供播出进度估算使用，与按部分查找共用索引。
+	periods map[int][]int
+	parts   epperiod.Index
 	// byDate：播出日期 → 那天播出的集；airOf：集号 → 播出日期（没有日期的不在里面）
 	byDate  map[string][]int
 	airOf   map[int]string
-	partOf  map[int]string
 	numbers map[int]bool
 }
 
 // newEpisodeIndex 按 TMDB 这一季的集列表建索引。genres 是剧集的类型编号（判断是不是综艺）。
 func newEpisodeIndex(season *tmdb.Season, genres []int) *episodeIndex {
+	parts := epperiod.New(season, genres)
 	ix := &episodeIndex{
-		byPeriod: map[periodKey]int{}, periods: map[int][]int{}, byDate: map[string][]int{}, airOf: map[int]string{}, partOf: map[int]string{},
-		numbers: map[int]bool{},
+		parts: parts, periods: parts.Periods, variety: parts.Variety,
+		byDate: map[string][]int{}, airOf: map[int]string{}, numbers: map[int]bool{},
 	}
-	if season == nil {
-		return ix
+	if season != nil {
+		for _, e := range season.Episodes {
+			ix.numbers[e.Number] = true
+			if e.AirDate != "" {
+				ix.byDate[e.AirDate] = append(ix.byDate[e.AirDate], e.Number)
+				ix.airOf[e.Number] = e.AirDate
+			}
+		}
 	}
-	named, periodic := 0, 0
-	for _, e := range season.Episodes {
-		ix.numbers[e.Number] = true
-		if e.AirDate != "" {
-			ix.byDate[e.AirDate] = append(ix.byDate[e.AirDate], e.Number)
-			ix.airOf[e.Number] = e.AirDate
-		}
-		if e.Name == "" || placeholderRe.MatchString(e.Name) {
-			continue
-		}
-		named++
-		m := periodNameRe.FindStringSubmatch(e.Name)
-		if m == nil {
-			continue
-		}
-		periodic++
-		n, _ := strconv.Atoi(m[1])
-		part := normPart(m[2])
-		key := periodKey{n, part}
-		if _, dup := ix.byPeriod[key]; dup {
-			continue
-		}
-		ix.byPeriod[key] = e.Number
-		ix.partOf[e.Number] = part
-		ix.periods[n] = append(ix.periods[n], e.Number)
-	}
-	for n := range ix.periods {
-		slices.SortFunc(ix.periods[n], func(a, b int) int { return partRank(ix.partOf[a]) - partRank(ix.partOf[b]) })
-	}
-	ix.variety = slices.Contains(genres, genreReality) || slices.Contains(genres, genreTalk) || (named > 0 && periodic*2 >= named)
 	return ix
 }
 
-// byPart 找一期里的一部分：中文的部分直接对；Part n 按这一期的第 n 个部分（上、下……）。
 func (ix *episodeIndex) byPart(period int, part string) (int, bool) {
-	if strings.HasPrefix(part, "#") {
-		i, _ := strconv.Atoi(part[1:])
-		eps := ix.periods[period]
-		if i < 1 || i > len(eps) {
-			return 0, false
-		}
-		return eps[i-1], true
-	}
-	n, ok := ix.byPeriod[periodKey{period, part}]
-	return n, ok
+	return ix.parts.ByPart(period, part)
 }
 
 // byDay 找某天播出的集：同一天几集时按部分分（Part n 是那天的第 n 集）。
@@ -188,7 +118,7 @@ func (ix *episodeIndex) byDay(date, part string) (int, bool) {
 		return 0, false
 	}
 	for _, n := range sorted {
-		if part != "" && ix.partOf[n] == part {
+		if part != "" && ix.parts.PartOf[n] == part {
 			return n, true
 		}
 	}

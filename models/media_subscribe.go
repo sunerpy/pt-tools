@@ -117,6 +117,8 @@ type MediaSubscription struct {
 	TotalEpisodes int        `gorm:"not null;default:0" json:"total_episodes"`
 	LastSearchAt  *time.Time `json:"last_search_at,omitempty"`
 	NextSearchAt  *time.Time `gorm:"index" json:"next_search_at,omitempty"`
+	// AirtimePlanAt 仅在改定时或延后恢复后记下新的排期起点。下次实际搜索时清空，LastSearchAt 始终是真实搜索时间。
+	AirtimePlanAt *time.Time `json:"-"`
 	// Message 是最近一次搜索或下载的结果说明
 	Message string `gorm:"size:1024;not null;default:''" json:"message"`
 
@@ -223,6 +225,9 @@ type MediaSubscriptionEpisode struct {
 	// WaitingSince 是开始等锁住的版本的时间；WaitingNotifiedAt 是最近一次提醒的时间
 	WaitingSince      *time.Time `json:"waiting_since,omitempty"`
 	WaitingNotifiedAt *time.Time `json:"-"`
+	// MissingSince 从首次确认已播仍缺开始计时，离开 missing 时清空。MissingNotifiedAt 是这一段缺集提醒入队的时间。
+	MissingSince      *time.Time `json:"-"`
+	MissingNotifiedAt *time.Time `json:"-"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 

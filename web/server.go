@@ -1274,6 +1274,8 @@ func (s *Server) apiSiteDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		global.GetSlogger().Infof("[RSS] 站点配置保存成功: site=%s", name)
+		address := sc.RequestBaseURL()
+		s.refreshPreferredAddress(sg, &address)
 		// 异步重新加载并触发任务重启，让 API 快速返回（计入后台任务：测试等它结束再清理临时目录）
 		s.goBackground(func() {
 			// 刷新 UserInfoService 站点注册，成功后再请求一次登录探测

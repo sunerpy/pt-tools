@@ -533,7 +533,7 @@ func offsetRules(rules []models.MediaEpisodeRule) epoffset.Rules {
 	}
 	out := epoffset.Rules{}
 	for _, r := range rules {
-		x := epoffset.Rule{}
+		x := epoffset.Rule{PeriodPart: r.Mode == models.MediaEpisodeRulePeriodPart}
 		if r.Mode == models.MediaEpisodeRuleOffset {
 			x = epoffset.Rule{Offset: r.Offset, Cross: r.CrossSeason}
 		}

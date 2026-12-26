@@ -215,6 +215,9 @@ const confNum = conf as unknown as Record<string, number | undefined>;
 const confBool = conf as unknown as Record<string, boolean | undefined>;
 const confAny = conf as unknown as Record<string, unknown>;
 
+// 只锁定已经保存过的身份字段，不能在用户第一次输入时锁住输入框。
+const savedIdentity = ref<string[]>([]);
+
 /* 企业微信自建应用的回调地址：随机段由后端在打开接收消息时生成；用反向代理时用户把前面换成公网地址 */
 const wecomCallback = computed(() => wecomCallbackUrl(window.location.origin, conf.callback_key));
 
@@ -314,6 +317,7 @@ watch(id, (next, prev) => {
 
 function resetConf() {
   loaded.value = false;
+  savedIdentity.value = [];
   const sink = conf as unknown as Record<string, unknown>;
   for (const key of Object.keys(sink)) delete sink[key];
   Object.assign(conf, { id: 0, channel_type: "telegram", name: "", enabled: true });
@@ -343,6 +347,15 @@ async function loadDetail() {
     if (cfg && typeof cfg === "object") {
       Object.assign(conf, cfg as Record<string, unknown>);
     }
+    const identityFields =
+      conf.channel_type === "wecom_app"
+        ? ["corp_id", "agent_id"]
+        : conf.channel_type === "wecom_aibot"
+          ? ["bot_id"]
+          : [];
+    savedIdentity.value = identityFields.filter((key) =>
+      key === "agent_id" ? Number(confAny[key]) > 0 : Boolean(String(confAny[key] ?? "").trim()),
+    );
     if (conf.channel_type === "qq_onebot") {
       conf.admin_qq_users = userIdListToText(
         (conf as unknown as Record<string, unknown>).admin_qq_users,
@@ -1245,6 +1258,10 @@ const previewText = computed(() => {
 
               <!-- 按字段渲染的通道（Bark、Server 酱、ntfy、钉钉、飞书、企业微信自建应用）：字段来自 utils/notifyChannels -->
               <template v-if="outboundChannel(conf.channel_type)">
+                <div v-if="savedIdentity.length" class="field-tip">
+                  {{ conf.channel_type === "wecom_app" ? "企业 ID 和 AgentId" : "Bot ID" }}
+                  保存后不可修改。更换身份请新建通道并重新绑定。仅更新 Secret 时可直接保存。
+                </div>
                 <template v-for="f in outboundChannel(conf.channel_type)!.fields" :key="f.key">
                   <el-form-item
                     v-if="outboundFieldShown(f, confAny)"
@@ -1291,6 +1308,7 @@ const previewText = computed(() => {
                     <el-input-number
                       v-else-if="f.kind === 'number'"
                       v-model="confNum[f.key]"
+                      :disabled="savedIdentity.includes(f.key)"
                       :min="f.min"
                       :max="f.max"
                       controls-position="right"
@@ -1298,6 +1316,7 @@ const previewText = computed(() => {
                     <el-input
                       v-else
                       v-model="confText[f.key]"
+                      :disabled="savedIdentity.includes(f.key)"
                       :type="f.kind === 'password' ? 'password' : 'text'"
                       :show-password="f.kind === 'password'"
                       :placeholder="f.placeholder"

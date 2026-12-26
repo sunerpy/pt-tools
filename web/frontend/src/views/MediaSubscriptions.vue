@@ -37,7 +37,7 @@ import { useIsMobile } from "@/composables/useIsMobile";
 import { useTmdbImageBase } from "@/composables/useTmdbImageBase";
 import { formatShortDateTime } from "@/utils/format";
 import { posterURL } from "@/utils/media";
-import type { DeleteTarget } from "@/utils/mediaDelete";
+import { type DeleteTarget, subscriptionDeleteTarget } from "@/utils/mediaDelete";
 import { itemLink } from "@/utils/mediaItem";
 import {
   SUB_FILTERS,
@@ -119,15 +119,7 @@ const deleteOpen = ref(false);
 const deleteTarget = ref<DeleteTarget | null>(null);
 /** 删除：打开删除弹窗，范围是这部电影或这一季，默认只删订阅（见 MediaDeleteDialog） */
 function removeSub(s: Pick<Subscription, "id" | "media_type" | "tmdb_id" | "season" | "title">) {
-  deleteTarget.value = {
-    selector: {
-      media_type: s.media_type,
-      tmdb_id: s.tmdb_id,
-      season: s.media_type === "tv" ? s.season : 0,
-    },
-    title: s.title,
-    preset: { kind: "item", subscription: s.id },
-  };
+  deleteTarget.value = subscriptionDeleteTarget(s);
   deleteOpen.value = true;
 }
 
@@ -768,7 +760,9 @@ onBeforeUnmount(() => clearInterval(autoTimer));
                   data-testid="ms-notify">
                   <el-option v-for="c in channels" :key="c.id" :label="c.name" :value="c.id" />
                 </el-select>
-                <div class="field-tip">下载了订阅的资源、豆瓣想看连续拉取失败时通知</div>
+                <div class="field-tip">
+                  订阅下载、追剧连续缺集 14 天或豆瓣想看连续拉取失败时通知
+                </div>
               </el-form-item>
               <el-form-item label="洗版以后的旧种子">
                 <el-select v-model="sform.upgrade_old" data-testid="ms-upgrade-old">

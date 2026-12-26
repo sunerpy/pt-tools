@@ -151,9 +151,32 @@ func (n *MonitorNotifier) Enqueue(ctx context.Context, e MonitorNotifyEntry) (in
 	if !n.Enabled() {
 		return 0, nil
 	}
-	confs, err := n.targetConfs(ctx, e.ConfIDs)
+	return n.enqueue(n.db.WithContext(ctx), e, false)
+}
+
+// EnqueueRequired 在调用方的事务里写投递行。至少要有一个启用的目标通道，
+// 同一决策命中去重也算成功。tx 为空时自行开启事务。
+func (n *MonitorNotifier) EnqueueRequired(ctx context.Context, tx *gorm.DB, e MonitorNotifyEntry) error {
+	if !n.Enabled() {
+		return errors.New("通知服务未初始化")
+	}
+	write := func(db *gorm.DB) error {
+		_, err := n.enqueue(db, e, true)
+		return err
+	}
+	if tx == nil {
+		return n.db.WithContext(ctx).Transaction(write)
+	}
+	return write(tx.WithContext(ctx))
+}
+
+func (n *MonitorNotifier) enqueue(db *gorm.DB, e MonitorNotifyEntry, requireTarget bool) (int, error) {
+	confs, err := monitorTargetConfs(db, e.ConfIDs)
 	if err != nil {
 		return 0, err
+	}
+	if requireTarget && len(confs) == 0 {
+		return 0, errors.New("没有启用的目标通知通道")
 	}
 	payload, err := json.Marshal(monitorNotifyPayload{Title: e.Title, Text: e.Text, Event: e.Event})
 	if err != nil {
@@ -177,9 +200,14 @@ func (n *MonitorNotifier) Enqueue(ctx context.Context, e MonitorNotifyEntry) (in
 			NextRetryAt:        next.UTC(),
 			PayloadJSON:        string(payload),
 		}
-		res := n.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 		if res.Error != nil {
 			return inserted, fmt.Errorf("写入通知日志失败: %w", res.Error)
+		}
+		// 必须入队时，零行写入只在同一通道已经有这条决策时才算成功。
+		if requireTarget && res.RowsAffected == 0 &&
+			!monitorLogged(db.Where("notification_conf_id = ?", conf.ID), e.Source, e.Subject, e.Kind, e.EventKey) {
+			return inserted, fmt.Errorf("通道 %d 的通知未入队", conf.ID)
 		}
 		inserted += int(res.RowsAffected)
 	}
@@ -191,16 +219,20 @@ func (n *MonitorNotifier) Logged(ctx context.Context, source, subject, kind, eve
 	if !n.Enabled() {
 		return false
 	}
+	return monitorLogged(n.db.WithContext(ctx), source, subject, kind, eventKey)
+}
+
+func monitorLogged(db *gorm.DB, source, subject, kind, eventKey string) bool {
 	var count int64
-	err := n.db.WithContext(ctx).Model(&models.MonitorNotificationLog{}).
+	err := db.Model(&models.MonitorNotificationLog{}).
 		Where("source = ? AND subject = ? AND kind = ? AND event_key = ?", source, subject, kind, eventKey).
 		Count(&count).Error
 	return err == nil && count > 0
 }
 
-func (n *MonitorNotifier) targetConfs(ctx context.Context, ids []uint) ([]models.NotificationConf, error) {
+func monitorTargetConfs(db *gorm.DB, ids []uint) ([]models.NotificationConf, error) {
 	var confs []models.NotificationConf
-	q := n.db.WithContext(ctx).
+	q := db.
 		Select("id", "enabled", "quiet_hours_start", "quiet_hours_end").
 		Where("enabled = ?", true)
 	if len(ids) > 0 {

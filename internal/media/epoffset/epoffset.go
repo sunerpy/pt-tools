@@ -19,6 +19,8 @@ type Rule struct {
 	Offset int
 	// Cross 是这个组跨季接着编号
 	Cross bool
+	// PeriodPart 表示明确选择了按期号与上下换算；其他非偏移规则保留文件名的集号。
+	PeriodPart bool
 }
 
 // Crosses 报告写的是第 season 季（0 是只写了集号，当作第 1 季）的集能不能按这条规则跨季算作第 follow 季的：规则勾了跨季、

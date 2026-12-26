@@ -113,10 +113,14 @@ func (s *Service) calendarEntries(ctx context.Context, from, to string) ([]Calen
 		}
 	}
 	ledgers := map[uint]map[int]models.MediaSubscriptionEpisode{}
+	var unconfirmed map[uint]bool
 	if len(subIDs) > 0 {
 		var rows []models.MediaSubscriptionEpisode
-		if err = db.Select("subscription_id", "episode", "state").Where("subscription_id IN ?", subIDs).Find(&rows).Error; err != nil {
+		if err = db.Select("subscription_id", "episode", "state", "ref", "manual_skip").Where("subscription_id IN ?", subIDs).Find(&rows).Error; err != nil {
 			return nil, nil, fmt.Errorf("读取追剧台账失败: %w", err)
+		}
+		if _, unconfirmed, err = s.displayTorrentIDs(ctx, subIDs); err != nil {
+			return nil, nil, err
 		}
 		for _, r := range rows {
 			if ledgers[r.SubscriptionID] == nil {
@@ -171,6 +175,8 @@ func (s *Service) calendarEntries(ctx context.Context, from, to string) ([]Calen
 				}
 			}
 			row, hasRow := ledgers[sub.ID][ep.Number]
+			row.AirDate = ep.AirDate
+			row = visibleEpisode(row, unconfirmed, sub.StartEpisode, today)
 			e.State = calendarState(sub, ep, row, hasRow, inLib[calKey{sub.TMDBID, sub.Season, ep.Number}], today)
 			e.State = beforeAir(e.State, e.AirAt, now)
 			entries = append(entries, e)

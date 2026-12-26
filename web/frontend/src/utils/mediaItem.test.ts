@@ -429,6 +429,17 @@ describe("季与集", () => {
       ),
     ).toBe("63% · 还要 12 分钟");
     expect(episodeNote(ep({ state: "downloading", percent: 10 }), season, now, false)).toBe("10%");
+    expect(
+      episodeNote(ep({ state: "downloading", percent: 100, eta_seconds: 600 }), season, now, false),
+    ).toBe("100%");
+    expect(
+      episodeNote(
+        ep({ state: "downloading", percent: 25, eta_seconds: 8640000 }),
+        season,
+        now,
+        false,
+      ),
+    ).toBe("25%");
     expect(episodeNote(ep({ state: "downloading", site: "hdsky" }), season, now, false)).toBe(
       "在 hdsky 下载",
     );
@@ -607,6 +618,7 @@ describe("种子", () => {
       "63% · 还要 12 分钟",
     );
     expect(torrentData(t({ state: "downloading", percent: 5 }))).toBe("5%");
+    expect(torrentData(t({ state: "downloading", percent: 100, eta_seconds: 30 }))).toBe("100%");
     expect(torrentData(t({ state: "unknown" }))).toBe("下载器没读到");
   });
 
@@ -653,6 +665,7 @@ describe("时间与链接", () => {
     expect(etaText(3600)).toBe("1 小时");
     expect(etaText(3900)).toBe("1 小时 5 分钟");
     expect(etaText(3 * 86400)).toBe("3 天");
+    expect(etaText(8640000)).toBe("");
     expect(seedingText(0)).toBe("");
     expect(seedingText(600)).toBe("1 小时");
     expect(seedingText(5 * 3600)).toBe("5 小时");

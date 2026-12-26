@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 
+	"gorm.io/gorm"
+
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
@@ -99,7 +101,7 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 		msg := s.evaluate(rctx, sub, []Candidate{c}, set)
 		s.mu.Unlock()
 		// 种子文件没下载下来：不等平常的下次搜索，提前主动搜一次
-		if soon, why := s.retrySoon(ctx, sub, runOf(rctx)); !soon.IsZero() && s.pullSearch(ctx, sub.ID, soon) {
+		if soon, why := s.retrySoon(ctx, sub, runOf(rctx)); !soon.IsZero() && s.pullSearch(ctx, sub, soon) {
 			step(rctx, stepInfo, "%s，%s 主动搜一次", why, soon.In(time.Local).Format("01-02 15:04"))
 		}
 		// RSS 一天能送来很多个：只有真的做了什么（推送、拒绝、等版本）才留下这次的记录
@@ -136,8 +138,8 @@ func (s *Service) rulesOf(ctx context.Context, subs []models.MediaSubscription) 
 func (s *Service) searchDue(ctx context.Context, set Settings) {
 	var subs []models.MediaSubscription
 	if err := s.cfg.DB.WithContext(ctx).
-		Where("status = ? AND (next_search_at IS NULL OR next_search_at <= ?)", models.MediaSubActive, s.cfg.Now()).
-		Order("next_search_at").Limit(maxSearchPerTick).Find(&subs).Error; err != nil {
+		Where("status = ? AND (next_search_at IS NULL OR julianday(next_search_at) <= julianday(?))", models.MediaSubActive, s.cfg.Now()).
+		Order("julianday(next_search_at), id").Limit(maxSearchPerTick).Find(&subs).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 读取到期的订阅失败: %v", err)
 		return
 	}
@@ -245,6 +247,15 @@ func (s *Service) searchSites(sub *models.MediaSubscription, set Settings) []str
 	return out
 }
 
+// currentSearchPlan 限定为读到的那份排期。一次取出的订阅依次搜站，排队期间可能已暂停、改定时或手动搜过。
+// SQLite 里的时间带时区。IS 也能比较尚未搜过时的两个 NULL。
+func (s *Service) currentSearchPlan(ctx context.Context, sub *models.MediaSubscription) *gorm.DB {
+	return s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).
+		Where("id = ? AND status = ? AND schedule_kind = ?", sub.ID, models.MediaSubActive, sub.ScheduleKind).
+		Where("julianday(last_search_at) IS julianday(?) AND julianday(next_search_at) IS julianday(?)", sub.LastSearchAt, sub.NextSearchAt).
+		Where("julianday(airtime_plan_at) IS julianday(?)", sub.AirtimePlanAt)
+}
+
 // searchOne 搜一个订阅并评估结果；先把下次搜索的时间排好（出错也不会每一拍都搜）。返回结果说明并写进订阅，
 // 这次运行写进运行记录（trigger 是怎么开始的）。按播出时间的追剧搜完以后按新的台账重排下次时间；这一轮没做完的
 // （种子文件没下载下来、时间用完了、推满了上限）提前再搜。
@@ -255,17 +266,35 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 		lg, _ = s.ledgerRows(ctx, sub)
 		lg = s.withForecast(ctx, sub, lg)
 	}
-	next := s.nextSearch(sub, set, lg, now)
-	s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).
-		Updates(map[string]any{"last_search_at": now, "next_search_at": next})
+	due := sub.NextSearchAt
+	plan := func(lg *ledger) time.Time {
+		next := s.nextSearch(sub, set, lg, now)
+		if trigger == models.MediaRunSchedule && sub.ScheduleKind == models.MediaScheduleAirtime {
+			return dailyAnchor(due, now, next)
+		}
+		return next
+	}
+	next := plan(lg)
+	res := s.currentSearchPlan(ctx, sub).Updates(map[string]any{"last_search_at": now, "next_search_at": next, "airtime_plan_at": nil})
+	if res.Error != nil {
+		s.cfg.Logger.Warnf("[订阅] 保存「%s」的搜索排期失败: %v", sub.Title, res.Error)
+		return "保存搜索排期失败"
+	}
+	if res.RowsAffected == 0 {
+		return "订阅状态或搜索排期已更新，跳过本次搜索"
+	}
+	reservedAt := next
+	reserved := models.MediaSubscription{ID: sub.ID, ScheduleKind: sub.ScheduleKind, LastSearchAt: &now, NextSearchAt: &reservedAt}
 	rctx, run := s.startRun(ctx, sub, trigger)
-	msg := s.search(rctx, sub, set)
+	// 发布窗口的间隔和站点搜索缓存同为 10 分钟。缓存从上次请求结束起算，准点复用会错过本轮新上的资源。
+	refresh := trigger == models.MediaRunSchedule && sub.ScheduleKind == models.MediaScheduleAirtime
+	msg := s.search(rctx, sub, set, refresh)
 	// 手动搜索有期限：期限到了这次的结果照样记下
 	bctx := context.WithoutCancel(ctx)
 	upd := map[string]any{"message": truncate(msg, 1024), "updated_at": s.cfg.Now()}
 	if sub.MediaType == models.MediaKindTV && sub.ScheduleKind == models.MediaScheduleAirtime {
 		if lg, err := s.ledgerRows(bctx, sub); err == nil {
-			next = s.nextSearch(sub, set, s.withForecast(bctx, sub, lg), now)
+			next = plan(s.withForecast(bctx, sub, lg))
 			upd["next_search_at"] = next
 		}
 	}
@@ -273,7 +302,10 @@ func (s *Service) searchOne(ctx context.Context, sub *models.MediaSubscription, 
 		upd["next_search_at"] = soon
 		step(rctx, stepInfo, "%s，%s 再搜一次", why, soon.In(time.Local).Format("01-02 15:04"))
 	}
-	s.cfg.DB.WithContext(bctx).Model(&models.MediaSubscription{}).Where("id = ?", sub.ID).Updates(upd)
+	// 搜索期间刷新、用户修改定时或另一次搜索可能已经重排，不能覆盖新的安排。
+	if err := s.currentSearchPlan(bctx, &reserved).Updates(upd).Error; err != nil {
+		s.cfg.Logger.Warnf("[订阅] 保存「%s」的搜索结果失败: %v", sub.Title, err)
+	}
 	s.finishRun(rctx, sub, run, msg, false)
 	return msg
 }
@@ -288,6 +320,8 @@ func (s *Service) retrySoon(ctx context.Context, sub *models.MediaSubscription, 
 	why := rl.unfinished
 	if rl.fetchFailed > 0 {
 		why = fmt.Sprintf("%d 个种子文件没下载下来", rl.fetchFailed)
+	} else if why == "" && len(rl.diskBlocked) > 0 {
+		why = "磁盘空间不够，有的集没推上"
 	}
 	rl.mu.Unlock()
 	if why == "" {
@@ -311,14 +345,17 @@ func (s *Service) retrySoon(ctx context.Context, sub *models.MediaSubscription, 
 
 // pullSearch 把订阅的下次搜索提前到 at（已经更早的、马上要搜的不动），报告改了没有。时间按 julianday 比较
 // （库里的时间是带时区的文本）。
-func (s *Service) pullSearch(ctx context.Context, id uint, at time.Time) bool {
-	res := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).
-		Where("id = ? AND next_search_at IS NOT NULL AND julianday(next_search_at) > julianday(?)", id, at).
+func (s *Service) pullSearch(ctx context.Context, sub *models.MediaSubscription, at time.Time) bool {
+	res := s.currentSearchPlan(ctx, sub).
+		Where("next_search_at IS NOT NULL AND julianday(next_search_at) > julianday(?)", at).
 		Update("next_search_at", at)
+	if res.Error != nil {
+		s.cfg.Logger.Warnf("[订阅] 更新「%s」的下次搜索失败: %v", sub.Title, res.Error)
+	}
 	return res.Error == nil && res.RowsAffected > 0
 }
 
-func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set Settings) string {
+func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set Settings, refresh bool) string {
 	if s.cfg.Search == nil {
 		return "搜索服务没有启动"
 	}
@@ -332,7 +369,7 @@ func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set
 	for _, kw := range keywords(sub, s.crossRule(ctx, sub)) {
 		sctx, cancel := context.WithTimeout(ctx, searchTimeout)
 		searchedAt := s.cfg.Now()
-		res, err := s.cfg.Search.Search(sctx, v2.MultiSiteSearchQuery{SearchQuery: v2.SearchQuery{Keyword: kw}, Sites: sites, Timeout: searchTimeout, RawTitles: true})
+		res, err := s.cfg.Search.Search(sctx, v2.MultiSiteSearchQuery{SearchQuery: v2.SearchQuery{Keyword: kw}, Sites: sites, Timeout: searchTimeout, RawTitles: true, RefreshCache: refresh})
 		cancel()
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("搜索「%s」失败：%v", kw, err))
@@ -529,7 +566,14 @@ func (s *Service) evaluate(ctx context.Context, sub *models.MediaSubscription, c
 	}
 	msg := s.pickTV(ctx, sub, profile, ok, set, lg)
 	// 推送了的话按新的种子重建台账（锁住的版本也可能刚写上）：详情与进度马上看得到这几集在下载
-	if after, err := s.torrents(ctx, sub.ID); err == nil && len(after) > len(linked) {
+	if after, err := s.torrents(ctx, sub.ID); err == nil {
+		// 旧种子重新选集不会增加记录数，同样可能补上被磁盘保护拦下的集。
+		markRun(ctx, func(rl *runLog) { rl.clearCoveredDiskRetries(after) })
+		if slices.EqualFunc(linked, after, func(a, b models.MediaSubscriptionTorrent) bool {
+			return a.ID == b.ID && a.Status == b.Status && a.CoveredEpisodes == b.CoveredEpisodes
+		}) {
+			return msg
+		}
 		if fresh, err := s.subRow(ctx, sub.ID); err == nil {
 			*sub = fresh
 		}
@@ -747,12 +791,8 @@ func (s *Service) pickTV(ctx context.Context, sub *models.MediaSubscription, pro
 				s.learnTitleNumbering(ctx, sub, o)
 			}
 		}
-		if queued || strings.HasPrefix(msg, reseedWaitPrefix) {
-			for n := range missing {
-				if o.sp.covers(n) {
-					delete(missing, n)
-				}
-			}
+		if strings.HasPrefix(msg, reseedWaitPrefix) {
+			removeWanted(missing, o.sp, nil)
 		}
 	}
 	switch {
@@ -812,8 +852,23 @@ func (s *Service) downloaderFor(ctx context.Context, sub *models.MediaSubscripti
 	return ds.ID, nil
 }
 
-// pushOne 下载种子文件并推送到下载器，记下种子并发通知。返回结果说明（以「下载了」开头表示成功）；结果写进这次运行的步骤。
-// pushOne 推送一个候选。want 是这一轮要的集（补缺的集时）：种子里有几集时只下这些集；为 nil 时整个种子都下（电影、洗版）。
+// removeWanted 从本轮待选集里划掉已经有着落的集。推送成功以选集或文件为准，没法核对时才用标题范围。
+func removeWanted(want map[int]bool, sp span, episodes []int) {
+	if len(episodes) > 0 {
+		for _, n := range episodes {
+			delete(want, n)
+		}
+		return
+	}
+	for n := range want {
+		if sp.covers(n) {
+			delete(want, n)
+		}
+	}
+}
+
+// pushOne 推送一个候选，成功后从本轮待选集 want 中去掉实际下载的集。want 为 nil 时整个种子都下（电影、洗版）。
+// 返回结果说明（以「下载了」开头表示成功），结果写进这次运行的步骤。
 func (s *Service) pushOne(ctx context.Context, sub *models.MediaSubscription, o scored, set Settings, want map[int]bool) string {
 	if o.note != "" {
 		step(ctx, stepInfo, "%s：%s", o.c.Item.Title, o.note)
@@ -926,6 +981,16 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	if err != nil {
 		return fmt.Sprintf("推送 %s 失败：%v", o.c.Item.Title, err)
 	}
+	// 整包下载时按文件列表核对实际集数。标题写了集号范围的，只有视频都认得出时才替代标题。
+	allEpisodes := func() []int {
+		if plan != nil && (o.sp.Whole || plan.unmapped == 0) {
+			return plan.all
+		}
+		if o.sp.Whole && sub.MediaType == models.MediaKindTV {
+			return s.packEpisodes(ctx, sub, o.c.Meta, o.c.Item.Title, data)
+		}
+		return nil
+	}
 	switch {
 	case res != nil && res.Status == ptinternal.PushStatusBlockedByGuard:
 		return fmt.Sprintf("%s%s：%s", guardHeldPrefix, o.c.Item.Title, res.Message)
@@ -934,16 +999,10 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	case res != nil && res.Status == ptinternal.PushStatusReseedQueued && res.Reseed != nil:
 		// 改为辅种：种子进数据所在的下载器 X，数据都在，不用只下部分文件；照常记下种子、发通知
 		dlID = res.Reseed.DownloaderID
-		var eps []int
-		if o.sp.Whole && sub.MediaType == models.MediaKindTV {
-			if plan != nil {
-				eps = plan.all
-			} else {
-				eps = s.packEpisodes(ctx, sub, o.c.Meta, o.c.Item.Title, data)
-			}
-		}
-		s.recordReseeded(ctx, sub, o, hash, size, hasHR, dlID, res.Message, eps)
-		s.notify(ctx, sub, o, set, nil)
+		episodes := allEpisodes()
+		s.recordReseeded(ctx, sub, o, hash, size, hasHR, dlID, res.Message, episodes)
+		removeWanted(want, o.sp, episodes)
+		s.notify(ctx, sub, o, set, episodes, false)
 		return fmt.Sprintf("%s%s：%s", reseedQueuedPrefix, o.c.Item.Title, res.Message)
 	case res != nil && res.Status == ptinternal.PushStatusSkippedElsewhere && res.Reseed != nil:
 		// 同一个种子已经在别的下载器里：按那台记下（认领），不再推
@@ -957,11 +1016,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		}
 		// 磁盘空间不够：空间可能过一会儿就有了（刷流删种、下完的移走），不等下一个定时，按 retrySoon 提前再搜
 		if res != nil && (res.Status == ptinternal.PushStatusRejectedDisk || res.Status == ptinternal.PushStatusRejectedTooLarge) {
-			markRun(ctx, func(rl *runLog) {
-				if rl.unfinished == "" {
-					rl.unfinished = "磁盘空间不够，有的集没推上"
-				}
-			})
+			markRun(ctx, func(rl *runLog) { rl.diskRejected(o.sp, want, plan) })
 		}
 		return fmt.Sprintf("推送 %s 失败：%s", o.c.Item.Title, reason)
 	}
@@ -1007,7 +1062,8 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 			kept = wantedSkipped(*o.repush, want)
 		}
 		s.markRepushed(ctx, o.repush, hash, dlID, kept, skipped, now)
-		s.notify(ctx, sub, o, set, kept)
+		removeWanted(want, o.sp, kept)
+		s.notify(ctx, sub, o, set, kept, true)
 		return "下载了 " + o.c.Item.Title + "（再下一次，只下 " + episodeList(kept) + "）"
 	}
 	row := models.MediaSubscriptionTorrent{
@@ -1032,8 +1088,8 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 			row.Reseeded = true
 		}
 	}
-	switch {
-	case len(kept) > 0:
+	episodes := kept
+	if len(kept) > 0 {
 		// 只下了缺的集：种子里只算这几集；设成不下载的集记下来，之后又缺了时再推一次补上
 		b, _ := json.Marshal(kept)
 		row.CoveredEpisodes = string(b)
@@ -1041,24 +1097,16 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 			sb, _ := json.Marshal(skipped)
 			row.SkippedEpisodes = string(sb)
 		}
-	case o.sp.Whole && sub.MediaType == models.MediaKindTV:
-		// 整季包按种子的文件列表核对实际有哪几集：缺的集下一轮照常一集一集补
-		eps := []int(nil)
-		if plan != nil {
-			eps = plan.all
-		} else {
-			eps = s.packEpisodes(ctx, sub, o.c.Meta, o.c.Item.Title, data)
-		}
-		if len(eps) > 0 {
-			b, _ := json.Marshal(eps)
-			row.CoveredEpisodes = string(b)
-		}
+	} else {
+		episodes = allEpisodes()
+		recordAllEpisodes(&row, episodes)
 	}
 	if err := s.cfg.DB.WithContext(ctx).Create(&row).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 记下订阅的种子失败: %v", err)
 	}
-	s.recordRelease(ctx, sub, o)
-	s.notify(ctx, sub, o, set, kept)
+	removeWanted(want, o.sp, episodes)
+	s.recordRelease(ctx, sub, o, episodes...)
+	s.notify(ctx, sub, o, set, episodes, len(kept) > 0)
 	switch {
 	case len(kept) > 0:
 		return "下载了 " + o.c.Item.Title + "（只下 " + episodeList(kept) + "）"
@@ -1085,6 +1133,22 @@ func reseedCheckFor(o scored) ptinternal.ReseedCheckMode {
 	return ptinternal.ReseedCheckAuto
 }
 
+// recordAllEpisodes 记下整包下载实际覆盖的集。标题说有、文件列表里没有的集，不能算作手动跳过的集再推（见 skippedOf）。
+func recordAllEpisodes(row *models.MediaSubscriptionTorrent, eps []int) {
+	if len(eps) == 0 {
+		return
+	}
+	if !row.Complete {
+		// 文件与标题的范围完全相同，沿用未选集时的整理规则（见 FollowSeason.Planned）。
+		if eps[0] == row.Episode && eps[len(eps)-1] == row.EpisodeEnd && len(eps) == row.EpisodeEnd-row.Episode+1 {
+			return
+		}
+		row.SkippedEpisodes = "[]"
+	}
+	b, _ := json.Marshal(eps)
+	row.CoveredEpisodes = string(b)
+}
+
 // recordReseeded 记下改为辅种的种子（下载中、下载器是辅种所在的那台）：之后按它认这几集，辅种成了照常整理入库。
 func (s *Service) recordReseeded(ctx context.Context, sub *models.MediaSubscription, o scored, hash string, size int64, hasHR bool,
 	dlID uint, msg string, eps []int,
@@ -1096,11 +1160,7 @@ func (s *Service) recordReseeded(ctx context.Context, sub *models.MediaSubscript
 		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Message: truncate(msg, 1024), Reseeded: true,
 		Status: models.MediaSubTorrentDownloading, CreatedAt: now, UpdatedAt: now,
 	}
-	if len(eps) > 0 {
-		// 整季包按种子的文件列表核对实际有哪几集（辅种的数据是全的，不按只下缺的集算）
-		b, _ := json.Marshal(eps)
-		row.CoveredEpisodes = string(b)
-	}
+	recordAllEpisodes(&row, eps)
 	if err := s.cfg.DB.WithContext(ctx).Create(&row).Error; err != nil {
 		s.cfg.Logger.Warnf("[订阅] 记下改为辅种的种子失败: %v", err)
 	}
@@ -1179,8 +1239,8 @@ func fetchTorrent(ctx context.Context, site v2.Site, it v2.TorrentItem) ([]byte,
 }
 
 // notify 下载了订阅的资源时发一条通知（设置里没选通道时不发）。追剧（剧集按自己的定时搜索的）发「追剧更新」，其余发「订阅下载」。
-// notify 发下载了的通知；kept 不为空时是种子里只下了这几集。
-func (s *Service) notify(ctx context.Context, sub *models.MediaSubscription, o scored, set Settings, kept []int) {
+// actual 是能核实的集，selected 表示只下了种子里的部分文件。
+func (s *Service) notify(ctx context.Context, sub *models.MediaSubscription, o scored, set Settings, actual []int, selected bool) {
 	if s.cfg.Notify == nil || len(set.NotifyChannels) == 0 {
 		return
 	}
@@ -1189,12 +1249,14 @@ func (s *Service) notify(ctx context.Context, sub *models.MediaSubscription, o s
 	fmt.Fprintf(&b, "种子：%s\n站点：%s", o.c.Item.Title, o.c.Site)
 	episodes := ""
 	switch {
-	case len(kept) > 0 && o.sp.Whole:
-		episodes = episodesText(kept) + "（整季包里只下这几集）"
-	case len(kept) > 0:
-		episodes = episodesText(kept) + "（种子里只下这几集）"
+	case len(actual) > 0 && selected && o.sp.Whole:
+		episodes = episodesText(actual) + "（整季包里只下这几集）"
+	case len(actual) > 0 && selected:
+		episodes = episodesText(actual) + "（种子里只下这几集）"
 	case o.sp.Whole:
 		episodes = "整季"
+	case len(actual) > 0:
+		episodes = episodesText(actual)
 	case o.sp.Start > 0 && o.sp.End > o.sp.Start:
 		episodes = fmt.Sprintf("第 %d–%d 集", o.sp.Start, o.sp.End)
 	case o.sp.Start > 0:

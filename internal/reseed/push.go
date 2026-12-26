@@ -885,6 +885,12 @@ func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseed
 		if terr := transfer.CheckSourceNotTransferring(tx, a.d.id, src.InfoHash); terr != nil {
 			return terr
 		}
+		// 入口提供了 H&R 保护时，和辅种任务一起提交；失败则整笔回滚，后台不会先拿到任务。
+		if q.OnEnqueue != nil {
+			if err := q.OnEnqueue(tx); err != nil {
+				return err
+			}
+		}
 		return upsertPushRecord(tx, &models.ReseedRecord{
 			InfoHash: hash, SiteName: site, TorrentID: cmp.Or(q.DetailID, q.TorrentID), SourceHash: strings.ToLower(src.InfoHash),
 			DownloaderID: a.d.id, Name: cmp.Or(q.Title, src.Name), State: models.ReseedQueued, Message: msg, JobID: &job.ID,

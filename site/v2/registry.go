@@ -2,8 +2,10 @@
 package v2
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 
 	"go.uber.org/zap"
@@ -225,7 +227,7 @@ func (r *SiteRegistry) CreateSite(siteID string, creds SiteCredentials, customBa
 	}
 
 	// Create site using factory
-	return r.factory.CreateSite(SiteConfig{
+	site, err := r.factory.CreateSite(SiteConfig{
 		Type:      string(meta.Kind),
 		ID:        meta.ID,
 		Name:      meta.Name,
@@ -234,6 +236,37 @@ func (r *SiteRegistry) CreateSite(siteID string, creds SiteCredentials, customBa
 		RateLimit: meta.RateLimit,
 		RateBurst: meta.RateBurst,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if s, ok := site.(registeredSearchSite); ok {
+		// 站点重建时比较实际请求地址，不在缓存里保存地址或凭据。
+		s.setSearchAddress(searchAddressKey(baseURL))
+	}
+	return site, nil
+}
+
+type searchOrigin [sha256.Size]byte
+
+type registeredSearchSite interface {
+	searchAddress() searchOrigin
+	setSearchAddress(searchOrigin)
+}
+
+func searchAddressKey(baseURL string) searchOrigin {
+	return sha256.Sum256([]byte(strings.TrimRight(baseURL, "/")))
+}
+
+// UsesBaseURL 按 CreateSite 的同一规则判断是否已在使用该地址，空串表示站点的默认地址。
+func (r *SiteRegistry) UsesBaseURL(site Site, baseURL string) bool {
+	s, ok := site.(registeredSearchSite)
+	if !ok {
+		return false
+	}
+	if baseURL == "" {
+		baseURL, _ = r.GetDefaultBaseURL(site.ID())
+	}
+	return s.searchAddress() == searchAddressKey(baseURL)
 }
 
 // GetSiteKind returns the site kind for a given site ID

@@ -222,6 +222,10 @@ func newAddrssHarness(t *testing.T, channel string, admin bool, sites []app.Site
 	return &addrssHarness{chain: chain, sessions: sessions, replies: replies, wizard: fakeWizard, channel: channel, confID: 77, userID: "user-1"}
 }
 
+func (h *addrssHarness) source() chatops.Source {
+	return chatops.Source{ChannelType: h.channel, ChannelConfID: h.confID, ChannelUserID: h.userID, ChatID: "chat-1", BindingID: 1}
+}
+
 func (h *addrssHarness) send(t *testing.T, text string) chatops.Reply {
 	t.Helper()
 	err := h.chain.Process(context.Background(), notify.InboundMessage{
@@ -336,7 +340,7 @@ func TestAddrssWizardNoEnabledSites(t *testing.T) {
 
 	reply := h.send(t, "/addrss")
 	assert.Contains(t, reply.Text, "Web 界面配置并启用站点")
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 	assert.Empty(t, wizard.calls())
 }
@@ -356,7 +360,7 @@ func TestAddrssWizardDuplicateURLStaysOnURLStep(t *testing.T) {
 	reply := h.send(t, " https://rss.example/DUP.xml ")
 	assert.Contains(t, reply.Text, "已存在相同 RSS URL")
 	assert.Empty(t, wizard.calls())
-	state, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	state, pending := h.sessions.PendingFor(h.source())
 	require.True(t, pending)
 	assert.Equal(t, addrssStepRSSURL, state.Step)
 }
@@ -373,7 +377,7 @@ func TestAddrssWizardInvalidURLStaysOnURLStep(t *testing.T) {
 			reply := h.send(t, input)
 			assert.Contains(t, reply.Text, "RSS URL 无效")
 			assert.Empty(t, wizard.calls())
-			state, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+			state, pending := h.sessions.PendingFor(h.source())
 			require.True(t, pending)
 			assert.Equal(t, addrssStepRSSURL, state.Step)
 		})
@@ -384,15 +388,15 @@ func TestAddrssWizardSessionTimeoutMidWizard(t *testing.T) {
 	wizard := newAddrssFakeRSSWizard()
 	h := newAddrssHarness(t, "telegram", true, addrssEnabledSites(), wizard)
 	h.send(t, "/addrss")
-	state, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	state, pending := h.sessions.PendingFor(h.source())
 	require.True(t, pending)
-	h.sessions.Set(h.channel, h.confID, h.userID, state, time.Nanosecond)
+	h.sessions.SetFor(h.source(), state, time.Nanosecond)
 	time.Sleep(time.Millisecond)
 
 	reply := h.send(t, "hdsky")
 	assert.Contains(t, reply.Text, "/help")
 	assert.Empty(t, wizard.calls())
-	_, pending = h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending = h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 }
 
@@ -404,7 +408,7 @@ func TestAddrssWizardCancelAtConfirmClearsSession(t *testing.T) {
 	reply := h.send(t, "NO")
 	assert.Contains(t, reply.Text, "已取消")
 	assert.Empty(t, wizard.calls())
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 }
 
@@ -450,7 +454,7 @@ func TestAddrssWizardAuthGateRequiresAdmin(t *testing.T) {
 	reply := h.send(t, "/addrss")
 	assert.Contains(t, reply.Text, "管理员权限")
 	assert.Empty(t, wizard.calls())
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 }
 
@@ -515,7 +519,7 @@ func TestAddrssShortcutHappyPath(t *testing.T) {
 	reply := h.send(t, "/addrss hdsky | Quick Feed | https://rss.example/quick.xml | tr-backup")
 	assert.Contains(t, reply.Text, "已添加 RSS 订阅")
 	assert.Empty(t, reply.Buttons)
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 
 	calls := wizard.calls()
@@ -549,7 +553,7 @@ func TestAddrssShortcutInvalidShowsExample(t *testing.T) {
 		assert.Contains(t, reply.Text, "至少需要")
 		assert.Contains(t, reply.Text, "/addrss 站点 | 订阅名 | RSS地址")
 		assert.Empty(t, wizard.calls())
-		_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+		_, pending := h.sessions.PendingFor(h.source())
 		assert.False(t, pending)
 	})
 

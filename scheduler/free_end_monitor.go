@@ -1244,6 +1244,7 @@ func (m *FreeEndMonitor) archiveOldTorrents() {
 			Progress:           t.Progress,
 			TorrentSize:        t.TorrentSize,
 			HasHR:              t.HasHR,
+			HRUnverified:       t.HRUnverified,
 			HRSeedTimeH:        t.HRSeedTimeH,
 			DownloaderTaskID:   t.DownloaderTaskID,
 			CheckCount:         t.CheckCount,
@@ -1268,17 +1269,24 @@ func (m *FreeEndMonitor) archiveOldTorrents() {
 			PushedFilterRuleID: t.PushedFilterRuleID,
 		}
 
+		var moved bool
 		err := m.db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(&archive).Error; err != nil {
-				return err
+			// 查询候选与归档不在同一事务。期间有人核实或补写了 H&R 时跳过，下一轮按新记录归档。
+			del := tx.Where("torrent_hash IS ? AND COALESCE(has_hr, 0) = ? AND hr_unverified = ? AND COALESCE(hr_seed_time_h, 0) = ?",
+				t.TorrentHash, t.HasHR, t.HRUnverified, t.HRSeedTimeH).Delete(&t)
+			if del.Error != nil || del.RowsAffected == 0 {
+				return del.Error
 			}
-			return tx.Delete(&t).Error
+			moved = true
+			return tx.Create(&archive).Error
 		})
 		if err != nil {
 			global.GetSlogger().Errorf("归档种子失败 (ID:%d, %s): %v", t.ID, t.Title, err)
 			continue
 		}
-		archived++
+		if moved {
+			archived++
+		}
 	}
 
 	if archived > 0 {

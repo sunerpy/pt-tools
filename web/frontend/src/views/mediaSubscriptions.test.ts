@@ -402,7 +402,12 @@ describe("订阅", () => {
     q("delete-run")!.click();
     await vi.waitFor(() =>
       expect(api.deleteItem).toHaveBeenCalledWith(
-        expect.objectContaining({ subscription: "delete", history_ids: [], torrents: [] }),
+        expect.objectContaining({
+          subscription: "delete",
+          expected_subscription_ids: [1],
+          history_ids: [],
+          torrents: [],
+        }),
       ),
     );
     await vi.waitFor(() => expect(api.list.mock.calls.length).toBeGreaterThan(before));
@@ -1142,6 +1147,15 @@ describe("订阅", () => {
     await vi.waitFor(() => expect(q("douban-items")!.textContent).toContain("没找到条目"));
     expect(q("douban-items")!.textContent).toContain("沙丘2 (2024)");
     expect(q("douban-items")!.textContent).toContain("订阅已删除");
+  });
+
+  it("追剧设置说明缺集提醒和缺少日期时的搜索方式", async () => {
+    await mountPage({ subs: [follow] });
+    expect(document.body.textContent).toContain("连续缺集 14 天");
+    q("ms-edit-3")!.click();
+    await vi.waitFor(() => expect(q("subscribe-dialog")).not.toBeNull());
+    expect(q("subscribe-dialog")!.textContent).toContain("没有播出日期");
+    expect(q("subscribe-dialog")!.textContent).toContain("发布预测");
   });
 
   it("追剧：列表画每一集的格子，写明定时与版本锁", async () => {

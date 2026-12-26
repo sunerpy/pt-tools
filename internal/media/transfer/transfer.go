@@ -340,9 +340,24 @@ func exclusiveCopy(tmp, dst string, srcInfo os.FileInfo) (bool, error) {
 // RemoveIfOurs 删掉库里的 dst，前提是它还是当初整理出的那个文件：硬链接、复制、移动按文件编号（fileID）确认，
 // 软链接按指向的源文件确认。已经不在了返回 nil；确认不了时不删、返回错误。
 func RemoveIfOurs(dst, mode, fileID, src string) error {
+	if err := CheckRemoval(dst, mode, fileID, src); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err := os.Remove(dst); err != nil {
+		return fmt.Errorf("删除库里的文件失败: %w", err)
+	}
+	return nil
+}
+
+// CheckRemoval 按实际删除时的规则检查该路径。文件不存在返回 os.ErrNotExist，
+// 已被替换或不能确认归属时返回 ErrNotOurs。预览不能代替删除前的再次核对。
+func CheckRemoval(dst, mode, fileID, src string) error {
 	info, err := os.Lstat(dst)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return os.ErrNotExist
 	}
 	if err != nil {
 		return fmt.Errorf("检查库里的文件失败: %w", err)
@@ -360,9 +375,6 @@ func RemoveIfOurs(dst, mode, fileID, src string) error {
 		if err != nil || fileID == "" || id != fileID {
 			return fmt.Errorf("%w：库里的 %s 已经换成了别的文件或改过，没有删除", ErrNotOurs, filepath.Base(dst))
 		}
-	}
-	if err := os.Remove(dst); err != nil {
-		return fmt.Errorf("删除库里的文件失败: %w", err)
 	}
 	return nil
 }

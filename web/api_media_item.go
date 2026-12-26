@@ -62,6 +62,7 @@ func (s *Server) apiMediaItemDelete(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictBody(w, r, &in) {
 		return
 	}
+	in.RequireSubscriptionIDs = true
 	ctx, cancel := context.WithTimeout(r.Context(), mediaDeleteTimeout)
 	defer cancel()
 	got, err := svc.DeleteItem(ctx, in)

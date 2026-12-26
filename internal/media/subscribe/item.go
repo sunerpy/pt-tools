@@ -480,6 +480,7 @@ type torrentRef struct {
 	season                 int
 	eps                    []int
 	whole                  bool
+	unconfirmed            bool // 未核实的季包，不能从重复的推送记录按标题补成整季
 	size                   int64
 	downloaderID           uint
 	hash                   string
@@ -524,7 +525,7 @@ func (s *Service) itemRefs(ctx context.Context, kind string, id int, subs []mode
 		if old.season == 0 {
 			old.season = r.season
 		}
-		if len(old.eps) == 0 && !old.whole {
+		if len(old.eps) == 0 && !old.whole && !old.unconfirmed {
 			old.eps, old.whole = r.eps, r.whole
 		}
 		old.size = max(old.size, r.size)
@@ -552,9 +553,12 @@ func (s *Service) itemRefs(ctx context.Context, kind string, id int, subs []mode
 			if site == "" {
 				r.torrentID = ""
 			}
-			if !r.whole {
+			if t.Status == models.MediaSubTorrentDownloading && unconfirmedPack(t) {
+				r.whole, r.unconfirmed = false, true
+			} else if !r.whole {
+				has := covered(t)
 				for n := 1; n <= max(sub.TotalEpisodes, t.EpisodeEnd, t.Episode); n++ {
-					if covered(t)(n) {
+					if has(n) {
 						r.eps = append(r.eps, n)
 					}
 				}
@@ -756,13 +760,22 @@ func torrentView(r *torrentRef, dlName string) ItemTorrent {
 	return v
 }
 
+// downloadETA 是还能用的预计剩余秒数。qBittorrent 用 100 天表示时间未知，
+// 下载完成后还在等整理入库的集也不再显示下载倒计时。
+func downloadETA(t downloader.Torrent) int64 {
+	if t.IsCompleted || t.Progress >= 1 || t.ETA <= 0 || t.ETA >= 8_640_000 {
+		return 0
+	}
+	return t.ETA
+}
+
 // liveView 按下载器里现在的样子填状态、进度、分享率与做种时长（标题与体积没记下时用下载器里的）。
 func liveView(v *ItemTorrent, t downloader.Torrent) {
 	v.State = liveState(t)
 	v.Percent = min(max(t.Progress, 0), 1) * 100
 	v.Ratio, v.SeedingSeconds = t.Ratio, t.SeedingTime
-	if v.State == ItemTorrentDownloading && t.ETA > 0 {
-		v.ETASeconds = t.ETA
+	if v.State == ItemTorrentDownloading {
+		v.ETASeconds = downloadETA(t)
 	}
 	if v.Size == 0 {
 		v.Size = t.TotalSize
@@ -1018,9 +1031,7 @@ func (s *Service) SeasonItem(ctx context.Context, id, n int) (*SeasonDetail, err
 		if st.State == models.MediaEpisodeDownloading && st.dl.downloaderID != 0 && st.dl.hash != "" {
 			if t, ok := listFor(st.dl.downloaderID)[strings.ToLower(st.dl.hash)]; ok {
 				e.Percent = min(max(t.Progress, 0), 1) * 100
-				if t.ETA > 0 {
-					e.ETASeconds = t.ETA
-				}
+				e.ETASeconds = downloadETA(t)
 			}
 		}
 		out.Episodes = append(out.Episodes, e)

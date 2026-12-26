@@ -246,7 +246,7 @@ func (c *Channel) onMessage(f inFrame) {
 	if group {
 		in.MessageType = "group"
 	}
-	if !inbox.push(inboxKey{conf: confID, chat: chatID, user: user}, inboxItem{msg: in, botID: cfg.BotID, msgID: m.MsgID}) {
+	if !inbox.push(inboxItem{msg: in, botID: cfg.BotID, msgID: m.MsgID}) {
 		log.Warnf("企业微信智能机器人(%d): 这个人排队的消息太多，丢掉这一条 user=%s msgid=%s", confID, user, shorten(m.MsgID, 64))
 		c.sendNotice(reqID, to, busyText)
 		return

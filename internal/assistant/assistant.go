@@ -44,7 +44,7 @@ var (
 	errShutdown = errors.New("pt-tools 正在关闭")
 )
 
-// Actor 是用助手的一方。Owner 是带命名空间的属主：web:<用户名>、token:<令牌编号>、device:<设备编号>、chatops:<绑定编号>；
+// Actor 是用助手的一方。Owner 是带命名空间的属主：web:<用户名>、token:<令牌编号>、device:<设备编号>、chatops:<绑定编号>（企业微信智能机器人另加聊天摘要）；
 // 会话一律按属主过滤，别人的会话当作不存在。
 type Actor struct {
 	Owner string

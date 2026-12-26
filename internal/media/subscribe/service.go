@@ -74,7 +74,7 @@ type Organizer interface {
 	Rescrape(ctx context.Context, id uint) (*organize.RescrapeResult, error)
 }
 
-// Notice 是一条订阅的通知：下载了订阅的资源，或豆瓣想看拉取连续失败。
+// Notice 是一条订阅的通知。
 type Notice struct {
 	Channels []uint
 	Kind     string
@@ -85,15 +85,18 @@ type Notice struct {
 	ImageURL string
 	// Event 是这条通知对应的事件（消息模板用）
 	Event *notify.Event
+	// EnqueueTx 只在缺集提醒时传入，入队与台账标记必须一起提交。仅在 Notify 调用期间可用。
+	EnqueueTx *gorm.DB `json:"-"`
 }
 
 // 通知的种类。
 const (
 	NoticeDownloaded     = "subscribe_downloaded"
 	NoticeDoubanAbnormal = "douban_abnormal"
-	// 追剧（剧集按自己的定时搜索的）：下载了新的集、锁住的版本久等不到、连续几次没搜成
+	// 追剧（剧集按自己的定时搜索的）：下载了新的集、锁住的版本久等不到、持续缺集、连续几次没搜成
 	NoticeFollowFound   = "followshow_found"
 	NoticeFollowWaiting = "followshow_waiting"
+	NoticeFollowMissing = "followshow_missing"
 	NoticeFollowFailed  = "followshow_failed"
 )
 
@@ -155,12 +158,15 @@ type Service struct {
 	// prunedAt 是上次清理运行记录的时间
 	pruneMu  sync.Mutex
 	prunedAt time.Time
-	// doneAt 记下每个完成的追剧上次看有没有新的集、下一季的时间
+	// doneAt 对已完成追剧分别安排本季新集与下一季的复查。
 	doneMu sync.Mutex
-	doneAt map[uint]time.Time
+	doneAt map[uint]doneChecks
 	// today 记下今日更新今天处理过没有
 	todayMu sync.Mutex
 	today   todayState
+	// missingRetry 只管缺集通知入队失败后的重试。成功入队按追剧台账持久去重。
+	missingMu    sync.Mutex
+	missingRetry map[uint]time.Time
 	// reviewer 是推送前的 AI 复核（见 review.go）；reviews 记下每个订阅的每个种子复核的结论
 	reviewMu sync.Mutex
 	reviewer Reviewer
@@ -205,7 +211,7 @@ func New(cfg Config) *Service {
 	}
 	return &Service{
 		cfg: cfg, offers: make(chan Candidate, offerQueue), cache: parseCache{m: map[string]parsed{}}, doubanBusy: map[uint]bool{},
-		seasonAt: map[uint]time.Time{}, dls: dlCache{m: map[uint]dlList{}}, doneAt: map[uint]time.Time{}, gone: map[uint]time.Time{}, reorg: map[uint]time.Time{}, speed: map[uint]*speedTrack{},
+		seasonAt: map[uint]time.Time{}, dls: dlCache{m: map[uint]dlList{}}, doneAt: map[uint]doneChecks{}, gone: map[uint]time.Time{}, reorg: map[uint]time.Time{}, speed: map[uint]*speedTrack{},
 		after: make(chan string, afterOrganizeQueue),
 	}
 }

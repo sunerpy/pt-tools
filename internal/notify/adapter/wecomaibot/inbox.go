@@ -11,7 +11,7 @@ import (
 )
 
 /*
- * 收下的消息按「会话 + 成员」排队、异步交给 ChatOps：同一个人在同一个会话里的消息一条处理完才处理下一条
+ * 收下的消息按「机器人 + 会话 + 成员」排队、异步交给 ChatOps：同一个人在同一个会话里的消息一条处理完才处理下一条
  * （「/delete x」和随后的「确认」不会颠倒），不同的人并行，全局最多 16 条同时处理。读协程不等处理。
  *
  * 队列是进程级的，不属于某个通道实例：改任何一条通知设置都会关掉全部通道再重建（cmd 的热重载），长连接的消息回调
@@ -30,9 +30,10 @@ const (
 )
 
 type inboxKey struct {
-	conf uint
-	chat string
-	user string
+	botID string
+	conf  uint
+	chat  string
+	user  string
 }
 
 type inboxItem struct {
@@ -60,7 +61,9 @@ func newInbox() *inboxQueues {
 }
 
 // push 把消息排进这个人的队列；排着的满了返回 false。队列从空变成非空时起一个工作协程。
-func (b *inboxQueues) push(key inboxKey, it inboxItem) bool {
+func (b *inboxQueues) push(it inboxItem) bool {
+	// 排队和交接使用同一份身份，旧实例超时不会清空其他应用或机器人的消息。
+	key := inboxKey{conf: it.msg.SourceConfID, user: it.msg.ChannelUserID, botID: it.botID, chat: it.msg.ChatID}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	items, running := b.queues[key]
@@ -143,11 +146,15 @@ func (b *inboxQueues) handleOn(c *Channel, it inboxItem) bool {
 	return true
 }
 
-// dropAll 丢掉这个人排着的全部消息（第一条 first 已经取出来了）。
+// dropAll 在仍然没有实例时丢掉这个人排着的全部消息（第一条 first 已经取出来了）。
 func (b *inboxQueues) dropAll(key inboxKey, first inboxItem) {
 	b.mu.Lock()
-	n := len(b.queues[key]) + 1
-	b.queues[key] = nil
+	// 等待超时和清队列之间可能已重新连上，锁内复查，避免带走新到的消息。
+	n := 1
+	if c, _ := bots.live(key.botID, key.conf); c == nil {
+		n += len(b.queues[key])
+		b.queues[key] = nil
+	}
 	wait := b.wait
 	b.mu.Unlock()
 	inboxLogger().Warnf("企业微信智能机器人(%d): 通道关掉以后 %s 内没有重建，丢掉 %d 条排队的消息 user=%s msgid=%s",

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -176,4 +177,111 @@ func TestAppScrubber(t *testing.T) {
 	assert.Equal(t, "读不到 x 下的目录；dl 也读不到", newAppScrubber("/data/dl").scrub("读不到 /data/dl/x 下的目录；/data/dl 也读不到"), "已知的根目录是更长路径的开头时不先换")
 	assert.Equal(t, "重复挂载（media、watch）", appBaseNames("重复挂载（/media、/data/watch）"), "用「、」连着的几个路径分开换")
 	assert.Empty(t, sc.scrub(""))
+}
+
+// 可选的组号和同位置标记仅用于联动确认，不给 App 完整路径。
+// 同一目标下两个额外链接留一个时大小只算一次，独立目标全部保留则不计入待删大小。
+func TestAppPurgeRetentionProjection(t *testing.T) {
+	const dir = "/test/private volume"
+	const inLib = dir + "/library/movie.mkv"
+	const parked = dir + "/disabled/e01.mkv"
+	const other = dir + "/old/e02.mkv"
+	const used = dir + "/cross/e01.mkv"
+	mk := func(path string) hardlink.Link { return hardlink.Link{Path: path, Root: dir + "/local"} }
+	t1 := subscribe.LinkedView{LinkedTorrent: organize.LinkedTorrent{DownloaderID: 1, Hash: "a", Name: "主任务"}, Present: true, Deletable: true}
+	t2 := subscribe.LinkedView{LinkedTorrent: organize.LinkedTorrent{DownloaderID: 2, Hash: "b", Name: "辅种", Paths: []string{used, inLib}}, Present: true}
+	v := &subscribe.TorrentPurgeScan{
+		Torrent: t1,
+		ItemLinkScan: subscribe.ItemLinkScan{
+			LinkScanView: organize.LinkScanView{
+				Status:     organize.LinkDone,
+				ExtraBytes: 8192,
+				Targets: []hardlink.Target{
+					{Key: "one", Size: 4096, Extra: []hardlink.Link{mk(parked), mk(used)}, Sources: []hardlink.Source{{Kind: hardlink.SourceRecord, Path: inLib, RecordID: 7}}},
+					{Key: "two", Size: 4096, Extra: []hardlink.Link{mk(other)}},
+				},
+				RetainedPaths: []organize.RetainedPath{{Path: parked, Reason: "在停用的下载器里 " + parked}, {Path: other, Reason: "任务已变化"}},
+			},
+			LinkedTorrents:  []subscribe.LinkedView{t2},
+			LibraryPaths:    map[string]bool{inLib: true},
+			UsesLibraryPath: map[string]bool{organize.TorrentUseKey(2, "b"): true},
+			SharedData:      [][]subscribe.TorrentKey{{{DownloaderID: 1, Hash: "a"}, {DownloaderID: 2, Hash: "b"}}},
+		},
+		Records: []subscribe.TorrentPurgeRecord{{ID: 7, TargetPath: inLib, Deletable: true}},
+	}
+	project := func() AppPurgeScan {
+		got := (&Server{}).appPurgeScanView(t.Context(), v)
+		raw, err := json.Marshal(got)
+		require.NoError(t, err)
+		assertNoSecrets(t, raw)
+		assert.NotContains(t, string(raw), "/test/")
+		assert.NotContains(t, string(raw), "private volume")
+		return got
+	}
+	got := project()
+	assert.Equal(t, int64(4096), got.ExtraBytes)
+	assert.Equal(t, []AppPurgeExtra{{Name: "e01.mkv", Root: "local", Size: 4096, UsedBy: []AppPurgeKey{{DownloaderID: 2, Hash: "b"}}}}, got.Extras)
+	assert.Empty(t, got.Kept, "停用目录不能伪装成其他入库记录")
+	assert.Contains(t, strings.Join(got.Notes, " "), "停用")
+	assert.Contains(t, strings.Join(got.Notes, " "), "e02.mkv")
+	var fields struct {
+		Torrent struct {
+			Group int `json:"data_group"`
+		} `json:"torrent"`
+		Related []struct {
+			Group     int  `json:"data_group"`
+			InLibrary bool `json:"uses_library_path"`
+		} `json:"related"`
+	}
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	require.Len(t, fields.Related, 1)
+	assert.Positive(t, fields.Torrent.Group)
+	assert.Equal(t, fields.Torrent.Group, fields.Related[0].Group)
+	assert.True(t, fields.Related[0].InLibrary)
+	assert.Empty(t, got.Unreachable, "勾选保护任务可以解决时不能直接封锁")
+	v.KeepData = []subscribe.KeepDataNote{{DownloaderID: 1, Hash: "a", Reason: "种子另有数据必须保留"}}
+	got = project()
+	assert.NotEmpty(t, got.Related[0].KeepData)
+	assert.Zero(t, got.ExtraBytes)
+	assert.Empty(t, got.Extras)
+	assert.NotEmpty(t, got.Unreachable, "保留数据与删除库文件同一位置时，在预览中阻止")
+	v.KeepData = nil
+	v.RetainedPaths = append(v.RetainedPaths, organize.RetainedPath{Path: inLib, Reason: "停用下载器中的文件"})
+	got = project()
+	assert.NotEmpty(t, got.Unreachable)
+}
+
+func TestAppPurgePreviewRelatedFiles(t *testing.T) {
+	v := &subscribe.TorrentPurgeScan{Records: []subscribe.TorrentPurgeRecord{
+		{ID: 1, TargetPath: "/private/home/Show/E01.mkv", Deletable: true, RelatedFiles: []organize.RelatedFile{
+			{Kind: "subtitle", Path: "/private/other folder/Show/E01.zh.srt", State: organize.FileOurs},
+			{Kind: "meta", Path: "/private/other folder/Show/poster.jpg", State: organize.FileOurs, Conditional: true},
+			{Kind: "meta", Path: "/private/other folder/Show/changed.jpg", State: organize.FileChanged},
+			{Kind: "subtitle", Path: "/private/other folder/Show/absent.srt", State: organize.FileMissing},
+			{Kind: "disc", Path: "C:\\Private Folder\\disc\\00002.m2ts", State: organize.FileUnknown},
+		}},
+		{ID: 2, TargetPath: "/private/home/Show/E02.mkv", Deletable: true, RelatedFiles: []organize.RelatedFile{
+			{Kind: "meta", Path: "/private/other folder/Show/poster.jpg", State: organize.FileOurs, Conditional: true},
+		}},
+		{ID: 3, TargetPath: "/private/home/Show/E03.mkv", Deletable: false, RelatedFiles: []organize.RelatedFile{
+			{Kind: "subtitle", Path: "/private/E03.zh.srt", State: organize.FileOurs},
+		}},
+	}}
+	v.Notes = []string{"复查 /private/other folder/Show/changed.jpg"}
+	got := (&Server{}).appPurgeScanView(context.Background(), v)
+	body, err := json.Marshal(got)
+	require.NoError(t, err)
+	assertNoSecrets(t, body)
+	for _, b := range []string{"private", "other folder", "Private Folder", "E03.zh.srt"} {
+		assert.NotContains(t, string(body), b)
+	}
+	assert.Contains(t, got.Notes, "随库记录删除 E01.zh.srt")
+	assert.Contains(t, got.Notes, "目录中没有视频时才删除 poster.jpg")
+	assert.Contains(t, got.Notes, "文件已更换，保留 changed.jpg")
+	assert.Contains(t, got.Notes, "文件已不存在 absent.srt")
+	assert.Contains(t, got.Notes, "无法核实，保留 00002.m2ts")
+	assert.Contains(t, got.Notes, "复查 changed.jpg")
+	assert.Equal(t, 1, strings.Count(strings.Join(got.Notes, " "), "poster.jpg"))
 }

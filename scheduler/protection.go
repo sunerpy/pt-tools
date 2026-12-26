@@ -22,6 +22,7 @@ import (
 
 type hrInfo struct {
 	HasHR       bool
+	Unverified  bool
 	HRSeedTimeH int
 	// UploadRatio 是站点设置里填的「H&R 上传量达标」（#542）：下完以后上传量达到体积的这么多倍也算达标，0 是不按上传量
 	UploadRatio float64
@@ -76,15 +77,16 @@ func loadHRInfo(db *gorm.DB) (map[string]hrInfo, error) {
 	}
 
 	type hrRecord struct {
-		TorrentHash string
-		SiteName    string
-		HasHR       bool
-		HRSeedTimeH int
-		TorrentSize int64
+		TorrentHash  string
+		SiteName     string
+		HasHR        bool
+		HRUnverified bool
+		HRSeedTimeH  int
+		TorrentSize  int64
 	}
 	// 活动表与归档表都看：记录归档以后，下载器里的种子照样要按 H&R 保护
 	var records, archived []hrRecord
-	const cols = "torrent_hash, site_name, has_hr, hr_seed_time_h, torrent_size"
+	const cols = "torrent_hash, site_name, has_hr, hr_unverified, hr_seed_time_h, torrent_size"
 	if err := db.Model(&models.TorrentInfo{}).Select(cols).Where("torrent_hash IS NOT NULL AND torrent_hash != ''").Find(&records).Error; err != nil {
 		return nil, fmt.Errorf("读取种子的 H&R 信息失败: %w", err)
 	}
@@ -97,6 +99,8 @@ func loadHRInfo(db *gorm.DB) (map[string]hrInfo, error) {
 		def := defs[r.SiteName]
 		var info hrInfo
 		switch {
+		case r.HRUnverified:
+			info = hrInfo{HasHR: true, Unverified: true}
 		case r.HasHR:
 			h := r.HRSeedTimeH
 			if h <= 0 {
@@ -122,7 +126,7 @@ func loadHRInfo(db *gorm.DB) (map[string]hrInfo, error) {
 // mergeHRInfo 合并同一个哈希的几条记录（跨站辅种等），取最严的：有一条做种要求未知就按未知；
 // 有一条的站点没填上传量要求就不按上传量放行，都填了取最大的倍数；体积取最大的。
 func mergeHRInfo(a, b hrInfo) hrInfo {
-	out := hrInfo{HasHR: true, SizeBytes: max(a.SizeBytes, b.SizeBytes)}
+	out := hrInfo{HasHR: true, Unverified: a.Unverified || b.Unverified, SizeBytes: max(a.SizeBytes, b.SizeBytes)}
 	if a.HRSeedTimeH > 0 && b.HRSeedTimeH > 0 {
 		out.HRSeedTimeH = max(a.HRSeedTimeH, b.HRSeedTimeH)
 	}
@@ -176,6 +180,9 @@ func hrGuard(t downloader.Torrent, hr map[string]hrInfo) Protection {
 	info, ok := hr[strings.ToLower(t.InfoHash)]
 	if !ok || !info.HasHR {
 		return Protection{}
+	}
+	if info.Unverified {
+		return Protection{Rule: GuardHR, Text: "H&R：这个种子的标记待核实，暂不删除"}
 	}
 	requiredSeedTimeS := int64(info.HRSeedTimeH) * 3600
 	if requiredSeedTimeS > 0 && t.SeedingTime >= requiredSeedTimeS {

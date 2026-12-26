@@ -187,10 +187,17 @@ func (s *stubSessions) Set(channel string, confID uint, userID string, state Ses
 	s.pending[s.key(channel, confID, userID)] = state
 }
 
-func (s *stubSessions) Clear(channel string, confID uint, userID string) {
+func (s *stubSessions) SetFor(src Source, state SessionState, ttl time.Duration) {
+	s.Set(src.ChannelType, src.ChannelConfID, src.ChannelUserID, state, ttl)
+}
+
+func (s *stubSessions) Take(src Source) (SessionState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.pending, s.key(channel, confID, userID))
+	k := s.key(src.ChannelType, src.ChannelConfID, src.ChannelUserID)
+	st, ok := s.pending[k]
+	delete(s.pending, k)
+	return st, ok
 }
 
 type stubReplier struct {

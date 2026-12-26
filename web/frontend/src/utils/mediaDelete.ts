@@ -5,6 +5,7 @@
 import type {
   DeleteFile,
   DeletePreview,
+  DeleteRelatedFile,
   DeleteRequest,
   DeleteResult,
   DeleteSelector,
@@ -17,6 +18,7 @@ import type {
   LinkTarget,
   MediaIssue,
   MediaKind,
+  Subscription,
   TorrentKey,
 } from "@/api";
 import { epCode, epList, shortSize } from "@/utils/entrySearch";
@@ -38,6 +40,21 @@ export interface DeleteTarget {
   /** 条目名，写在标题的书名号里 */
   title: string;
   preset: DeletePreset;
+}
+
+/** 订阅列表与详情共用同一份订阅的编号、标题与范围，不能混入当前路由的其他条目。 */
+export function subscriptionDeleteTarget(
+  s: Pick<Subscription, "id" | "media_type" | "tmdb_id" | "season" | "title">,
+): DeleteTarget {
+  return {
+    selector: {
+      media_type: s.media_type,
+      tmdb_id: s.tmdb_id,
+      season: s.media_type === "tv" ? s.season : 0,
+    },
+    title: s.title,
+    preset: { kind: "item", subscription: s.id },
+  };
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -179,9 +196,10 @@ export function sharedBy(t: DeleteTorrent, c: DeleteChoice): string[] {
 }
 
 function keptShares(t: DeleteTorrent, c: DeleteChoice) {
-  return t.shares.filter(
-    (s) => !c.torrents[torrentKey({ downloader_id: t.downloader_id, hash: s.hash })]?.on,
-  );
+  return t.shares.filter((s) => {
+    const other = c.torrents[torrentKey({ downloader_id: t.downloader_id, hash: s.hash })];
+    return !other?.on || !other.data;
+  });
 }
 
 /**
@@ -202,7 +220,50 @@ export function sharedNote(t: DeleteTorrent, c: DeleteChoice): string {
 /** 彻底删除的请求要带的：做完的查找与查找到的关联种子 */
 export interface PurgePlan {
   scanID: string;
+  keepData?: readonly TorrentKey[];
+  sharedData?: LinkScan["shared_data"];
+  retainedPaths?: LinkScan["retained_paths"];
   linked: readonly LinkedTorrentView[];
+}
+
+/** 预览提供单台下载器的共用关系，彻底删除再合入各台下载器经路径映射核实的共用关系。
+ * 从未选、只删任务和强制保留数据的种子开始传播，始终只缩小删除范围，不改原勾选。
+ */
+function keepSharedData(
+  list: DeleteRequest["torrents"],
+  rows: readonly DeleteTorrent[],
+  purge?: PurgePlan,
+) {
+  const picked = new Map(list.map((t) => [torrentKey(t), t]));
+  const others = new Map<string, string[]>();
+  const queue = (purge?.keepData ?? []).map(torrentKey);
+  const connect = (a: string, b: string) => {
+    if (!others.has(a)) others.set(a, []);
+    if (!others.has(b)) others.set(b, []);
+    others.get(a)!.push(b);
+    others.get(b)!.push(a);
+  };
+  for (const t of rows) {
+    for (const share of t.shares) {
+      connect(torrentKey(t), torrentKey({ downloader_id: t.downloader_id, hash: share.hash }));
+    }
+  }
+  for (const [first, ...group] of purge?.sharedData ?? []) {
+    if (first) for (const t of group) connect(torrentKey(first), torrentKey(t));
+  }
+  for (const k of others.keys()) if (!picked.get(k)?.delete_data) queue.push(k);
+  const retained = new Set(purge?.retainedPaths?.map((item) => item.path));
+  for (const l of purge?.linked ?? []) {
+    if (l.paths.some((p) => retained.has(p))) queue.push(torrentKey(l));
+  }
+  const visited = new Set<string>();
+  for (const key of queue) {
+    if (visited.has(key)) continue;
+    visited.add(key);
+    const t = picked.get(key);
+    if (t) t.delete_data = false;
+    for (const o of others.get(key) ?? []) if (!visited.has(o)) queue.push(o);
+  }
 }
 
 /**
@@ -225,7 +286,11 @@ export function deleteRequest(
     if (!pick?.on || (!t.deletable && !pick.force)) continue;
     const key = { downloader_id: t.downloader_id, hash: t.hash };
     seen.add(torrentKey(t));
-    torrents.push({ ...key, delete_data: pick.data && !sharedBy(t, c).length });
+    torrents.push({
+      ...key,
+      delete_data: pick.data && !sharedBy(t, c).length,
+      ...(t.location_key && { location_key: t.location_key }),
+    });
     if (!t.deletable) confirm.push(key);
   }
   for (const l of purge?.linked ?? []) {
@@ -233,23 +298,57 @@ export function deleteRequest(
     if (!l.present || seen.has(torrentKey(l)) || !pick?.on || (!l.deletable && !pick.force))
       continue;
     const key = { downloader_id: l.downloader_id, hash: l.hash };
-    torrents.push({ ...key, delete_data: true });
+    torrents.push({
+      ...key,
+      delete_data: pick.data,
+      ...(l.location_key && { location_key: l.location_key }),
+    });
     if (!l.deletable) confirm.push(key);
   }
+  keepSharedData(torrents, p.torrents, purge);
   const out: DeleteRequest = {
     ...sel,
     history_ids: files.map((f) => f.id),
+    expected_subscription_ids: p.subscriptions.map((s) => s.id),
     allow_existing: c.existing && g.existing.length > 0,
     torrents,
     confirm_protected: confirm,
     subscription: p.subscriptions.length ? c.subscription : "keep",
   };
+  // 空数组同样要回传，防止预览只有记录时把后来补进库的文件一起删掉。
+  if (files.some((f) => f.removal_keys !== undefined)) {
+    out.expected_removal_keys = [...new Set(files.flatMap((f) => f.removal_keys ?? []))];
+  }
   if (purge) Object.assign(out, { purge: true, link_scan_id: purge.scanID });
   return out;
 }
 
+// 在库目录里直接做种时，对同一位置不能一边删、一边保留。冲突时让用户重新选择。
+function pathConflict(req: DeleteRequest, p: DeletePreview, held?: ReadonlySet<string>) {
+  const removing = new Set(req.history_ids);
+  const data = new Set(req.torrents.filter((t) => t.delete_data).map(torrentKey));
+  if (
+    held?.size &&
+    p.files.some(
+      (f) =>
+        removing.has(f.id) &&
+        ((f.state === "ours" && held.has(f.path)) ||
+          f.related_files?.some((e) => e.state === "ours" && held.has(e.path))),
+    )
+  )
+    return true;
+  return p.torrents.some((t) =>
+    t.library_file_ids?.some((id) => removing.has(id) !== data.has(torrentKey(t))),
+  );
+}
+
 /** 有没有要做的：删库文件、删种子，或者删除订阅、暂停在找的订阅 */
-export function canDelete(req: DeleteRequest, p: DeletePreview): boolean {
+export function canDelete(
+  req: DeleteRequest,
+  p: DeletePreview,
+  held?: ReadonlySet<string>,
+): boolean {
+  if (pathConflict(req, p, held)) return false;
   return (
     req.history_ids.length > 0 ||
     req.torrents.length > 0 ||
@@ -308,9 +407,27 @@ export function subscriptionOptions(
  * 底部的摘要，跟着勾选变：「将删除 6 个库文件、1 个种子（连数据），暂停追剧」；彻底删除时 extraLinks 是查找到的其他位置的链接数
  * （「将删除 6 个库文件、2 个种子（连数据）、其他位置的 3 个硬链接」）
  */
-export function deleteSummary(req: DeleteRequest, p: DeletePreview, extraLinks = 0): string {
+export function deleteSummary(
+  req: DeleteRequest,
+  p: DeletePreview,
+  extraLinks = 0,
+  held?: ReadonlySet<string>,
+): string {
+  if (pathConflict(req, p, held)) return "库文件与下载数据在同一位置，请统一选择删除或保留";
   const parts: string[] = [];
-  if (req.history_ids.length) parts.push(`${req.history_ids.length} 个库文件`);
+  if (req.history_ids.length) {
+    const selected = new Set(req.history_ids);
+    const files = p.files.filter((f) => selected.has(f.id));
+    const videos = files.filter((f) => f.state === "ours" && !isDisc(f)).length;
+    if (videos) parts.push(`${videos} 个库文件`);
+    if (req.history_ids.length > videos)
+      parts.push(`${req.history_ids.length - videos} 条整理记录`);
+    const extras = relatedPaths(files);
+    const known = extras.filter((f) => f.state === "ours" && !f.conditional);
+    if (known.length) parts.push(`${known.length} 个附属文件`);
+    if (extras.some((f) => f.conditional && f.state === "ours"))
+      parts.push("目录无视频后清理共用文件");
+  }
   const n = req.torrents.length;
   if (n) {
     const data = req.torrents.filter((t) => t.delete_data).length;
@@ -372,8 +489,19 @@ export function filesView(
     .join(" · ");
   const changed = placed.filter((f) => f.state === "changed").length;
   const missing = placed.filter((f) => f.state === "missing").length;
-  if (changed) notes.unshift(`${changed} 个换成了别的文件，只删记录、留着文件`);
-  if (missing) notes.unshift(`${missing} 个已经不在了，删的是记录`);
+  const checked = placed.some((f) => f.related_files !== undefined);
+  if (changed)
+    notes.unshift(
+      checked
+        ? `${changed} 个主文件已更换或无法确认归属，将保留`
+        : `${changed} 个换成了别的文件，只删记录、留着文件`,
+    );
+  if (missing)
+    notes.unshift(
+      checked ? `${missing} 个主文件已不在库里` : `${missing} 个已经不在了，删的是记录`,
+    );
+  if (placed.some((f) => f.related_files?.length))
+    notes.push("字幕、NFO、图片等逐个核对，主文件已缺失时也可能删除附属文件");
   return { line, notes, enabled: true };
 }
 
@@ -553,11 +681,18 @@ export function extraPaths(s: LinkScan | null): string[] {
  * 删的时候不删的路径：只用着一部分的种子与可能在用的种子用着的；给了这次的请求时，还有不在请求里的关联种子（这次不删）用着的。
  */
 export function heldLinks(s: LinkScan | null, req?: DeleteRequest | null): Set<string> {
-  const out = new Set<string>();
+  const out = new Set(s?.retained_paths?.map((item) => item.path));
   if (!s) return out;
   for (const t of [...(s.partial ?? []), ...s.unknown]) for (const p of t.paths) out.add(p);
   if (req) {
-    const del = new Set(req.torrents.map(torrentKey));
+    const del = new Set(req.torrents.filter((t) => t.delete_data).map(torrentKey));
+    for (const target of s.targets) {
+      for (const source of target.sources) {
+        if (source.kind !== "torrent" || !source.downloader_id || !source.hash) continue;
+        if (!del.has(torrentKey({ downloader_id: source.downloader_id, hash: source.hash })))
+          out.add(source.path);
+      }
+    }
     for (const l of s.linked_torrents) {
       if (l.present && !del.has(torrentKey(l))) for (const p of l.paths) out.add(p);
     }
@@ -573,7 +708,12 @@ export function purgeableLinks(s: LinkScan | null, held: Set<string>): number {
 /** 找到的链接里有不删的时候怎么写 */
 function foundHow(s: LinkScan, held: Set<string>): string {
   const keep = extraPaths(s).filter((p) => held.has(p)).length;
+  if (scanBlocked(s)) return "暂不能删除";
   if (!keep) return "一起删";
+  if (s.retained_paths?.length)
+    return keep >= s.extra_links
+      ? "全部保留"
+      : `删其中 ${s.extra_links - keep} 个，保留 ${keep} 个`;
   if (keep >= s.extra_links) return "都还有种子在用，不删";
   return `删其中 ${s.extra_links - keep} 个，${keep} 个还有种子在用、不删`;
 }
@@ -588,6 +728,7 @@ export function scanNotes(
   s: LinkScan,
   names: Map<string, string> = new Map(),
   held: Set<string> = heldLinks(s),
+  req?: DeleteRequest | null,
 ): { found: string; warn: string[] } {
   const where = s.extra_links || s.unsupported ? "" : onlyIn(s);
   const found = s.extra_links
@@ -609,8 +750,10 @@ export function scanNotes(
       `${kept.length} 个文件是别的整理记录在用的（${labels}），不删、空间也腾不出来：要删到它的条目详情里删`,
     );
   }
+  const picked = req && new Set(req.torrents.map(torrentKey));
   for (const k of s.keep_data ?? []) {
     const key = torrentKey(k);
+    if (picked && !picked.has(key)) continue;
     const name =
       names.get(key) ?? s.linked_torrents.find((l) => torrentKey(l) === key)?.name ?? k.hash;
     warn.push(`种子「${name}」只删种子、数据留着：${k.reason}`);
@@ -684,6 +827,27 @@ function byDir(
   return out;
 }
 
+const isDisc = (f: DeleteFile) => f.related_files?.some((e) => e.kind === "disc");
+
+/** 同一目录级元数据可能由多条记录持有，当前文件编号仍匹配的那条才有删除资格。 */
+function relatedPaths(files: readonly DeleteFile[]) {
+  const paths = new Map<string, DeleteRelatedFile>();
+  for (const f of files) {
+    for (const e of f.related_files ?? []) {
+      if (e.state !== "missing" && paths.get(e.path)?.state !== "ours") paths.set(e.path, e);
+    }
+  }
+  return [...paths.values()];
+}
+
+export function relatedFileNote(f: DeleteRelatedFile) {
+  if (f.state === "missing") return "已不存在";
+  if (f.state === "changed") return "已更换或归属不明，保留";
+  if (f.state === "unknown") return "暂时无法核实，执行时复查";
+  if (f.conditional) return "目录中不再有视频时才删除";
+  return f.kind === "subtitle" ? "字幕" : f.kind === "disc" ? "原盘文件" : "NFO 或图片";
+}
+
 /**
  * 这次删除会删掉哪些位置的内容（del）与这次留着的（keep）：库里的文件按目录（连整理时放进去的字幕、NFO 与图片），没勾的写进留着；
  * 连数据删的种子写它的数据在下载器里的路径，只删种子、数据留着的（共用数据、彻底删除复查出要留着的）写进留着；彻底删除再加上
@@ -695,17 +859,21 @@ export function deleteLocations(
   s: LinkScan | null,
   purge: boolean,
   held: Set<string> = heldLinks(s, req),
-): { del: DeleteLocation[]; keep: DeleteLocation[]; pending: boolean } {
+): { del: DeleteLocation[]; keep: DeleteLocation[]; pending: boolean; conflict?: boolean } {
+  if (pathConflict(req, p, held)) return { del: [], keep: [], pending: false, conflict: true };
   const ids = new Set(req.history_ids);
   const filesMeta = (files: DeleteFile[]) => (ps: string[]) => {
     const picked = files.filter((f) => ps.includes(f.path));
     return `${picked.length} 个文件 · ${shortSize(sizeOf(picked))}`;
   };
-  const shown = p.files.filter((f) => f.deletable && f.state !== "missing");
+  const shown = p.files.filter((f) => f.deletable && f.state === "ours" && !isDisc(f));
+  const chosen = p.files.filter((f) => f.deletable && ids.has(f.id));
   const delFiles = shown.filter((f) => ids.has(f.id));
   const keepFiles = shown.filter((f) => !ids.has(f.id));
   const del = byDir(
-    "库里的文件（连字幕、NFO 与图片）",
+    delFiles.some((f) => f.related_files !== undefined)
+      ? "库里的主文件"
+      : "库里的文件（连字幕、NFO 与图片）",
     delFiles.map((f) => f.path),
     filesMeta(delFiles),
   );
@@ -714,6 +882,28 @@ export function deleteLocations(
     keepFiles.map((f) => f.path),
     filesMeta(keepFiles),
   );
+  for (const f of chosen) {
+    if (isDisc(f)) continue;
+    if (f.state === "changed")
+      keep.push({ label: "库里的主文件", path: f.path, meta: "已更换或归属不明，保留" });
+    if (f.state === "unknown")
+      del.push({ label: "待核实的主文件", path: f.path, meta: "执行时复查，只有归属匹配才删除" });
+    if (!f.related_files && f.state !== "ours")
+      del.push({
+        label: "附属文件",
+        path: dirOf(f.path),
+        meta: "旧版预览未列出，仍可能删除字幕、NFO 和图片",
+      });
+  }
+  for (const f of relatedPaths(chosen)) {
+    const row = {
+      label: f.kind === "disc" ? "原盘文件" : "附属文件",
+      path: f.path,
+      meta: relatedFileNote(f),
+    };
+    if (f.state === "changed") keep.push(row);
+    else del.push(row);
+  }
   const done = s?.status === "done";
   const keepData = new Set((done ? (s?.keep_data ?? []) : []).map(torrentKey));
   const picked = new Map(req.torrents.map((t) => [torrentKey(t), t]));
@@ -735,10 +925,26 @@ export function deleteLocations(
       if (!l.present || !picked.has(k)) continue;
       for (const path of l.paths) covered.add(path);
       const label = ["辅种的数据", l.name || l.hash, l.downloader].filter(Boolean).join(" · ");
-      if (keepData.has(k)) keep.push(...byDir(label, l.paths, () => "只删种子、数据留着"));
+      if (keepData.has(k) || !picked.get(k)?.delete_data)
+        keep.push(...byDir(label, l.paths, () => "只删种子、数据留着"));
       else del.push(...byDir(label, l.paths, (ps) => `${ps.length} 个文件`));
     }
-    const links = extraPaths(s).filter((path) => !held.has(path) && !covered.has(path));
+    // 没有勾选的辅种只保留数据，不应写成「只删种子」。已在上面列过的实际路径不再重复展示。
+    for (const l of s.linked_torrents) {
+      if (!l.present || picked.has(torrentKey(l))) continue;
+      const paths = l.paths.filter((p) => !covered.has(p));
+      keep.push(...byDir("辅种的数据", paths, () => "保留种子与数据"));
+      for (const p of paths) covered.add(p);
+    }
+    const retained = new Map(s.retained_paths?.map((r) => [r.path, r.reason]));
+    const extras = extraPaths(s).filter((path) => !covered.has(path));
+    const protectedLinks = extras.filter((p) => retained.has(p));
+    keep.push(
+      ...byDir("其他位置的硬链接", protectedLinks, (ps) =>
+        ps.length === 1 ? retained.get(ps[0]!)! : `保留 ${ps.length} 个链接`,
+      ),
+    );
+    const links = extras.filter((path) => !held.has(path));
     del.push(...byDir("其他位置的硬链接", links, (ps) => `${ps.length} 个链接`));
   }
   return { del, keep, pending: purge && !done };

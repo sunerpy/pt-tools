@@ -24,15 +24,16 @@ type TorrentPurgeTarget struct {
 
 // TorrentPurgeRecord 是这个种子整理进库的一条记录：Deletable 为假时这次不删（Note 写原因，例如移动整理的文件是唯一的一份）。
 type TorrentPurgeRecord struct {
-	ID         uint   `json:"id"`
-	TargetPath string `json:"target_path"`
-	LibraryID  uint   `json:"library_id"`
-	Mode       string `json:"mode"`
-	Size       int64  `json:"size"`
-	Season     int    `json:"season"`
-	Episode    int    `json:"episode"`
-	Deletable  bool   `json:"deletable"`
-	Note       string `json:"note,omitempty"`
+	ID           uint                   `json:"id"`
+	TargetPath   string                 `json:"target_path"`
+	LibraryID    uint                   `json:"library_id"`
+	Mode         string                 `json:"mode"`
+	Size         int64                  `json:"size"`
+	Season       int                    `json:"season"`
+	Episode      int                    `json:"episode"`
+	Deletable    bool                   `json:"deletable"`
+	Note         string                 `json:"note,omitempty"`
+	RelatedFiles []organize.RelatedFile `json:"-"`
 }
 
 // recordNote 是这次不删一条记录的原因（能删时为空）：移动整理的文件是唯一的一份，导入前就有的要到条目详情里另外勾。
@@ -188,15 +189,15 @@ func (s *Service) torrentPurgeView(ctx context.Context, v organize.LinkScanView)
 		Records:       []TorrentPurgeRecord{},
 		Subscriptions: []TorrentPurgeSubscription{},
 	}
-	if v.Status == organize.LinkDone {
-		out.LinkedTorrents = s.linkedViews(ctx, v.Linked)
-		s.withRecheck(ctx, &out.ItemLinkScan)
-	}
-	main := s.linkedViews(ctx, []organize.LinkedTorrent{{DownloaderID: dl, Hash: hash}})[0]
+	tasks := map[string]organize.PurgeTask{}
+	s.withRecheck(ctx, &out.ItemLinkScan, tasks)
+	main := LinkedView{LinkedTorrent: organize.LinkedTorrent{DownloaderID: dl, Hash: hash}}
 	if live, err := s.freshTorrents(ctx, dl); err == nil {
 		main.Downloader = live.name
 		if t, found := live.byHash[hash]; found {
 			main.Name = t.Name
+			g, gerr := s.guard(ctx)
+			main.inspect(t, g, gerr, tasks)
 		}
 	} else {
 		// 下载器读不到：看不出种子还在不在，按在、受保护显示（删的时候照样现读）
@@ -212,7 +213,7 @@ func (s *Service) torrentPurgeView(ctx context.Context, v organize.LinkScanView)
 		note := recordNote(r)
 		out.Records = append(out.Records, TorrentPurgeRecord{
 			ID: r.ID, TargetPath: r.TargetPath, LibraryID: r.LibraryID, Mode: r.Mode, Size: r.Size, Season: r.Season, Episode: r.Episode,
-			Deletable: note == "", Note: note,
+			Deletable: note == "", Note: note, RelatedFiles: v.RelatedFiles[r.ID],
 		})
 	}
 	subs, err := s.torrentSubscriptions(ctx, dl, hash)
@@ -221,6 +222,20 @@ func (s *Service) torrentPurgeView(ctx context.Context, v organize.LinkScanView)
 	}
 	for i := range subs {
 		out.Subscriptions = append(out.Subscriptions, TorrentPurgeSubscription{ID: subs[i].ID, Title: subscriptionTitle(&subs[i]), Status: subs[i].Status})
+	}
+	if v.Status == organize.LinkDone && len(out.Unreachable) == 0 {
+		for _, k := range out.KeepData {
+			key := organize.TorrentUseKey(k.DownloaderID, k.Hash)
+			if task, ok := tasks[key]; ok {
+				task.KeepData = true
+				tasks[key] = task
+			}
+		}
+		// 查找列出了这个任务，现读下载器却看不到时，不能略过它并开放确认。
+		if len(tasks) != 1+len(out.LinkedTorrents) || s.cfg.Deleter.CheckPurgeTasks(v.ID, tasks, nil) != nil {
+			out.Unreachable = append(out.Unreachable, "任务状态已变化或无法核实，请重新查找")
+			s.cfg.Deleter.ForgetLinkScan(v.ID)
+		}
 	}
 	return out, nil
 }
@@ -268,28 +283,23 @@ func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*D
 	if err != nil {
 		return nil, err
 	}
-	shown := map[string]bool{}
+	shown := map[string][]string{}
 	for _, l := range v.Linked {
-		shown[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = true
+		shown[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = l.Paths
 	}
 	for _, l := range chk.Linked {
-		if !shown[organize.TorrentUseKey(l.DownloaderID, l.Hash)] {
+		paths, found := shown[organize.TorrentUseKey(l.DownloaderID, l.Hash)]
+		if !found {
 			// 这次查找已经过时：丢掉它，重新查找才是新的一次
 			s.cfg.Deleter.ForgetLinkScan(req.ScanID)
 			return nil, fmt.Errorf("%w（种子「%s」查找以后也用上了这些文件）", organize.ErrStale, l.Name)
 		}
+		if !slices.Equal(paths, l.Paths) {
+			s.cfg.Deleter.ForgetLinkScan(req.ScanID)
+			return nil, organize.ErrStale
+		}
 	}
 	linked := chk.Linked
-	res := &DeleteResult{Steps: []DeleteStep{}}
-	if action == DeleteSubPause {
-		subs, serr := s.torrentSubscriptions(ctx, dl, hash)
-		if serr != nil {
-			return nil, serr
-		}
-		for i := range subs {
-			res.add(s.deleteSubStep(ctx, &subs[i], DeleteSubPause))
-		}
-	}
 	refs := []*torrentRef{{downloaderID: dl, hash: hash}}
 	torrents := []DeleteTorrentReq{{TorrentKey: TorrentKey{DownloaderID: dl, Hash: hash}, DeleteData: true}}
 	for _, l := range linked {
@@ -298,8 +308,10 @@ func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*D
 		torrents = append(torrents, DeleteTorrentReq{TorrentKey: k, DeleteData: true})
 	}
 	confirmed := map[TorrentKey]bool{}
+	confirmedKeys := map[string]bool{}
 	for _, k := range req.ConfirmProtected {
 		confirmed[k.normalized()] = true
+		confirmedKeys[organize.TorrentUseKey(k.DownloaderID, k.Hash)] = true
 	}
 	ids := make([]uint, 0, len(rows))
 	for i := range rows {
@@ -308,14 +320,57 @@ func (s *Service) PurgeTorrent(ctx context.Context, req TorrentPurgeRequest) (*D
 		}
 	}
 	slices.Sort(ids)
-	s.deleteTorrents(ctx, refs, torrents, confirmed, ids, s.keepDataOf(ctx, chk, refs, torrents, confirmed), res)
+	tasks := map[string]organize.PurgeTask{}
+	list := append([]organize.LinkedTorrent{{DownloaderID: dl, Hash: hash}}, linked...)
+	views := s.linkedViews(ctx, list, tasks)
+	if len(tasks) != len(list) {
+		s.cfg.Deleter.ForgetLinkScan(req.ScanID)
+		return nil, organize.ErrStale
+	}
+	keep := keepDataForViews(chk, refs, torrents, confirmed, views)
+	for k := range keep {
+		key := organize.TorrentUseKey(k.DownloaderID, k.Hash)
+		task := tasks[key]
+		task.KeepData = true
+		tasks[key] = task
+	}
+	overlap, err := purgeRecordUses(chk, torrents, keep)
+	if err != nil {
+		return nil, err
+	}
+	var subs []models.MediaSubscription
+	if action == DeleteSubPause {
+		subs, err = s.torrentSubscriptions(ctx, dl, hash)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := s.cfg.Deleter.CheckPurgeTasks(req.ScanID, tasks, confirmedKeys); err != nil {
+		s.cfg.Deleter.ForgetLinkScan(req.ScanID)
+		return nil, err
+	}
+	for i, t := range torrents {
+		task := tasks[organize.TorrentUseKey(t.DownloaderID, t.Hash)]
+		torrents[i].checked = &task
+	}
+	res := &DeleteResult{Steps: []DeleteStep{}}
+	for i := range subs {
+		res.add(s.deleteSubStep(ctx, &subs[i], DeleteSubPause))
+	}
+	s.deleteTorrents(ctx, refs, torrents, confirmed, ids, keep, res)
+	retained := retainedRecordIDs(res.Steps, overlap)
 	ofTorrent := func(r models.MediaTransferHistory) bool {
 		return r.DownloaderID == dl && strings.EqualFold(r.InfoHash, hash)
 	}
+	opt := organize.DeleteOptions{Files: true, ExpectedRemovalKeys: chk.RemovalKeys}
 	for _, id := range ids {
-		res.add(s.deleteFileStep(ctx, ofTorrent, "不是这个种子整理出的记录，没有删", id, false))
+		if retained[id] {
+			res.add(retainedRecordStep(id))
+			continue
+		}
+		res.add(s.deleteFileWith(ctx, ofTorrent, "不是这个种子整理出的记录，没有删", id, opt))
 	}
-	s.purgeLinks(ctx, req.ScanID, res)
+	s.purgeLinks(ctx, req.ScanID, res, chk.Uses)
 	s.cfg.Logger.Infof("[媒体库] 彻底删除种子 %d/%s：%s", dl, hash, stepsSummary(res))
 	return res, nil
 }

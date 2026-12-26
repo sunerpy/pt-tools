@@ -21,7 +21,7 @@ type SchemaVersion struct {
 
 // 当前数据库架构版本
 // 每次添加新的迁移时递增此值
-const CurrentSchemaVersion = 17
+const CurrentSchemaVersion = 18
 
 // 架构版本历史：
 // v1: 初始版本（无版本表的旧应用）
@@ -193,6 +193,37 @@ func (sm *SchemaManager) registerMigrations() {
 		Version:     17,
 		Description: "rss_subscriptions/torrent_infos: per-RSS free_end_delete carried over from the global auto_delete_on_free_end",
 		Up:          sm.migrateV16ToV17,
+	})
+
+	sm.migrations = append(sm.migrations, Migration{
+		Version:     18,
+		Description: "torrent_infos/torrent_info_archives: protect legacy OurBits records with unknown H&R",
+		Up:          sm.migrateV17ToV18,
+	})
+}
+
+// v1.5.0 网页推送不记单种 H&R，OurBits 靠整站保护。只标记已有的未核实记录，
+// 保留原标记与时长，升级后新增的无 H&R 记录不受影响。正常启动时 AutoMigrate 已经加好列。
+func (sm *SchemaManager) migrateV17ToV18(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, model := range []any{&TorrentInfo{}, &TorrentInfoArchive{}} {
+			m := tx.Migrator()
+			if !m.HasTable(model) {
+				continue
+			}
+			if !m.HasColumn(model, "HRUnverified") {
+				if err := m.AddColumn(model, "HRUnverified"); err != nil {
+					return fmt.Errorf("v17→v18: add hr_unverified: %w", err)
+				}
+			}
+			if err := tx.Model(model).
+				Where("lower(site_name) = 'ourbits' AND COALESCE(has_hr, 0) = 0").
+				Where("is_pushed = ? OR torrent_hash <> ''", true).
+				UpdateColumn("hr_unverified", true).Error; err != nil {
+				return fmt.Errorf("v17→v18: protect legacy OurBits records: %w", err)
+			}
+		}
+		return nil
 	})
 }
 
