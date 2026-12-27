@@ -29,6 +29,7 @@ import type { FormInstance, FormRules } from "element-plus";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import WeComBotSetup from "./WeComBotSetup.vue";
 
 /* 图标与色相与通道列表页保持同一套：同一个通道在两个页面必须长一个样 */
 const CHANNEL_META: Record<string, { label: string; icon: string; color: string }> = {
@@ -55,7 +56,11 @@ const testing = ref(false);
 /** 当前路由上的这条通道读回来过一次。没读回来（首次加载中、刚切到别的通道）时 conf 不是它的配置 */
 const loaded = ref(false);
 /** 保存与测试都按 conf.id 发出：没读回来或正在读时一律不放行 */
-const locked = computed(() => !loaded.value || loading.value);
+const settingAdmin = ref(false);
+const wecomStale = ref("");
+const locked = computed(
+  () => !loaded.value || loading.value || settingAdmin.value || !!wecomStale.value,
+);
 /** 每次加载换一个序号：切走之后才回来的旧响应作废 */
 let loadSeq = 0;
 
@@ -218,6 +223,142 @@ const confAny = conf as unknown as Record<string, unknown>;
 // 只锁定已经保存过的身份字段，不能在用户第一次输入时锁住输入框。
 const savedIdentity = ref<string[]>([]);
 
+// 对照已保存的通道配置检测草稿和另一窗口的改动。凭证只在详情表单存活期间保留。
+function wecomFields(data: NotificationConfig) {
+  const raw = (data as NotificationConfig & { config_json?: NotificationConfig }).config_json;
+  const values = { ...raw, ...data };
+  return {
+    bot_id: values.bot_id ?? "",
+    secret: values.secret ?? "",
+    admin_users: listText(values.admin_users),
+    allowed_users: listText(values.allowed_users),
+    default_chat_id: String(values.default_chat_id ?? "").trim(),
+    proxy_url: values.proxy_url ?? "",
+  };
+}
+type WeComFields = ReturnType<typeof wecomFields>;
+const wecomSaved = ref<{ fields: WeComFields; hasRecipient: boolean }>();
+function changedCredentials(old: WeComFields, current: WeComFields) {
+  return (Object.keys(old) as (keyof WeComFields)[]).filter((k) => old[k] !== current[k]);
+}
+const changedFields = computed(() =>
+  wecomSaved.value ? changedCredentials(wecomSaved.value.fields, wecomFields(conf)) : [],
+);
+const wecomDirty = computed(() => changedFields.value.length > 0);
+
+const connection = computed(() => {
+  if (!conf.enabled || (wecomSaved.value && conf.runtime_state === "disabled"))
+    return { label: "已停用", tone: "neutral" } as const;
+  if (!wecomSaved.value) return { label: "运行中", tone: "ok" } as const;
+  if (conf.runtime_state === "connected") return { label: "已连接", tone: "ok" } as const;
+  if (conf.runtime_state === "error") return { label: "连接异常", tone: "dang" } as const;
+  return { label: "已启用", tone: "neutral" } as const;
+});
+const testBlock = computed(() => {
+  if (wecomStale.value) return "通道设置有变，请重新加载后核对。";
+  if (wecomDirty.value) return "凭证修改尚未保存，请先点「保存凭证」。";
+  if (wecomSaved.value && !wecomSaved.value.hasRecipient)
+    return "请先设置管理员、默认会话或绑定账号。";
+  return "";
+});
+function wecomStatus(state: NotificationConfig["runtime_state"], hasRecipient: boolean) {
+  if (!wecomSaved.value) return;
+  conf.runtime_state = state;
+  wecomSaved.value.hasRecipient = hasRecipient;
+}
+
+// 管理员已设置后不再轮询。保存或发送测试消息前再核对一次，避免其它窗口刚换过群收件人。
+async function checkWeComSaved() {
+  const saved = wecomSaved.value;
+  if (!saved) return true;
+  const seq = loadSeq;
+  try {
+    const fresh = await chatopsApi.notifications.get(conf.id, AbortSignal.timeout(10_000));
+    if (seq !== loadSeq || locked.value) return false;
+    if (
+      fresh.id === conf.id &&
+      fresh.channel_type === "wecom_aibot" &&
+      fresh.enabled === conf.enabled &&
+      !changedCredentials(saved.fields, wecomFields(fresh)).length
+    )
+      return true;
+    wecomStale.value = "通道配置已变更，请重新加载并核对收件人。";
+  } catch {
+    if (seq === loadSeq) wecomStale.value = "无法核实最新配置，请重新加载后再试。";
+  }
+  return false;
+}
+
+// 确认后核实整份凭证。其它页面同时变更收件人时，禁止用旧页面的目标发送或覆盖新配置。
+async function wecomConfigured(source: "local" | "external" | "unknown") {
+  settingAdmin.value = false;
+  const old = wecomSaved.value;
+  if (!old) return;
+  const seq = loadSeq;
+  loading.value = true;
+  testResult.value = null;
+  try {
+    const fresh = await chatopsApi.notifications.get(conf.id, AbortSignal.timeout(10_000));
+    if (seq !== loadSeq) return;
+    const fields = wecomFields(fresh);
+    if (
+      fresh.id !== conf.id ||
+      fresh.channel_type !== "wecom_aibot" ||
+      fields.bot_id !== old.fields.bot_id ||
+      !fields.admin_users
+    ) {
+      wecomStale.value = "无法确认管理员设置，请重新加载并核对通道。";
+      return;
+    }
+    if (wecomDirty.value) {
+      wecomStale.value = "其它窗口已修改设置，当前草稿尚未提交。请重新加载并核对收件人。";
+      return;
+    }
+    const changed =
+      changedCredentials(old.fields, fields).some((k) => k !== "admin_users") ||
+      fresh.enabled !== conf.enabled;
+    Object.assign(conf, fields);
+    conf.enabled = fresh.enabled;
+    conf.runtime_state = fresh.runtime_state;
+    wecomSaved.value = { fields, hasRecipient: true };
+    if (source !== "local" || changed) {
+      wecomStale.value = "通道设置已变更，请重新加载并核对管理员及默认会话。";
+    } else {
+      conf.runtime_state = undefined;
+      refreshWecomState();
+    }
+  } catch {
+    if (seq === loadSeq) wecomStale.value = "无法确认最新设置，请重新加载并核对收件人。";
+  } finally {
+    if (seq === loadSeq) loading.value = false;
+  }
+}
+
+// 重连期间不沿用改动前的「已连接」状态。重载后只重读运行状态，不重置表单。
+let stateTimer: ReturnType<typeof setTimeout> | undefined;
+function refreshWecomState() {
+  clearTimeout(stateTimer);
+  const seq = loadSeq;
+  stateTimer = setTimeout(async () => {
+    if (seq !== loadSeq || !wecomSaved.value || !conf.enabled) return;
+    try {
+      const state = await chatopsApi.wecomSetup.status(conf.id, AbortSignal.timeout(10000));
+      if (seq === loadSeq && wecomSaved.value?.fields.admin_users && conf.enabled)
+        conf.runtime_state = state.runtime_state;
+    } catch {
+      // 无法确认时只显示启用状态。
+    }
+  }, 2500);
+}
+onBeforeUnmount(() => {
+  ++loadSeq;
+  clearTimeout(stateTimer);
+});
+
+function showWecomFields() {
+  document.getElementById("wecom-admin-users")?.focus();
+}
+
 /* 企业微信自建应用的回调地址：随机段由后端在打开接收消息时生成；用反向代理时用户把前面换成公网地址 */
 const wecomCallback = computed(() => wecomCallbackUrl(window.location.origin, conf.callback_key));
 
@@ -318,6 +459,10 @@ watch(id, (next, prev) => {
 function resetConf() {
   loaded.value = false;
   savedIdentity.value = [];
+  wecomSaved.value = undefined;
+  wecomStale.value = "";
+  settingAdmin.value = false;
+  testing.value = false;
   const sink = conf as unknown as Record<string, unknown>;
   for (const key of Object.keys(sink)) delete sink[key];
   Object.assign(conf, { id: 0, channel_type: "telegram", name: "", enabled: true });
@@ -338,7 +483,9 @@ async function loadDetail() {
   }
   loading.value = true;
   try {
-    const data = await chatopsApi.notifications.get(id.value);
+    const data = wecomStale.value
+      ? await chatopsApi.notifications.get(id.value, AbortSignal.timeout(10_000))
+      : await chatopsApi.notifications.get(id.value);
     if (seq !== loadSeq) return;
     Object.assign(conf, data);
     // 后端返回的 config_json 是解密后的对象（如 { bot_token, admin_users, default_chat_id, ... }），
@@ -380,6 +527,14 @@ async function loadDetail() {
         if (f.kind === "list") confText[f.key] = listText(confAny[f.key]);
       }
     }
+    if (conf.channel_type === "wecom_aibot" && savedIdentity.value.length) {
+      const fields = wecomFields(data);
+      Object.assign(conf, fields);
+      wecomSaved.value = { fields, hasRecipient: !!(fields.admin_users || fields.default_chat_id) };
+    } else {
+      wecomSaved.value = undefined;
+    }
+    wecomStale.value = "";
     loaded.value = true;
     if (conf.channel_type === "webhook") void loadWebhookEvents();
   } catch (e: unknown) {
@@ -440,6 +595,10 @@ async function handleSaveBasic() {
       quiet_hours_start: conf.quiet_hours_start || "",
       quiet_hours_end: conf.quiet_hours_end || "",
     });
+    if (wecomSaved.value?.fields.admin_users) {
+      conf.runtime_state = undefined;
+      refreshWecomState();
+    }
     ElMessage.success("已保存基本信息");
   } catch (e: unknown) {
     ElMessage.error((e as Error).message || "保存失败");
@@ -451,7 +610,7 @@ async function handleSaveBasic() {
 async function handleSaveCredentials() {
   if (locked.value || !credFormRef.value) return;
   const valid = await credFormRef.value.validate().catch(() => false);
-  if (!valid) return;
+  if (!valid || locked.value) return;
   // 只出站的通道再按字段定义查一遍必填项与格式（与新建对话框同一份规则；后端保存前还会再查）
   const problem = outboundProblem(conf.channel_type, conf as unknown as Record<string, unknown>);
   if (problem) {
@@ -478,6 +637,7 @@ async function handleSaveCredentials() {
 
   saving.value = true;
   try {
+    if (wecomSaved.value && !(await checkWeComSaved())) return;
     const payload: Partial<NotificationConfig> = {};
     switch (conf.channel_type) {
       case "telegram":
@@ -535,11 +695,22 @@ async function handleSaveCredentials() {
         // 按字段渲染的通道：字段来自 utils/notifyChannels，整份发出（没填的发空值，后端按空处理）；
         // 回调地址与开关关着时不显示的字段不发，后端保留原值
         Object.assign(payload, outboundPayload(conf.channel_type, confAny));
+        // 只发送有修改的企微字段。保留 bot_id，以便原样保存时仍可重连。
+        if (wecomSaved.value) {
+          for (const key of Object.keys(wecomSaved.value.fields) as (keyof WeComFields)[]) {
+            if (key !== "bot_id" && !changedFields.value.includes(key)) delete payload[key];
+          }
+        }
       }
     }
     await chatopsApi.notifications.update(conf.id, payload);
+    testResult.value = null;
     ElMessage.success("已保存凭证");
     await loadDetail();
+    if (wecomSaved.value?.fields.admin_users) {
+      conf.runtime_state = undefined;
+      refreshWecomState();
+    }
   } catch (e: unknown) {
     // 配置没通过后端检查时，detail 写明哪一项不对
     ElMessage.error(apiErrorDetail(e, "保存失败"));
@@ -549,7 +720,8 @@ async function handleSaveCredentials() {
 }
 
 async function handleTest() {
-  if (locked.value) return;
+  if (locked.value || testBlock.value || saving.value || testing.value) return;
+  const channelId = conf.id;
   if (!conf.enabled) {
     try {
       await ElMessageBox.confirm(
@@ -565,10 +737,13 @@ async function handleTest() {
       return;
     }
   }
+  if (channelId !== conf.id || locked.value || testBlock.value) return;
   testing.value = true;
   testResult.value = null;
   try {
-    const res = await chatopsApi.notifications.test(conf.id);
+    if (wecomSaved.value && (!(await checkWeComSaved()) || testBlock.value || locked.value)) return;
+    const res = await chatopsApi.notifications.test(channelId);
+    if (channelId !== conf.id) return;
     const ok = !!res?.success;
     testResult.value = {
       success: ok,
@@ -581,16 +756,8 @@ async function handleTest() {
       ElMessage.warning("已触发测试，但返回结果异常");
     }
   } catch (e: unknown) {
-    const raw = (e as Error).message || "测试失败";
-    let reason = raw;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        reason = parsed.detail || parsed.error || raw;
-      }
-    } catch {
-      // raw 不是 JSON，原样使用
-    }
+    if (channelId !== conf.id) return;
+    const reason = apiErrorDetail(e, "请检查当前通道设置后重试。");
     testResult.value = {
       success: false,
       message: reason,
@@ -603,7 +770,7 @@ async function handleTest() {
       showClose: true,
     });
   } finally {
-    testing.value = false;
+    if (channelId === conf.id) testing.value = false;
   }
 }
 
@@ -781,12 +948,52 @@ const previewText = computed(() => {
         <h2 class="hero__name">{{ conf.name || "未命名通道" }}</h2>
         <div class="hero__meta">
           <PtTag>{{ currentMeta.label }}</PtTag>
-          <PtStatusPill :tone="conf.enabled ? 'ok' : 'neutral'" size="sm">
-            {{ conf.enabled ? "运行中" : "已停用" }}
+          <PtStatusPill :tone="connection.tone" size="sm">
+            {{ connection.label }}
           </PtStatusPill>
         </div>
       </div>
     </section>
+
+    <template v-if="wecomSaved && loaded && !loading">
+      <div v-if="wecomStale" class="pt-note pt-note--warn" role="alert">
+        <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
+        <span
+          >{{ wecomStale }}
+          <el-button link type="primary" data-testid="wecom-reload" @click="loadDetail">
+            {{ wecomDirty ? "舍弃草稿并重新加载" : "重新加载" }}
+          </el-button>
+        </span>
+      </div>
+      <div
+        v-else-if="wecomSaved.fields.admin_users"
+        class="pt-note pt-note--ok"
+        data-testid="wecom-admin-ready">
+        <PtIcon name="circle-check" :size="14" class="pt-note__icon" />
+        <span>
+          <strong>已设置管理员。</strong>
+          {{
+            wecomSaved.fields.default_chat_id
+              ? "通知优先发到已保存的默认会话。"
+              : "通知默认发给第一位管理员。"
+          }}
+          收件人需先给机器人发一条消息。使用命令前请完成
+          <router-link to="/chatops/bindings">ChatOps 绑定</router-link>。
+        </span>
+      </div>
+      <WeComBotSetup
+        v-else
+        :key="conf.id"
+        :channel-id="conf.id"
+        :enabled="conf.enabled"
+        :has-recipient="wecomSaved.hasRecipient"
+        :busy="saving || testing"
+        :dirty="wecomDirty"
+        @pending="settingAdmin = $event"
+        @status="wecomStatus"
+        @configured="wecomConfigured"
+        @manual="showWecomFields" />
+    </template>
 
     <div class="pt-cols">
       <div class="pt-col">
@@ -868,6 +1075,7 @@ const previewText = computed(() => {
         <PtPanel title="凭证与连接" icon="key-round" padding="none">
           <el-form
             ref="credFormRef"
+            :disabled="settingAdmin || (!!wecomSaved && (saving || testing))"
             :model="conf"
             :rules="credRules"
             label-position="top"
@@ -1316,7 +1524,12 @@ const previewText = computed(() => {
                     <el-input
                       v-else
                       v-model="confText[f.key]"
-                      :disabled="savedIdentity.includes(f.key)"
+                      :id="wecomSaved && f.key === 'admin_users' ? 'wecom-admin-users' : undefined"
+                      :disabled="
+                        savedIdentity.includes(f.key) ||
+                        settingAdmin ||
+                        (!!wecomSaved && (saving || testing))
+                      "
                       :type="f.kind === 'password' ? 'password' : 'text'"
                       :show-password="f.kind === 'password'"
                       :placeholder="f.placeholder"
@@ -1333,7 +1546,7 @@ const previewText = computed(() => {
             <el-button
               type="primary"
               :loading="saving"
-              :disabled="locked"
+              :disabled="locked || testing"
               data-testid="save-cred-btn"
               @click="handleSaveCredentials">
               <PtIcon name="save" :size="14" /><span>保存凭证</span>
@@ -1361,12 +1574,21 @@ const previewText = computed(() => {
               <el-button
                 type="primary"
                 :loading="testing"
-                :disabled="locked"
+                :disabled="locked || saving || !!testBlock"
                 data-testid="run-test-btn"
                 @click="handleTest">
                 <PtIcon name="send" :size="14" /><span>发送测试消息</span>
               </el-button>
-              <span class="test__hint">停用状态下也能试，但大概率发不出去</span>
+              <span v-if="testBlock" class="test__hint" role="status">
+                {{ testBlock }}
+                <el-button v-if="!wecomStale" link type="primary" @click="showWecomFields"
+                  >查看凭证与连接</el-button
+                >
+              </span>
+              <span v-else-if="wecomSaved" class="test__hint"
+                >只向已给机器人发过消息的会话发送。</span
+              >
+              <span v-else-if="!conf.enabled" class="test__hint">停用期间可能无法送达。</span>
             </div>
 
             <transition name="fade">
@@ -1378,7 +1600,7 @@ const previewText = computed(() => {
                   :name="testResult.success ? 'circle-check' : 'circle-x'"
                   :size="14"
                   class="pt-note__icon" />
-                <span class="test__result-body">
+                <span class="test__result-body" role="status">
                   <span>{{ testResult.message }}</span>
                   <span class="test__result-at">{{ testResult.at }}</span>
                 </span>

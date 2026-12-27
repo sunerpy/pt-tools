@@ -12,6 +12,7 @@ import { buttonByText, type MountedView, mountView } from "@/test-mount";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(),
+  test: vi.fn(),
   create: vi.fn(),
   logs: vi.fn(),
   stats: vi.fn(),
@@ -19,6 +20,9 @@ const api = vi.hoisted(() => ({
   regStart: vi.fn(),
   regStatus: vi.fn(),
   regCancel: vi.fn(),
+  wecomStart: vi.fn(),
+  wecomStatus: vi.fn(),
+  wecomCancel: vi.fn(),
 }));
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 
@@ -27,9 +31,16 @@ vi.mock("@/api", async (orig) => {
   return {
     ...real,
     chatopsApi: {
-      notifications: { list: api.list, create: api.create, stats: api.stats, recent: api.recent },
+      notifications: {
+        test: api.test,
+        list: api.list,
+        create: api.create,
+        stats: api.stats,
+        recent: api.recent,
+      },
       rssNotifications: { list: api.logs },
       feishuRegister: { start: api.regStart, status: api.regStatus, cancel: api.regCancel },
+      wecomRegister: { start: api.wecomStart, status: api.wecomStatus, cancel: api.wecomCancel },
     },
   };
 });
@@ -43,6 +54,7 @@ let view: MountedView | null = null;
 afterEach(() => {
   view?.unmount();
   view = null;
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -66,10 +78,10 @@ async function pickType(type: string) {
   await flush();
 }
 
-/** 飞书应用机器人的两种建法（分段控件） */
-async function pickMode(label: string) {
+/** 飞书应用机器人与企业微信智能机器人的两种建法（分段控件） */
+async function pickMode(label: string, provider = "feishu") {
   const item = [
-    ...document.querySelectorAll<HTMLElement>("[data-testid=feishu-mode] .el-segmented__item"),
+    ...document.querySelectorAll<HTMLElement>(`[data-testid=${provider}-mode] .el-segmented__item`),
   ].find((el) => (el.textContent ?? "").trim() === label);
   if (!item) throw new Error(`找不到「${label}」`);
   item.click();
@@ -89,6 +101,15 @@ function regStarted(id: string) {
     url: `https://open.feishu.cn/page/launcher?user_code=${id}`,
     qr_svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
     expires_at: new Date(Date.now() + 600_000).toISOString(),
+    state: "pending",
+  };
+}
+
+function wecomStarted(id: string) {
+  return {
+    id,
+    qr_svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    expires_at: new Date(Date.now() + 300_000).toISOString(),
     state: "pending",
   };
 }
@@ -185,6 +206,199 @@ describe("新建通知通道", () => {
       enabled: true,
       bot_token: "123:abc",
     });
+  });
+
+  it("企业微信智能机器人：默认扫码，只传名称，建好后打开详情并提示单聊绑定", async () => {
+    await openDialog();
+    await pickType("feishu_app");
+    await pickType("wecom_aibot");
+    expect(q("wecom-mode")?.querySelector(".is-selected")?.textContent).toContain(
+      "扫码一键创建（推荐）",
+    );
+    expect(inputOf("name-input").value).toBe("企业微信智能机器人");
+    expect(q("new-bot_id")).toBeNull();
+    expect(q("new-secret")).toBeNull();
+    expect(q("new-admin_users")).toBeNull();
+    expect(q("wecom-reg-intro")?.textContent).toContain("企业微信");
+    expect(q("wecom-reg-intro")?.textContent).toContain("管理员");
+    expect(q("wecom-reg-intro")?.textContent).toContain("核对码");
+    expect(q("wecom-reg-intro")?.textContent).toContain("/help");
+    expect(document.body.textContent).not.toContain("扫码的人自动成为管理员");
+    fill("name-input", " 团队通知 ");
+    const message = "通道已建好。请私聊机器人发送 /help 获取 UserID，再到 ChatOps 绑定。";
+    api.wecomStart.mockResolvedValue(wecomStarted("wx-1"));
+    api.wecomStatus.mockResolvedValue({ id: "wx-1", state: "done", conf_id: 6, message });
+    buttonByText("生成二维码").click();
+    await vi.waitFor(() => expect(q("wecom-reg-qr")).not.toBeNull());
+    expect(api.wecomStart).toHaveBeenCalledWith("团队通知");
+    expect(q("wecom-reg-qr")?.querySelector("img")?.alt).toContain("企业微信");
+    expect(q("wecom-reg-qr")?.querySelector("img")?.src).toContain("data:image/svg+xml");
+    expect(q("wecom-reg-state")?.textContent).toContain("等待扫码与确认");
+    expect(q("wecom-reg-qr")?.textContent).toContain("5 分钟内有效");
+    expect(document.body.textContent).not.toContain("在浏览器里打开");
+    expect(inputOf("name-input").disabled).toBe(true);
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/chatops/notifications/6"), {
+      timeout: 6000,
+    });
+    expect(document.body.textContent).toContain(message);
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(api.wecomStatus).toHaveBeenCalledWith("wx-1");
+    expect(api.wecomCancel).not.toHaveBeenCalled();
+    expect(api.regStart).not.toHaveBeenCalled();
+    expect(api.regStatus).not.toHaveBeenCalled();
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it("企业微信智能机器人：手动模式保留原凭证表单，切换通道不会带上旧凭证或模式", async () => {
+    await openDialog();
+    await pickType("wecom_aibot");
+    await pickMode("填写 Bot ID 与 Secret", "wecom");
+    fill("new-bot_id", "old");
+    fill("new-secret", "old-secret");
+    await pickType("feishu_app");
+    expect(inputOf("name-input").value).toBe("飞书应用机器人");
+    expect(q("feishu-reg-start")).not.toBeNull();
+    expect(q("new-secret")).toBeNull();
+    await pickType("wecom_aibot");
+    await pickMode("填写 Bot ID 与 Secret", "wecom");
+    expect(inputOf("new-secret").value).toBe("");
+    expect(inputOf("new-secret").type).toBe("password");
+    fill("new-bot_id", " bot1 ");
+    fill("new-secret", " secret1 ");
+    fill("new-admin_users", "User1, User2");
+    buttonByText("创建通道").click();
+    await vi.waitFor(() =>
+      expect(api.create).toHaveBeenCalledWith({
+        channel_type: "wecom_aibot",
+        name: "企业微信智能机器人",
+        enabled: true,
+        bot_id: "bot1",
+        secret: "secret1",
+        admin_users: ["User1", "User2"],
+      }),
+    );
+    expect(api.wecomStart).not.toHaveBeenCalled();
+  });
+
+  it("企业微信智能机器人：拒绝后可以重新生成，关闭只取消新二维码，不提示删除飞书应用", async () => {
+    await openDialog();
+    await pickType("wecom_aibot");
+    api.wecomStart
+      .mockResolvedValueOnce(wecomStarted("wx-2"))
+      .mockResolvedValueOnce(wecomStarted("wx-3"));
+    api.wecomStatus.mockResolvedValueOnce({ id: "wx-2", state: "denied", message: "未授权创建" });
+    api.wecomCancel.mockResolvedValueOnce({ id: "wx-3", state: "canceled" });
+    buttonByText("生成二维码").click();
+    await vi.waitFor(() => expect(q("wecom-reg-reason")?.textContent).toContain("未授权创建"), {
+      timeout: 6000,
+    });
+    expect(q("wecom-reg-state")?.textContent).not.toContain("飞书");
+    buttonByText("重新生成").click();
+    await vi.waitFor(() => expect(q("wecom-reg-state")?.textContent).toContain("等待扫码与确认"));
+    expect(q("wecom-reg-qr")?.textContent).not.toContain("开发者后台");
+    buttonByText("关闭").click();
+    await vi.waitFor(() => expect(api.wecomCancel).toHaveBeenCalledWith("wx-3"));
+    expect(api.wecomCancel).toHaveBeenCalledTimes(1);
+    expect(api.regCancel).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("飞书开发者后台");
+  });
+
+  it("企业微信智能机器人：切到飞书以后才返回的二维码按原渠道取消", async () => {
+    await openDialog();
+    await pickType("wecom_aibot");
+    let release!: (v: unknown) => void;
+    api.wecomStart.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    api.wecomCancel.mockResolvedValueOnce({ id: "old", state: "canceled" });
+    buttonByText("生成二维码").click();
+    await vi.waitFor(() => expect(api.wecomStart).toHaveBeenCalled());
+    buttonByText("取消").click();
+    await vi.waitFor(() => expect(dialogOpen()).toBe(false));
+    q("add-channel-btn")!.click();
+    await vi.waitFor(() => expect(dialogOpen()).toBe(true));
+    await pickType("feishu_app");
+    api.regStart.mockResolvedValueOnce(regStarted("new"));
+    api.regCancel.mockResolvedValueOnce({ id: "new", state: "canceled" });
+    buttonByText("生成二维码").click();
+    await vi.waitFor(() => expect(q("feishu-reg-qr")).not.toBeNull());
+    release(wecomStarted("old"));
+    await vi.waitFor(() => expect(api.wecomCancel).toHaveBeenCalledWith("old"));
+    expect(api.regCancel).not.toHaveBeenCalled();
+    expect(q("feishu-reg-open")?.getAttribute("href")).toContain("new");
+  });
+
+  it("企业微信智能机器人：关闭时已在保存，仍向企微查结果，不干扰飞书同编号的二维码", async () => {
+    await openDialog();
+    await pickType("wecom_aibot");
+    api.wecomStart.mockResolvedValueOnce(wecomStarted("same"));
+    api.wecomCancel.mockResolvedValueOnce({ id: "same", state: "saving" });
+    api.wecomStatus.mockResolvedValueOnce({ id: "same", state: "done", conf_id: 33 });
+    buttonByText("生成二维码").click();
+    await vi.waitFor(() => expect(q("wecom-reg-qr")).not.toBeNull());
+    buttonByText("关闭").click();
+    await vi.waitFor(() => expect(api.wecomCancel).toHaveBeenCalledWith("same"));
+    q("add-channel-btn")!.click();
+    await vi.waitFor(() => expect(dialogOpen()).toBe(true));
+    await pickType("feishu_app");
+    api.regStart.mockResolvedValueOnce(regStarted("same"));
+    api.regStatus.mockResolvedValue({ id: "same", state: "pending" });
+    api.regCancel.mockResolvedValueOnce({ id: "same", state: "canceled" });
+    buttonByText("生成二维码").click();
+    await vi.waitFor(() => expect(q("feishu-reg-qr")).not.toBeNull());
+    await vi.waitFor(() => expect(api.wecomStatus).toHaveBeenCalledWith("same"), { timeout: 6000 });
+    await vi.waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    expect(dialogOpen()).toBe(true);
+    expect(q("feishu-reg-open")?.getAttribute("href")).toContain("same");
+    expect(router.push).not.toHaveBeenCalled();
+    expect(api.regCancel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["wecom_aibot", "wecom", 401],
+    ["feishu_app", "feishu", 403],
+  ] as const)(
+    "%s 查状态遇到 %s 登录失效，停止等待并提示重新登录核实",
+    async (channel, platform, status) => {
+      await openDialog();
+      await pickType(channel);
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      const poll = platform === "wecom" ? api.wecomStatus : api.regStatus;
+      const start = platform === "wecom" ? api.wecomStart : api.regStart;
+      start.mockResolvedValueOnce(platform === "wecom" ? wecomStarted("auth") : regStarted("auth"));
+      poll.mockRejectedValueOnce(new ApiError(status, "unauthorized"));
+      buttonByText("生成二维码").click();
+      await flush();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(poll).toHaveBeenCalledTimes(1);
+      expect(q(`${platform}-reg-state`)?.textContent).toContain("结果未知");
+      expect(q(`${platform}-reg-reason`)?.textContent).toContain("重新登录");
+      expect(q(`${platform}-reg-reason`)?.textContent).toContain("核对通道列表");
+      expect(inputOf("name-input").disabled).toBe(false);
+      expect(q("feishu-reg-open")).toBeNull();
+      expect(router.push).not.toHaveBeenCalled();
+    },
+  );
+
+  it("扫码网络抖动先重试，到有效期仍没有结果时解锁并提示先核对通道", async () => {
+    await openDialog();
+    await pickType("wecom_aibot");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    api.wecomStart.mockResolvedValueOnce({
+      ...wecomStarted("network"),
+      expires_at: new Date(Date.now() + 3500).toISOString(),
+    });
+    api.wecomStatus.mockRejectedValue(new Error("network"));
+    buttonByText("生成二维码").click();
+    await flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(q("wecom-reg-state")?.textContent).toContain("等待扫码与确认");
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(api.wecomStatus).toHaveBeenCalledTimes(2);
+    expect(q("wecom-reg-state")?.textContent).toContain("结果未知");
+    expect(q("wecom-reg-reason")?.textContent).toContain("核对通道列表");
+    expect(q("wecom-reg-reason")?.textContent).toContain("避免重复");
+    expect(inputOf("name-input").disabled).toBe(false);
+    expect(buttonByText("重新生成")).toBeTruthy();
+    expect(router.push).not.toHaveBeenCalled();
   });
 
   it("飞书应用机器人：只发 App ID、App Secret 与平台，平台默认飞书", async () => {
@@ -769,5 +983,30 @@ describe("新建通知通道", () => {
     buttonByText("创建通道").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain(detail));
     expect(document.body.textContent).not.toContain("invalid_argument");
+  });
+});
+
+describe("通道列表发送测试", () => {
+  it("在对应卡片解释发送失败，不把接口 JSON 当文案，重试成功后撤下错误", async () => {
+    api.list.mockResolvedValue([
+      { id: 3, name: "通知机器人", channel_type: "wecom_aibot", enabled: true },
+      { id: 7, name: "其他通道", channel_type: "telegram", enabled: true },
+    ]);
+    api.stats.mockResolvedValue({ since: "", days: 7, channels: [] });
+    api.recent.mockResolvedValue({ items: [] });
+    const detail = "请在设置中填写管理员 UserID。";
+    api.test
+      .mockRejectedValueOnce(new ApiError(502, JSON.stringify({ error: "send_failed", detail })))
+      .mockResolvedValueOnce({ success: true });
+    view = mountView((await import("./Notifications.vue")).default);
+    await vi.waitFor(() => expect(q("channel-card-通知机器人")).not.toBeNull());
+    const card = q("channel-card-通知机器人")!;
+    buttonByText("发测试消息", card).click();
+    await vi.waitFor(() => expect(card.textContent).toContain(detail));
+    expect(q("channel-card-其他通道")!.textContent).not.toContain(detail);
+    expect(document.body.textContent).not.toContain("send_failed");
+    buttonByText("发测试消息", card).click();
+    await vi.waitFor(() => expect(card.textContent).not.toContain(detail));
+    expect(api.test.mock.calls).toEqual([[3], [3]]);
   });
 });

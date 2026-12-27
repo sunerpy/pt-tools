@@ -12,6 +12,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/app"
+	"github.com/sunerpy/pt-tools/internal/redact"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -186,15 +187,42 @@ func (h *chatopsHandlers) testNotification(w http.ResponseWriter, r *http.Reques
 			writeChatopsErr(w, http.StatusNotFound, "not_found", err.Error())
 			return
 		}
-		detail := "通道发送失败：" + err.Error() +
-			"。请检查网络是否通畅、proxy_url 配置是否正确（Telegram 用户）、NapCat 反向 WS 连接是否在线（QQ 用户），" +
-			"App ID 与 App Secret 是否正确、收件人是否在应用的可用范围里（飞书应用机器人用户），" +
-			"出口 IP 是否加进了应用的企业可信IP、收件人是否在应用的可见范围里（企业微信自建应用用户），" +
-			"或者长连接是否连上、收件人是否先在企业微信里给机器人发过消息（企业微信智能机器人用户）"
-		writeChatopsErr(w, http.StatusBadGateway, "send_failed", detail)
+		writeChatopsErr(w, http.StatusBadGateway, "send_failed", notificationTestDetail(err))
 		return
 	}
 	writeJSON(w, map[string]any{"success": true, "status": "sent"})
+}
+
+// notificationTestDetail 保留适配器给出的明确原因（例如企微的出口 IP 或飞书的错误码）。
+// 无需用户查看的完整请求地址可能含有路径密钥，连同查询串一起去掉。
+func notificationTestDetail(err error) string {
+	reason := redact.Secrets(addrURLRe.ReplaceAllString(err.Error(), "<地址>"))
+	reason = strings.TrimSpace(reason)
+	var failure *app.NotificationTestError
+	if !errors.As(err, &failure) {
+		return reason
+	}
+	if failure.Disabled {
+		return "通道已停用。请先启用通道，再发送测试消息。"
+	}
+	// 收件人设置错误和平台已给出说明的错误，直接显示原有指引。
+	if strings.Contains(reason, "无可用收件人") || strings.HasPrefix(reason, "企业微信") || strings.HasPrefix(reason, "飞书应用机器人") {
+		return reason
+	}
+	switch failure.ChannelType {
+	case "telegram":
+		return reason + "。请检查服务器能否访问 Telegram，以及通道的代理设置。"
+	case "qq_onebot":
+		return reason + "。请确认 QQ 已登录 NapCat，反向 WebSocket 已连接。"
+	case "feishu_app":
+		return reason + "。请核对飞书应用机器人的 App ID、App Secret 和收件人可用范围。"
+	case "wecom_app":
+		return reason + "。请核对企业微信自建应用的企业可信IP 和收件人可见范围。"
+	case "wecom_aibot":
+		return reason + "。请检查企业微信智能机器人的长连接，等通道显示「已连接」后再试。"
+	default:
+		return reason
+	}
 }
 
 // ----- bindings -----

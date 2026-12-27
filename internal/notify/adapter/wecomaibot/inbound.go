@@ -205,6 +205,11 @@ func (c *Channel) onMessage(f inFrame) {
 	if !cfg.permitted(user) {
 		log.Infof("企业微信智能机器人(%d): 拒绝名单外的消息 user=%s chattype=%s msgid=%s", confID, user, chatType, shorten(m.MsgID, 64))
 		// 群里不回：名单外的人在群里 @ 机器人，回一句提示只会打扰别人
+		if len(cfg.AdminUsers) == 0 && m.ChatType == "single" && m.MsgType == "text" && m.Text != nil &&
+			strings.TrimSpace(m.Text.Content) == "/help" && (m.CreateTime == 0 || now.Sub(time.Unix(m.CreateTime, 0)) < setupTTL) {
+			c.sendSetupNotice(reqID, user, now)
+			return
+		}
 		if !group && denyNotices.allow(cfg.BotID+"\x00"+user) {
 			c.sendNotice(reqID, to, denyText(user))
 		}

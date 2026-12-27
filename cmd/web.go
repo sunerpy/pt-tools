@@ -733,6 +733,7 @@ func bootstrapChatOps(
 		AuditSvc:        auditSvc,
 		TemplateSvc:     templateSvc,
 		FeishuRegister:  feishuapp.RegisterApp,
+		WeComRegister:   wecomaibot.RegisterBot,
 	}
 
 	return &chatopsBootstrap{

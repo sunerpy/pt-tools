@@ -2515,10 +2515,10 @@ export interface WebhookPreviewResult {
 }
 
 /**
- * 飞书应用机器人「扫码一键创建」的状态：pending 等扫码与确认；saving 飞书已经建好应用、正在保存通道（这一步不能取消）；
+ * 飞书应用机器人、企业微信智能机器人的扫码状态：pending 等扫码与确认；saving 正在保存通道（这一步不能取消）；
  * done 通道建好（conf_id 是通道编号，message 不为空时是绑定没成之类的提示）；denied / expired / canceled / failed 的原因在 message。
  */
-export type FeishuRegisterState =
+export type BotRegisterState =
   | "pending"
   | "saving"
   | "done"
@@ -2527,37 +2527,62 @@ export type FeishuRegisterState =
   | "canceled"
   | "failed";
 
-/** 开始一键创建的回应：链接（带一次性的 user_code）与二维码只在这里给一次，编号用来查状态与取消 */
-export interface FeishuRegisterStart {
+/** 二维码只在开始时给一次，编号用来查状态与取消。只有飞书还会给在浏览器打开的链接 */
+export interface BotRegisterStart {
   id: string;
-  url: string;
-  /** 链接的二维码（SVG 文本） */
+  url?: string;
   qr_svg: string;
   expires_at: string;
-  state: FeishuRegisterState;
+  state: BotRegisterState;
 }
 
-/** 一次一键创建的状态：不带链接与二维码，也不带 App Secret */
-export interface FeishuRegisterStatus {
+/** 查状态与取消都不带二维码、链接和密钥 */
+export interface BotRegisterStatus {
   id: string;
-  state: FeishuRegisterState;
+  state: BotRegisterState;
   expires_at: string;
+  /** 仅飞书 */
   app_id?: string;
   conf_id?: number;
   message?: string;
 }
 
-export const chatopsApi = {
-  /** 飞书应用机器人的扫码一键创建：同一时间只有一个，查状态与取消都按开始时给的编号 */
-  feishuRegister: {
-    start: (name: string) =>
-      api.post<FeishuRegisterStart>("/api/chatops/feishu-app/register", { name }),
+/** 仅网页登录后可查。核对码供本人核对，提交时只传内存中的一次性票据。 */
+export interface WeComSetup {
+  has_admin: boolean;
+  has_recipient: boolean;
+  runtime_state?: NotificationConfig["runtime_state"];
+  candidates: { code: string; ticket: string; expires_at: string }[];
+}
+
+function botRegister(channel: "feishu-app" | "wecom-aibot") {
+  const path = `/api/chatops/${channel}/register`;
+  return {
+    start: (name: string) => api.post<BotRegisterStart>(path, { name }),
+    // 轮询会等上一次请求返回。单次请求也要有上限，否则断网时整个对话框都无法继续。
     status: (id: string) =>
-      api.get<FeishuRegisterStatus>(`/api/chatops/feishu-app/register/${encodeURIComponent(id)}`),
-    cancel: (id: string) =>
-      api.post<FeishuRegisterStatus>(
-        `/api/chatops/feishu-app/register/${encodeURIComponent(id)}/cancel`,
-      ),
+      api.get<BotRegisterStatus>(`${path}/${encodeURIComponent(id)}`, {
+        signal: AbortSignal.timeout(10_000),
+      }),
+    cancel: (id: string) => api.post<BotRegisterStatus>(`${path}/${encodeURIComponent(id)}/cancel`),
+  };
+}
+
+export const chatopsApi = {
+  feishuRegister: botRegister("feishu-app"),
+  wecomRegister: botRegister("wecom-aibot"),
+  wecomSetup: {
+    status: (id: number, signal: AbortSignal) =>
+      api.get<WeComSetup>(`/api/chatops/notifications/${id}/wecom-setup`, {
+        signal,
+        cache: "no-store",
+      }),
+    confirm: (id: number, ticket: string) =>
+      request<{ status: "ok" }>(`/api/chatops/notifications/${id}/wecom-setup`, {
+        method: "POST",
+        body: JSON.stringify({ ticket }),
+        signal: AbortSignal.timeout(15_000),
+      }),
   },
   templates: {
     list: () => api.get<NotifyTemplateCatalog>("/api/chatops/templates"),
@@ -2579,9 +2604,10 @@ export const chatopsApi = {
       );
       return (raw || []).map(unpackNotificationResponse);
     },
-    get: async (id: number) => {
+    get: async (id: number, signal?: AbortSignal) => {
       const raw = await api.get<NotificationConfig & { config_json?: unknown }>(
         `/api/chatops/notifications/${id}`,
+        { signal },
       );
       return unpackNotificationResponse(raw);
     },

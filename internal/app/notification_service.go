@@ -137,6 +137,9 @@ type CreateConfReq struct {
 
 // UpdateConfReq 更新请求，ConfigJSON 为空时不更新对应字段。
 type UpdateConfReq struct {
+	// 私聊核对后写管理员时，保留读设置到开始合并之间的并发保护。只从服务端生成。
+	setupSnapshot string
+
 	ChannelType     *string
 	Name            *string
 	ConfigJSON      json.RawMessage
@@ -153,6 +156,7 @@ type NotificationService interface {
 	UpdateConf(ctx context.Context, id uint, req UpdateConfReq) error
 	DeleteConf(ctx context.Context, id uint) error
 	TestConf(ctx context.Context, id uint) error
+	WeComSetup(ctx context.Context, id uint) (WeComSetupState, error)
 	Push(ctx context.Context, n Notification) error
 	PushSync(ctx context.Context, n Notification) error
 	Enqueue(ctx context.Context, n Notification, confID uint) error
@@ -160,6 +164,17 @@ type NotificationService interface {
 
 // ErrConfNotFound 当 conf id 不存在时返回。
 var ErrConfNotFound = errors.New("notification conf not found")
+
+// NotificationTestError 只携带本次测试的通道类型和启用状态，供网页给出对应的排查步骤。
+// 不保留整条 NotificationConf，也不需要在失败后再读取、解密一次通道详情。
+type NotificationTestError struct {
+	ChannelType string
+	Disabled    bool
+	Err         error
+}
+
+func (e *NotificationTestError) Error() string { return e.Err.Error() }
+func (e *NotificationTestError) Unwrap() error { return e.Err }
 
 // ErrInvalidConf 表示通道配置没通过适配器的检查：保存前就拦下，不等热重载时才失败。
 var ErrInvalidConf = errors.New("通道配置无效")
@@ -364,6 +379,14 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 			return fmt.Errorf("查询通道失败: %w", err)
 		}
 
+		if req.setupSnapshot != "" {
+			if !existingRow.Enabled || existingRow.ChannelType != "wecom_aibot" || existingRow.ConfigJSON != req.setupSnapshot {
+				return fmt.Errorf("%w: 通道配置已变化，请刷新后重新核对", ErrInvalidConf)
+			}
+			// guardWeComIdentity 也会在同一条 UPDATE 上检查原密文。
+			q = q.Where("enabled = ?", true)
+		}
+
 		typ := existingRow.ChannelType
 		if req.ChannelType != nil {
 			typ = *req.ChannelType
@@ -482,12 +505,16 @@ func (s *notificationService) TestConf(ctx context.Context, id uint) error {
 		return fmt.Errorf("查询通知通道失败: %w", err)
 	}
 	// 测试消息与业务通知用同一个收件人（withRecipient）：测试能收到，每日战报、签到这些通知就也能收到
-	return s.PushSync(ctx, Notification{
+	err = s.PushSync(ctx, Notification{
 		Event:        notify.NewEvent(notify.EventTest, time.Now(), map[string]any{"channel": row.Name}),
 		Title:        "pt-tools 测试通知",
 		Text:         "如果你看到此消息，说明通道配置正常。",
 		SourceConfID: row.ID,
 	})
+	if err != nil {
+		return &NotificationTestError{ChannelType: row.ChannelType, Disabled: !row.Enabled, Err: err}
+	}
+	return nil
 }
 
 // withRecipient 给没有指定收件人的通知补上通道的默认收件人，规则与测试消息相同（testChatID）：
@@ -617,8 +644,8 @@ func defaultRecipient(ctx context.Context, db *gorm.DB, row models.NotificationC
 		if bindingChatID, err := firstBindingUser(ctx, db, row.ID); err != nil || bindingChatID != "" {
 			return bindingChatID, err
 		}
-		return "", errors.New("企业微信智能机器人通道无可用收件人：在通道设置里填写默认会话或管理员 UserID，或者先完成一次绑定" +
-			"（收件人还要先在企业微信里给机器人发过消息）")
+		return "", errors.New("企业微信智能机器人通道无可用收件人。请单聊机器人发送 /help，在通道详情找到相同的核对码，点「设为管理员」。" +
+			"也可把回复中的本人 UserID 填入「管理员 UserID」（只收通知可填「默认会话」），点「保存凭证」。等通道显示「已连接」后再试。")
 	default:
 		return "", nil
 	}
