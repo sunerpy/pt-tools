@@ -50,6 +50,8 @@ type FreeEndMonitor struct {
 	inFlight map[uint]struct{}
 	wg       sync.WaitGroup
 	running  bool
+	// 每小时最多记录一条缺少时区的示例，避免启动加载和周期巡检重复提醒。
+	zoneWarnedAt time.Time
 	// pauseConfirmWait 是暂停以后回读状态的间隔（测试里改短）
 	pauseConfirmWait time.Duration
 	notifier         *MonitorNotifier
@@ -123,6 +125,54 @@ const monitoredWhere = "pause_on_free_end = ? AND is_paused_by_system = ? AND is
 // 时间按时刻比较（julianday），不按文本：SQLite 按文本存时间，旧记录与新记录的时区可能不一样。
 const dueWhere = "((pause_planned_at IS NOT NULL AND julianday(pause_planned_at) <= julianday(?)) OR " +
 	"(is_free = ? AND free_end_time IS NOT NULL AND julianday(free_end_time) <= julianday(?)))"
+
+// SQLite 和驱动都把没写时区的时间当成 UTC。转成 time.Time 后已经无法区分裸时间与明确的 UTC，
+// 所以在原有查询里一并读出文本。只用它做诊断，不猜时区、不改变暂停或删除的时刻（#1062）。
+type freeEndRow struct {
+	models.TorrentInfo
+	EndText  string
+	PlanText string
+}
+
+func (m *FreeEndMonitor) monitoredRows(query *gorm.DB) ([]freeEndRow, error) {
+	var rows []freeEndRow
+	err := query.Model(&models.TorrentInfo{}).
+		Select("*, CAST(free_end_time AS TEXT) AS end_text, CAST(pause_planned_at AS TEXT) AS plan_text").
+		Where(monitoredWhere, true, false, false, true).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.IsFree && row.FreeEndTime != nil && missingTimeZone(row.EndText) {
+			m.warnMissingTimeZone(row.ID, "free_end_time", *row.FreeEndTime)
+			break
+		}
+		if row.PausePlannedAt != nil && missingTimeZone(row.PlanText) {
+			m.warnMissingTimeZone(row.ID, "pause_planned_at", *row.PausePlannedAt)
+			break
+		}
+	}
+	return rows, nil
+}
+
+func missingTimeZone(raw string) bool {
+	// 跳过日期中的两个减号。带时区的值在日期后面有 Z、正偏移或负偏移。
+	return len(raw) >= len(time.DateOnly) && !strings.ContainsAny(raw[len(time.DateOnly):], "Zz+-")
+}
+
+func (m *FreeEndMonitor) warnMissingTimeZone(id uint, field string, value time.Time) {
+	m.mu.Lock()
+	if time.Since(m.zoneWarnedAt) < time.Hour {
+		m.mu.Unlock()
+		return
+	}
+	m.zoneWarnedAt = time.Now()
+	m.mu.Unlock()
+
+	global.GetSlogger().Warnf("[FreeEndMonitor] 检测到缺少时区的时间，按 UTC 读取（例如种子记录 ID=%d 的 %s 对应本机时间 %s）。"+
+		"请核对同批任务的免费结束时间，有偏差请先在下载器暂停。新任务请用「批量等免费」，不要手动改库。", id, field, value.Local().Format(time.RFC3339))
+}
 
 type monitorTask struct {
 	torrentID uint
@@ -238,15 +288,15 @@ func (m *FreeEndMonitor) Stop() {
 }
 
 func (m *FreeEndMonitor) loadPendingTasksFromDB() error {
-	var torrents []models.TorrentInfo
-	err := m.db.Where(monitoredWhere, true, false, false, true).Find(&torrents).Error
+	torrents, err := m.monitoredRows(m.db)
 	if err != nil {
 		return fmt.Errorf("查询待监控种子失败: %w", err)
 	}
 
 	now := time.Now()
 	adv := m.advanceDuration()
-	for _, t := range torrents {
+	for i := range torrents {
+		t := torrents[i].TorrentInfo
 		if pauseDeadline(t, adv).Before(now) {
 			m.wg.Add(1)
 			go func(torrent models.TorrentInfo) {
@@ -507,12 +557,10 @@ func isTorrentTrulyCompleted(info downloader.Torrent) bool {
 }
 
 func (m *FreeEndMonitor) checkAndProcessExpiredTorrents() {
-	var torrents []models.TorrentInfo
 	now := time.Now()
 	cutoff := now.Add(m.advanceDuration())
 
-	err := m.db.Where(monitoredWhere, true, false, false, true).
-		Where(dueWhere, now, true, cutoff).Find(&torrents).Error
+	torrents, err := m.monitoredRows(m.db.Where(dueWhere, now, true, cutoff))
 	if err != nil {
 		global.GetSlogger().Errorf("查询已过期种子失败: %v", err)
 		return
@@ -522,12 +570,12 @@ func (m *FreeEndMonitor) checkAndProcessExpiredTorrents() {
 		global.GetSlogger().Infof("发现 %d 个免费期已结束的种子，开始处理", len(torrents))
 	}
 
-	for _, t := range torrents {
+	for i := range torrents {
 		m.wg.Add(1)
 		go func(torrent models.TorrentInfo) {
 			defer m.wg.Done()
 			m.handleFreeEndedTorrent(torrent)
-		}(t)
+		}(torrents[i].TorrentInfo)
 	}
 
 	m.rescheduleMissingFutureTorrents(cutoff)
@@ -546,16 +594,15 @@ func (m *FreeEndMonitor) checkAndProcessExpiredTorrents() {
 // the torrent is already in pendingTasks), so this is a cheap reconcile.
 func (m *FreeEndMonitor) rescheduleMissingFutureTorrents(cutoff time.Time) {
 	now := time.Now()
-	var torrents []models.TorrentInfo
 	// Cap the scan like updateAllMonitoredProgress: rows beyond the batch are
 	// reconciled by the next 5-min periodicCheck (idempotent), so capping here
 	// bounds a restart-time mass load without dropping any torrent permanently.
 	// 已在内存里预约过的种子在 SQL 里排除：否则前 50 条都已预约时，每一批都只拿到它们，后面的永远补不上。
-	query := m.db.Where(monitoredWhere, true, false, false, true).Where("NOT "+dueWhere, now, true, cutoff)
+	query := m.db.Where("NOT "+dueWhere, now, true, cutoff)
 	if pending := m.pendingTaskIDs(); len(pending) > 0 {
 		query = query.Where("id NOT IN ?", pending)
 	}
-	err := query.Order("COALESCE(pause_planned_at, free_end_time) ASC, id ASC").Limit(progressUpdateBatchSize).Find(&torrents).Error
+	torrents, err := m.monitoredRows(query.Order("COALESCE(pause_planned_at, free_end_time) ASC, id ASC").Limit(progressUpdateBatchSize))
 	if err != nil {
 		global.GetSlogger().Errorf("查询待补预约种子失败: %v", err)
 		return
@@ -566,7 +613,8 @@ func (m *FreeEndMonitor) rescheduleMissingFutureTorrents(cutoff time.Time) {
 	adv := m.advanceDuration()
 	rescheduled := 0
 	m.mu.Lock()
-	for _, t := range torrents {
+	for i := range torrents {
+		t := torrents[i].TorrentInfo
 		if _, exists := m.pendingTasks[t.ID]; exists {
 			continue
 		}

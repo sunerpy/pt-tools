@@ -30,7 +30,7 @@ type TorrentPushRequest struct {
 	SavePath      string `json:"savePath,omitempty"`  // 保存路径（可选）
 	Category      string `json:"category,omitempty"`  // 分类
 	Tags          string `json:"tags,omitempty"`      // 标签
-	AutoStart     *bool  `json:"autoStart,omitempty"` // 是否自动开始（覆盖下载器默认设置）
+	AutoStart     *bool  `json:"autoStart,omitempty"` // false 要求暂停添加，true 或未指定时仍遵守下载器的设置
 
 	// 种子元信息（用于日志和数据库记录）
 	TorrentTitle string `json:"torrentTitle,omitempty"`
@@ -309,6 +309,7 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 			Tags:         req.Tags,
 			SavePath:     req.SavePath,
 			DownloaderID: dlID,
+			AddPaused:    req.AutoStart != nil && !*req.AutoStart,
 			ManualHR:     hr,
 			// 网页里的手动推送：明确的用户操作，不要求免费
 			Policy: internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},

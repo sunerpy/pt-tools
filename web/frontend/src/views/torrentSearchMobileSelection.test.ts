@@ -189,6 +189,19 @@ describe("移动端：筛选之后按当前结果修剪已选", () => {
   });
 });
 
+describe("批量推送的免费期提示（#1062）", () => {
+  it("只选免费种子也要在确认前提示到期风险，并指出批量等免费入口", async () => {
+    await mountWithResults();
+    await pick("电影甲", "剧集丙");
+    buttonByText("批量推送").click();
+    await vi.waitFor(() => expect(document.querySelector(".el-dialog")).not.toBeNull());
+    const text = document.querySelector(".el-dialog")!.textContent;
+    expect(text).toContain("不会在免费期结束时自动暂停");
+    expect(text).toContain("批量等免费");
+    expect(api.batchPush).not.toHaveBeenCalled();
+  });
+});
+
 describe("批量推送带上 H&R 标记（#936）", () => {
   it("每个种子带自己的 H&R 标记，没标的不带", async () => {
     await mountWithResults(["1"]);

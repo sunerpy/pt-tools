@@ -3080,11 +3080,12 @@ onUnmounted(() => {
       width="560px"
       align-center>
       <el-form :model="pushForm" label-position="top" class="pt-form">
-        <div class="pt-note">
-          <PtIcon name="package" :size="14" class="pt-note__icon" />
+        <div class="pt-note pt-note--warn">
+          <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
           <span>
-            将推送选中的 <strong>{{ selectedTorrents.length }}</strong> 个种子，
-            下面的设置对每个种子都生效。
+            将按以下设置推送选中的 <strong>{{ selectedTorrents.length }}</strong> 个种子。
+            批量推送不检查是否免费，也不会在免费期结束时自动暂停，继续下载可能计入下载量。
+            如需到期暂停，请在支持的站点使用「批量等免费」。
           </span>
         </div>
 

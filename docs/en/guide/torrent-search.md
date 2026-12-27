@@ -23,6 +23,12 @@ Among the selected sites, HDSky, SpringSunday, HDDolby and M-Team each get a cat
 
 Under each title the row shows what was parsed from it: resolution, source, platform, codec, HDR, release group and Chinese subtitles, next to the site's category and H&R. Push to downloader (推送到下载器) asks for the downloader, save path, category and tags; the push goes through the usual disk space protection and site seeding capacity checks. For a series torrent, Follow (追剧) starts following the show from that torrent (see [follow and subscribe](media-subscribe.md#starting-from-a-torrent)). The More (更多) menu at the end of each row has Wait for free (等免费) and Don't want (不要), see [waiting for free](#waiting-for-free) and [blocking](#blocking) below.
 
+**Free only (仅免费) filters the search results.** Manual pushes and Batch push (批量推送) skip the discount check and do not automatically pause downloads when the free period ends. The site may count any further traffic towards your download total. On supported sites, use [Wait for free (等免费) or Wait for free in bulk (批量等免费)](#waiting-for-free) to have pt-tools check the discount before pushing and pause unfinished downloads when the free period ends.
+
+For a manual or batch push, turn off Start immediately (添加后立即开始) to add new tasks paused. When it is on, the downloader’s own auto-start setting still applies. This switch controls only the initial state.
+
+Avoid editing the database to schedule a pause. A time without a time zone is read as UTC. For example, if you enter 10:43 Beijing time without an offset, the scheduler reads it as 18:43 Beijing time. If the log warns about a missing time zone (缺少时区), pause any affected downloads in the client first. Then compare the site’s free period end time with the local time in the log.
+
 ## Search by title
 
 ### Picking a title
