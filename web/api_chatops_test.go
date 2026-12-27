@@ -23,6 +23,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/app"
+	"github.com/sunerpy/pt-tools/internal/crypto"
 	"github.com/sunerpy/pt-tools/models"
 )
 
@@ -318,13 +319,73 @@ func TestTestNotification_Cov(t *testing.T) {
 		resp := chatopsReq(t, srv, http.MethodPost, "/api/chatops/notifications/1/test", tok, nil)
 		defer resp.Body.Close()
 		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
-		// 排查提示要覆盖能收命令的三种通道：Telegram、QQ 与飞书应用机器人
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		for _, want := range []string{"network down", "Telegram", "QQ", "飞书应用机器人", "App Secret", "可用范围"} {
-			assert.Contains(t, string(body), want)
-		}
+		// 拿不到通道类型时只保留脱敏原因，不猜是哪一种配置出了问题。
+		var body errResp
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		assert.Equal(t, "send_failed", body.Error)
+		assert.Equal(t, "network down", body.Detail)
+		assert.Zero(t, notif.getCalls, "不为拼接排查提示再读一次含凭证的详情")
 	})
+}
+
+type failedTestDelivery struct {
+	err error
+}
+
+func (s failedTestDelivery) Send(context.Context, uint, app.Notification) error { return s.err }
+
+// 真实的 TestConf 和 HTTP 路由：按当次测试的通道给提示，已有具体原因时不再追加通用排查清单。
+func TestNotificationFailureByChannel(t *testing.T) {
+	e := newConfigEnv(t)
+	db := global.GlobalDB.DB
+	require.NoError(t, db.AutoMigrate(&models.ChannelBinding{}))
+	for _, tc := range []struct {
+		name, kind, reason string
+		want, avoid        []string
+	}{
+		{"Telegram", "telegram", "network down", []string{"network down", "Telegram", "代理"}, []string{"QQ", "飞书", "企业微信"}},
+		{"QQ", "qq_onebot", "network down", []string{"network down", "QQ", "NapCat"}, []string{"Telegram", "飞书", "企业微信"}},
+		{"飞书", "feishu_app", "network down", []string{"network down", "飞书应用机器人", "App Secret", "可用范围"}, []string{"Telegram", "QQ", "企业微信"}},
+		{"企业微信自建应用", "wecom_app", "network down", []string{"network down", "自建应用", "企业可信IP", "可见范围"}, []string{"Telegram", "QQ", "飞书", "智能机器人"}},
+		{"企业微信智能机器人", "wecom_aibot", "network down", []string{"network down", "长连接", "已连接"}, []string{"企业可信IP", "Telegram", "NapCat", "飞书", "自建应用"}},
+		{"未设置收件人", "wecom_aibot", "", []string{"无可用收件人", "/help", "核对码", "设为管理员", "默认会话", "保存凭证"}, []string{"network down", "Telegram", "NapCat", "飞书", "自建应用", "代理", "企业可信IP"}},
+		{"飞书已给出提示", "feishu_app", "飞书应用机器人发送失败: code=230013（请添加收件人到可用范围）", []string{"230013", "可用范围"}, []string{"App Secret", "代理", "企业微信"}},
+		{"保留企业微信要求填写的出口 IP", "wecom_app", "企业微信自建应用发送失败: errcode=60020（把出口 IP 192.0.2.1 加入企业可信IP）", []string{"60020", "192.0.2.1", "企业可信IP"}, []string{"可见范围", "飞书", "智能机器人"}},
+		{"隐藏外部地址和密钥", "webhook", "Post https://user:pass@example.test/private-hook?access_token=xyz secret=sensitive: timeout", []string{"timeout"}, []string{"example.test", "private-hook", "xyz", "sensitive", "企业微信", "QQ", "Telegram", "飞书"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := `{"admin_qq_users":[111],"default_chat_id":"123","to_user":"member"}`
+			if tc.reason == "" {
+				cfg = `{}`
+			}
+			encrypted, err := crypto.Encrypt([]byte(cfg))
+			require.NoError(t, err)
+			row := models.NotificationConf{ChannelType: tc.kind, Name: tc.name, ConfigJSON: encrypted, Enabled: true}
+			require.NoError(t, db.Create(&row).Error)
+			e.srv.chatopsDeps.NotificationSvc = app.NewNotificationService(db, failedTestDelivery{errors.New(tc.reason)}, 0)
+			w := e.do(appReq{method: http.MethodPost, path: fmt.Sprintf("/api/chatops/notifications/%d/test", row.ID), session: true})
+			require.Equal(t, http.StatusBadGateway, w.Code)
+			var body errResp
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, "send_failed", body.Error)
+			for _, want := range tc.want {
+				assert.Contains(t, body.Detail, want)
+			}
+			for _, avoid := range tc.avoid {
+				assert.NotContains(t, body.Detail, avoid)
+			}
+		})
+	}
+}
+
+func TestNotificationDisabledHint(t *testing.T) {
+	cause := errors.New("通知通道未运行")
+	err := &app.NotificationTestError{ChannelType: "wecom_aibot", Disabled: true, Err: cause}
+	assert.ErrorIs(t, err, cause)
+	hint := notificationTestDetail(err)
+	assert.Contains(t, hint, "已停用")
+	assert.Contains(t, hint, "启用")
+	assert.NotContains(t, hint, "代理")
 }
 
 func TestRevokeBinding_Cov(t *testing.T) {

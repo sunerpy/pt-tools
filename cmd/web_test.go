@@ -90,6 +90,7 @@ func TestCmdWeb_StartsWithDisabledChatOps(t *testing.T) {
 	require.NotNil(t, bs, "bootstrap must return non-nil result")
 	require.NotNil(t, bs.Deps(), "ChatOpsDeps must be populated")
 	assert.NotNil(t, bs.Deps().FeishuRegister, "扫码一键创建要接上飞书 SDK（feishuapp.RegisterApp）")
+	assert.NotNil(t, bs.Deps().WeComRegister, "企业微信扫码创建应接上 wecomaibot.RegisterBot")
 
 	// Channels map is empty (no enabled confs).
 	assert.Equal(t, 0, bs.ChannelCount(), "expected zero initialized channels")

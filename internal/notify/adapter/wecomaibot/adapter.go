@@ -67,6 +67,7 @@ const (
 
 // Channel 实现 notify.Channel、notify.ConfigChecker 与 notify.LinkStater。
 type Channel struct {
+	setup   setupBook
 	mu      sync.RWMutex
 	cfg     *Config
 	confID  uint

@@ -26,6 +26,9 @@ func TestPushOnlyToKnownChats(t *testing.T) {
 	err := ch.Send(context.Background(), n)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "还没有给机器人发过消息")
+	assert.Contains(t, err.Error(), "/help")
+	assert.Contains(t, err.Error(), "@")
+	assert.NotContains(t, err.Error(), "zhangsan", "排查提示不回显成员账号")
 	f.noFrame(t, 50*time.Millisecond)
 
 	require.ErrorIs(t, ch.Send(context.Background(), notify.Notification{Text: "没有收件人"}), errNoTarget)
@@ -140,6 +143,31 @@ func TestSendBorrowsLiveLink(t *testing.T) {
 	err := other.Send(context.Background(), notify.Notification{Text: "x", UserID: "zhangsan"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "长连接没有连上")
+	assert.Contains(t, err.Error(), "已连接")
+}
+
+func TestDisconnectedSendHints(t *testing.T) {
+	isolate(t)
+	ch := New()
+	cfg := &Config{BotID: testBotID}
+	ch.setLastErr("连接企业微信失败")
+	ch.setState(stateFailed)
+	_, err := ch.linkFor(cfg)
+	require.ErrorContains(t, err, "连接企业微信失败")
+	assert.ErrorContains(t, err, "已连接")
+
+	ch.conflict.Store(true)
+	ch.setLastErr("同一个机器人已被通道 #2 使用")
+	_, err = ch.linkFor(cfg)
+	require.ErrorContains(t, err, "#2")
+	assert.ErrorContains(t, err, "停用重复的通道")
+
+	ch.conflict.Store(false)
+	ch.setState(stateKicked)
+	ch.setLastErr(errKicked.Error() + "。pt-tools 不自动重连，确认别处停用后重新保存")
+	_, err = ch.linkFor(cfg)
+	require.ErrorContains(t, err, "不自动重连")
+	assert.NotContains(t, err.Error(), "请等")
 }
 
 // 会话名单存进 ChatStore：重启（进程级状态清空）以后照样认得，不用再发一次消息。
