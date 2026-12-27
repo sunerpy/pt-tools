@@ -49,6 +49,7 @@ func TestCookieCloudSites(t *testing.T) {
 		byName[s.Name] = s
 	}
 	require.Contains(t, byName, "hdsky")
+	assert.NotContains(t, byName, "colapt", "CookieCloud 不能改变手动选择的认证模式")
 	assert.Equal(t, "https://hdsky.example/", byName["hdsky"].BaseURL)
 	assert.False(t, byName["hdsky"].Enabled)
 	for _, id := range registry.List() {

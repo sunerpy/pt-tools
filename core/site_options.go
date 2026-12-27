@@ -77,7 +77,7 @@ func (s *ConfigStore) UpdateSiteOptions(site models.SiteGroup, o SiteOptions) er
 		cookie := strings.TrimSpace(*o.Cookie)
 		cols["Cookie"], cols["CookieEncrypted"] = "", ""
 		if cookie != "" {
-			cipherText, err := s.EncryptCookie(cookie)
+			cipherText, err := s.encryptSiteCookie(site, cookie)
 			if err != nil {
 				return err
 			}

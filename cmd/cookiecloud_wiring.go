@@ -50,7 +50,7 @@ func cookieCloudSites(store *core.ConfigStore, registry *v2.SiteRegistry) func(c
 		out := make([]cookiecloud.SiteState, 0, len(ids))
 		for _, id := range ids {
 			meta, ok := registry.Get(id)
-			if !ok || (meta.AuthMethod != v2.AuthMethodCookie && meta.AuthMethod != v2.AuthMethodCookieAndAPIKey) {
+			if !ok || !v2.AllowsCookieSync(id) || (meta.AuthMethod != v2.AuthMethodCookie && meta.AuthMethod != v2.AuthMethodCookieAndAPIKey) {
 				continue
 			}
 			sc := configured[models.SiteGroup(id)]

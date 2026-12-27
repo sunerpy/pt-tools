@@ -6,11 +6,11 @@ This page explains how to obtain a site's credentials (a cookie, an API key or a
 
 pt-tools supports three ways of authenticating with a site:
 
-| Method      | Sites                                            | Characteristics                                                                        | Recommended setup                                |
-| ----------- | ------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| **Cookie**  | HDSky, SpringSunday, NovaHD                      | The traditional way; expires from time to time                                         | ✅ Synced automatically by the browser extension |
-| **API key** | M-Team, UHDDolby (RSS key), PigGo (access token) | M-Team's and PigGo's last a long time; UHDDolby's RSS key expires after 30 to 180 days | Entered by hand                                  |
-| **Passkey** | Rousi Pro (personal API key)                     | Valid for a long time                                                                  | Entered by hand                                  |
+| Method      | Sites                                                    | Characteristics                                                                        | Recommended setup                                |
+| ----------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| **Cookie**  | HDSky, SpringSunday, NovaHD                              | The traditional way; expires from time to time                                         | ✅ Synced automatically by the browser extension |
+| **API key** | M-Team, ColaPT, UHDDolby (RSS key), PigGo (access token) | M-Team's and PigGo's last a long time; UHDDolby's RSS key expires after 30 to 180 days | Entered by hand                                  |
+| **Passkey** | Rousi Pro (personal API key)                             | Valid for a long time                                                                  | Entered by hand                                  |
 
 **For sites that use a cookie, the browser extension is strongly recommended.** It saves you copying and pasting by hand, and updates the cookie when it expires.
 
@@ -184,7 +184,7 @@ An API key is an access token the site generates for you. Compared with a cookie
 - **It lasts a long time**: it does not expire as often as a cookie
 - **It can be revoked at any time**: if it leaks, you can generate a new one immediately
 
-**Sites**: M-Team, UHDDolby (RSS key), PigGo (access token)
+**Sites**: M-Team, ColaPT, UHDDolby (RSS key), PigGo (access token)
 
 ### Getting an M-Team API key
 
@@ -214,6 +214,12 @@ The API key is shown only once after it is generated. Copy it straight away and 
 ```
 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 ```
+
+### ColaPT
+
+Enter your own ColaPT API key in **API Key / RSS Key**. Both the extension and CookieCloud skip cookie sync for this site. With only a key, pt-tools uses the mTorrent compatibility API. In [issue #1066](https://github.com/sunerpy/pt-tools/issues/1066), a key with read and download scopes returned `403 api_key_scope_denied`. Check permissions with the site if that happens.
+
+To use read-only search and statistics, sign in through the browser and also enter the `reelcore_session` cookie in **Cookie (optional)**. pt-tools requires exactly one non-empty session cookie and stores only that cookie, encrypted. The settings still require an API key. In this mode pt-tools sends only session credentials. It does not sign in for you or try a different credential on failure. Leaving the cookie field blank preserves a saved session. To switch back, select **Clear cookie and use the compatibility API (清除 Cookie 并切回兼容接口)** and confirm. This clears the saved cookie immediately and leaves your other settings unchanged.
 
 ### Getting a Rousi Pro personal API key
 
@@ -298,13 +304,13 @@ Click Probe now (立即探测) on the row to check the login status at once; see
 
 ## The methods compared
 
-| Aspect        | Cookie (synced by the extension) | Cookie (by hand)         | API key                     |
-| ------------- | -------------------------------- | ------------------------ | --------------------------- |
-| Effort        | ⭐ Very low (one click)          | Higher (developer tools) | Low (generated on the site) |
-| Lifetime      | Renewed automatically            | One to four weeks        | Long                        |
-| How it is set | Pushed by the extension          | Pasted by hand           | Pasted by hand              |
-| Security      | Average                          | Average                  | Better                      |
-| Sites         | NexusPHP                         | NexusPHP                 | M-Team, UHDDolby, PigGo     |
+| Aspect        | Cookie (synced by the extension) | Cookie (by hand)         | API key                         |
+| ------------- | -------------------------------- | ------------------------ | ------------------------------- |
+| Effort        | ⭐ Very low (one click)          | Higher (developer tools) | Low (generated on the site)     |
+| Lifetime      | Renewed automatically            | One to four weeks        | Long                            |
+| How it is set | Pushed by the extension          | Pasted by hand           | Pasted by hand                  |
+| Security      | Average                          | Average                  | Better                          |
+| Sites         | NexusPHP                         | NexusPHP                 | M-Team, ColaPT, UHDDolby, PigGo |
 
 ## Troubleshooting
 
