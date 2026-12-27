@@ -39,7 +39,9 @@ Highlights:
 
 ## Which channel?
 
-Of the channels that take commands, the Feishu app bot has the fewest setup steps: once it is [created by scanning a QR code](chatops-feishu.md#creating-the-bot-with-a-qr-code-recommended), the channel exists and is connected to Feishu, and the person who scanned is already linked. QQ needs NapCat running separately, signed in to a QQ account for the bot (a spare account is recommended); Telegram needs a bot made with BotFather and, from mainland China, a proxy; for both, once the channel exists you still add your own account to its lists and link it.
+You can scan a QR code to create a [Feishu app bot](chatops-feishu.md#creating-the-bot-with-a-qr-code-recommended) or a [WeCom AI bot](notify-channels.md#wecom-ai-bot). When Feishu returns the scanner's open_id, pt-tools links that account automatically. For initial WeCom setup, wait for Connected (已连接) and send `/help` as a private text message. In the channel details, find the six-digit code from your private reply and click Set as administrator (设为管理员). To send commands, also link your account on the ChatOps binding (ChatOps 绑定) page. If you have no code or only need notifications, see [Linking your account and testing the bot](notify-channels.md#linking-your-account-and-testing-the-bot).
+
+QQ needs NapCat running separately, signed in to a QQ account for the bot (a spare account is recommended). Telegram needs a bot created with BotFather and, from mainland China, a proxy. For both, add your account to the channel's allow list and link it after creating the channel.
 
 ```
 Do you want to send commands to pt-tools from a chat app?
