@@ -203,11 +203,17 @@ H&R (Hit and Run) is a rule on some private trackers: after downloading a torren
 **How it works**:
 
 1. When pt-tools pushes a torrent, it records the H&R flag and the required seeding time the site gives: RSS, brush tasks, subscriptions and pushes from the search page record them (also when you choose Cross-seed (改为辅种) for a push from the search page); App and MCP pushes record them only if the torrent was searched within the hour before; IYUU cross-seeding and the qBittorrent-compatible entrance do not. See below for older records that need verification
-2. Auto-delete checks the H&R information in the database. On sites whose built-in definition makes the whole site H&R (such as GGPT and TJUPT), every torrent is protected as H&R even without an H&R flag of its own, and the required seeding time is worked out from the site's rules; on sites that mark H&R per torrent (such as OurBits and PTCHDBits), flagged torrents and those awaiting verification are protected
+2. By default, either a site-wide rule (for example, GGPT or TJUPT) or an individual torrent flag activates H&R protection. On sites such as OurBits that flag individual torrents, unmarked torrents have no site-wide requirement.
 3. When the site's built-in rules have no seeding time, the H&R seeding requirement (hours) (H&R 做种要求（小时）) filled in the site's settings is used; once it is filled in, torrents pushed earlier use it too
 4. When the site's rules say that uploading a multiple of the torrent's size also meets H&R, fill in H&R upload target (times) (H&R 上传量达标（倍）) in the site's settings (for example 0.9): once a torrent has finished downloading and its total upload reaches that multiple of its size, its H&R counts as met, even if it has not seeded long enough or the site gives no seeding time. Unfinished torrents are not judged by upload; the size is the one recorded when the torrent was pushed, or the downloader's when none was recorded. The default is 0 (not used), so only seeding time counts; once it is filled in, torrents pushed earlier use it too
 5. A torrent with an H&R requirement that has not yet seeded long enough (and, with an upload target filled in, has not uploaded enough either) is protected and not deleted; when the required seeding time is unknown (no built-in rule and nothing filled in), the torrent is protected as well
 6. Sites and torrents without an H&R requirement are not affected
+
+**Use torrent flags only**
+
+In the site settings, H&R policy (H&R 判定) shows whether the built-in definition applies H&R site-wide. Enable Use torrent flags only (只看单种标记) only if the site enforces H&R per torrent and flags can be detected reliably. A missed flag could cause early deletion. The switch is off by default.
+
+Search results distinguish site-wide rules from individual flags. The task list and brush history retain the decision made when each record was created. Changing the setting preserves existing protections, and later checks can add newly detected H&R flags. Site rules and your fallback seeding hours still determine the required time. On a site with a site-wide rule, a push by ID without a verifiable search result keeps site-wide protection. Older records may show the individual flag as unknown.
 
 **Existing OurBits records after an upgrade**
 

@@ -1079,6 +1079,8 @@ type SiteConfigResponse struct {
 	UploadLimitKBs     int     `json:"upload_limit_kbs"`
 	DownloadLimitKBs   int     `json:"download_limit_kbs"`
 	SeedingCapacityGB  float64 `json:"seeding_capacity_gb"`
+	HRSite             bool    `json:"hr_site"`
+	HRMarkOnly         bool    `json:"hr_mark_only"`
 	HRSeedTimeH        int     `json:"hr_seed_time_h"`
 	// HRUploadRatio 是「H&R 上传量达标」（#542）：下完以后上传量达到体积的这么多倍也算 H&R 达标，0 是不用
 	HRUploadRatio float64 `json:"hr_upload_ratio"`
@@ -1118,12 +1120,14 @@ func (s *Server) apiSites(w http.ResponseWriter, r *http.Request) {
 				UploadLimitKBs:    sc.UploadLimitKBs,
 				DownloadLimitKBs:  sc.DownloadLimitKBs,
 				SeedingCapacityGB: sc.SeedingCapacityGB,
+				HRMarkOnly:        sc.HRMarkOnly != nil && *sc.HRMarkOnly,
 				HRSeedTimeH:       sc.HRSeedTimeH,
 				HRUploadRatio:     sc.HRUploadRatio,
 				PreferredURL:      sc.PreferredURL,
 				RSS:               sc.RSS,
 			}
 			if def, ok := defRegistry.Get(string(sg)); ok {
+				resp.HRSite = def.HREnabled
 				resp.HRRuleBuiltin = def.HasHRSeedTimeRule()
 				resp.URLs = def.URLs
 				resp.WebURL = def.WebURL
@@ -1243,6 +1247,7 @@ func (s *Server) apiSiteDetail(w http.ResponseWriter, r *http.Request) {
 			UploadLimitKBs:     sc.UploadLimitKBs,
 			DownloadLimitKBs:   sc.DownloadLimitKBs,
 			SeedingCapacityGB:  sc.SeedingCapacityGB,
+			HRMarkOnly:         sc.HRMarkOnly != nil && *sc.HRMarkOnly,
 			HRSeedTimeH:        sc.HRSeedTimeH,
 			HRUploadRatio:      sc.HRUploadRatio,
 			PreferredURL:       sc.PreferredURL,
@@ -1250,6 +1255,7 @@ func (s *Server) apiSiteDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		defRegistry := v2.GetDefinitionRegistry()
 		if def, ok := defRegistry.Get(string(sg)); ok {
+			resp.HRSite = def.HREnabled
 			resp.HRRuleBuiltin = def.HasHRSeedTimeRule()
 			resp.URLs = def.URLs
 			resp.WebURL = def.WebURL

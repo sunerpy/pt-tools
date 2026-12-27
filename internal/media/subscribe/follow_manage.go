@@ -10,6 +10,8 @@ import (
 
 	"gorm.io/gorm/clause"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
+
 	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
@@ -163,7 +165,7 @@ func (s *Service) fromTorrent(ctx context.Context, sub *models.MediaSubscription
 	if err != nil {
 		return err.Error()
 	}
-	hr, _ := siteHR(item.SourceSite)
+	hr := ptinternal.HRPolicyFor(s.cfg.DB, item.SourceSite, v2.GetDefinitionRegistry().GetOrDefault(item.SourceSite)).SiteApplies()
 	c := Candidate{Site: item.SourceSite, Item: item, Meta: m, From: fromSearch, SiteHR: hr, SeenAt: s.cfg.Now(), Chosen: true}
 	failed := pushFailures(ctx)
 	s.mu.Lock()

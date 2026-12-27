@@ -367,8 +367,9 @@ type BrushTorrent struct {
 	Title     string `gorm:"size:512;default:''" json:"title"`
 	SizeBytes int64  `gorm:"not null;default:0" json:"size_bytes"`
 	// Discount 是推送时的优惠类型（DiscountLevel）。
-	Discount     string     `gorm:"size:16;default:''" json:"discount"`
-	FreeEndAt    *time.Time `json:"free_end_at,omitempty"`
+	Discount  string     `gorm:"size:16;default:''" json:"discount"`
+	FreeEndAt *time.Time `json:"free_end_at,omitempty"`
+	HRSource
 	HasHR        bool       `gorm:"not null;default:false" json:"has_hr"`
 	HRSeedTimeH  int        `gorm:"not null;default:0" json:"hr_seed_time_h"`
 	DownloaderID uint       `gorm:"not null" json:"downloader_id"`

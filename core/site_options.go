@@ -19,6 +19,7 @@ type SiteOptions struct {
 	UploadLimitKBs    *int
 	DownloadLimitKBs  *int
 	SeedingCapacityGB *float64
+	HRMarkOnly        *bool
 	HRSeedTimeH       *int
 	HRUploadRatio     *float64
 	Cookie            *string
@@ -137,6 +138,9 @@ func (s *ConfigStore) UpdateSiteOptions(site models.SiteGroup, o SiteOptions) er
 			return errors.New("做种容量上限不能是负数")
 		}
 		cols["SeedingCapacityGB"] = *o.SeedingCapacityGB
+	}
+	if o.HRMarkOnly != nil {
+		cols["HRMarkOnly"] = *o.HRMarkOnly
 	}
 	if o.HRSeedTimeH != nil {
 		if err := nonNegative("H&R 做种要求", *o.HRSeedTimeH); err != nil {

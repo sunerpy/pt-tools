@@ -16,6 +16,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/media/serverindex"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
@@ -754,7 +755,7 @@ func torrentView(r *torrentRef, dlName string) ItemTorrent {
 		DownloaderID: r.downloaderID, Downloader: dlName, Hash: r.hash, HR: r.hr, HRHours: r.hrHours,
 	}
 	if v.HR && v.HRHours == 0 && r.site != "" {
-		_, def := siteHR(r.site)
+		def, _ := v2.GetDefinitionRegistry().Get(r.site)
 		v.HRHours = ptinternal.HRSeedTimeH(r.site, def, r.size)
 	}
 	return v

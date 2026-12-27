@@ -546,3 +546,51 @@ func TestPushNonFreeDiscountHasNoFreeEnd(t *testing.T) {
 	assert.False(t, pushes[0].Meta.IsFree)
 	assert.Nil(t, pushes[0].Meta.FreeEndTime, "半价的结束时间不是免费到期")
 }
+
+func TestSubscriptionHRMarkOnly(t *testing.T) {
+	const site = "subscriptionhr"
+	reg := v2.GetDefinitionRegistry()
+	if _, ok := reg.Get(site); !ok {
+		reg.Register(&v2.SiteDefinition{ID: site, Name: "测试整站", HREnabled: true, HRSeedTimeHours: 72})
+	}
+	for _, tc := range []struct {
+		name                          string
+		only, marked, exclude, accept bool
+	}{
+		{"default", false, false, true, false},
+		{"plain", true, false, true, true},
+		{"marked", true, true, true, false},
+		{"acceptMarked", true, true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.enable(nil)
+			e.svc.cfg.Sites = func(name string) (v2.Site, bool) { return e.site, name == site }
+			e.svc.cfg.SiteNames = func() []string { return []string{site} }
+			require.NoError(t, e.db.Create(&models.SiteSetting{Name: site, AuthMethod: "cookie", HRMarkOnly: tc.only}).Error)
+			p, err := e.svc.SaveProfile(e.ctx, 0, ProfileInput{Name: "测试", Resolutions: []string{"1080p"}, ExcludeHR: tc.exclude})
+			require.NoError(t, err)
+			sub := e.sub(SubscriptionInput{MediaType: models.MediaKindMovie, TMDBID: 693134, ProfileID: p.ID})
+			item := e.item(site, "1", "Dune.Part.Two.2024.1080p.WEB-DL.H264-X", "沙丘2", 8, 50)
+			item.HasHR = tc.marked
+			e.search.set(item)
+			msg, err := e.svc.SearchNow(e.ctx, sub.ID)
+			require.NoError(t, err)
+			pushes := e.gotPushes()
+			if !tc.accept {
+				require.Empty(t, pushes)
+				require.Contains(t, msg, "H&R")
+				return
+			}
+			require.Len(t, pushes, 1, msg)
+			require.Equal(t, tc.marked, pushes[0].Meta.HasHR)
+			require.Equal(t, models.NewHRSource(true, tc.marked), pushes[0].Meta.HRSource)
+			linked := e.linked(sub.ID)
+			require.Len(t, linked, 1)
+			require.Equal(t, pushes[0].Meta.HRSource, linked[0].HRSource)
+			if tc.marked {
+				require.Equal(t, 72, pushes[0].Meta.HRSeedTimeH)
+			}
+		})
+	}
+}

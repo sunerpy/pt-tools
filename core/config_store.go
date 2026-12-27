@@ -781,6 +781,10 @@ func (s *ConfigStore) UpsertSiteWithRSS(site models.SiteGroup, sc models.SiteCon
 		row.UploadLimitKBs = sc.UploadLimitKBs
 		row.DownloadLimitKBs = sc.DownloadLimitKBs
 		row.SeedingCapacityGB = sc.SeedingCapacityGB
+		// 旧客户端与仅保存凭据的调用不传判定方式，保留已有选择。
+		if sc.HRMarkOnly != nil {
+			row.HRMarkOnly = *sc.HRMarkOnly
+		}
 		row.HRSeedTimeH = max(sc.HRSeedTimeH, 0)
 		row.HRUploadRatio = sc.HRUploadRatio
 		row.PreferredURL = preferredURL

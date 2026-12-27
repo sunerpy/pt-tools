@@ -78,6 +78,7 @@ type BatchTarget struct {
 
 // BatchItem 是一批里的一个种子。标题、体积、H&R、哈希都是可选的（搜索结果里有就带上）。
 type BatchItem struct {
+	HRKnown     bool   `json:"-"` // 只由服务端搜索结果设置，缺少单种依据时保留整站保护
 	Site        string `json:"site"`
 	TorrentID   string `json:"torrent_id"`
 	Title       string `json:"title"`
@@ -141,11 +142,32 @@ type BatchResult struct {
 // HRFunc 给出站点级的 H&R：站点定义开了 H&R 时为真，hours 是这个体积的做种要求（未知时为 0）。
 type HRFunc func(site string, sizeBytes int64) (siteHR bool, hours int)
 
-// defaultHR 照 App 推送：站点定义开了 H&R 时算 H&R；小时数按站点定义与站点设置算，条目自己标了 H&R 时也用它
-// （只对单个种子有 H&R 的站点，定义里写了时长，例如 120 小时）。
-func defaultHR(site string, sizeBytes int64) (bool, int) {
+// 单条与批量登记都保存当时的两种来源。站点时长是标记种子的兜底，不决定有没有标记。
+func (s *Service) watchHR(site string, size int64, marked, known bool, hours int) (models.HRSource, bool, int) {
 	def, _ := v2.GetDefinitionRegistry().Get(site)
-	return def != nil && def.HREnabled, ptinternal.HRSeedTimeH(site, def, sizeBytes)
+	if def == nil && s.cfg.HR == nil {
+		return models.HRSource{}, marked, hours
+	}
+	p := ptinternal.HRPolicyFor(s.cfg.DB, site, def)
+	if s.cfg.HR != nil {
+		wide, h := s.cfg.HR(site, size)
+		p.SiteWide = wide
+		if hours == 0 {
+			hours = h
+		}
+	}
+	src := p.Source(marked)
+	if !known && !marked {
+		src.HRMarked = nil
+	}
+	hasHR := marked || p.SiteApplies() || (p.SiteWide && !known)
+	if !hasHR {
+		hours = 0
+	} else if s.cfg.HR == nil {
+		// 客户端传入的时长只能加强保护。
+		hours = max(hours, ptinternal.HRSeedTimeH(site, def, size))
+	}
+	return src, hasHR, hours
 }
 
 func (t *BatchTarget) normalize(st Settings) {
@@ -188,11 +210,6 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 	if source == "" {
 		source = SourceBatch
 	}
-	hr := s.cfg.HR
-	if hr == nil {
-		hr = defaultHR
-	}
-
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
 	if err := s.searchStillOn(ctx, in); err != nil {
@@ -266,14 +283,7 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 		case it.replaces == 0 && watching+adding >= int64(st.MaxWatching):
 			skip(SkipLimit, fmt.Sprintf("在等的已经有 %d 条了，先取消一些", st.MaxWatching), 0)
 		default:
-			siteHR, hours := hr(it.Site, it.SizeBytes)
-			hasHR := it.HasHR || siteHR
-			if it.HRSeedTimeH > 0 {
-				hours = it.HRSeedTimeH
-			}
-			if !hasHR {
-				hours = 0
-			}
+			src, hasHR, hours := s.watchHR(it.Site, it.SizeBytes, it.HasHR, it.HRKnown, it.HRSeedTimeH)
 			next := now
 			var hint *time.Time
 			if it.Free {
@@ -281,7 +291,7 @@ func (s *Service) CreateBatch(ctx context.Context, in BatchInput) (*BatchResult,
 			}
 			rows = append(rows, &models.FreeWatch{
 				SiteName: it.Site, TorrentID: it.TorrentID, Title: it.Title, Subtitle: it.Subtitle, SizeBytes: it.SizeBytes,
-				HasHR: hasHR, HRSeedTimeH: hours, DownloaderID: in.DownloaderID, SavePath: in.SavePath,
+				HRSource: src, HasHR: hasHR, HRSeedTimeH: hours, DownloaderID: in.DownloaderID, SavePath: in.SavePath,
 				Category: in.Category, Tags: in.Tags, Status: models.FreeWatchWatching, NextCheckAt: &next,
 				ExpiresAt: now.Add(time.Duration(in.Days) * 24 * time.Hour), Message: "等第一次检查",
 				Source: source, KnownHash: hash, FreeHintAt: hint, CreatedAt: now, UpdatedAt: now,

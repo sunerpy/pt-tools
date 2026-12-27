@@ -617,3 +617,17 @@ func TestTimesComparedByInstantAcrossZones(t *testing.T) {
 	assert.Equal(t, 2, e.row(due.ID).CheckCount)
 	assert.Equal(t, models.FreeWatchExpired, e.row(gone.ID).Status)
 }
+
+func TestWatchFreshMarkStrengthensHR(t *testing.T) {
+	e := newEnv(t)
+	w := e.create("hr-refresh", nil)
+	e.setSnap(w.TorrentID, v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+	e.snap[w.TorrentID].HRMarked = true
+	e.svc.RunOnce(e.ctx)
+	require.Len(t, e.pushes, 1)
+	require.True(t, e.pushes[0].Meta.HasHR)
+	require.Equal(t, models.NewHRSource(false, true), e.pushes[0].Meta.HRSource)
+	got := e.row(w.ID)
+	require.True(t, got.HasHR)
+	require.Equal(t, e.pushes[0].Meta.HRSource, got.HRSource)
+}
