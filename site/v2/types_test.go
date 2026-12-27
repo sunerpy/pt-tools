@@ -218,6 +218,7 @@ func TestSchema_DefaultAuthMethod(t *testing.T) {
 	assert.Equal(t, AuthMethodCookie, SchemaFireFly.DefaultAuthMethod())
 	assert.Equal(t, AuthMethodAPIKey, SchemaPigGo.DefaultAuthMethod())
 	assert.Equal(t, AuthMethodCookie, SchemaTTG.DefaultAuthMethod())
+	assert.Equal(t, AuthMethodCookie, SchemaTorrentLeech.DefaultAuthMethod())
 }
 
 // IPTorrents 是站点自己写的程序，单独一个架构：认得出、对应自己的站点类型，不回落成 NexusPHP。
@@ -253,6 +254,16 @@ func TestSchemaTTG(t *testing.T) {
 	assert.True(t, SchemaTTG.IsValid())
 	assert.Equal(t, SiteTTG, SchemaTTG.ToSiteKind())
 	assert.Equal(t, SchemaTTG, typeToSchema("ttg"))
+}
+
+// TorrentLeech 是站点自己写的程序（JSON 搜索 + HTML 详情，Cookie 认证）：单独一个架构，不回落成 NexusPHP。
+func TestSchemaTorrentLeech(t *testing.T) {
+	assert.Equal(t, Schema("TorrentLeech"), SchemaTorrentLeech)
+	assert.Equal(t, SiteKind("torrentleech"), SiteTorrentLeech)
+	assert.True(t, SchemaTorrentLeech.IsValid())
+	assert.Equal(t, SiteTorrentLeech, SchemaTorrentLeech.ToSiteKind())
+	assert.Equal(t, SchemaTorrentLeech, typeToSchema("torrentleech"))
+	assert.Equal(t, AuthMethodCookie, SchemaTorrentLeech.DefaultAuthMethod())
 }
 
 // ---------------------------------------------------------------------------

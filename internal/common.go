@@ -1441,7 +1441,11 @@ func downloadWorker[T models.ResType](
 // 猪猪的订阅格式也没有核实（订阅页提到 24 小时有效的短链），guid 同样可能是详情页地址或者没有：这两种情况依次从 <link>、
 // 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。
 // TTG 的订阅格式没有核实（rsstools.php 要提交表单才建得出订阅）：guid 不是纯数字的种子编号时，依次从 guid、<link>、
-// 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。别的站点不动。
+// 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。
+// TorrentLeech 的 RSS 条目（2026-12 实际采集）：guid 是详情页 /torrent/{id}，link 是带 rsskey 的直接下载地址
+// /rss/download/{id}/{rsskey}/{filename}（filename 里可能有 /，如 FLAC 16/44.1），RSS 没有 enclosure。
+// guid 不是纯数字时，依次从 guid、<link>、附件里认种子页 /torrent/{id}、下载地址 /download/{id}/… 与
+// /rss/download/{id}/{rsskey}/…，认不出时照旧。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
@@ -1479,6 +1483,15 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 			}
 		}
 	case v2.SchemaTTG:
+		if rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaTorrentLeech:
 		if rssNumericGUID.MatchString(guid) {
 			return item.GUID
 		}

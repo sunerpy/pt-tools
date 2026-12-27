@@ -230,6 +230,12 @@ func (d *SiteDefinition) validateSchemaSpecific(addErr func(field, rule, detail 
 		if d.CreateDriver == nil {
 			addErr("CreateDriver", "SchemaRequired", "TTG schema requires a custom CreateDriver function")
 		}
+
+	case SchemaTorrentLeech:
+		// 同上：TorrentLeech 的程序只有这一个站点用，驱动在站点定义里
+		if d.CreateDriver == nil {
+			addErr("CreateDriver", "SchemaRequired", "TorrentLeech schema requires a custom CreateDriver function")
+		}
 	}
 }
 

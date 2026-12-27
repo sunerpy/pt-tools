@@ -1,6 +1,6 @@
 # 支持站点
 
-当前已适配 **80** 个站点，覆盖 NexusPHP、mTorrent、Gazelle、HDDolby、Rousi 等主流 PT 架构，以及 IPTorrents、Star-space、PigGo、TTG 这类站点自己写的程序。
+当前已适配 **81** 个站点，覆盖 NexusPHP、mTorrent、Gazelle、HDDolby、Rousi 等主流 PT 架构，以及 IPTorrents、Star-space、PigGo、TTG、TorrentLeech 这类站点自己写的程序。
 
 ### NexusPHP 系列（72）
 
@@ -148,18 +148,19 @@
 > [!NOTE]
 > PT@KEEPFRDS（pt.keepfrds.com）按 issue #1025 的采集核对：首页导航和用户栏都没有签到入口，常见问题、规则页和魔力值页列的获取方式里也没有签到，pt-tools 不自动签到，也不再去请求 `attendance.php`。以前打开过 KEEPFRDS 自动签到的，到「站点 → 自动签到」页把它的开关关掉，不然每天都记一条「不支持自动签到」。
 
-### 其他架构（8）
+### 其他架构（9）
 
-| 站点           | 站点类型                       | 认证方式                        | 支持功能                            | 适配情况 | 备注                                                        |
-| -------------- | ------------------------------ | ------------------------------- | ----------------------------------- | -------- | ----------------------------------------------------------- |
-| **M-Team**     | mTorrent                       | API Key                         | RSS、搜索、用户信息、等级要求       | ✅       | 完全适配                                                    |
-| **UHDDolby**   | HDDolby (NexusPHP 衍生)        | API Key（RSS key），Cookie 可选 | RSS、搜索、用户信息、签到、等级要求 | ✅       | 高清杜比；Cookie 用于时魔、签到和辅种等按编号的下载         |
-| **Rousi Pro**  | Rousi                          | Passkey                         | RSS、搜索、用户信息                 | ✅       | 已适配，有问题请提交 issue                                  |
-| **MooKo**      | Gazelle                        | Cookie                          | RSS、搜索、用户信息、等级要求       | ✅       | 已适配，有问题请提交 issue                                  |
-| **IPTorrents** | IPTorrents（站点自己写的程序） | Cookie（uid、pass）             | RSS、搜索、用户信息、等级要求       | ✅       | 英文站 iptorrents.com；整站 H&R；没有签到，见下方说明       |
-| **Star-space** | FireFly（站点自己写的程序）    | Cookie（ffid、ff1、ff2）        | RSS、搜索、用户信息、等级要求       | ✅       | 影视与音乐站 star-space.net；没有签到，没有 H&R，见下方说明 |
-| **PigGo**      | PigGo（站点自己写的程序）      | API Key（存取令牌）             | 搜索、用户信息                      | ✅       | 猪猪（piggo.me）；2026-11 换了新程序，见下方说明            |
-| **TTG**        | TTG（站点自己的程序）          | Cookie                          | RSS、搜索、用户信息、签到、等级要求 | ✅       | 综合站 totheglory.im；部分种子有 H&R，见下方说明            |
+| 站点             | 站点类型                         | 认证方式                        | 支持功能                            | 适配情况 | 备注                                                        |
+| ---------------- | -------------------------------- | ------------------------------- | ----------------------------------- | -------- | ----------------------------------------------------------- |
+| **M-Team**       | mTorrent                         | API Key                         | RSS、搜索、用户信息、等级要求       | ✅       | 完全适配                                                    |
+| **UHDDolby**     | HDDolby (NexusPHP 衍生)          | API Key（RSS key），Cookie 可选 | RSS、搜索、用户信息、签到、等级要求 | ✅       | 高清杜比；Cookie 用于时魔、签到和辅种等按编号的下载         |
+| **Rousi Pro**    | Rousi                            | Passkey                         | RSS、搜索、用户信息                 | ✅       | 已适配，有问题请提交 issue                                  |
+| **MooKo**        | Gazelle                          | Cookie                          | RSS、搜索、用户信息、等级要求       | ✅       | 已适配，有问题请提交 issue                                  |
+| **IPTorrents**   | IPTorrents（站点自己写的程序）   | Cookie（uid、pass）             | RSS、搜索、用户信息、等级要求       | ✅       | 英文站 iptorrents.com；整站 H&R；没有签到，见下方说明       |
+| **Star-space**   | FireFly（站点自己写的程序）      | Cookie（ffid、ff1、ff2）        | RSS、搜索、用户信息、等级要求       | ✅       | 影视与音乐站 star-space.net；没有签到，没有 H&R，见下方说明 |
+| **PigGo**        | PigGo（站点自己写的程序）        | API Key（存取令牌）             | 搜索、用户信息                      | ✅       | 猪猪（piggo.me）；2026-11 换了新程序，见下方说明            |
+| **TTG**          | TTG（站点自己的程序）            | Cookie                          | RSS、搜索、用户信息、签到、等级要求 | ✅       | 综合站 totheglory.im；部分种子有 H&R，见下方说明            |
+| **TorrentLeech** | TorrentLeech（站点自己写的程序） | Cookie（PHPSESSID 等）          | RSS、搜索、用户信息、等级要求       | ✅       | 英文综合站 TL；整站 H&R；没有签到；多个地址，见下方说明     |
 
 > [!NOTE]
 > IPTorrents（2026-11 按站点页面适配，未在实站上验证）：
@@ -206,6 +207,17 @@
 > - **下载**：按种子编号下载时先打开种子页 `/t/{编号}/`，取「下载种子文件」一行的链接带 Cookie 下载，不用「种子链接」一行带个人 passkey 的地址。
 > - **RSS**：在站点的「RSS订阅」页（rsstools.php）生成订阅地址。订阅条目的格式未核实：guid 是种子编号时照用；不是时，pt-tools 从 guid、链接或附件里的种子页 `/t/{编号}/`、`details.php?id=` 或下载地址 `/dl/{编号}/…` 取编号。
 > - **限制**：等级要求按 PT-depiler 的定义整理，没有在站点的等级说明页核对；时魔取积分页的「总计」，这一页没有采到样本；tracker 的域名未核实，没有单独登记。
+
+> [!NOTE]
+> TorrentLeech（TL，torrentleech.me / torrentleech.org；2026-12 按用户提供的页面采集包适配，2026-12-26 用真实账号实测了搜索、RSS 任务与用户统计；H&R 自动保护、扩展定时同步等仍以测试为准，尚未逐项实站验证）：
+>
+> - **架构与 Cookie**：站点自己写的程序，不是 NexusPHP。在浏览器里登录后用扩展同步，或手动复制整串 Cookie（含 `PHPSESSID` 等登录会话 Cookie）。登录可能遇到 Cloudflare 质询，需要先在浏览器里登录好；pt-tools 只带 Cookie 请求，不替你登录。没登录、只打开过站点时也会下发 `PHPSESSID` 这类会话 Cookie，所以扩展只标「待验证」，由 pt-tools 先拿这组 Cookie 实际登录一次、登录上了才保存；Cookie 失效后在浏览器里重新登录再同步。
+> - **地址**：内置 `www.torrentleech.org`（默认）、`www.torrentleech.me`、`torrentleech.me`、`www.torrentleech.cc`、`www.tleechreload.org`、`www.tlgetin.cc`，可在站点详情里换首选地址。请在选的那个地址上登录后再同步 Cookie，见[多个地址的站点](#多个地址的站点)。
+> - **搜索、详情与下载**：搜索走登录后的种子列表接口 `/torrents/browse/list`，支持关键词与只看免费；后端查询也接受站点的分类编号（多个用英文逗号分开，不填搜全部），当前搜索页还没有 TL 的分类筛选按钮。列表与详情页不提供磁力链或 info hash，pt-tools 按种子编号打开 `/torrent/{编号}` 取详情，下载时带 Cookie 取详情页上的下载按钮。免费按站点的下载倍率认（0 是免费；列表里的 0.5、0.3、0.7 认作 50%、30%、70%），详情页只认免费的 `FREELEECH` 标记；列表不写免费的结束时间，按结束时间未知处理。搜索响应带 `userTimeZone`（登录账号的 site timezone，默认 UTC），pt-tools 按它换算列表时间；详情页与个人页没有时区字段，目前按 UTC 解析，建议账号时区保持 UTC。
+> - **H&R**：整站 H&R，免费种也算。下载后要做种到分享率 1:1，或做满所在等级要求的最短做种时长：Registered 10 天、Power User 8 天、Super User 7 天、Extreme User 6 天、TL GOD 4 天；VIP 不受最短时长限制。pt-tools 按最长的一档 240 小时（10 天）保守保护所有种子；想按分享率 1:1 这一条达标，可在站点详情里把「H&R 上传量达标（倍）」填成 1。
+> - **签到与 TL Points**：没有每日签到，pt-tools 不自动签到，TL Points 来自做种（等级不同有加成：Registered 0%、Power User 3%、Super User 5%、Extreme User 6%、TL GOD 8%、VIP 10%）。用户信息里的积分取页头的 TL Points，做种体积取做种页（`/profile/{用户名}/seeding`）的合计；做种页取不到时只缺做种体积，其余照常。
+> - **RSS**：在个人资料里开启 RSS 后，使用站点给出的两个订阅地址（Latest top 100 torrents / Latest 24 hours torrents）。条目的 `guid` 是详情页 `/torrent/{编号}`，`link` 是带个人 RSS key 的直接下载地址 `/rss/download/{编号}/{key}/{文件名}`，`pubDate` 带 `+0000`；文件名里可能有 `/`（例如 FLAC 16/44.1），pt-tools 都能认。RSS 抓取与种子文件下载用链接里的 RSS key，不依赖 Cookie；读详情核对免费/H&R 仍走站点 Cookie。RSS 链接和 XML 都含个人密钥，不要外泄；轮询间隔建议 5 分钟以上。因为 TL 不写免费的结束时间，要求免费的自动下载（默认的智能/仅免费模式，或开着「仅免费」的过滤规则）不会推送 TL 的免费种；要用 TL RSS 自动下载，请关联一条关闭「仅免费」的过滤规则。RSS 任务默认不自动启动，添加订阅后要在页面提示条或底部状态栏启动它。
+> - **限制**：tracker 的域名登记为 `tracker.torrentleech.org` 与 `tracker.tleechreload.org`；种子列表与详情页没有磁力链或 info hash，只能按种子编号处理。请求按约 4 秒一次限速。
 
 > [!NOTE]
 > 高清杜比换了域名，现在是 `www.uhddolby.com`，站点名改成 UHDDolby，API Key 填 RSS 页的 RSSKEY，见[获取 UHDDolby 的 RSS key](guide/get-cookie-apikey.md#uhddolby-rss-key-获取方法)。下载器里旧种子的 tracker 还是 `t.hddolby.com`，在[下载器助手](guide/downloader-assistant.md#替换-tracker)里把 `https://t.hddolby.com` 替换成 `https://www.uhddolby.com`，先预览再执行。站方提醒不要用 Transmission 自带的批量替换，会把 tracker 地址改坏。

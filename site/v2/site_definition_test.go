@@ -329,6 +329,22 @@ func TestValidate_TTGRequiresCreateDriver(t *testing.T) {
 	assert.NoError(t, def.Validate())
 }
 
+// TorrentLeech 的程序只有这一个站点用：必须由站点定义提供 CreateDriver，不走 NexusPHP 的选择器校验。
+func TestValidate_TorrentLeechRequiresCreateDriver(t *testing.T) {
+	def := &SiteDefinition{
+		ID:     "test",
+		Name:   "Test",
+		Schema: SchemaTorrentLeech,
+		URLs:   []string{"https://torrentleech.me/"},
+	}
+	err := def.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CreateDriver")
+
+	def.CreateDriver = func(SiteConfig, *zap.Logger) (Site, error) { return nil, nil }
+	assert.NoError(t, def.Validate())
+}
+
 func TestValidate_UserInfoFieldSelectorConsistency(t *testing.T) {
 	def := makeMinimalNexusPHP("test")
 	def.UserInfo.Process[0].Fields = []string{"id", "name", "missing_field"}

@@ -147,6 +147,11 @@ type TTGOptions struct {
 	Cookie string `json:"cookie"`
 }
 
+// TorrentLeechOptions 是 TorrentLeech（torrentleech.org）站点实例的凭据：登录后浏览器里的整串 Cookie。
+type TorrentLeechOptions struct {
+	Cookie string `json:"cookie"`
+}
+
 type SiteFactory struct {
 	logger *zap.Logger
 }
@@ -159,16 +164,17 @@ func NewSiteFactory(logger *zap.Logger) *SiteFactory {
 }
 
 var typeToSchemaMap = map[string]Schema{
-	"nexusphp":   SchemaNexusPHP,
-	"mtorrent":   SchemaMTorrent,
-	"unit3d":     SchemaUnit3D,
-	"gazelle":    SchemaGazelle,
-	"hddolby":    SchemaHDDolby,
-	"rousi":      SchemaRousi,
-	"iptorrents": SchemaIPTorrents,
-	"firefly":    SchemaFireFly,
-	"piggo":      SchemaPigGo,
-	"ttg":        SchemaTTG,
+	"nexusphp":     SchemaNexusPHP,
+	"mtorrent":     SchemaMTorrent,
+	"unit3d":       SchemaUnit3D,
+	"gazelle":      SchemaGazelle,
+	"hddolby":      SchemaHDDolby,
+	"rousi":        SchemaRousi,
+	"iptorrents":   SchemaIPTorrents,
+	"firefly":      SchemaFireFly,
+	"piggo":        SchemaPigGo,
+	"ttg":          SchemaTTG,
+	"torrentleech": SchemaTorrentLeech,
 }
 
 func typeToSchema(t string) Schema {
