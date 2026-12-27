@@ -364,6 +364,21 @@ describe("按条目搜索", () => {
     });
   });
 
+  it("按条目推送只带单种标记，整站要求由后端判定", async () => {
+    viewport("wide");
+    const input = await mountPage();
+    const res = searchResult();
+    Object.assign(res.groups[0]!.members[0]!, { hr: true, hr_site: true, hr_marked: false });
+    api.searchMedia.mockResolvedValue(res);
+    api.push.mockResolvedValue({ success: true, results: [] });
+    await pickEntry(input);
+    document.querySelector<HTMLButtonElement>("[data-testid='es-push-OurBits-1']")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".el-dialog")).not.toBeNull());
+    buttonByText("推送", document.querySelector(".el-dialog")!).click();
+    await vi.waitFor(() => expect(api.push).toHaveBeenCalledTimes(1));
+    expect(api.push.mock.calls[0]![0].hasHR).toBe(false);
+  });
+
   it("按条目推送：「按条目建子目录」默认跟订阅设置，关掉了不带", async () => {
     viewport("wide");
     api.subSettings.mockResolvedValue({

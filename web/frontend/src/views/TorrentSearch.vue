@@ -54,10 +54,12 @@ import {
   matchesCategory,
   verdictOfItem,
 } from "@/utils/category";
-import { parsedTags } from "@/utils/entrySearch";
+import { COLAPT_READ_ONLY_TIP, isReadOnlyColaPT, parsedTags } from "@/utils/entrySearch";
 import { hasBrushSection } from "@/utils/brush";
 import { formatShortDateTime } from "@/utils/format";
+import { keywordHR, keywordHRLabel } from "@/utils/hr";
 import { mediaKindLabel } from "@/utils/media";
+import { SEARCH_CACHE_KEY } from "@/utils/searchCache";
 import {
   loadSavedSearches,
   SAVED_MAX,
@@ -214,8 +216,6 @@ const selectedCategoryFilters = ref<SiteFilterSelection>({});
 // 批量下载状态
 const batchDownloading = ref(false);
 
-// 缓存 key
-const CACHE_KEY = "pt-tools-search-cache";
 /**
  * 搜索历史（画板 p-hist 1080）。
  *
@@ -601,7 +601,7 @@ const facetSel = ref<FacetSelection>({});
 const facetRecord = (r: SearchTorrentItem): FacetRecord => ({
   meta: r.meta,
   free: r.isFree,
-  hr: Boolean(r.hasHR),
+  hr: keywordHR(r),
   discount: r.discountLevel,
   site: r.sourceSite,
 });
@@ -687,7 +687,7 @@ function saveToCache() {
     timestamp: Date.now(),
   };
   try {
-    sessionStorage.setItem(CACHE_KEY, JSON.stringify(cacheData));
+    sessionStorage.setItem(SEARCH_CACHE_KEY, JSON.stringify(cacheData));
   } catch {
     console.warn("Failed to save search cache");
   }
@@ -696,13 +696,13 @@ function saveToCache() {
 // 从缓存加载搜索结果
 function loadFromCache() {
   try {
-    const cached = sessionStorage.getItem(CACHE_KEY);
+    const cached = sessionStorage.getItem(SEARCH_CACHE_KEY);
     if (!cached) return false;
 
     const data = JSON.parse(cached);
     // 检查缓存是否过期（5分钟）
     if (Date.now() - data.timestamp > 5 * 60 * 1000) {
-      sessionStorage.removeItem(CACHE_KEY);
+      sessionStorage.removeItem(SEARCH_CACHE_KEY);
       return false;
     }
 
@@ -873,8 +873,12 @@ async function doSearch() {
   }
 }
 
+function canSelect(torrent: SearchTorrentItem) {
+  return !isReadOnlyColaPT(torrent);
+}
+
 function handleSelectionChange(selection: SearchTorrentItem[]) {
-  selectedTorrents.value = selection;
+  selectedTorrents.value = selection.filter(canSelect);
 }
 
 /**
@@ -887,6 +891,7 @@ function isSelected(torrent: SearchTorrentItem): boolean {
 }
 
 function toggleSelect(torrent: SearchTorrentItem) {
+  if (!canSelect(torrent)) return;
   const i = selectedTorrents.value.indexOf(torrent);
   if (i === -1) selectedTorrents.value.push(torrent);
   else selectedTorrents.value.splice(i, 1);
@@ -1225,6 +1230,10 @@ async function followShow(torrent: SearchTorrentItem) {
 
 // 打开推送对话框（单个）；mode 为 watch 时是「等免费」
 function openPushDialog(torrent: SearchTorrentItem, mode: "push" | "watch" = "push") {
+  if (isReadOnlyColaPT(torrent)) {
+    ElMessage.warning(COLAPT_READ_ONLY_TIP);
+    return;
+  }
   currentPushTorrent.value = torrent;
   pushMedia.value = null;
   pushMode.value = mode;
@@ -1273,7 +1282,7 @@ async function loadWatchSites() {
 }
 
 function canWatch(torrent: SearchTorrentItem): boolean {
-  return watchSites.value.has(torrent.sourceSite.toLowerCase());
+  return !isReadOnlyColaPT(torrent) && watchSites.value.has(torrent.sourceSite.toLowerCase());
 }
 
 /** 等免费：建一条等免费，免费了由后台推送到选的下载器 */
@@ -1294,7 +1303,7 @@ async function doWatch() {
       title: t.title,
       subtitle: t.subtitle || undefined,
       size_bytes: t.sizeBytes || undefined,
-      has_hr: t.hasHR || undefined,
+      has_hr: t.hasHR,
       hr_seed_time_h: watchForm.value.hrHours || undefined,
       downloader_id: downloaderId,
       save_path: pushForm.value.savePath || undefined,
@@ -1429,7 +1438,7 @@ async function pushWith(mode: TorrentPushReseedMode) {
       sourceSite: currentPushTorrent.value.sourceSite,
       sizeBytes: currentPushTorrent.value.sizeBytes,
       // 搜索结果里标了 H&R 的种子：加进下载器以后记进种子记录，自动删种按它保护（#936）
-      hasHR: currentPushTorrent.value.hasHR || undefined,
+      hasHR: currentPushTorrent.value.hasHR,
       // 按条目搜索的结果带上条目：写进种子记录，整理入库按它整理；选了时按条目建子目录
       ...(pushMedia.value
         ? {
@@ -1519,7 +1528,7 @@ async function doBatchPush() {
       torrentTitle: t.title,
       sourceSite: t.sourceSite,
       sizeBytes: t.sizeBytes,
-      hasHR: t.hasHR || undefined,
+      hasHR: t.hasHR,
     }));
 
     const resp = await torrentPushApi.batchPush({
@@ -1565,7 +1574,7 @@ async function doBatchPush() {
 async function clearCache() {
   try {
     await searchApi.clearCache();
-    sessionStorage.removeItem(CACHE_KEY);
+    sessionStorage.removeItem(SEARCH_CACHE_KEY);
     ElMessage.success("缓存已清除");
   } catch (e: unknown) {
     ElMessage.error((e as Error).message || "清除缓存失败");
@@ -1841,7 +1850,8 @@ function entryTorrent(m: MediaSearchMember): SearchTorrentItem {
     snatched: m.snatched ?? 0,
     isFree: m.free,
     discountLevel: m.discount,
-    hasHR: m.hr,
+    // 条目里的 hr 含整站策略，只有旧接口没提供原始标记时才回退。
+    hasHR: m.hr_marked ?? m.hr,
     sourceSite: m.site,
     meta: m.meta,
   };
@@ -2449,7 +2459,7 @@ onUnmounted(() => {
             </PtDataState>
           </template>
 
-          <el-table-column type="selection" width="45" align="center" />
+          <el-table-column type="selection" width="45" align="center" :selectable="canSelect" />
 
           <el-table-column
             label="站点"
@@ -2481,11 +2491,19 @@ onUnmounted(() => {
                   v-if="
                     row.block ||
                     row.category ||
-                    row.hasHR ||
+                    isReadOnlyColaPT(row) ||
+                    keywordHRLabel(row) ||
                     (row.tags && row.tags.length > 0) ||
                     parsedTags(row.meta).length > 0
                   "
                   class="ti__tags">
+                  <PtStatusPill
+                    v-if="isReadOnlyColaPT(row)"
+                    tone="warn"
+                    size="sm"
+                    :title="COLAPT_READ_ONLY_TIP">
+                    会话只读，不能下载或推送
+                  </PtStatusPill>
                   <PtStatusPill
                     v-if="row.block"
                     tone="neutral"
@@ -2499,7 +2517,12 @@ onUnmounted(() => {
                   </PtTag>
                   <PtTag v-if="row.category">{{ row.category }}</PtTag>
                   <PtTag v-for="tag in row.tags || []" :key="tag">{{ tag }}</PtTag>
-                  <PtStatusPill v-if="row.hasHR" tone="dang" size="sm">H&amp;R</PtStatusPill>
+                  <PtStatusPill
+                    v-if="keywordHRLabel(row)"
+                    :tone="keywordHR(row) ? 'dang' : 'neutral'"
+                    size="sm">
+                    {{ keywordHRLabel(row) }}
+                  </PtStatusPill>
                 </div>
               </div>
             </template>
@@ -2610,12 +2633,15 @@ onUnmounted(() => {
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-tooltip content="推送到下载器" placement="top">
+              <el-tooltip
+                :content="isReadOnlyColaPT(row) ? COLAPT_READ_ONLY_TIP : '推送到下载器'"
+                placement="top">
                 <el-button
                   link
                   type="primary"
                   size="small"
                   aria-label="推送到下载器"
+                  :disabled="isReadOnlyColaPT(row)"
                   @click="openPushDialog(row)">
                   <PtIcon name="upload" :size="15" />
                 </el-button>
@@ -2679,7 +2705,7 @@ onUnmounted(() => {
           移动端行卡（§9：桌面表格一律降级成行卡，不做横向滚动表格）。
           这张表桌面有 10 列，手机上横着滚既看不到列头也和页面纵向滚动打架。
           卡上留的是判断一个种子够不够抢真正要看的：标题（+副标题）、站点/分类/大小/
-          做种下载完成/发布时间、右上角优惠与 H&R，底下三个操作。
+          做种下载完成/发布时间与 H&R 来源、右上角优惠，底下三个操作。
           排序仍然走上面搜索条里的「排序 / 方向」，所以表头的 sortable 不算丢功能。
         -->
         <div v-else class="cards">
@@ -2699,6 +2725,7 @@ onUnmounted(() => {
             <template #lead>
               <el-checkbox
                 :model-value="isSelected(torrent)"
+                :disabled="!canSelect(torrent)"
                 :aria-label="`选择 ${torrent.title}`"
                 @update:model-value="toggleSelect(torrent)" />
             </template>
@@ -2718,6 +2745,19 @@ onUnmounted(() => {
             <template #meta>
               <span v-if="torrent.subtitle" class="card-sub">{{ torrent.subtitle }}</span>
               <PtTag>{{ torrent.sourceSite }}</PtTag>
+              <PtStatusPill
+                v-if="isReadOnlyColaPT(torrent)"
+                tone="warn"
+                size="sm"
+                :title="COLAPT_READ_ONLY_TIP">
+                会话只读，不能下载或推送
+              </PtStatusPill>
+              <PtStatusPill
+                v-if="keywordHRLabel(torrent)"
+                :tone="keywordHR(torrent) ? 'dang' : 'neutral'"
+                size="sm">
+                {{ keywordHRLabel(torrent) }}
+              </PtStatusPill>
               <PtTag v-for="t in parsedTags(torrent.meta)" :key="`m-${t.label}`" :tone="t.tone">
                 {{ t.label }}
               </PtTag>
@@ -2739,7 +2779,6 @@ onUnmounted(() => {
                 <PtStatusPill :tone="discountTone(torrent)" size="sm">
                   {{ getDiscountTag(torrent).text }}
                 </PtStatusPill>
-                <PtStatusPill v-if="torrent.hasHR" tone="dang" size="sm">H&amp;R</PtStatusPill>
                 <PtStatusPill v-if="torrent.block" tone="neutral" size="sm">已拉黑</PtStatusPill>
               </span>
             </template>
@@ -2757,7 +2796,11 @@ onUnmounted(() => {
                 @click="copyDownloadLink(torrent)">
                 <PtIcon name="copy" :size="14" /><span>复制</span>
               </el-button>
-              <el-button type="primary" size="small" @click="openPushDialog(torrent)">
+              <el-button
+                type="primary"
+                size="small"
+                :disabled="isReadOnlyColaPT(torrent)"
+                @click="openPushDialog(torrent)">
                 <PtIcon name="upload" :size="14" /><span>推送</span>
               </el-button>
               <el-button
@@ -3459,7 +3502,7 @@ onUnmounted(() => {
   margin-left: 4px;
 }
 
-/* 优惠和 H&R 都是状态，竖着叠在右上角 */
+/* 优惠和拉黑状态在右上角，较长的 H&R 来源与站点一起显示 */
 .card-status {
   display: inline-flex;
   flex-direction: column;

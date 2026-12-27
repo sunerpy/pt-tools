@@ -7,10 +7,12 @@ import PtPanel from "@/components/ui/PtPanel.vue";
 import PtStatusPill from "@/components/ui/PtStatusPill.vue";
 import PtTag from "@/components/ui/PtTag.vue";
 import {
+  COLAPT_READ_ONLY_TIP,
   coverPill,
   discountText,
   type EntryCard,
   hrText,
+  isReadOnlyColaPT,
   lockMismatch,
   parsedTags,
   scoreCard,
@@ -79,6 +81,7 @@ function pushKind(
   m: MediaSearchMember,
   i: number,
 ): { label: string; kind: "primary" | "soft" | "plain" } {
+  if (isReadOnlyColaPT(m)) return { label: "会话只读", kind: "plain" };
   if (!props.card.pass || (m.verdict && m.verdict.reject))
     return { label: "仍然推送", kind: "plain" };
   return i === 0 ? { label: "推送", kind: "primary" } : { label: "推送这个", kind: "soft" };
@@ -176,6 +179,8 @@ function onCardClick() {
             class="es-member__push"
             :class="`is-${pushKind(m, i).kind}`"
             :type="pushKind(m, i).kind === 'primary' ? 'primary' : 'default'"
+            :disabled="isReadOnlyColaPT(m)"
+            :title="isReadOnlyColaPT(m) ? COLAPT_READ_ONLY_TIP : undefined"
             :data-testid="`es-push-${m.site}-${m.torrent_id}`"
             @click.stop="emit('push', m)">
             <PtIcon v-if="pushKind(m, i).kind === 'primary'" name="download" :size="14" />
@@ -387,7 +392,7 @@ a.es-card__title:hover {
   display: grid;
   grid-template-columns: 180px 80px 100px minmax(0, 1fr) auto;
   align-items: center;
-  height: 28px;
+  min-height: 28px;
 }
 
 .es-member__site {
@@ -416,6 +421,8 @@ a.es-card__title:hover {
 
 .es-member__hr {
   color: var(--pt-t3);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* 优惠那一格放一枚状态胶囊：胶囊比格子宽时收住，不撑开网格 */

@@ -72,7 +72,7 @@ function body(dryRun: boolean): FreeWatchBatchInput {
       title: t.title,
       subtitle: t.subtitle || undefined,
       size_bytes: t.sizeBytes || undefined,
-      has_hr: t.hasHR || undefined,
+      has_hr: t.hasHR,
       // 带上哈希：推送过的记录按哈希也认得出来（搜索结果没进缓存时服务端补不上）
       info_hash: t.infoHash || undefined,
       // 列表里看到免费的先查（只决定顺序，推送前照样重读详情）
