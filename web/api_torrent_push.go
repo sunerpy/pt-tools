@@ -30,7 +30,7 @@ type TorrentPushRequest struct {
 	SavePath      string `json:"savePath,omitempty"`  // 保存路径（可选）
 	Category      string `json:"category,omitempty"`  // 分类
 	Tags          string `json:"tags,omitempty"`      // 标签
-	AutoStart     *bool  `json:"autoStart,omitempty"` // 是否自动开始（覆盖下载器默认设置）
+	AutoStart     *bool  `json:"autoStart,omitempty"` // false 要求暂停添加，true 或未指定时仍遵守下载器的设置
 
 	// 种子元信息（用于日志和数据库记录）
 	TorrentTitle string `json:"torrentTitle,omitempty"`
@@ -309,6 +309,7 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 			Tags:         req.Tags,
 			SavePath:     req.SavePath,
 			DownloaderID: dlID,
+			AddPaused:    req.AutoStart != nil && !*req.AutoStart,
 			ManualHR:     hr,
 			// 网页里的手动推送：明确的用户操作，不要求免费
 			Policy: internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},
@@ -571,6 +572,14 @@ func (s *Server) processBatchTorrentPush(r *http.Request, req BatchTorrentPushRe
 	return response
 }
 
+// pushTorrentSize 用种子文件的实际大小算 H&R 档位，无法解析时才用列表或客户端提供的值。
+func pushTorrentSize(data []byte, fallback int64) int64 {
+	if size, err := qbit.ComputeTorrentSize(data); err == nil && size > 0 {
+		return size
+	}
+	return fallback
+}
+
 // manualPushHR 只接受客户端补充保护。解除 OurBits 旧记录的待核实标记还要有服务端自己的搜索结果，
 // 列表带哈希时必须与这次下载的种子文件相符；重复推送时再按实际哈希核对记录。
 func manualPushHR(orch *v2.CachedSearchOrchestrator, req TorrentPushRequest, siteID, torrentID string, data []byte) *internal.ManualPushHR {
@@ -579,20 +588,22 @@ func manualPushHR(orch *v2.CachedSearchOrchestrator, req TorrentPushRequest, sit
 		hash, err := qbit.ComputeTorrentHash(data)
 		found = err == nil && strings.EqualFold(hash, it.InfoHash)
 	}
-	if !req.HasHR && (!found || !it.HasHR) {
-		if found && siteID == "ourbits" {
-			return &internal.ManualPushHR{}
-		}
+	def, _ := v2.GetDefinitionRegistry().Get(siteID)
+	p := internal.HRPolicyFor(nil, siteID, def)
+	marked := req.HasHR || (found && it.HasHR)
+	if !marked && !found && !p.SiteWide {
 		return nil
 	}
-	size := req.SizeBytes
-	if size <= 0 {
-		if n, err := qbit.ComputeTorrentSize(data); err == nil {
-			size = n
-		}
+	src := p.Source(marked)
+	if !found && !marked {
+		// 没有可核对的搜索结果时，不能靠浏览器传来的 false 放弃整站保护。
+		src.HRMarked = nil
 	}
-	def, _ := v2.GetDefinitionRegistry().Get(siteID)
-	return &internal.ManualPushHR{HasHR: true, SeedTimeH: internal.HRSeedTimeH(siteID, def, size)}
+	if !marked && !p.SiteApplies() && found {
+		return &internal.ManualPushHR{Source: src}
+	}
+	size := pushTorrentSize(data, req.SizeBytes)
+	return &internal.ManualPushHR{Source: src, HasHR: true, SeedTimeH: internal.HRSeedTimeH(siteID, def, size)}
 }
 
 type parsedDownloadURL struct {

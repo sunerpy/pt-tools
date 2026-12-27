@@ -45,7 +45,7 @@ func (s *ConfigStore) SaveSiteCredentials(site models.SiteGroup, cookie, apiKey,
 		cols["cookie"] = ""
 		cols["cookie_encrypted"] = ""
 		if strings.TrimSpace(*cookie) != "" {
-			cipherText, err := s.EncryptCookie(*cookie)
+			cipherText, err := s.encryptSiteCookie(site, *cookie)
 			if err != nil {
 				return err
 			}

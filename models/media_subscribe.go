@@ -335,6 +335,7 @@ type MediaSubscriptionTorrent struct {
 	SizeBytes    int64      `gorm:"not null;default:0" json:"size_bytes"`
 	DownloaderID uint       `gorm:"not null;default:0" json:"downloader_id"`
 	// HasHR 是推送时知道的 H&R 要求（站点整站有，或者这个种子有）：洗版删旧种子时留着做种
+	HRSource
 	HasHR bool `gorm:"not null;default:false" json:"has_hr"`
 	// Adopted 是推送时下载器里已经有这个种子（不是订阅加进去的）：洗版时不删
 	Adopted bool `gorm:"not null;default:false" json:"adopted"`

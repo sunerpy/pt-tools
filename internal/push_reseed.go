@@ -261,7 +261,7 @@ func pushReseedStep(ctx context.Context, target pushTarget, req PushTorrentReque
 	out := &PushTorrentResult{TorrentHash: hash, Message: res.Message, Reseed: &res}
 	switch res.Action {
 	case PushReseedElsewhere:
-		if err := req.verifyExistingHR(hash); err != nil {
+		if err := req.verifyExistingHR(ctx, hash); err != nil {
 			return nil, true, err
 		}
 		out.Success, out.Skipped, out.Status = true, true, PushStatusSkippedElsewhere

@@ -237,6 +237,21 @@ func parseRawTorrentDownload(body []byte) ([]byte, error) {
 	return body, nil
 }
 
+// AllowsCookieSync 报告站点是否接受扩展和 CookieCloud 写入 Cookie。
+func AllowsCookieSync(site string) bool {
+	def, ok := GetDefinitionRegistry().Get(strings.ToLower(strings.TrimSpace(site)))
+	return !ok || def.ManualCookie == nil
+}
+
+// PrepareSiteCookie 只对声明了手动 Cookie 的站点校验、裁剪。空值仍由调用方按「保留」或「清除」处理。
+func PrepareSiteCookie(site, raw string) (string, error) {
+	def, ok := GetDefinitionRegistry().Get(strings.ToLower(strings.TrimSpace(site)))
+	if !ok || def.ManualCookie == nil || strings.TrimSpace(raw) == "" {
+		return raw, nil
+	}
+	return def.ManualCookie(raw)
+}
+
 // ValidateCookie validates a cookie string
 func ValidateCookie(cookie string) error {
 	if cookie == "" {

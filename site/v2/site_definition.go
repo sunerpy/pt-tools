@@ -420,6 +420,10 @@ type SiteDefinition struct {
 	// Attendance 是每日签到配置；为空时 NexusPHP 站点用 DefaultNexusPHPAttendance，其他架构不支持签到。
 	Attendance *AttendanceConfig `json:"attendance,omitempty"`
 
+	// ManualCookie 非空表示填入 Cookie 会切换认证模式，只允许在设置中手动配置。
+	// 只处理非空的输入，返回可加密保存的部分，错误不得带凭据。其他站点沿用原有同步和保存方式。
+	ManualCookie func(raw string) (string, error) `json:"-"`
+
 	// SessionCookies 是站点会续期换发的登录 Cookie（BYR：auth_token 15 分钟过期，过期后站点用 refresh_token 换发一对新的，
 	// refresh_token 也换）。写了的 NexusPHP 站点：同一个实例的请求排队发，响应里换了这些 Cookie 就用新值接着请求，
 	// 并经 SessionCookieSink 存回站点设置（见 session_cookies.go）。没写的站点照旧只用存着的那组。

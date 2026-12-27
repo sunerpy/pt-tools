@@ -4,7 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,6 +90,21 @@ const audiencesUserdetailsFixture = `<html><body>
 </table>
 </body></html>`
 
+// #1065：新版个人页把传输数据拆成多行，等级和加入日期移到了页头。
+const audiencesProfileFixture = `<html><body>
+<span class="ud-class"><b class="PowerUser_Name">Power User</b></span>
+<div class="ud-hero__meta">
+  <span><i></i>加入日期：2026-02-03 04:05:06 (<span title="2026-02-03 04:05:06">几个月前</span>)</span>
+  <span><i></i>最近动向：2026-12-01 02:03:04</span>
+</div>
+<div class="ud-card__body">
+  <div class="ud-row"><div class="ud-row__label"><span>实际上传量</span></div><div class="ud-row__value">8 GB</div></div>
+  <div class="ud-row"><div class="ud-row__label"><i></i><span>分享率</span></div><div class="ud-row__value"><font color="#123456">5.001</font></div></div>
+  <div class="ud-row"><div class="ud-row__label"><i></i><span>上传量</span></div><div class="ud-row__value">1.250 TB</div></div>
+  <div class="ud-row"><div class="ud-row__label"><i></i><span>下载量</span></div><div class="ud-row__value">256.000 GB</div></div>
+</div>
+</body></html>`
+
 const audiencesDetailFixture = `<html><body>
 <h1 align="center"><input name="torrent_name" value="I Am Waiting 1957 1080p BluRay AVC LPCM 2.0-Runrun@Audies" /><input name="detail_torrent_id" value="630621" /><font class="free">免费</font> <span title="2026-03-10 10:27:53">1天0时</span></h1>
 <table>
@@ -160,11 +178,64 @@ func testAudiencesUserInfo(t *testing.T) {
 	assert.Equal(t, "1759419251", driver.ExtractFieldValuePublic(userDoc, def.UserInfo.Selectors["joinTime"]))
 }
 
+func TestAudiences_GetUserInfo(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		var body string
+		switch r.URL.Path {
+		case "/index.php":
+			body = audiencesIndexFixture
+		case "/userdetails.php":
+			assert.Equal(t, "31147", r.URL.Query().Get("id"))
+			body = audiencesProfileFixture
+		case "/getusertorrentlistajax.php":
+			body = `<table><tr><td>大小</td></tr><tr><td>1 GB</td></tr></table>`
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, err := w.Write([]byte(body))
+		assert.NoError(t, err)
+	}))
+	defer server.Close()
+	driver := v2.NewNexusPHPDriver(v2.NexusPHPDriverConfig{BaseURL: server.URL, Cookie: "test_cookie=1"})
+	driver.SetSiteDefinition(getAudiencesDef(t))
+	info, err := driver.GetUserInfo(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "31147", info.UserID)
+	assert.Equal(t, int64(1.25*(1<<40)), info.Uploaded)
+	assert.Equal(t, int64(256<<30), info.Downloaded)
+	assert.InDelta(t, 5.001, info.Ratio, 1e-6, "优先用站点显示的分享率，避免从舍入后的流量反算")
+	assert.Equal(t, "Power User", info.LevelName)
+	assert.Equal(t, time.Date(2026, 2, 3, 4, 5, 6, 0, time.FixedZone("CST", 8*3600)).Unix(), info.JoinDate)
+}
+
+func TestAudiences_ZeroTransfers(t *testing.T) {
+	const zeros = `<div class="ud-row"><div class="ud-row__label"><span>上传量</span></div><div class="ud-row__value">0 B</div></div>
+<div class="ud-row"><div class="ud-row__label"><span>下载量</span></div><div class="ud-row__value">0 B</div></div>
+<div class="ud-row"><div class="ud-row__label"><span>分享率</span></div><div class="ud-row__value">0.000</div></div>`
+	def := getAudiencesDef(t)
+	driver := newTestNexusPHPDriver(def)
+	doc := FixtureDoc(t, "audiences_zero", strings.Replace(audiencesUserdetailsFixture, "<body>", "<body>"+zeros, 1))
+	for _, field := range []string{"uploaded", "downloaded", "ratio"} {
+		assert.Equal(t, "0", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors[field]), field)
+	}
+
+	doc = FixtureDoc(t, "audiences_infinite", strings.Replace(audiencesProfileFixture, "5.001", "∞", 1))
+	ratio, err := strconv.ParseFloat(driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["ratio"]), 64)
+	require.NoError(t, err)
+	assert.Equal(t, float64(v2.InfiniteRatio), ratio)
+	doc = FixtureDoc(t, "audiences_info_block", `<div id="info_block">123 <span>分享率：</span> 7.5</div>`)
+	assert.Equal(t, "7.5", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["ratio"]))
+}
+
 func TestAudiences_Fixtures_NoSecrets(t *testing.T) {
 	fixtures := map[string]string{
 		"search":      audiencesSearchFixture,
 		"index":       audiencesIndexFixture,
 		"userdetails": audiencesUserdetailsFixture,
+		"profile":     audiencesProfileFixture,
 		"detail":      audiencesDetailFixture,
 	}
 	for name, data := range fixtures {

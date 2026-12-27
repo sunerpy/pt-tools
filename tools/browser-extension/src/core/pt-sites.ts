@@ -364,8 +364,11 @@ const FIREFLY_DOMAINS: string[] = ["star-space.net"];
 /** TTG 自己的程序（页面像早年的 TBSource：browse.php、/t/{id}/、signed.php，2026-12-11 核实；以前列在 NexusPHP 里） */
 const TTG_DOMAINS: string[] = ["totheglory.im"];
 
+const MTORRENT_DOMAINS: string[] = ["api.colapt.com", "www.colapt.com"];
+
 const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [NEXUSPHP_DOMAINS, "NexusPHP"],
+  [MTORRENT_DOMAINS, "mTorrent"],
   [MANUAL_ONLY_DOMAINS, "Unknown"],
   [UNIT3D_DOMAINS, "Unit3D"],
   [GAZELLE_DOMAINS, "Gazelle"],
@@ -377,6 +380,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
   ...NEXUSPHP_DOMAINS,
+  ...MTORRENT_DOMAINS,
   ...MANUAL_ONLY_DOMAINS,
   ...UNIT3D_DOMAINS,
   ...GAZELLE_DOMAINS,

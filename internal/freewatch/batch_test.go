@@ -321,3 +321,80 @@ func TestCreateBatchDefaultHR(t *testing.T) {
 	assert.Equal(t, [2]any{true, 120}, got(1))
 	assert.Equal(t, [2]any{false, 0}, got(2))
 }
+
+func TestWatchHRMarkOnly(t *testing.T) {
+	if reg := v2.GetDefinitionRegistry(); reg.GetOrDefault("fwhrmarkonly") == nil {
+		reg.Register(&v2.SiteDefinition{ID: "fwhrmarkonly", Name: "整站与标记", HREnabled: true, HRSeedTimeHours: 96})
+	}
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.SiteSetting{}))
+	require.NoError(t, e.db.Create(&models.SiteSetting{Name: "fwhrmarkonly", AuthMethod: "cookie", HRMarkOnly: true}).Error)
+	e.sites["fwhrmarkonly"] = &fakeSite{detail: true}
+	b, err := e.svc.CreateBatch(e.ctx, BatchInput{BatchTarget: BatchTarget{DownloaderID: e.dlID}, Items: []BatchItem{
+		{Site: "fwhrmarkonly", TorrentID: "7", HRKnown: true}, {Site: "fwhrmarkonly", TorrentID: "8", HasHR: true},
+	}})
+	require.NoError(t, err)
+	require.Equal(t, 2, b.Created)
+	plain, marked := e.row(b.Items[0].ID), e.row(b.Items[1].ID)
+	require.False(t, plain.HasHR)
+	require.Equal(t, models.NewHRSource(true, false), plain.HRSource)
+	require.True(t, marked.HasHR)
+	require.Equal(t, models.NewHRSource(true, true), marked.HRSource)
+	require.Equal(t, 96, marked.HRSeedTimeH)
+	w, err := e.svc.Create(e.ctx, CreateInput{Site: "fwhrmarkonly", TorrentID: "9", Title: "test", DownloaderID: e.dlID, HasHR: true})
+	require.NoError(t, err)
+	require.Equal(t, models.NewHRSource(true, true), w.HRSource)
+	require.Equal(t, 96, w.HRSeedTimeH)
+}
+
+func TestUnknownWatchHRKeepsSite(t *testing.T) {
+	if reg := v2.GetDefinitionRegistry(); reg.GetOrDefault("watchmissing") == nil {
+		reg.Register(&v2.SiteDefinition{ID: "watchmissing", Name: "无搜索结果", HREnabled: true, HRSeedTimeHours: 72})
+	}
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.SiteSetting{}))
+	require.NoError(t, e.db.Create(&models.SiteSetting{Name: "watchmissing", AuthMethod: "cookie", HRMarkOnly: true}).Error)
+	e.sites["watchmissing"] = &fakeSite{detail: true}
+	b, err := e.svc.CreateBatch(e.ctx, BatchInput{BatchTarget: BatchTarget{DownloaderID: e.dlID}, Items: []BatchItem{{Site: "watchmissing", TorrentID: "77"}}, Source: SourceApp})
+	require.NoError(t, err)
+	require.Equal(t, 1, b.Created)
+	w := e.row(b.Items[0].ID)
+	require.True(t, w.HasHR)
+	require.True(t, w.HRSite)
+	require.Nil(t, w.HRMarked)
+}
+
+func TestWatchHRDoesNotShortenSiteHours(t *testing.T) {
+	reg := v2.GetDefinitionRegistry()
+	const site = "fwsitetier"
+	if reg.GetOrDefault(site) == nil {
+		reg.Register(&v2.SiteDefinition{ID: site, Name: "分档站点", HREnabled: true, HRSeedTimeRules: []v2.HRSeedTimeRule{{MinSizeGB: 20, SeedTimeH: 72}}})
+	}
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.SiteSetting{}))
+	for _, tc := range []struct{ given, want int }{{24, 72}, {0, 72}, {96, 96}} {
+		_, hr, hours := e.svc.watchHR(site, 25<<30, false, true, tc.given)
+		require.True(t, hr)
+		require.Equal(t, tc.want, hours)
+	}
+}
+
+func TestWatchHRRechecksTorrentSizeAtPush(t *testing.T) {
+	const site = "fwsizeatpush"
+	if reg := v2.GetDefinitionRegistry(); reg.GetOrDefault(site) == nil {
+		reg.Register(&v2.SiteDefinition{ID: site, Name: "实际体积", HREnabled: true, HRSeedTimeRules: []v2.HRSeedTimeRule{
+			{MinSizeGB: 0, MaxSizeGB: 10, SeedTimeH: 24}, {MinSizeGB: 10, SeedTimeH: 72},
+		}})
+	}
+	e := newEnv(t)
+	require.NoError(t, e.db.AutoMigrate(&models.SiteSetting{}))
+	e.sites[site] = &fakeSite{detail: true, file: []byte("d4:infod6:lengthi26843545600e4:name4:test12:piece lengthi16384e6:pieces0:ee")}
+	w, err := e.svc.Create(e.ctx, CreateInput{Site: site, TorrentID: "42", Title: "test", SizeBytes: 9 << 30, DownloaderID: e.dlID})
+	require.NoError(t, err)
+	require.Equal(t, 24, w.HRSeedTimeH)
+	e.setSnap("42", v2.DiscountFree, v2.FreeUntil, 24*time.Hour)
+	e.svc.RunOnce(e.ctx)
+	require.Len(t, e.pushes, 1)
+	require.Equal(t, int64(25<<30), e.pushes[0].Meta.SizeBytes)
+	require.Equal(t, 72, e.pushes[0].Meta.HRSeedTimeH)
+}

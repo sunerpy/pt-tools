@@ -146,6 +146,10 @@ export interface SiteConfig {
   upload_limit_kbs?: number;
   download_limit_kbs?: number;
   seeding_capacity_gb?: number;
+  /** 站点定义里的整站 H&R，与用户选择的判定策略分开 */
+  readonly hr_site?: boolean;
+  /** 只按单种标记判定，默认同时看整站要求 */
+  hr_mark_only?: boolean;
   /** 站点规则里没有 H&R 做种要求时用户填的（小时），0 = 不知道 */
   hr_seed_time_h?: number;
   /** 站点规则里已经写了 H&R 做种要求（这时不用填 hr_seed_time_h） */
@@ -169,7 +173,13 @@ export interface SiteConfig {
   remind_before_days?: number;
 }
 
-export interface TaskItem {
+/** 记录创建时的两项事实。旧记录没有单种来源，不能由判定结果倒推。 */
+export interface HRSource {
+  hr_site?: boolean;
+  hr_marked?: boolean | null;
+}
+
+export interface TaskItem extends HRSource {
   id: number;
   siteName: string;
   title: string;
@@ -199,6 +209,8 @@ export interface TaskItem {
   pauseOnFreeEnd?: boolean;
   pausePlannedAt?: string | null; // 计划暂停时间（结束时间减提前量）
   freeEndFailures?: number; // 到期暂停连续失败次数
+  hasHR?: boolean;
+  hr_unverified?: boolean;
 }
 
 export interface TaskListResponse {
@@ -692,9 +704,17 @@ export const sitesApi = {
   /** site 是这条 RSS 所属的站点：站点代理按它判定走不走代理 */
   testRssLink: (url: string, site?: string) =>
     api.post<RSSLinkTestResult>("/api/rss/test", site ? { url, site } : { url }),
+  /** 普通保存会保留旧 Cookie。明确清除时只改这一个字段，避免覆盖 RSS 和其他凭据。 */
+  clearCookie: (name: string) =>
+    api.post("/api/app/v1/config/sites/changes", {
+      op: "update",
+      id: name,
+      values: { cookie: "" },
+    }),
   listLoginStates: () => api.get<SiteLoginState[]>("/api/sites/login-state"),
   get: (name: string) => api.get<SiteConfig>(`/api/sites/${name}`),
-  save: (name: string, data: SiteConfig) => api.post<void>(`/api/sites/${name}`, data),
+  save: (name: string, { hr_site: _hrSite, ...data }: SiteConfig) =>
+    api.post<void>(`/api/sites/${name}`, data),
   delete: (name: string) => api.delete<void>(`/api/sites?name=${encodeURIComponent(name)}`),
   deleteRss: (name: string, id: number) =>
     api.delete<void>(`/api/sites/${name}?id=${encodeURIComponent(id.toString())}`),
@@ -1525,7 +1545,10 @@ export interface SearchTorrentItem {
   isFree: boolean;
   discountLevel?: string;
   discountEndTime?: number;
+  /** 关键字搜索的 hasHR 只表示单种标记 */
   hasHR?: boolean;
+  hr_site?: boolean;
+  hr_mark_only?: boolean;
   /** 站点给了 info hash 时有（小写或大写的十六进制） */
   infoHash?: string;
   sourceSite: string;
@@ -2986,7 +3009,7 @@ export interface BrushTask extends BrushTaskConfig {
 
 export type BrushTorrentState = "active" | "removed" | "gone";
 
-export interface BrushTorrent {
+export interface BrushTorrent extends HRSource {
   id: number;
   task_id: number;
   info_hash: string;
@@ -5325,8 +5348,10 @@ export interface MediaSearchMember {
   free: boolean;
   /** 免费还剩几秒；不知道结束时间时没有 */
   free_left_seconds?: number;
-  /** 有 H&R 要求（种子自己有，或者站点整站有）；hr_hours 是要做种几小时，不知道时没有 */
+  /** 按站点策略判定后的 H&R 要求。登记或推送时只回传原始的 hr_marked */
   hr: boolean;
+  hr_site?: boolean;
+  hr_marked?: boolean;
   hr_hours?: number;
   url?: string;
   download_url?: string;
@@ -6007,7 +6032,7 @@ export const subscribeApi = {
 export type FreeWatchStatus = "watching" | "pushed" | "expired" | "canceled" | "failed";
 
 /** 一条等免费：免费了才推送到记下的下载器与路径 */
-export interface FreeWatch {
+export interface FreeWatch extends HRSource {
   id: number;
   site_name: string;
   torrent_id: string;

@@ -155,6 +155,7 @@ type MediaSearchMember struct {
 	Discount        string `json:"discount"`
 	Free            bool   `json:"free"`
 	FreeLeftSeconds int64  `json:"free_left_seconds,omitempty"`
+	models.HRSource
 	// HR 是有 H&R 要求（种子自己有，或者站点整站有）；HRHours 是要做种多少小时，不知道时为 0
 	HR          bool   `json:"hr"`
 	HRHours     int    `json:"hr_hours,omitempty"`
@@ -351,9 +352,11 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 	}
 	now := s.cfg.Now()
 	var hits []searchHit
+	policies := ptinternal.HRPolicies(s.cfg.DB)
 	var unmatched []MediaSearchMember
 	for _, it := range items {
-		hr, def := siteHR(it.SourceSite)
+		hr := policies(it.SourceSite).SiteApplies()
+		def, _ := v2.GetDefinitionRegistry().Get(it.SourceSite)
 		cand := Candidate{Site: it.SourceSite, Item: it, Meta: s.parse(ctx, it.Title, it.Subtitle), From: fromSearch, SiteHR: hr, SeenAt: now}
 		m := memberOf(cand, def, now)
 		cand.Meta = s.crossView(ctx, mt, cand.Meta, it)
@@ -530,7 +533,7 @@ func memberOf(c Candidate, def *v2.SiteDefinition, now time.Time) MediaSearchMem
 	m := MediaSearchMember{
 		Site: it.SourceSite, TorrentID: it.ID, Title: it.Title, Subtitle: it.Subtitle, InfoHash: strings.ToLower(it.InfoHash),
 		SizeBytes: it.SizeBytes, UploadedAt: it.UploadedAt, Seeders: it.Seeders, Leechers: it.Leechers, Snatched: it.Snatched,
-		Discount: string(it.DiscountLevel), Free: it.IsFree(), HR: it.HasHR || c.SiteHR, URL: it.URL, DownloadURL: it.DownloadURL,
+		Discount: string(it.DiscountLevel), Free: it.IsFree(), HRSource: models.NewHRSource(def != nil && def.HREnabled, it.HasHR), HR: it.HasHR || c.SiteHR, URL: it.URL, DownloadURL: it.DownloadURL,
 		Category: it.Category, Meta: c.Meta,
 	}
 	if m.Free && !it.DiscountEndTime.IsZero() {

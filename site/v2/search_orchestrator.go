@@ -18,15 +18,23 @@ type SearchOrchestrator struct {
 	logger     *zap.Logger
 	mu         sync.RWMutex
 	// 站点更新从底层和带缓存的搜索器都能进来。changedAt 记每个站点最后一次
-	// 新增、换地址或注销时的序号，注销后保留，供之前发出的多站点搜索核对。
+	// 新增、换地址、切换搜索模式或注销时的序号，注销后保留，供之前发出的多站点搜索核对。
 	revision  uint64
 	changedAt map[string]uint64
+}
+
+// 同一配置地址可能对应不同的搜索接口，种子编号与下载能力也随之变化。
+func searchMode(site Site) string {
+	if s, ok := site.(interface{ SearchMode() string }); ok {
+		return s.SearchMode()
+	}
+	return ""
 }
 
 func sameSearchAddress(a, b Site) bool {
 	old, ok1 := a.(registeredSearchSite)
 	next, ok2 := b.(registeredSearchSite)
-	return ok1 && ok2 && old.searchAddress() != (searchOrigin{}) && old.searchAddress() == next.searchAddress()
+	return ok1 && ok2 && old.searchAddress() != (searchOrigin{}) && old.searchAddress() == next.searchAddress() && searchMode(a) == searchMode(b)
 }
 
 // SearchOrchestratorConfig holds configuration for SearchOrchestrator

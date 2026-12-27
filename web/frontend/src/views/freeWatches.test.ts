@@ -185,6 +185,18 @@ async function mountPage(opts: { fail?: boolean; mobile?: boolean } = {}) {
 }
 
 describe("等免费", () => {
+  it("保留登记时的整站和单种来源及做种时长", async () => {
+    api.list.mockResolvedValueOnce({
+      total: 1,
+      page: 1,
+      page_size: 50,
+      items: [watch({ hr_site: true, hr_marked: false })],
+      counts: { watching: 1 },
+    });
+    await mountPage();
+    expect(q("fw-table")!.textContent).toContain("整站 H&R 72 时 · 单种未标");
+  });
+
   it("列表：推到哪里、现在怎样、下次什么时候看；只有在等的能改到期、取消", async () => {
     await mountPage();
     expect(api.list).toHaveBeenCalledWith({ page: 1, page_size: 50 });

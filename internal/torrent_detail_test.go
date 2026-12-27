@@ -356,3 +356,31 @@ func TestWaitMTorrentDetailRateLimit_ContextCanceled(t *testing.T) {
 	err := waitMTorrentDetailRateLimit(ctx, site)
 	require.Error(t, err)
 }
+
+func TestGetTorrentDetailForTest_ColaPT(t *testing.T) {
+	previous := global.GlobalDB
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = previous })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/torrent/detail", r.URL.Path)
+		assert.Equal(t, "123", r.FormValue("id"))
+		assert.Equal(t, "test-key", r.Header.Get("X-API-Key"))
+		_, _ = w.Write([]byte(`{"code":"0","data":{"id":123,"size":1024,"name":"Example","status":{"discount":"FREE","discountEndTime":4076049600000}}}`))
+	}))
+	t.Cleanup(server.Close)
+	cfg := models.SiteConfig{Enabled: boolPtrPS(true), AuthMethod: "cookie_and_api_key", APIKey: "test-key", APIUrl: server.URL}
+	store := core.NewConfigStore(db)
+	require.NoError(t, store.UpsertSiteWithRSS("colapt", cfg))
+	item := &gofeed.Item{GUID: "123", Title: "fallback"}
+	detail, err := GetTorrentDetailForTest(t.Context(), "colapt", item)
+	require.NoError(t, err)
+	assert.False(t, detail.DetailMissing)
+	assert.Equal(t, "Example", detail.Title)
+	assert.True(t, detail.IsFree)
+	cfg.Cookie = "reelcore_session=test-session"
+	require.NoError(t, store.UpsertSiteWithRSS("colapt", cfg))
+	detail, err = GetTorrentDetailForTest(t.Context(), "colapt", item)
+	require.NoError(t, err)
+	assert.True(t, detail.DetailMissing)
+	assert.Equal(t, "fallback", detail.Title)
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
 type credentialUpdateRequest struct {
@@ -35,6 +36,12 @@ func (s *Server) updateSiteCredential(w http.ResponseWriter, r *http.Request, sg
 	var req credentialUpdateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// 在触发验证请求、保存或自动启用之前拒绝。会切换协议的 Cookie 须由用户明确填写。
+	if req.Cookie != nil && !v2.AllowsCookieSync(string(sg)) {
+		http.Error(w, "这个站点的 Cookie 只能在站点设置中手动填写", http.StatusBadRequest)
 		return
 	}
 

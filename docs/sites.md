@@ -1,6 +1,6 @@
 # 支持站点
 
-当前已适配 **80** 个站点，覆盖 NexusPHP、mTorrent、Gazelle、HDDolby、Rousi 等主流 PT 架构，以及 IPTorrents、Star-space、PigGo、TTG 这类站点自己写的程序。
+当前已适配 **81** 个站点，覆盖 NexusPHP、mTorrent、Gazelle、HDDolby、Rousi 等主流 PT 架构，以及 IPTorrents、Star-space、PigGo、TTG 这类站点自己写的程序。
 
 ### NexusPHP 系列（72）
 
@@ -148,11 +148,12 @@
 > [!NOTE]
 > PT@KEEPFRDS（pt.keepfrds.com）按 issue #1025 的采集核对：首页导航和用户栏都没有签到入口，常见问题、规则页和魔力值页列的获取方式里也没有签到，pt-tools 不自动签到，也不再去请求 `attendance.php`。以前打开过 KEEPFRDS 自动签到的，到「站点 → 自动签到」页把它的开关关掉，不然每天都记一条「不支持自动签到」。
 
-### 其他架构（8）
+### 其他架构（9）
 
 | 站点           | 站点类型                       | 认证方式                        | 支持功能                            | 适配情况 | 备注                                                        |
 | -------------- | ------------------------------ | ------------------------------- | ----------------------------------- | -------- | ----------------------------------------------------------- |
 | **M-Team**     | mTorrent                       | API Key                         | RSS、搜索、用户信息、等级要求       | ✅       | 完全适配                                                    |
+| **ColaPT**     | ReelCore（兼容 mTorrent）      | API Key，Cookie 可选            | 搜索、用户信息                      | ⚠️       | 可乐 PT，Cookie 模式只读，兼容接口需站点授权                |
 | **UHDDolby**   | HDDolby (NexusPHP 衍生)        | API Key（RSS key），Cookie 可选 | RSS、搜索、用户信息、签到、等级要求 | ✅       | 高清杜比；Cookie 用于时魔、签到和辅种等按编号的下载         |
 | **Rousi Pro**  | Rousi                          | Passkey                         | RSS、搜索、用户信息                 | ✅       | 已适配，有问题请提交 issue                                  |
 | **MooKo**      | Gazelle                        | Cookie                          | RSS、搜索、用户信息、等级要求       | ✅       | 已适配，有问题请提交 issue                                  |
@@ -160,6 +161,13 @@
 | **Star-space** | FireFly（站点自己写的程序）    | Cookie（ffid、ff1、ff2）        | RSS、搜索、用户信息、等级要求       | ✅       | 影视与音乐站 star-space.net；没有签到，没有 H&R，见下方说明 |
 | **PigGo**      | PigGo（站点自己写的程序）      | API Key（存取令牌）             | 搜索、用户信息                      | ✅       | 猪猪（piggo.me）；2026-11 换了新程序，见下方说明            |
 | **TTG**        | TTG（站点自己的程序）          | Cookie                          | RSS、搜索、用户信息、签到、等级要求 | ✅       | 综合站 totheglory.im；部分种子有 H&R，见下方说明            |
+
+> [!NOTE]
+> **ColaPT** 有两种[认证方式](guide/get-cookie-apikey.md#colapt)。已用 [issue #1066](https://github.com/sunerpy/pt-tools/issues/1066) 和 [PR #1005](https://github.com/sunerpy/pt-tools/pull/1005) 的样本做本地回放，尚未在实站验证。
+>
+> - 原生会话可搜索媒体版本，查看账户统计，计费流量和实际流量分开记录。版本编号不能用于查询种子详情或下载。样本中标有 `accounting_applied=false` 的促销不按免费处理。
+> - 兼容接口有权限时可搜索、读取用户信息和种子详情、使用站点签发的地址下载。取不到时魔时，不会用积分变化估算。
+> - 暂不支持自动签到。H&R 规则、RSS 编号、等级要求和保号规则尚未核实。接口没给最近访问时间时，探测无法确认活跃状态。
 
 > [!NOTE]
 > IPTorrents（2026-11 按站点页面适配，未在实站上验证）：

@@ -103,6 +103,7 @@ type PushTorrentRequest struct {
 // （scheduler/cleanup_monitor.go 的 getHRInfoMap 按 has_hr、hr_seed_time_h、torrent_size 判断）。
 // IsFree、FreeLevel、FreeEndTime 只在没有 Snapshot 时用来生成记录用的快照。
 type PushTorrentMeta struct {
+	HRSource    models.HRSource
 	SizeBytes   int64
 	HasHR       bool
 	HRSeedTimeH int
@@ -291,7 +292,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Infof("[PushTorrent] 种子已存在于下载器中，跳过: site=%s, id=%s, hash=%s, downloader=%s",
 			req.SiteID, req.TorrentID, torrentHash, target.Name)
-		if herr := req.verifyExistingHR(torrentHash); herr != nil {
+		if herr := req.verifyExistingHR(ctx, torrentHash); herr != nil {
 			return nil, herr
 		}
 		// 只更新已有的记录：没有记录说明不是经 pt-tools 推送的，不为编号新建一条
@@ -645,7 +646,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Infof("[PushTorrent] 下载器里已有这个种子，跳过: site=%s, id=%s, hash=%s, downloader=%s",
 			req.SiteID, req.TorrentID, torrentHash, target.Name)
-		if herr := req.verifyExistingHR(torrentHash); herr != nil {
+		if herr := req.verifyExistingHR(ctx, torrentHash); herr != nil {
 			return nil, herr
 		}
 		return &PushTorrentResult{
@@ -673,7 +674,8 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	}
 	cols := pushedColumns(target, taskID, req.Policy, snap, decision)
 	if hr := req.ManualHR; hr != nil && hr.HasHR {
-		cols["has_hr"], cols["hr_seed_time_h"], cols["hr_unverified"] = true, hr.hours(), false
+		maps.Copy(cols, hr.columns())
+		cols["hr_unverified"] = false
 	}
 	maps.Copy(cols, FreshAddColumns())
 	if snap == nil {
@@ -825,21 +827,31 @@ func upsertPushRecordTx(tx *gorm.DB, req PushTorrentRequest, torrentHash string,
 	updateCols := []string{"torrent_hash", "title", "tag", "category", "is_downloaded", "last_check_time", "download_source"}
 	if m := req.Meta; m != nil {
 		torrentInfo.TorrentSize = m.SizeBytes
+		torrentInfo.HRSource = m.HRSource
 		torrentInfo.HasHR = m.HasHR
 		torrentInfo.HRSeedTimeH = m.HRSeedTimeH
-		updateCols = append(updateCols, "torrent_size", "has_hr", "hr_seed_time_h")
+		updateCols = append(updateCols, "torrent_size")
 	}
 	updates := clause.AssignmentColumns(updateCols)
+	// 新任务保存当次判定。已有记录只能补强，不能因切换策略或后一次搜索漏标而解除保护。
+	if m := req.Meta; m != nil && m.HasHR {
+		hr := ManualPushHR{Source: m.HRSource, HasHR: true, SeedTimeH: m.HRSeedTimeH}
+		updates = append(updates, clause.Assignments(hr.columns())...)
+	}
+	if hr := req.ManualHR; hr != nil && !hr.HasHR {
+		torrentInfo.HRSource = hr.Source
+	}
 	// 改为辅种：登记任务时就记下标记，后续不会走普通推送的成功记账。
 	if hr := req.ManualHR; req.ReseedCheck == ReseedCheckForce && hr != nil && hr.HasHR {
+		torrentInfo.HRSource = hr.Source
 		torrentInfo.HasHR, torrentInfo.HRSeedTimeH = true, hr.SeedTimeH
 		if onlyHR {
 			// 任务已经在进行，只补标，保留原来的标题、来源等。
 			updates = nil
 		}
-		updates = append(updates, clause.Assignments(map[string]any{
-			"has_hr": true, "hr_seed_time_h": hr.hours(), "hr_unverified": false,
-		})...)
+		cols := hr.columns()
+		cols["hr_unverified"] = false
+		updates = append(updates, clause.Assignments(cols)...)
 	}
 	err := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},
@@ -1004,7 +1016,7 @@ func pushedColumns(target pushTarget, taskID string, policy AdmissionPolicy, sna
 // SnapshotColumns 是一份资格快照对应的种子记录列（每次读到站点详情都整套写入，不留旧值）。
 func SnapshotColumns(s v2.PromotionSnapshot) map[string]any {
 	f := snapshotFieldsOf(s)
-	return map[string]any{
+	cols := map[string]any{
 		"is_free":            f.isFree,
 		"free_level":         f.level,
 		"free_end_time":      f.end,
@@ -1013,6 +1025,11 @@ func SnapshotColumns(s v2.PromotionSnapshot) map[string]any {
 		"free_status_source": f.source,
 		"free_status_error":  f.errText,
 	}
+	// 站点后来才补上标记时，RSS 复查、暂存重验和已推送记录都要补强；缺失时不清除。
+	if s.HRMarked {
+		cols["hr_marked"], cols["has_hr"] = true, true
+	}
+	return cols
 }
 
 // snapshotFields 是快照落到种子记录上的取值：is_free 包括结束时间未知的免费（是否放行看 free_validity），

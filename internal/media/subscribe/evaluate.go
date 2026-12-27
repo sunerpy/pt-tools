@@ -48,14 +48,6 @@ const (
 // 前面连着几次运行都没全成时翻倍，最多翻三次（4 小时）。平常的下次时间更早时按平常的。
 const retrySoonBase = 30 * time.Minute
 
-func siteHR(site string) (bool, *v2.SiteDefinition) {
-	def, ok := v2.GetDefinitionRegistry().Get(site)
-	if !ok {
-		return false, nil
-	}
-	return def.HREnabled, def
-}
-
 // siteAllowed 报告订阅能不能用这个站点的种子。
 func siteAllowed(sub *models.MediaSubscription, site string) bool {
 	sites := decodeList(sub.Sites)
@@ -81,7 +73,7 @@ func (s *Service) considerOffer(ctx context.Context, c Candidate) {
 		return
 	}
 	c.Meta = s.parse(ctx, c.Item.Title, c.Item.Subtitle)
-	c.SiteHR, _ = siteHR(c.Site)
+	c.SiteHR = ptinternal.HRPolicyFor(s.cfg.DB, c.Site, v2.GetDefinitionRegistry().GetOrDefault(c.Site)).SiteApplies()
 	rules := s.rulesOf(ctx, subs)
 	for i := range subs {
 		sub := &subs[i]
@@ -363,6 +355,7 @@ func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set
 	if sites != nil && len(sites) == 0 {
 		return "没有可以主动搜索的站点（都在不参与主动搜索的名单里）"
 	}
+	policies := ptinternal.HRPolicies(s.cfg.DB)
 	var cands []Candidate
 	seen := map[string]bool{}
 	var errs []string
@@ -393,7 +386,7 @@ func (s *Service) search(ctx context.Context, sub *models.MediaSubscription, set
 				continue
 			}
 			seen[key] = true
-			hr, _ := siteHR(it.SourceSite)
+			hr := policies(it.SourceSite).SiteApplies()
 			cands = append(cands, Candidate{Site: it.SourceSite, Item: it, Meta: s.parse(ctx, it.Title, it.Subtitle), From: fromSearch, SiteHR: hr, SeenAt: searchedAt})
 		}
 	}
@@ -939,12 +932,6 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 			size = n
 		}
 	}
-	hasHR, def := siteHR(o.c.Site)
-	hasHR = hasHR || o.c.Item.HasHR
-	hrHours := 0
-	if hasHR {
-		hrHours = ptinternal.HRSeedTimeH(o.c.Site, def, size)
-	}
 	// 只有免费的结束时间才是免费到期：半价、2X 这类优惠的结束时间写进去，免费到期清理会删掉没下完的种子
 	var freeEnd *time.Time
 	if o.c.Item.IsFree() && !o.c.Item.DiscountEndTime.IsZero() {
@@ -956,6 +943,14 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		return fmt.Sprintf("订阅已经暂停或删除，没有推送 %s", o.c.Item.Title)
 	}
 	policy, snap := s.admission(ctx, sub, set, site, o.c)
+	def, _ := v2.GetDefinitionRegistry().Get(o.c.Site)
+	marked := o.c.Item.HasHR || (snap != nil && snap.HRMarked)
+	src := models.NewHRSource(def != nil && def.HREnabled, marked)
+	hasHR := o.c.SiteHR || marked
+	hrHours := 0
+	if hasHR {
+		hrHours = ptinternal.HRSeedTimeH(o.c.Site, def, size)
+	}
 	savePath, force := s.savePathFor(ctx, sub, set, dlID)
 	res, err := s.cfg.Push(ctx, ptinternal.PushTorrentRequest{
 		SiteID: o.c.Site, TorrentID: o.c.Item.ID, TorrentData: data, Title: o.c.Item.Title,
@@ -964,7 +959,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		// 订阅知道它要的是哪个条目：整理入库按它整理（订阅的记录删了以后也是）
 		Media: &ptinternal.PushMedia{Type: sub.MediaType, TMDBID: sub.TMDBID, Season: sub.Season},
 		Meta: &ptinternal.PushTorrentMeta{
-			SizeBytes: size, HasHR: hasHR, HRSeedTimeH: hrHours,
+			SizeBytes: size, HRSource: src, HasHR: hasHR, HRSeedTimeH: hrHours,
 			IsFree: o.c.Item.IsFree(), FreeLevel: string(o.c.Item.DiscountLevel), FreeEndTime: freeEnd,
 		},
 		Policy:   policy,
@@ -1000,7 +995,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 		// 改为辅种：种子进数据所在的下载器 X，数据都在，不用只下部分文件；照常记下种子、发通知
 		dlID = res.Reseed.DownloaderID
 		episodes := allEpisodes()
-		s.recordReseeded(ctx, sub, o, hash, size, hasHR, dlID, res.Message, episodes)
+		s.recordReseeded(ctx, sub, o, hash, size, src, hasHR, dlID, res.Message, episodes)
 		removeWanted(want, o.sp, episodes)
 		s.notify(ctx, sub, o, set, episodes, false)
 		return fmt.Sprintf("%s%s：%s", reseedQueuedPrefix, o.c.Item.Title, res.Message)
@@ -1069,7 +1064,7 @@ func (s *Service) pushTorrent(ctx context.Context, sub *models.MediaSubscription
 	row := models.MediaSubscriptionTorrent{
 		SubscriptionID: sub.ID, SiteName: o.c.Site, TorrentID: o.c.Item.ID, InfoHash: hash, Title: truncate(o.c.Item.Title, 512),
 		Subtitle: truncate(o.c.Item.Subtitle, 512), Score: o.v.Score, Episode: o.sp.Start, EpisodeEnd: o.sp.End, Complete: o.sp.Whole,
-		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Adopted: res.Skipped && !res.TakenOver,
+		SizeBytes: size, DownloaderID: dlID, HRSource: src, HasHR: hasHR, Adopted: res.Skipped && !res.TakenOver,
 		Status: models.MediaSubTorrentDownloading, CreatedAt: now, UpdatedAt: now,
 	}
 	switch {
@@ -1150,14 +1145,14 @@ func recordAllEpisodes(row *models.MediaSubscriptionTorrent, eps []int) {
 }
 
 // recordReseeded 记下改为辅种的种子（下载中、下载器是辅种所在的那台）：之后按它认这几集，辅种成了照常整理入库。
-func (s *Service) recordReseeded(ctx context.Context, sub *models.MediaSubscription, o scored, hash string, size int64, hasHR bool,
+func (s *Service) recordReseeded(ctx context.Context, sub *models.MediaSubscription, o scored, hash string, size int64, src models.HRSource, hasHR bool,
 	dlID uint, msg string, eps []int,
 ) {
 	now := s.cfg.Now()
 	row := models.MediaSubscriptionTorrent{
 		SubscriptionID: sub.ID, SiteName: o.c.Site, TorrentID: o.c.Item.ID, InfoHash: hash, Title: truncate(o.c.Item.Title, 512),
 		Subtitle: truncate(o.c.Item.Subtitle, 512), Score: o.v.Score, Episode: o.sp.Start, EpisodeEnd: o.sp.End, Complete: o.sp.Whole,
-		SizeBytes: size, DownloaderID: dlID, HasHR: hasHR, Message: truncate(msg, 1024), Reseeded: true,
+		SizeBytes: size, DownloaderID: dlID, HRSource: src, HasHR: hasHR, Message: truncate(msg, 1024), Reseeded: true,
 		Status: models.MediaSubTorrentDownloading, CreatedAt: now, UpdatedAt: now,
 	}
 	recordAllEpisodes(&row, eps)

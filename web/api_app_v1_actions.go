@@ -15,7 +15,6 @@ import (
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
-	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 	"github.com/sunerpy/pt-tools/web/middleware"
 )
 
@@ -219,20 +218,17 @@ func pushMeta(site, id string, data []byte) *internal.PushTorrentMeta {
 		return nil
 	}
 	size := h.size
-	if size <= 0 {
-		if n, err := qbit.ComputeTorrentSize(data); err == nil {
-			size = n
-		}
-	}
 	hasHR, hours := h.hasHR, 0
 	def, _ := v2.GetDefinitionRegistry().Get(site)
-	if def != nil {
-		hasHR = hasHR || def.HREnabled
+	hrPolicy := internal.HRPolicyFor(nil, site, def)
+	hasHR = hasHR || hrPolicy.SiteApplies()
+	if hasHR || size <= 0 {
+		size = pushTorrentSize(data, h.size)
 	}
 	if hasHR {
 		hours = internal.HRSeedTimeH(site, def, size)
 	}
-	meta := &internal.PushTorrentMeta{SizeBytes: size, HasHR: hasHR, HRSeedTimeH: hours, IsFree: h.free, FreeLevel: h.level}
+	meta := &internal.PushTorrentMeta{HRSource: hrPolicy.Source(h.hasHR), SizeBytes: size, HasHR: hasHR, HRSeedTimeH: hours, IsFree: h.free, FreeLevel: h.level}
 	// 半价、2X 这类优惠也有结束时间，但那不是免费到期：写进去的话，免费到期清理会删掉没下完的种子
 	if h.free && !h.freeEnd.IsZero() {
 		fe := h.freeEnd.UTC()

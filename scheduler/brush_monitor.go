@@ -965,6 +965,16 @@ func (m *BrushMonitor) removeLocked(task *models.BrushTask, dl downloader.Downlo
 	if task.RemoveWithData && !withData {
 		reason += "；数据还被别的种子用着，保留数据"
 	}
+	// 入场后其他入口可能又补上了 H&R，不能只看刷流台账。普通删种和择优换种都在这里复查。
+	hr, err := loadHRRecords(m.cfg.DB, fresh.InfoHash)
+	if err != nil {
+		res.addError(fmt.Sprintf("删除 %s 前复查 H&R 失败: %v", bt.Title, err))
+		return false, true
+	}
+	if p := hrGuard(fresh, hr); p.Rule != "" {
+		res.step(brushStepSkip, "%s：%s", bt.Title, p.Text)
+		return false, true
+	}
 	if err := dl.RemoveTorrent(fresh.ID, withData); err != nil {
 		res.addError(fmt.Sprintf("删除 %s 失败: %v", bt.Title, err))
 		return false, true
@@ -1057,8 +1067,9 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 		def = d
 	}
 	// 站点定义里没有 H&R 做种时长时用站点设置里填的（#727）：入场判断与删种保护都按它；上传量要求（#542）也一起读
+	hrPolicy := ptinternal.HRPolicyFor(m.cfg.DB, task.SiteName, def)
 	picker := brushPicker{
-		task: task, def: def, siteHR: def != nil && def.HREnabled, byHash: byHash,
+		task: task, def: def, siteHR: hrPolicy.SiteApplies(), byHash: byHash,
 		hrSettingH: ptinternal.SiteHRSeedTimeH(task.SiteName), hrRatio: ptinternal.SiteHRUploadRatio(task.SiteName),
 		skipPlaced: m.placedSkip(task.SiteName, task.DownloaderID),
 	}
@@ -1241,7 +1252,7 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			// 刷流在磁盘保底之外再留出「刷流额外保留空间」，给追剧、RSS、手动推送用
 			KeepDiskHeadroom: true,
 			Meta: &ptinternal.PushTorrentMeta{
-				SizeBytes: size, HasHR: hasHR, HRSeedTimeH: hrHours,
+				SizeBytes: size, HRSource: hrPolicy.Source(it.HasHR), HasHR: hasHR, HRSeedTimeH: hrHours,
 				IsFree: v2.IsFreeTorrent(it.DiscountLevel), FreeLevel: string(it.DiscountLevel), FreeEndTime: freeEnd,
 			},
 			Policy: ptinternal.AdmissionPolicy{
@@ -1299,7 +1310,7 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 		now = m.cfg.Clock.Now()
 		bt := &models.BrushTorrent{
 			TaskID: task.ID, InfoHash: hash, SiteName: task.SiteName, TorrentID: it.ID, Title: it.Title,
-			SizeBytes: size, Discount: string(it.DiscountLevel), FreeEndAt: freeEnd, HasHR: hasHR, HRSeedTimeH: hrHours,
+			SizeBytes: size, Discount: string(it.DiscountLevel), FreeEndAt: freeEnd, HRSource: hrPolicy.Source(it.HasHR), HasHR: hasHR, HRSeedTimeH: hrHours,
 			DownloaderID: task.DownloaderID, State: models.BrushTorrentActive, AddedAt: now.UTC(),
 		}
 		if err := m.repo.RecordAdded(bt, m.dayOf(now)); err != nil {

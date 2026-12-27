@@ -15,7 +15,7 @@ import (
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
-// 删种的保护规则（见 SeedGuard），自动删种、做种竞争度、免费结束时的删除与媒体库的「删除一部片」共用（刷流删种用其中的标签部分）。
+// 删种的保护规则（见 SeedGuard），自动删种、做种竞争度、免费结束时的删除与媒体库的「删除一部片」共用（刷流删种复查标签和 H&R）。
 //
 // hard 保护任何自动删除都遵守：保留标签、保护标签、H&R 没做满。
 // soft 保护只挡常规删除条件、竞争度和紧急清理：保护下载中、最短保种时间。免费到期没下完的兜底不受 soft 保护挡。
@@ -53,30 +53,14 @@ func formatRequiredRatio(v float64) string {
 // 以及站点设置里填的上传量要求（#542）和记录里的体积。
 // 读库出错时返回错误：调用方按读不到处理，这一轮不删（宁可不删也不删掉 H&R 没做满的种子）。
 func loadHRInfo(db *gorm.DB) (map[string]hrInfo, error) {
-	result := make(map[string]hrInfo)
+	return loadHRRecords(db, "")
+}
 
-	defs := make(map[string]*v2.SiteDefinition)
-	for _, def := range v2.GetDefinitionRegistry().GetAll() {
-		defs[def.ID] = def
-	}
-	// 站点设置里填的 H&R 做种要求（#727，站点定义里没有时用它）与上传量要求（#542）
-	settingH := make(map[string]int)
-	settingRatio := make(map[string]float64)
-	var settings []struct {
-		Name          string
-		HRSeedTimeH   int
-		HRUploadRatio float64
-	}
-	if err := db.Model(&models.SiteSetting{}).Select("name, hr_seed_time_h, hr_upload_ratio").
-		Where("hr_seed_time_h > 0 OR hr_upload_ratio > 0").Scan(&settings).Error; err != nil {
-		return nil, fmt.Errorf("读取站点的 H&R 设置失败: %w", err)
-	}
-	for _, s := range settings {
-		settingH[s.Name] = max(s.HRSeedTimeH, 0)
-		settingRatio[s.Name] = ptinternal.UsableHRUploadRatio(s.HRUploadRatio)
-	}
-
+// 刷流在删除锁内按哈希复查，使用活动表和归档表的 lower(torrent_hash) 索引。
+// 其他调用方传空字符串，一次读出所有种子的要求。
+func loadHRRecords(db *gorm.DB, onlyHash string) (map[string]hrInfo, error) {
 	type hrRecord struct {
+		models.HRSource
 		TorrentHash  string
 		SiteName     string
 		HasHR        bool
@@ -86,30 +70,78 @@ func loadHRInfo(db *gorm.DB) (map[string]hrInfo, error) {
 	}
 	// 活动表与归档表都看：记录归档以后，下载器里的种子照样要按 H&R 保护
 	var records, archived []hrRecord
-	const cols = "torrent_hash, site_name, has_hr, hr_unverified, hr_seed_time_h, torrent_size"
-	if err := db.Model(&models.TorrentInfo{}).Select(cols).Where("torrent_hash IS NOT NULL AND torrent_hash != ''").Find(&records).Error; err != nil {
+	const cols = "torrent_hash, site_name, has_hr, hr_site, hr_marked, hr_unverified, hr_seed_time_h, torrent_size"
+	query := func(model any) *gorm.DB {
+		q := db.Model(model).Select(cols)
+		if onlyHash != "" {
+			return q.Where("lower(torrent_hash) = ?", strings.ToLower(onlyHash))
+		}
+		return q.Where("torrent_hash IS NOT NULL AND torrent_hash != ''")
+	}
+	if err := query(&models.TorrentInfo{}).Find(&records).Error; err != nil {
 		return nil, fmt.Errorf("读取种子的 H&R 信息失败: %w", err)
 	}
-	if err := db.Model(&models.TorrentInfoArchive{}).Select(cols).Where("torrent_hash IS NOT NULL AND torrent_hash != ''").Find(&archived).Error; err != nil {
+	if err := query(&models.TorrentInfoArchive{}).Find(&archived).Error; err != nil {
 		return nil, fmt.Errorf("读取归档种子的 H&R 信息失败: %w", err)
 	}
+	records = append(records, archived...)
+	result := make(map[string]hrInfo)
+	defs := make(map[string]*v2.SiteDefinition)
+	// 站点设置里填的 H&R 做种要求（#727，站点定义里没有时用它）与上传量要求（#542）
+	q := db.Model(&models.SiteSetting{}).Select("name, hr_seed_time_h, hr_upload_ratio").
+		Where("hr_seed_time_h > 0 OR hr_upload_ratio > 0")
+	if onlyHash != "" {
+		if len(records) == 0 {
+			return result, nil
+		}
+		var names []string
+		for _, r := range records {
+			if _, seen := defs[r.SiteName]; !seen {
+				defs[r.SiteName] = v2.GetDefinitionRegistry().GetOrDefault(r.SiteName)
+				names = append(names, r.SiteName)
+			}
+		}
+		q = q.Where("name IN ?", names)
+	} else {
+		for _, def := range v2.GetDefinitionRegistry().GetAll() {
+			defs[def.ID] = def
+		}
+	}
+	settingH := make(map[string]int)
+	settingRatio := make(map[string]float64)
+	var settings []struct {
+		Name          string
+		HRSeedTimeH   int
+		HRUploadRatio float64
+	}
+	if err := q.Scan(&settings).Error; err != nil {
+		return nil, fmt.Errorf("读取站点的 H&R 设置失败: %w", err)
+	}
+	for _, s := range settings {
+		settingH[s.Name] = max(s.HRSeedTimeH, 0)
+		settingRatio[s.Name] = ptinternal.UsableHRUploadRatio(s.HRUploadRatio)
+	}
 
-	for _, r := range append(records, archived...) {
+	for _, r := range records {
 		hash := strings.ToLower(r.TorrentHash)
 		def := defs[r.SiteName]
 		var info hrInfo
 		switch {
 		case r.HRUnverified:
 			info = hrInfo{HasHR: true, Unverified: true}
-		case r.HasHR:
+		case r.HasHR || (r.HRMarked != nil && *r.HRMarked):
 			h := r.HRSeedTimeH
 			if h <= 0 {
 				// 记录上没记下要求：按站点定义算，定义里没有时用站点设置（记录写成以后才填的设置也算）
 				h = v2.ResolveHRSeedTimeH(def, r.TorrentSize, settingH[r.SiteName])
+			} else if def != nil {
+				// 入场时的体积可能只是估值。按现在的体积复核内置要求，不缩短已经记下的时长。
+				h = max(h, def.CalcHRSeedTimeH(r.TorrentSize))
 			}
 			info = hrInfo{HasHR: true, HRSeedTimeH: h}
-		case def != nil && def.HREnabled:
-			// 整站 H&R：按体积算要求
+		case def != nil && def.HREnabled && (!r.HRSite || r.HRMarked == nil):
+			// 只有入场时明确知道整站规则和单种标记的新记录才能沿用只看单种的判定。
+			// 旧的合并值无法拆分，或者站点新增整站规则时，继续按整站保护。
 			info = hrInfo{HasHR: true, HRSeedTimeH: v2.ResolveHRSeedTimeH(def, r.TorrentSize, settingH[r.SiteName])}
 		default:
 			continue

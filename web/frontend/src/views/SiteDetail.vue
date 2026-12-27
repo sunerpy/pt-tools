@@ -36,6 +36,7 @@ import { isProbeSuccess, probeStatusLabel } from "@/utils/probeStatus";
 import { attendanceChallengeText, attendanceView } from "@/utils/attendanceStatus";
 import { formatRatio, formatShortDateTime } from "@/utils/format";
 import { isPlaceholderRssUrl, rssBelongsToSite, rssHost } from "@/utils/rss";
+import { clearKeywordCache, updateCachedHRPolicy } from "@/utils/searchCache";
 import { useIsMobile } from "@/composables/useIsMobile";
 import {
   ratioGuardError,
@@ -60,6 +61,7 @@ const router = useRouter();
 const isMobile = useIsMobile();
 
 const siteName = computed(() => route.params.name as string);
+const isColaPT = computed(() => siteName.value.toLowerCase() === "colapt");
 /**
  * 六态（设计文档 §5）。这一页比列表页更要紧：加载失败时 form 停在默认值上，
  * 而「保存配置」会把这份默认值 PUT 回去，等于用空配置覆盖掉真实站点配置。
@@ -101,6 +103,7 @@ function emptySiteForm(): SiteConfig {
     upload_limit_kbs: 0,
     download_limit_kbs: 0,
     seeding_capacity_gb: 0,
+    hr_mark_only: false,
     hr_seed_time_h: 0,
     hr_upload_ratio: 0,
     rss: [],
@@ -171,6 +174,9 @@ const apiKeyPlaceholder = computed(() => {
   const name = siteName.value.toLowerCase();
   if (name === "hddolby") {
     return "从站点 RSS 订阅页面获取 RSSKEY";
+  }
+  if (name === "colapt") {
+    return "请填写 ColaPT API Key";
   }
   if (name === "piggo") {
     return "粘贴猪猪「个人中心 → 安全设定」建立的存取令牌";
@@ -494,22 +500,76 @@ async function reloadSiteForm(): Promise<boolean> {
   }
 }
 
+async function saveSite(data: SiteConfig) {
+  // RSS 保存也会写整份站点配置，请求期间可能切站或再次修改表单。
+  const name = siteName.value;
+  const markOnly = data.hr_mark_only;
+  const newSession = isColaPT.value && Boolean(data.cookie?.trim());
+  await sitesApi.save(name, data);
+  if (newSession) clearKeywordCache();
+  else if (markOnly !== undefined) updateCachedHRPolicy(name, markOnly);
+}
+
 async function save() {
   if (blockedByLoadState()) return;
   saving.value = true;
   try {
     // 根据认证方式清空互斥字段，避免后端校验失败
-    const payload = { ...form.value };
+    const current = form.value;
+    const payload = { ...current };
     if (payload.auth_method === "api_key") {
       payload.cookie = "";
     } else if (payload.auth_method === "cookie") {
       payload.api_key = "";
     }
     // cookie_and_api_key: keep both fields
-    await sitesApi.save(siteName.value, payload);
+    await saveSite(payload);
+    if (
+      isColaPT.value &&
+      current === form.value &&
+      payload.cookie?.trim() &&
+      current.cookie === payload.cookie
+    ) {
+      current.cookie = "";
+      current.has_cookie = true;
+    }
     ElMessage.success("保存成功");
   } catch (e: unknown) {
     ElMessage.error((e as Error).message || "保存失败");
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function clearColaSession() {
+  const name = siteName.value;
+  const current = form.value;
+  if (!isColaPT.value || !savedCookieHidden.value || saving.value || blockedByLoadState()) return;
+  try {
+    await ElMessageBox.confirm(
+      "这会立即清除已保存的 ColaPT Cookie，切回已保存的 API Key。其他设置和未保存的更改不受影响。确认清除？",
+      "切回兼容接口",
+      { type: "warning", confirmButtonText: "清除并切换", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
+  if (
+    name !== siteName.value ||
+    current !== form.value ||
+    !savedCookieHidden.value ||
+    writeLocked.value ||
+    saving.value
+  )
+    return;
+  saving.value = true;
+  try {
+    await sitesApi.clearCookie(name);
+    clearKeywordCache();
+    if (current === form.value) current.has_cookie = false;
+    ElMessage.success("已清除 ColaPT Cookie，切回兼容接口");
+  } catch {
+    ElMessage.error("清除 ColaPT Cookie 失败，请刷新后重试");
   } finally {
     saving.value = false;
   }
@@ -582,7 +642,7 @@ async function addRss() {
       max_notifications_per_hour: newRss.max_notifications_per_hour ?? 100,
     });
     try {
-      await sitesApi.save(siteName.value, target);
+      await saveSite(target);
     } catch (e: unknown) {
       // 添加失败时，移除刚添加的 RSS
       target.rss.pop();
@@ -716,7 +776,7 @@ async function updateRss() {
 
     // 保存到服务器
     try {
-      await sitesApi.save(siteName.value, target);
+      await saveSite(target);
     } catch (e: unknown) {
       console.error("[RSS] 更新 RSS 失败:", e);
       ElMessage.error((e as Error).message || "更新失败");
@@ -1185,6 +1245,23 @@ function ruleNameOf(id: number): string {
               <span class="pt-strip__end">0 = 不知道</span>
             </div>
             <div class="settings-body">
+              <el-form-item label="H&R 判定">
+                <el-switch
+                  v-model="form.hr_mark_only"
+                  active-text="只看单种标记"
+                  aria-label="只看单种标记"
+                  data-testid="site-hr-mark-only" />
+                <div class="field-tip">
+                  <template v-if="form.hr_site != null">
+                    {{ form.hr_site ? "站点定义启用了整站 H&R。" : "站点定义未启用整站 H&R。" }}
+                  </template>
+                  默认整站规则或单种标记任一命中就按 H&amp;R
+                  处理。更改只对新记录生效，已有记录的保护不变。
+                </div>
+                <div v-if="form.hr_mark_only" class="field-tip field-tip--warn" role="alert">
+                  请先核对站规。开启后忽略整站要求，漏标可能导致提前删种。做种时长仍按站点规则或下方设置计算。
+                </div>
+              </el-form-item>
               <el-form-item label="H&R 做种要求（小时）">
                 <el-input-number
                   v-model="form.hr_seed_time_h"
@@ -1525,14 +1602,30 @@ function ruleNameOf(id: number): string {
                   v-model="form.cookie"
                   type="textarea"
                   :rows="3"
-                  placeholder="时魔、签到，以及辅种、转种这类只知道种子编号的下载用它，搜索与用户数据走 API Key；已保存 Cookie 时可留空" />
+                  :placeholder="
+                    isColaPT
+                      ? '可选，填入登录后的 reelcore_session Cookie 启用只读模式'
+                      : '时魔、签到，以及辅种、转种这类只知道种子编号的下载用它，搜索与用户数据走 API Key；已保存 Cookie 时可留空'
+                  " />
+                <div v-if="isColaPT" class="field-tip" data-testid="sd-colapt-tip">
+                  仅填 API Key 时使用兼容接口，需要站点授权。保存含 reelcore_session 的 Cookie
+                  后切到原生只读模式，可搜索和查看统计，不能下载。两种模式都要填 API Key。
+                </div>
+                <el-button
+                  v-if="isColaPT && savedCookieHidden"
+                  :disabled="writeLocked || saving"
+                  data-testid="sd-colapt-clear"
+                  @click="clearColaSession"
+                  >清除 Cookie 并切回兼容接口</el-button
+                >
               </el-form-item>
               <el-form-item label="API Key / RSS Key">
                 <el-input
                   v-model="form.api_key"
                   type="password"
                   show-password
-                  :placeholder="apiKeyPlaceholder" />
+                  :placeholder="apiKeyPlaceholder"
+                  data-testid="sd-api-key" />
                 <div v-if="siteName.toLowerCase() === 'hddolby'" class="field-tip">
                   前往站点「<a
                     href="https://www.uhddolby.com/getrss.php"

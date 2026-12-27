@@ -1,6 +1,6 @@
 # Supported sites
 
-**80** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
+**81** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
 
 ### NexusPHP sites (72)
 
@@ -148,11 +148,12 @@
 > [!NOTE]
 > PT@KEEPFRDS (pt.keepfrds.com), checked against the capture in issue #1025: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there and no longer requests `attendance.php`. If you turned on automatic sign-in for KEEPFRDS before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
 
-### Other platforms (8)
+### Other platforms (9)
 
 | Site           | Platform                             | Sign-in                            | Features                                            | Status | Notes                                                                                                                |
 | -------------- | ------------------------------------ | ---------------------------------- | --------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
 | **M-Team**     | mTorrent                             | API Key                            | RSS, search, user info, class requirements          | ✅     | Fully supported                                                                                                      |
+| **ColaPT**     | ReelCore (mTorrent API)              | API key, optional cookie           | Search and user info                                | ⚠️     | Read-only with a cookie. API key permissions vary.                                                                   |
 | **UHDDolby**   | HDDolby (derived from NexusPHP)      | API key (RSS key), cookie optional | RSS, search, user info, sign-in, class requirements | ✅     | HDDolby (高清杜比); the cookie is used for bonus per hour, sign-in and downloads by torrent ID such as cross-seeding |
 | **Rousi Pro**  | Rousi                                | Passkey                            | RSS, search, user info                              | ✅     | Supported; please open an issue if something is wrong                                                                |
 | **MooKo**      | Gazelle                              | Cookie                             | RSS, search, user info, class requirements          | ✅     | Supported; please open an issue if something is wrong                                                                |
@@ -160,6 +161,13 @@
 | **Star-space** | FireFly (the site's own software)    | Cookie (`ffid`, `ff1`, `ff2`)      | RSS, search, user info, class requirements          | ✅     | Film, TV and music site at star-space.net; no daily sign-in, no H&R; see the note below                              |
 | **PigGo**      | PigGo (the site's own software)      | API key (access token)             | Search, user info                                   | ✅     | 猪猪 (piggo.me); moved to new software in 2026-11; see the note below                                                |
 | **TTG**        | TTG (the site's own software)        | Cookie                             | RSS, search, user info, sign-in, class requirements | ✅     | General tracker at totheglory.im; some torrents carry H&R; see the note below                                        |
+
+> [!NOTE]
+> **ColaPT** has two [sign-in modes](guide/get-cookie-apikey.md#colapt). We replayed the samples from [issue #1066](https://github.com/sunerpy/pt-tools/issues/1066) and [PR #1005](https://github.com/sunerpy/pt-tools/pull/1005) locally. Live access is unverified.
+>
+> - The native session reads media versions and account statistics, keeping billed and raw traffic separate. It cannot fetch torrent details or download by version ID. An offer with `accounting_applied=false` does not qualify as free.
+> - The compatibility API supports search, user info, details and site-issued download links if the key has permission. If hourly bonus data is unavailable, pt-tools does not estimate it from point changes.
+> - Automatic check-in is unavailable. H&R rules, RSS identifiers, class requirements and account retention rules are unverified. A missing last access time leaves the probe unable to verify activity.
 
 > [!NOTE]
 > IPTorrents (supported in 2026-11 from the site's pages; not yet run against the live site):

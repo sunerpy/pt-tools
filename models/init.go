@@ -27,7 +27,7 @@ type TorrentInfo struct {
 	ID             uint       `gorm:"primaryKey" json:"id"`
 	SiteName       string     `gorm:"uniqueIndex:idx_site_torrent" json:"siteName"`
 	TorrentID      string     `gorm:"uniqueIndex:idx_site_torrent" json:"torrentId"`
-	TorrentHash    *string    `gorm:"index" json:"torrentHash"`
+	TorrentHash    *string    `gorm:"index;index:idx_torrent_infos_hash_lower,expression:lower(torrent_hash)" json:"torrentHash"`
 	IsFree         bool       `gorm:"default:false" json:"isFree"`
 	IsDownloaded   bool       `gorm:"default:false" json:"isDownloaded"`
 	IsPushed       *bool      `gorm:"default:null" json:"isPushed"`
@@ -63,9 +63,10 @@ type TorrentInfo struct {
 	Progress         float64    `gorm:"default:0" json:"progress"`                // 下载进度 (0-100)
 	TorrentSize      int64      `gorm:"default:0" json:"torrentSize"`             // 种子大小（字节）
 	DownloaderTaskID string     `gorm:"size:128;default:''" json:"downloaderTaskId"`
-	HasHR            bool       `gorm:"default:false" json:"hasHR"`
+	HRSource
+	HasHR bool `gorm:"default:false" json:"hasHR"`
 	// HRUnverified 表示旧版漏记了单种 H&R 或推送结果未确认。不是已确认的无 H&R。
-	HRUnverified bool `gorm:"not null;default:false" json:"-"`
+	HRUnverified bool `gorm:"not null;default:false" json:"hr_unverified,omitempty"`
 	HRSeedTimeH  int  `gorm:"default:0" json:"hrSeedTimeH"` // 下载器中的任务 ID（用于暂停/删除操作）
 	CheckCount   int  `gorm:"default:0" json:"checkCount"`  // 进度检查次数
 	Seeders      int  `gorm:"default:0" json:"seeders"`
@@ -115,7 +116,7 @@ type TorrentInfoArchive struct {
 	OriginalID         uint       `gorm:"index" json:"originalId"`
 	SiteName           string     `gorm:"index" json:"siteName"`
 	TorrentID          string     `gorm:"index" json:"torrentId"`
-	TorrentHash        *string    `gorm:"index" json:"torrentHash"`
+	TorrentHash        *string    `gorm:"index;index:idx_torrent_info_archives_hash_lower,expression:lower(torrent_hash)" json:"torrentHash"`
 	IsFree             bool       `json:"isFree"`
 	IsDownloaded       bool       `json:"isDownloaded"`
 	IsPushed           *bool      `json:"isPushed"`
@@ -146,12 +147,13 @@ type TorrentInfoArchive struct {
 	Progress           float64    `json:"progress"`
 	TorrentSize        int64      `json:"torrentSize"`
 	DownloaderTaskID   string     `json:"downloaderTaskId"`
-	HasHR              bool       `json:"hasHR"`
-	HRUnverified       bool       `gorm:"not null;default:false" json:"-"`
-	HRSeedTimeH        int        `json:"hrSeedTimeH"`
-	CheckCount         int        `json:"checkCount"`
-	IMDbID             string     `gorm:"column:imdb_id;size:16;default:''" json:"imdbId"`
-	DoubanID           string     `gorm:"column:douban_id;size:16;default:''" json:"doubanId"`
+	HRSource
+	HasHR        bool   `json:"hasHR"`
+	HRUnverified bool   `gorm:"not null;default:false" json:"-"`
+	HRSeedTimeH  int    `json:"hrSeedTimeH"`
+	CheckCount   int    `json:"checkCount"`
+	IMDbID       string `gorm:"column:imdb_id;size:16;default:''" json:"imdbId"`
+	DoubanID     string `gorm:"column:douban_id;size:16;default:''" json:"doubanId"`
 	// 推送时说明的条目（同 TorrentInfo）：归档以后种子照样在下载器里做种，整理入库照样按它整理
 	MediaType   string `gorm:"column:media_type;size:8;default:''" json:"mediaType"`
 	TMDBID      int    `gorm:"column:tmdb_id;default:0" json:"tmdbId"`
