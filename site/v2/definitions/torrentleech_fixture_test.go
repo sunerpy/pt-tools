@@ -607,6 +607,37 @@ func TestTorrentLeech_UserInfoInfiniteRatio(t *testing.T) {
 	assert.Equal(t, float64(v2.InfiniteRatio), info.Ratio)
 }
 
+// VIP 实测（2026-12-27）：个人页的等级徽章写 VIP，顶部栏 H&R 归零，/hnr 的 harsTable 是空表，
+// 页面说明 VIP 期间系统不计 H&R、已有 H&R 全部清除、结束后恢复正常；个人页不显示 VIP 到期时间。
+// 用户信息仍只读顶部栏与做种页；H&R 保护不按等级免除，继续按 240 小时保守处理。
+func TestTorrentLeech_UserInfoVIP(t *testing.T) {
+	tlNoPageDelay(t)
+	vipTopBar := strings.Replace(tlTopBarFixture,
+		`<i class="fa fa-ban"></i> 2</span>`, `<i class="fa fa-ban"></i> 0</span>`, 1)
+	require.NotEqual(t, tlTopBarFixture, vipTopBar)
+	vipHome := "<!DOCTYPE html><html><head><title>TorrentLeech</title></head><body>" + vipTopBar + "</body></html>"
+	vipProfile := strings.Replace(tlProfileFixture, tlTopBarFixture, vipTopBar, 1)
+	vipProfile = strings.ReplaceAll(vipProfile, "Registered", "VIP")
+	vipProfile = strings.Replace(vipProfile,
+		"Saturday 26th December 2026 01:04:21 PM", "Sunday 27th December 2026 10:14:41 AM", 1)
+	srv, _ := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
+		"/":                             tlHTMLPage(t, "torrentleech_vip_home", vipHome),
+		"/profile/fixture_user/view":    tlHTMLPage(t, "torrentleech_vip_profile", vipProfile),
+		"/profile/fixture_user/seeding": tlHTMLPage(t, "torrentleech_vip_seeding", tlSeedingFixture),
+	})
+	_, site := newTLTestDriver(srv.URL)
+	info, err := site.GetUserInfo(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "1234567", info.UserID)
+	assert.Equal(t, "VIP", info.LevelName)
+	assert.Equal(t, "VIP", info.Rank)
+	assert.Equal(t, 0, info.HnRUnsatisfied)
+	assert.Equal(t, 3, info.Seeding)
+	assert.Equal(t, tlGib(4.25), info.SeederSize)
+	assert.Equal(t, int64(1798366481), info.LastAccess)
+	assert.Equal(t, 100, v2.GuessUserLevelID(&info, TorrentLeechDefinition.LevelRequirements), "VIP 徽章对应 LevelRequirements 的 VIP 档")
+}
+
 func TestTorrentLeech_UserInfoPartialSeeding(t *testing.T) {
 	tlNoPageDelay(t)
 	srv, _ := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
