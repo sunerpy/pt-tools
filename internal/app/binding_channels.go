@@ -158,11 +158,15 @@ func readChannelLists(row models.NotificationConf) (channelLists, error) {
 // readWeComAIBotLists 读企业微信智能机器人的名单与默认会话。与适配器 wecomaibot.parseConfig 同一套规则：
 // 去掉首尾空白、跳过空项、去重，不转小写（机器人的创建者不是企业超级管理员时，回调里的 userid 是加密过的，区分大小写）。
 func readWeComAIBotLists(row models.NotificationConf) (channelLists, error) {
-	var out channelLists
 	var cfg map[string]json.RawMessage
 	if err := decryptConfigJSON(row.ConfigJSON, &cfg); err != nil {
-		return out, err
+		return channelLists{}, err
 	}
+	return parseWeComAIBotLists(cfg)
+}
+
+func parseWeComAIBotLists(cfg map[string]json.RawMessage) (channelLists, error) {
+	var out channelLists
 	users := func(key string) ([]string, error) {
 		raw := cfg[key]
 		if len(raw) == 0 || string(raw) == "null" {

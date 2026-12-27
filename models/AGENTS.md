@@ -18,7 +18,7 @@ models/
 ├── filter_rule.go             # Filter rules and purpose
 ├── rss_filter_association.go  # RSS ↔ rule join table
 ├── rate_limit.go              # Persistent site rate limits
-├── schema_version.go          # Numbered schema chain (current v10)
+├── schema_version.go          # Numbered schema chain (current v18)
 ├── migration_state.go         # Post-migration runtime/broadcast sentinel
 ├── site_template.go           # Import/export site templates
 └── presets.go                 # Fresh-install defaults
@@ -58,7 +58,11 @@ models/
 - v9: encrypted stored cookies + login-state table.
 - v10: split API/cookie timestamps, probe mode, consistency status.
 
-New installations record v10 directly; legacy databases run each missing migration.
+- v11–v14 cover cookie encryption, freeleech eligibility, downloader IDs and the filter rule used for each push.
+- v15–v17 record cross-seed attempts, move peer-ratio monitoring into cleanup and carry over the end-of-freeleech policy per RSS feed.
+- v18 adds `hr_unverified` to active and archived torrent records. Existing OurBits records with no recorded H&R flag and a push or hash stay protected pending verification.
+
+New installations record v18 directly. Legacy databases run each missing migration.
 
 ## Data Invariants
 

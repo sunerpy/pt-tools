@@ -137,6 +137,9 @@ type CreateConfReq struct {
 
 // UpdateConfReq 更新请求，ConfigJSON 为空时不更新对应字段。
 type UpdateConfReq struct {
+	// 私聊核对后写管理员时，保留读设置到开始合并之间的并发保护。只从服务端生成。
+	setupSnapshot string
+
 	ChannelType     *string
 	Name            *string
 	ConfigJSON      json.RawMessage
@@ -153,6 +156,7 @@ type NotificationService interface {
 	UpdateConf(ctx context.Context, id uint, req UpdateConfReq) error
 	DeleteConf(ctx context.Context, id uint) error
 	TestConf(ctx context.Context, id uint) error
+	WeComSetup(ctx context.Context, id uint) (WeComSetupState, error)
 	Push(ctx context.Context, n Notification) error
 	PushSync(ctx context.Context, n Notification) error
 	Enqueue(ctx context.Context, n Notification, confID uint) error
@@ -160,6 +164,17 @@ type NotificationService interface {
 
 // ErrConfNotFound 当 conf id 不存在时返回。
 var ErrConfNotFound = errors.New("notification conf not found")
+
+// NotificationTestError 只携带本次测试的通道类型和启用状态，供网页给出对应的排查步骤。
+// 不保留整条 NotificationConf，也不需要在失败后再读取、解密一次通道详情。
+type NotificationTestError struct {
+	ChannelType string
+	Disabled    bool
+	Err         error
+}
+
+func (e *NotificationTestError) Error() string { return e.Err.Error() }
+func (e *NotificationTestError) Unwrap() error { return e.Err }
 
 // ErrInvalidConf 表示通道配置没通过适配器的检查：保存前就拦下，不等热重载时才失败。
 var ErrInvalidConf = errors.New("通道配置无效")
@@ -349,6 +364,9 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 	if req.QuietHoursEnd != nil {
 		updates["quiet_hours_end"] = *req.QuietHoursEnd
 	}
+	q := s.db.WithContext(ctx).Model(&models.NotificationConf{}).Where("id = ?", id)
+	guarded := false
+	revoke := req.Enabled != nil && !*req.Enabled
 	// 改了配置或类型时，用合并后的配置按（新的）类型检查一遍再存
 	if req.ChannelType != nil || len(req.ConfigJSON) > 0 {
 		// 合并策略：解密 DB 现有配置 → 与 partial 新值 merge（新值覆盖、缺失键保留）→ 重新加密。
@@ -361,6 +379,21 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 			return fmt.Errorf("查询通道失败: %w", err)
 		}
 
+		if req.setupSnapshot != "" {
+			if !existingRow.Enabled || existingRow.ChannelType != "wecom_aibot" || existingRow.ConfigJSON != req.setupSnapshot {
+				return fmt.Errorf("%w: 通道配置已变化，请刷新后重新核对", ErrInvalidConf)
+			}
+			// guardWeComIdentity 也会在同一条 UPDATE 上检查原密文。
+			q = q.Where("enabled = ?", true)
+		}
+
+		typ := existingRow.ChannelType
+		if req.ChannelType != nil {
+			typ = *req.ChannelType
+			if typ != existingRow.ChannelType && (weComChannel(typ) || weComChannel(existingRow.ChannelType)) {
+				return fmt.Errorf("%w: 不能切换企业微信通道类型，请新建通道并重新绑定", ErrInvalidConf)
+			}
+		}
 		existingMap := map[string]json.RawMessage{}
 		var existingPlain []byte
 		if existingRow.ConfigJSON != "" {
@@ -372,6 +405,9 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 			if len(plain) > 0 {
 				if perr := json.Unmarshal(plain, &existingMap); perr != nil {
 					return fmt.Errorf("解析旧配置失败: %w", perr)
+				}
+				if existingMap == nil {
+					existingMap = map[string]json.RawMessage{}
 				}
 			}
 		}
@@ -390,16 +426,22 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 		if merr != nil {
 			return fmt.Errorf("合并配置失败: %w", merr)
 		}
-		typ := existingRow.ChannelType
-		if req.ChannelType != nil {
-			typ = *req.ChannelType
-		}
 		prepared, perr := s.prepareConf(typ, existingPlain, merged)
 		if perr != nil {
 			return perr
 		}
 		if err := s.checkConf(typ, prepared); err != nil {
 			return err
+		}
+		if weComChannel(typ) {
+			guarded = true
+			q, perr = guardWeComIdentity(q, existingRow, existingPlain, prepared)
+			if perr != nil {
+				return perr
+			}
+		}
+		if typ == "wecom_app" && weComCallbackChanged(existingPlain, prepared) {
+			revoke = true
 		}
 		// 补全改了配置（例如换成企业微信自建应用、打开接收消息）时，只改了类型也要存
 		if len(req.ConfigJSON) > 0 || !bytes.Equal(prepared, merged) {
@@ -413,13 +455,18 @@ func (s *notificationService) UpdateConf(ctx context.Context, id uint, req Updat
 	if len(updates) == 0 {
 		return nil
 	}
-	res := s.db.WithContext(ctx).Model(&models.NotificationConf{}).
-		Where("id = ?", id).Updates(updates)
+	res := q.Updates(updates)
 	if res.Error != nil {
 		return fmt.Errorf("更新通知通道失败: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
+		if guarded {
+			return fmt.Errorf("%w: 通道配置已变化或尚有旧绑定，请刷新后重试。更换身份请新建通道并重新绑定", ErrInvalidConf)
+		}
 		return ErrConfNotFound
+	}
+	if revoke {
+		s.revokeCallback(id)
 	}
 	publishNotificationConfigChanged()
 	return nil
@@ -436,8 +483,16 @@ func (s *notificationService) DeleteConf(ctx context.Context, id uint) error {
 	if res.RowsAffected == 0 {
 		return ErrConfNotFound
 	}
+	s.revokeCallback(id)
 	publishNotificationConfigChanged()
 	return nil
+}
+
+// 配置事件可能延迟或合并。写库成功后同步撤下旧入口，保存失败仍由原通道接收。
+func (s *notificationService) revokeCallback(id uint) {
+	if m, ok := s.manager.(interface{ RevokeCallback(uint) }); ok {
+		m.RevokeCallback(id)
+	}
 }
 
 func (s *notificationService) TestConf(ctx context.Context, id uint) error {
@@ -450,12 +505,16 @@ func (s *notificationService) TestConf(ctx context.Context, id uint) error {
 		return fmt.Errorf("查询通知通道失败: %w", err)
 	}
 	// 测试消息与业务通知用同一个收件人（withRecipient）：测试能收到，每日战报、签到这些通知就也能收到
-	return s.PushSync(ctx, Notification{
+	err = s.PushSync(ctx, Notification{
 		Event:        notify.NewEvent(notify.EventTest, time.Now(), map[string]any{"channel": row.Name}),
 		Title:        "pt-tools 测试通知",
 		Text:         "如果你看到此消息，说明通道配置正常。",
 		SourceConfID: row.ID,
 	})
+	if err != nil {
+		return &NotificationTestError{ChannelType: row.ChannelType, Disabled: !row.Enabled, Err: err}
+	}
+	return nil
 }
 
 // withRecipient 给没有指定收件人的通知补上通道的默认收件人，规则与测试消息相同（testChatID）：
@@ -585,8 +644,8 @@ func defaultRecipient(ctx context.Context, db *gorm.DB, row models.NotificationC
 		if bindingChatID, err := firstBindingUser(ctx, db, row.ID); err != nil || bindingChatID != "" {
 			return bindingChatID, err
 		}
-		return "", errors.New("企业微信智能机器人通道无可用收件人：在通道设置里填写默认会话或管理员 UserID，或者先完成一次绑定" +
-			"（收件人还要先在企业微信里给机器人发过消息）")
+		return "", errors.New("企业微信智能机器人通道无可用收件人。请单聊机器人发送 /help，在通道详情找到相同的核对码，点「设为管理员」。" +
+			"也可把回复中的本人 UserID 填入「管理员 UserID」（只收通知可填「默认会话」），点「保存凭证」。等通道显示「已连接」后再试。")
 	default:
 		return "", nil
 	}

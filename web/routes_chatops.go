@@ -6,6 +6,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/internal/app"
 	"github.com/sunerpy/pt-tools/internal/notify/adapter/feishuapp"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomaibot"
 )
 
 type ChatOpsDeps struct {
@@ -16,6 +17,8 @@ type ChatOpsDeps struct {
 	TemplateSvc app.TemplateService
 	// FeishuRegister 是飞书应用机器人的扫码一键创建（生产里是 feishuapp.RegisterApp）；为 nil 时一键创建的接口回 503
 	FeishuRegister func(ctx context.Context, onQR func(url string, expireIn int)) (*feishuapp.RegisteredApp, error)
+	// WeComRegister 仅获取企业微信智能机器人的长连接凭证，不认证扫码人的 ChatOps 身份。
+	WeComRegister func(ctx context.Context, onQR func(url string, expireIn int)) (*wecomaibot.RegisteredBot, error)
 }
 
 func RegisterChatOpsRoutes(mux *http.ServeMux, deps *ChatOpsDeps, requireAuth func(http.Handler) http.Handler) {
@@ -36,6 +39,9 @@ func RegisterChatOpsRoutes(mux *http.ServeMux, deps *ChatOpsDeps, requireAuth fu
 	mux.Handle("PUT /api/chatops/notifications/{id}", wrap(h.updateNotification))
 	mux.Handle("DELETE /api/chatops/notifications/{id}", wrap(h.deleteNotification))
 	mux.Handle("POST /api/chatops/notifications/{id}/test", wrap(h.testNotification))
+	setup := weComSetupHandler{svc: deps.NotificationSvc, list: wecomaibot.SetupCandidates, take: wecomaibot.TakeSetupUser}
+	mux.Handle("GET /api/chatops/notifications/{id}/wecom-setup", wrap(setup.serve))
+	mux.Handle("POST /api/chatops/notifications/{id}/wecom-setup", wrap(setup.serve))
 
 	mux.Handle("GET /api/chatops/templates", wrap(h.listTemplates))
 	mux.Handle("POST /api/chatops/templates/preview", wrap(h.previewTemplate))
@@ -58,8 +64,9 @@ func RegisterChatOpsRoutes(mux *http.ServeMux, deps *ChatOpsDeps, requireAuth fu
 	mux.Handle("POST /api/chatops/rss-notifications/{id}/retry", wrap(h.retryRSSNotification))
 	mux.Handle("POST /api/chatops/rss-notifications/{id}/cancel", wrap(h.cancelRSSNotification))
 
-	// 飞书应用机器人的扫码一键创建（api_feishu_register.go）
+	// 飞书与企业微信独立等扫码，都只走网页登录会话。
 	newFeishuRegistrar(deps).register(mux, wrap)
+	newWeComRegistrar(deps).register(mux, wrap)
 }
 
 func (s *Server) SetChatOpsDeps(deps *ChatOpsDeps) {

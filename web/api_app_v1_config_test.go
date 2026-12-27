@@ -194,3 +194,50 @@ func toAnySlice(v any) []any {
 	_ = json.Unmarshal(b, &out)
 	return out
 }
+
+// Web 设置页切回兼容接口时只清除已保存的会话，不能让默认表单覆盖用户的其他设置。
+func TestAppConfigColaPTClearSessionOnly(t *testing.T) {
+	e := newConfigEnv(t)
+	encrypted, err := e.srv.store.EncryptCookie("reelcore_session=example-private")
+	require.NoError(t, err)
+	site := models.SiteSetting{Name: "colapt", AuthMethod: "cookie_and_api_key", APIKey: "example-key", CookieEncrypted: encrypted, IsBuiltin: true, UploadLimitKBs: 1234}
+	db := global.GlobalDB.DB
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Model(&site).Update("enabled", false).Error)
+	input := appReq{method: http.MethodPost, path: "/api/app/v1/config/sites/changes", body: `{"op":"update","id":"colapt","values":{"cookie":""}}`}
+	assert.Equal(t, http.StatusUnauthorized, e.do(input).Code)
+	input.session = true
+	w := e.do(input)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotContains(t, w.Body.String(), "example-private")
+	assert.NotContains(t, w.Body.String(), "example-key")
+	var saved models.SiteSetting
+	require.NoError(t, db.First(&saved, site.ID).Error)
+	assert.Empty(t, saved.Cookie)
+	assert.Empty(t, saved.CookieEncrypted)
+	assert.Equal(t, "example-key", saved.APIKey)
+	assert.False(t, saved.Enabled)
+	assert.Equal(t, 1234, saved.UploadLimitKBs)
+}
+
+func TestColaPTRejectInvalidCookieAndAutoSync(t *testing.T) {
+	e := newConfigEnv(t)
+	db := global.GlobalDB.DB
+	site := models.SiteSetting{Name: "colapt", AuthMethod: "cookie_and_api_key", APIKey: "test-key", IsBuiltin: true}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Model(&site).Update("enabled", false).Error)
+	for _, req := range []appReq{
+		{method: http.MethodPost, path: "/api/sites/colapt", session: true, body: `{"auth_method":"cookie_and_api_key","api_key":"test-key","cookie":"other=PRIVATE","enabled":false}`},
+		{method: http.MethodPost, path: "/api/app/v1/config/sites/changes", session: true, body: `{"op":"update","id":"colapt","values":{"cookie":"other=PRIVATE"}}`},
+		{method: http.MethodPut, path: "/api/sites/colapt", session: true, body: `{"cookie":"reelcore_session=PRIVATE","keep_enabled":true}`},
+	} {
+		w := e.do(req)
+		require.Equal(t, http.StatusBadRequest, w.Code, req.path)
+		assert.NotContains(t, w.Body.String(), "PRIVATE")
+		var saved models.SiteSetting
+		require.NoError(t, db.First(&saved, site.ID).Error)
+		assert.Empty(t, saved.CookieEncrypted)
+		assert.Equal(t, "test-key", saved.APIKey)
+		assert.False(t, saved.Enabled)
+	}
+}

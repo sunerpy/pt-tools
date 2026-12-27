@@ -7,7 +7,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 import { defineComponent, h } from "vue";
 
-import { type MountedView, mountView } from "@/test-mount";
+import { sitesApi } from "@/api";
+import { buttonByText, type MountedView, mountView } from "@/test-mount";
+
+const confirm = vi.hoisted(() => vi.fn());
+vi.mock("element-plus", async (orig) => {
+  const real = await orig<typeof import("element-plus")>();
+  return { ...real, ElMessageBox: { ...real.ElMessageBox, confirm } };
+});
 
 vi.mock("@/api", async (orig) => {
   const real = await orig<typeof import("@/api")>();
@@ -18,8 +25,9 @@ vi.mock("@/api", async (orig) => {
       get: vi.fn((name: string) =>
         Promise.resolve({
           enabled: true,
-          auth_method: "api_key",
+          auth_method: name === "colapt" ? "cookie_and_api_key" : "api_key",
           cookie: "",
+          has_cookie: name === "colapt",
           api_key: "",
           api_url: name === "mteam" ? "https://api.m-team.cc/" : "",
           passkey: "",
@@ -31,6 +39,7 @@ vi.mock("@/api", async (orig) => {
         }),
       ),
       save: vi.fn(),
+      clearCookie: vi.fn().mockResolvedValue({}),
       listLoginStates: vi.fn(() => Promise.resolve([])),
       deleteRss: vi.fn(),
       delete: vi.fn(),
@@ -77,6 +86,7 @@ function apiUrlInput(): HTMLInputElement {
 afterEach(() => {
   view?.unmount();
   view = null;
+  sessionStorage.clear();
   vi.clearAllMocks();
 });
 
@@ -98,6 +108,50 @@ describe("站点详情：API Key 一栏", () => {
     expect(document.querySelector("[data-testid=sd-api-url-summary]")?.textContent).toContain(
       "https://api.piggo.me/",
     );
+  });
+
+  it("可乐 PT 明确 Cookie 会切换为只读模式，不能混用其他站点的提示", async () => {
+    await mountDetail("colapt");
+    expect(apiKeyInput().getAttribute("placeholder")).toContain("ColaPT");
+    const tip = document.querySelector("[data-testid=sd-colapt-tip]");
+    expect(tip?.textContent).toContain("reelcore_session");
+    expect(tip?.textContent).toContain("只读");
+    expect(tip?.textContent).toContain("下载");
+  });
+
+  it("回到兼容模式须确认，只清已保存的 Cookie，不提交表单", async () => {
+    await mountDetail("colapt");
+    sessionStorage.setItem("pt-tools-search-cache", "previous");
+    confirm.mockRejectedValueOnce("cancel").mockResolvedValueOnce("confirm");
+    const button = document.querySelector<HTMLButtonElement>("[data-testid=sd-colapt-clear]");
+    expect(button).not.toBeNull();
+    button!.click();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(sitesApi.clearCookie).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem("pt-tools-search-cache")).toBe("previous");
+    button!.click();
+    await vi.waitFor(() => expect(sitesApi.clearCookie).toHaveBeenCalledWith("colapt"));
+    expect(sitesApi.save).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem("pt-tools-search-cache")).toBeNull();
+    expect(document.querySelector("[data-testid=sd-colapt-clear]")).toBeNull();
+  });
+
+  it("保存 ColaPT 会话成功后清掉旧关键词结果，失败不清", async () => {
+    await mountDetail("colapt");
+    const key = "pt-tools-search-cache";
+    sessionStorage.setItem(key, "previous");
+    const cookie = document.querySelector<HTMLTextAreaElement>(
+      "textarea[placeholder*=reelcore_session]",
+    )!;
+    cookie.value = "reelcore_session=fake";
+    cookie.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.mocked(sitesApi.save).mockRejectedValueOnce(new Error("保存失败"));
+    buttonByText("保存配置").click();
+    await vi.waitFor(() => expect(sitesApi.save).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(buttonByText("保存配置").disabled).toBe(false));
+    expect(sessionStorage.getItem(key)).toBe("previous");
+    buttonByText("保存配置").click();
+    await vi.waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
   });
 
   it("M-Team 照旧", async () => {

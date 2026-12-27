@@ -142,9 +142,9 @@ type message struct {
 
 func (c *Channel) serveCallback(w http.ResponseWriter, r *http.Request) {
 	c.mu.RLock()
-	cfg, crypt := c.cfg, c.crypt
+	cfg, crypt, revoked := c.cfg, c.crypt, c.callbackRevoked
 	c.mu.RUnlock()
-	if cfg == nil || crypt == nil || c.closed.Load() {
+	if cfg == nil || crypt == nil || revoked || c.closed.Load() {
 		http.NotFound(w, r)
 		return
 	}
@@ -246,17 +246,26 @@ func (c *Channel) receive(w http.ResponseWriter, r *http.Request, cfg *Config, c
 	} else {
 		key += "n:" + nonce + "\x00" + ts
 	}
+	w.WriteHeader(c.acceptOnce(cfg, m, key))
+}
+
+// 读取和校验请求体时配置可能已被撤销。只在核对、去重和入队时持锁，不锁网络读写。
+func (c *Channel) acceptOnce(cfg *Config, m message, key string) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.callbackRevoked || c.closed.Load() {
+		return http.StatusNotFound
+	}
 	if seen.check(key) {
 		// 企业微信的重发或重放：已经收下过，回 200 让它不再重发，不再处理
 		c.logger().Debugf("企业微信自建应用(%d): 重复的回调，不再处理 msg_id=%s", c.confID, m.MsgID)
-		w.WriteHeader(http.StatusOK)
-		return
+		return http.StatusOK
 	}
 	status := c.accept(cfg, m)
 	if status != http.StatusOK {
 		seen.forget(key)
 	}
-	w.WriteHeader(status)
+	return status
 }
 
 // accept 决定一条已经验证过的消息怎么处理，返回要回的状态码。只有文本消息交给 ChatOps，事件与别的消息类型忽略。
@@ -297,7 +306,7 @@ func (c *Channel) accept(cfg *Config, m message) int {
 		MessageType:   "private",
 		Text:          text,
 	}
-	if !inbox.push(inboxKey{conf: c.confID, user: user}, inboxItem{msg: in, scope: cfg.scope(), msgID: m.MsgID}) {
+	if !inbox.push(inboxItem{msg: in, scope: cfg.scope(), msgID: m.MsgID}) {
 		c.logger().Warnf("企业微信自建应用(%d): 处理不过来，请企业微信重发 user=%s msg_id=%s", c.confID, user, m.MsgID)
 		return http.StatusServiceUnavailable
 	}

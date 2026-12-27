@@ -498,12 +498,8 @@ func downloadWorkerUnified(
 	}
 
 	siteID := string(siteName)
-	var siteHR bool
-	var siteDef *v2.SiteDefinition
-	if def := v2.GetDefinitionRegistry().GetOrDefault(siteID); def != nil {
-		siteDef = def
-		siteHR = def.HREnabled
-	}
+	siteDef := v2.GetDefinitionRegistry().GetOrDefault(siteID)
+	hrPolicy := HRPolicyFor(nil, siteID, siteDef)
 	// 站点定义里没有 H&R 做种时长时用站点设置里填的（#727），这一轮读一次
 	siteHRSettingH := SiteHRSeedTimeH(siteID)
 
@@ -707,7 +703,8 @@ func downloadWorkerUnified(
 					RequireFree:    requireFree,
 					DetailID:       detailRef,
 					TorrentSize:    detail.SizeBytes,
-					HasHR:          detail.HasHR || siteHR,
+					HRSource:       hrPolicy.Source(detail.HasHR),
+					HasHR:          detail.HasHR || hrPolicy.SiteApplies(),
 					HRSeedTimeH:    v2.ResolveHRSeedTimeH(siteDef, detail.SizeBytes, siteHRSettingH),
 					IMDbID:         detail.IMDbID,
 					DoubanID:       detail.DoubanID,

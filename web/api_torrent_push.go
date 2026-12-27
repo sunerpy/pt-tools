@@ -15,7 +15,6 @@ import (
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal"
-	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 )
@@ -31,7 +30,7 @@ type TorrentPushRequest struct {
 	SavePath      string `json:"savePath,omitempty"`  // 保存路径（可选）
 	Category      string `json:"category,omitempty"`  // 分类
 	Tags          string `json:"tags,omitempty"`      // 标签
-	AutoStart     *bool  `json:"autoStart,omitempty"` // 是否自动开始（覆盖下载器默认设置）
+	AutoStart     *bool  `json:"autoStart,omitempty"` // false 要求暂停添加，true 或未指定时仍遵守下载器的设置
 
 	// 种子元信息（用于日志和数据库记录）
 	TorrentTitle string `json:"torrentTitle,omitempty"`
@@ -267,6 +266,7 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 		return response
 	}
 
+	hr := manualPushHR(orchestrator, req, siteID, torrentID, torrentData)
 	// 推送前辅种（#933）：先看一下，找到了就不推，让用户选；用户选了改为辅种时只推一次
 	switch req.Reseed {
 	case pushReseedAsk:
@@ -277,12 +277,7 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 			return response
 		}
 	case pushReseedChoose:
-		out := s.pushAsReseed(ctx, req, siteID, torrentID, torrentData)
-		// 改为辅种也记：建辅种任务时推送前辅种写了这个种子的记录，辅种成了以后按它认种子，H&R 照它
-		if out.Success && req.HasHR {
-			markPushedHR(siteID, torrentID, req.SizeBytes, torrentData)
-		}
-		return out
+		return s.pushAsReseed(ctx, req, siteID, torrentID, torrentData, hr)
 	}
 
 	// 推送到每个下载器
@@ -314,6 +309,8 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 			Tags:         req.Tags,
 			SavePath:     req.SavePath,
 			DownloaderID: dlID,
+			AddPaused:    req.AutoStart != nil && !*req.AutoStart,
+			ManualHR:     hr,
 			// 网页里的手动推送：明确的用户操作，不要求免费
 			Policy: internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},
 		}
@@ -341,7 +338,7 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 			if pushResult.Skipped {
 				result.Message = pushResult.Message // "种子已存在于下载器中"
 			} else {
-				result.Message = "推送成功"
+				result.Message = cmp.Or(pushResult.Message, "推送成功")
 			}
 			successCount++
 		}
@@ -351,10 +348,6 @@ func (s *Server) processTorrentPush(r *http.Request, req TorrentPushRequest) Tor
 		}
 
 		response.Results = append(response.Results, result)
-	}
-	// 种子已经在下载器里（跳过）也记：再推一次带 H&R 的搜索结果，能给以前没记下标记的记录补上保护
-	if successCount > 0 && req.HasHR {
-		markPushedHR(siteID, torrentID, req.SizeBytes, torrentData)
 	}
 
 	if successCount == 0 {
@@ -405,10 +398,11 @@ func previewPushReseed(ctx context.Context, req TorrentPushRequest, siteID, torr
 // 辅种任务加进数据所在的那台下载器；没找到能辅种的种子时不推。推送按选的顺序找一台：这台推不了（读不到设置、没启用、
 // 连不上）或者里面已经有这个种子时换下一台；别的错误（推送前辅种本身出错等）换了也一样，直接报。改为辅种不往推送的那台
 // 加种子，它只用来过推送前的检查（#933 网页推送评审）。
-func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteID, torrentID string, data []byte) TorrentPushResponse {
+func (s *Server) pushAsReseed(ctx context.Context, req TorrentPushRequest, siteID, torrentID string, data []byte, hr *internal.ManualPushHR) TorrentPushResponse {
 	pushReq := internal.PushTorrentRequest{
 		SiteID: siteID, TorrentID: torrentID, DetailID: torrentID, TorrentData: data, Title: req.TorrentTitle,
 		Category: req.Category, Tags: req.Tags, SavePath: req.SavePath,
+		ManualHR:    hr,
 		Policy:      internal.AdmissionPolicy{SourceKind: internal.SourceKindManual, SafetyMargin: internal.DefaultSafetyMargin()},
 		ReseedCheck: internal.ReseedCheckForce, ReseedTargets: req.DownloaderIDs,
 	}
@@ -578,26 +572,38 @@ func (s *Server) processBatchTorrentPush(r *http.Request, req BatchTorrentPushRe
 	return response
 }
 
-// markPushedHR 给网页推送成功（加进下载器、下载器里本来就有，或者改为辅种）、搜索结果里带 H&R 标记的种子写种子记录的 has_hr 与做种要求
-// （按站点定义、站点设置算），自动删种按它保护（#936）。只更新已有的记录，不为 pt-tools 没推过的种子新建记录；
-// 只写这两列：推送请求不带优惠信息，借用 PushTorrentMeta 会按它生成资格快照。
-// 没带标记的推送不调用它，记录里已有的标记（RSS 读详情页时记下的）不会被清掉。
-func markPushedHR(siteID, torrentID string, size int64, data []byte) {
-	if global.GlobalDB == nil {
-		return
+// pushTorrentSize 用种子文件的实际大小算 H&R 档位，无法解析时才用列表或客户端提供的值。
+func pushTorrentSize(data []byte, fallback int64) int64 {
+	if size, err := qbit.ComputeTorrentSize(data); err == nil && size > 0 {
+		return size
 	}
-	if size <= 0 {
-		if n, err := qbit.ComputeTorrentSize(data); err == nil {
-			size = n
-		}
+	return fallback
+}
+
+// manualPushHR 只接受客户端补充保护。解除 OurBits 旧记录的待核实标记还要有服务端自己的搜索结果，
+// 列表带哈希时必须与这次下载的种子文件相符；重复推送时再按实际哈希核对记录。
+func manualPushHR(orch *v2.CachedSearchOrchestrator, req TorrentPushRequest, siteID, torrentID string, data []byte) *internal.ManualPushHR {
+	it, found := orch.CachedTorrent(siteID, torrentID)
+	if found && it.InfoHash != "" {
+		hash, err := qbit.ComputeTorrentHash(data)
+		found = err == nil && strings.EqualFold(hash, it.InfoHash)
 	}
 	def, _ := v2.GetDefinitionRegistry().Get(siteID)
-	hours := internal.HRSeedTimeH(siteID, def, size)
-	if err := global.GlobalDB.DB.Model(&models.TorrentInfo{}).
-		Where("site_name = ? AND torrent_id = ?", siteID, torrentID).
-		Updates(map[string]any{"has_hr": true, "hr_seed_time_h": hours}).Error; err != nil {
-		global.GetSlogger().Warnf("[TorrentPush] 记下 H&R 失败: site=%s, id=%s: %v", siteID, torrentID, err)
+	p := internal.HRPolicyFor(nil, siteID, def)
+	marked := req.HasHR || (found && it.HasHR)
+	if !marked && !found && !p.SiteWide {
+		return nil
 	}
+	src := p.Source(marked)
+	if !found && !marked {
+		// 没有可核对的搜索结果时，不能靠浏览器传来的 false 放弃整站保护。
+		src.HRMarked = nil
+	}
+	if !marked && !p.SiteApplies() && found {
+		return &internal.ManualPushHR{Source: src}
+	}
+	size := pushTorrentSize(data, req.SizeBytes)
+	return &internal.ManualPushHR{Source: src, HasHR: true, SeedTimeH: internal.HRSeedTimeH(siteID, def, size)}
 }
 
 type parsedDownloadURL struct {

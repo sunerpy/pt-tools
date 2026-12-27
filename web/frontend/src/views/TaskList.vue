@@ -17,6 +17,7 @@ import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
 import { formatShortDateTime } from "@/utils/format";
 import { freeEndLabel, freeStatusReasons } from "@/utils/freeStatus";
+import { taskHRLabel } from "@/utils/hr";
 import { deleteResultText, downloaderErrorText } from "@/utils/taskCleanup";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import { computed, onMounted, ref } from "vue";
@@ -779,6 +780,12 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
                 <PtTag v-if="row.tag">{{ row.tag }}</PtTag>
               </span>
             </div>
+            <PtStatusPill
+              v-if="taskHRLabel(row)"
+              :tone="row.hasHR || row.hr_unverified ? 'warn' : 'neutral'"
+              size="sm">
+              {{ taskHRLabel(row) }}
+            </PtStatusPill>
           </template>
         </el-table-column>
 
@@ -897,6 +904,12 @@ function getDiscount(task: TaskItem): { text: string; tone: Tone } {
             <PtTag>{{ task.siteName || "-" }}</PtTag>
             <PtStatusPill :tone="getDiscount(task).tone" size="sm">
               {{ getDiscount(task).text }}
+            </PtStatusPill>
+            <PtStatusPill
+              v-if="taskHRLabel(task)"
+              :tone="task.hasHR || task.hr_unverified ? 'warn' : 'neutral'"
+              size="sm">
+              {{ taskHRLabel(task) }}
             </PtStatusPill>
             <span>{{ formatSize(task.torrentSize) }}</span>
             <span :class="`cell-${freeEndLabel(task).tone}`" :title="freeEndLabel(task).title">

@@ -6,11 +6,11 @@
 
 pt-tools 支持三种站点认证方式：
 
-| 认证方式    | 适用站点                                       | 特点                                                        | 推荐配置方式          |
-| ----------- | ---------------------------------------------- | ----------------------------------------------------------- | --------------------- |
-| **Cookie**  | HDSky, SpringSunday, NovaHD                    | 传统方式，需定期更新                                        | ✅ 浏览器扩展自动同步 |
-| **API Key** | M-Team、UHDDolby（RSS key）、PigGo（存取令牌） | M-Team 与 PigGo 长期有效；UHDDolby 的 RSS key 30–180 天到期 | 手动配置              |
-| **Passkey** | Rousi Pro（填个人 API Key）                    | 长期有效                                                    | 手动配置              |
+| 认证方式    | 适用站点                                               | 特点                                                        | 推荐配置方式          |
+| ----------- | ------------------------------------------------------ | ----------------------------------------------------------- | --------------------- |
+| **Cookie**  | HDSky, SpringSunday, NovaHD                            | 传统方式，需定期更新                                        | ✅ 浏览器扩展自动同步 |
+| **API Key** | M-Team、ColaPT、UHDDolby（RSS key）、PigGo（存取令牌） | M-Team 与 PigGo 长期有效；UHDDolby 的 RSS key 30–180 天到期 | 手动配置              |
+| **Passkey** | Rousi Pro（填个人 API Key）                            | 长期有效                                                    | 手动配置              |
 
 **Cookie 鉴权站点强烈推荐使用浏览器扩展**，可省去手动复制粘贴的繁琐操作，并在 Cookie 过期时自动更新。
 
@@ -182,7 +182,7 @@ API Key 是站点为用户生成的专用访问令牌，相比 Cookie 具有以�
 - **长期有效**：不会像 Cookie 那样频繁过期
 - **可随时撤销**：发现泄露后可以立即重新生成
 
-**适用站点**：M-Team、UHDDolby（RSS key）、PigGo（存取令牌）
+**适用站点**：M-Team、ColaPT、UHDDolby（RSS key）、PigGo（存取令牌）
 
 ### M-Team API Key 获取方法
 
@@ -212,6 +212,12 @@ API Key 是站点为用户生成的专用访问令牌，相比 Cookie 具有以�
 ```
 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 ```
+
+### ColaPT
+
+在「API Key / RSS Key」填自己的 ColaPT API Key。ColaPT 的 Cookie 只能手动配置，浏览器扩展和 CookieCloud 不会为它同步 Cookie。只填 Key 时走 mTorrent 兼容接口。[issue #1066](https://github.com/sunerpy/pt-tools/issues/1066) 反馈，勾选 read 和 download 仍可能返回 `403 api_key_scope_denied`，遇到时请向站点确认权限。
+
+只需要搜索和查看统计时，可先在浏览器登录，再在「Cookie（可选）」填入 `reelcore_session` 这一项。保存时会检查它是否唯一且非空，只加密保存这一项。设置里仍要填写 API Key。此模式只发送会话凭据，不会代你登录或在失败后改用另一套凭据。Cookie 留空保存会保留已有会话。要切回兼容接口，点击「清除 Cookie 并切回兼容接口」并确认。这会立即清除 pt-tools 保存的这组 Cookie，其他设置不变。
 
 ### Rousi Pro 个人 API Key 获取方法
 
@@ -296,13 +302,13 @@ UHDDolby（高清杜比，现在的域名是 `www.uhddolby.com`）的搜索、�
 
 ## 认证方式对比
 
-| 特性     | Cookie（扩展同步）  | Cookie（手动）       | API Key                 |
-| -------- | ------------------- | -------------------- | ----------------------- |
-| 获取难度 | ⭐ 极低（一键同步） | 较复杂（开发者工具） | 简单（站点后台生成）    |
-| 有效期   | 自动续期            | 1-4 周               | 长期有效                |
-| 配置方式 | 扩展自动推送        | 手动粘贴             | 手动粘贴                |
-| 安全性   | 一般                | 一般                 | 较高                    |
-| 适用站点 | NexusPHP 架构       | NexusPHP 架构        | M-Team、UHDDolby、PigGo |
+| 特性     | Cookie（扩展同步）  | Cookie（手动）       | API Key                         |
+| -------- | ------------------- | -------------------- | ------------------------------- |
+| 获取难度 | ⭐ 极低（一键同步） | 较复杂（开发者工具） | 简单（站点后台生成）            |
+| 有效期   | 自动续期            | 1-4 周               | 长期有效                        |
+| 配置方式 | 扩展自动推送        | 手动粘贴             | 手动粘贴                        |
+| 安全性   | 一般                | 一般                 | 较高                            |
+| 适用站点 | NexusPHP 架构       | NexusPHP 架构        | M-Team、ColaPT、UHDDolby、PigGo |
 
 ## 常见问题排查
 

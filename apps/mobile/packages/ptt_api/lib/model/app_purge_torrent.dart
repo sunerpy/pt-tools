@@ -24,6 +24,8 @@ class AppPurgeTorrent {
     this.other,
     this.otherBytes,
     this.keepData,
+    this.dataGroup,
+    this.usesLibraryPath,
   });
 
   int downloaderId;
@@ -79,6 +81,26 @@ class AppPurgeTorrent {
   ///
   String? keepData;
 
+  /// 本次查找中共用同一下载路径的任务组编号。组内任一任务保留数据时，整组保留数据
+  ///
+  /// Minimum value: 1
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  int? dataGroup;
+
+  /// 任务直接使用本次要删的库文件所在路径。保留这份数据时不能执行彻底删除
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  bool? usesLibraryPath;
+
   @override
   bool operator ==(Object other) => identical(this, other) || other is AppPurgeTorrent &&
     other.downloaderId == downloaderId &&
@@ -91,7 +113,9 @@ class AppPurgeTorrent {
     _deepEquality.equals(other.files, files) &&
     other.other == other &&
     other.otherBytes == otherBytes &&
-    other.keepData == keepData;
+    other.keepData == keepData &&
+    other.dataGroup == dataGroup &&
+    other.usesLibraryPath == usesLibraryPath;
 
   @override
   int get hashCode =>
@@ -106,10 +130,12 @@ class AppPurgeTorrent {
     (files.hashCode) +
     (other == null ? 0 : other!.hashCode) +
     (otherBytes == null ? 0 : otherBytes!.hashCode) +
-    (keepData == null ? 0 : keepData!.hashCode);
+    (keepData == null ? 0 : keepData!.hashCode) +
+    (dataGroup == null ? 0 : dataGroup!.hashCode) +
+    (usesLibraryPath == null ? 0 : usesLibraryPath!.hashCode);
 
   @override
-  String toString() => 'AppPurgeTorrent[downloaderId=$downloaderId, downloader=$downloader, hash=$hash, name=$name, present=$present, deletable=$deletable, why=$why, files=$files, other=$other, otherBytes=$otherBytes, keepData=$keepData]';
+  String toString() => 'AppPurgeTorrent[downloaderId=$downloaderId, downloader=$downloader, hash=$hash, name=$name, present=$present, deletable=$deletable, why=$why, files=$files, other=$other, otherBytes=$otherBytes, keepData=$keepData, dataGroup=$dataGroup, usesLibraryPath=$usesLibraryPath]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -139,6 +165,16 @@ class AppPurgeTorrent {
       json[r'keep_data'] = this.keepData;
     } else {
       json[r'keep_data'] = null;
+    }
+    if (this.dataGroup != null) {
+      json[r'data_group'] = this.dataGroup;
+    } else {
+      json[r'data_group'] = null;
+    }
+    if (this.usesLibraryPath != null) {
+      json[r'uses_library_path'] = this.usesLibraryPath;
+    } else {
+      json[r'uses_library_path'] = null;
     }
     return json;
   }
@@ -185,6 +221,8 @@ class AppPurgeTorrent {
         other: mapValueOfType<int>(json, r'other'),
         otherBytes: mapValueOfType<int>(json, r'other_bytes'),
         keepData: mapValueOfType<String>(json, r'keep_data'),
+        dataGroup: mapValueOfType<int>(json, r'data_group'),
+        usesLibraryPath: mapValueOfType<bool>(json, r'uses_library_path'),
       );
     }
     return null;

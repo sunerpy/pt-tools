@@ -10,6 +10,8 @@ import (
 
 	"gorm.io/gorm/clause"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
+
 	"github.com/sunerpy/pt-tools/internal/media/epoffset"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
@@ -163,7 +165,7 @@ func (s *Service) fromTorrent(ctx context.Context, sub *models.MediaSubscription
 	if err != nil {
 		return err.Error()
 	}
-	hr, _ := siteHR(item.SourceSite)
+	hr := ptinternal.HRPolicyFor(s.cfg.DB, item.SourceSite, v2.GetDefinitionRegistry().GetOrDefault(item.SourceSite)).SiteApplies()
 	c := Candidate{Site: item.SourceSite, Item: item, Meta: m, From: fromSearch, SiteHR: hr, SeenAt: s.cfg.Now(), Chosen: true}
 	failed := pushFailures(ctx)
 	s.mu.Lock()
@@ -533,7 +535,7 @@ func offsetRules(rules []models.MediaEpisodeRule) epoffset.Rules {
 	}
 	out := epoffset.Rules{}
 	for _, r := range rules {
-		x := epoffset.Rule{}
+		x := epoffset.Rule{PeriodPart: r.Mode == models.MediaEpisodeRulePeriodPart}
 		if r.Mode == models.MediaEpisodeRuleOffset {
 			x = epoffset.Rule{Offset: r.Offset, Cross: r.CrossSeason}
 		}

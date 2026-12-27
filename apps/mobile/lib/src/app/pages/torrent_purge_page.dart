@@ -34,6 +34,67 @@ class TorrentPurgePage extends ConsumerStatefulWidget {
 /// 查找进度多久看一次
 const purgePollInterval = Duration(seconds: 2);
 
+String _key(AppPurgeTorrent t) => '${t.downloaderId}|${t.hash.toLowerCase()}';
+
+/// 随勾选重算，种子行、链接清单和确认按钮共用。旧主机不提供组号时只判断单个任务。
+class _PurgeSelection {
+  _PurgeSelection(this.scan, Set<String> force) {
+    final choices = [scan.torrent, ...scan.related];
+    for (final t in choices) {
+      if (t.present && (t.deletable || force.contains(_key(t)))) {
+        tasks.add(_key(t));
+        if (!t.deletable) {
+          confirmed.add(
+            AppPurgeKey(downloaderId: t.downloaderId, hash: t.hash),
+          );
+        }
+      }
+    }
+    for (final t in [...choices, ...scan.partial]) {
+      if (t.present) verified.add(_key(t));
+    }
+    final all = [...choices, ...scan.partial, ...scan.unknown];
+    // 只有同组每个任务都要删数据，才能删共用的下载路径。
+    final heldGroups = <int>{};
+    for (final t in all) {
+      if (!tasks.contains(_key(t)) || (t.keepData?.isNotEmpty ?? false)) {
+        if ((t.dataGroup ?? 0) > 0) heldGroups.add(t.dataGroup!);
+      } else {
+        data.add(_key(t));
+      }
+    }
+    for (final t in all) {
+      if (heldGroups.contains(t.dataGroup)) data.remove(_key(t));
+      if (t.usesLibraryPath == true && !data.contains(_key(t))) {
+        conflicts.add(t.name.isEmpty ? t.hash : t.name);
+      }
+    }
+  }
+
+  final AppPurgeScan scan;
+  final verified = <String>{};
+  final tasks = <String>{};
+  final data = <String>{};
+  final confirmed = <AppPurgeKey>[];
+  final conflicts = <String>[];
+
+  bool get done => scan.status == AppPurgeScanStatusEnum.done;
+  bool get canRun => done && scan.unreachable.isEmpty && conflicts.isEmpty;
+
+  bool _missing(AppPurgeExtra x, Set<String> keys) => x.usedBy.any(
+    (by) => !keys.contains('${by.downloaderId}|${by.hash.toLowerCase()}'),
+  );
+
+  bool held(AppPurgeExtra x) => _missing(x, data);
+  bool unverified(AppPurgeExtra x) => _missing(x, verified);
+
+  String extraLabel(S s, AppPurgeExtra x) {
+    final path = '${x.root}/${x.name}';
+    if (unverified(x)) return s.purgeExtraUnverified(path);
+    return held(x) ? s.purgeExtraHeld(path) : path;
+  }
+}
+
 class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
   AppPurgeScan? _scan;
   Object? _error;
@@ -61,28 +122,6 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
     _timer?.cancel();
     super.dispose();
   }
-
-  String _key(AppPurgeTorrent t) => '${t.downloaderId}|${t.hash}';
-
-  /// 这次不删的链接：用着它的种子里有只用着一部分的、可能在用的，或者受保护又没勾「仍然删除」的辅种
-  bool _held(AppPurgeScan scan, AppPurgeExtra x) {
-    for (final by in x.usedBy) {
-      final k = '${by.downloaderId}|${by.hash}';
-      if (scan.partial.any((t) => _key(t) == k) ||
-          scan.unknown.any((t) => _key(t) == k) ||
-          scan.related.any(
-            (t) => _key(t) == k && !t.deletable && !_force.contains(k),
-          )) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  bool get _done => _scan?.status == AppPurgeScanStatusEnum.done;
-
-  /// 找完了、没有做不了的原因，才能删
-  bool get _canRun => _done && (_scan?.unreachable.isEmpty ?? false);
 
   Future<void> _start() async {
     _timer?.cancel();
@@ -134,7 +173,9 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
 
   Future<void> _run() async {
     final scan = _scan;
-    if (scan == null || !_canRun || _running) return;
+    if (scan == null || _running || _error != null) return;
+    final selection = _PurgeSelection(scan, _force);
+    if (!selection.canRun) return;
     final s = S.of(context);
     final messenger = ScaffoldMessenger.of(context);
     setState(() {
@@ -142,17 +183,12 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
       _notice = null;
     });
     try {
-      final all = [scan.torrent, ...scan.related];
       final res = await ref
           .read(apiProvider)!
           .torrentPurge(
             AppPurgeRequest(
               scanId: scan.id,
-              confirmProtected: [
-                for (final t in all)
-                  if (!t.deletable && _force.contains(_key(t)))
-                    AppPurgeKey(downloaderId: t.downloaderId, hash: t.hash),
-              ],
+              confirmProtected: selection.confirmed,
               subscription: _pause
                   ? AppPurgeRequestSubscriptionEnum.pause
                   : AppPurgeRequestSubscriptionEnum.keep,
@@ -189,6 +225,8 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
   Widget build(BuildContext context) {
     final s = S.of(context);
     final result = _result;
+    final scan = _scan;
+    final selection = scan == null ? null : _PurgeSelection(scan, _force);
     return PopScope(
       canPop: !_running,
       onPopInvokedWithResult: (didPop, _) {},
@@ -204,9 +242,9 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
               ? _ResultView(result: result)
               : _error != null && _scan == null
               ? _ErrorView(error: _error!, onRetry: _start)
-              : _scan == null
+              : selection == null
               ? const Center(child: CircularProgressIndicator())
-              : _preview(context, _scan!),
+              : _preview(context, selection),
         ),
         bottomNavigationBar: SafeArea(
           minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
@@ -222,7 +260,10 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
                     backgroundColor: Theme.of(context).colorScheme.error,
                     foregroundColor: Theme.of(context).colorScheme.onError,
                   ),
-                  onPressed: _canRun && !_running ? _run : null,
+                  onPressed:
+                      selection?.canRun == true && _error == null && !_running
+                      ? _run
+                      : null,
                   child: _running
                       ? const SizedBox.square(
                           dimension: 18,
@@ -235,7 +276,8 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
     );
   }
 
-  Widget _preview(BuildContext context, AppPurgeScan scan) {
+  Widget _preview(BuildContext context, _PurgeSelection selection) {
+    final scan = selection.scan;
     final s = S.of(context);
     final theme = Theme.of(context);
     final muted = theme.textTheme.bodySmall?.copyWith(
@@ -262,8 +304,15 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
         ),
         const SizedBox(height: 16),
         _Header(s.purgeSectionTorrents),
-        _torrentRow(context, scan.torrent, related: false),
-        for (final t in scan.related) _torrentRow(context, t, related: true),
+        if (selection.done && selection.conflicts.isNotEmpty)
+          Text(
+            s.purgeConflict(selection.conflicts.join('、')),
+            key: const ValueKey('purge-library-conflict'),
+            style: warn,
+          ),
+        _torrentRow(context, selection, scan.torrent, related: false),
+        for (final t in scan.related)
+          _torrentRow(context, selection, t, related: true),
         for (final t in scan.partial) _partialRow(context, t),
         const SizedBox(height: 16),
         _Header(s.purgeSectionFiles),
@@ -299,7 +348,7 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
             ),
         const SizedBox(height: 16),
         _Header(s.purgeSectionExtras),
-        ..._extras(context, scan, muted, warn),
+        ..._extras(context, selection, muted, warn),
         if (scan.subscriptions.isNotEmpty) ...[
           const SizedBox(height: 16),
           _Header(s.purgeSectionSubs),
@@ -320,10 +369,11 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
 
   List<Widget> _extras(
     BuildContext context,
-    AppPurgeScan scan,
+    _PurgeSelection selection,
     TextStyle? muted,
     TextStyle? warn,
   ) {
+    final scan = selection.scan;
     final s = S.of(context);
     if (scan.status == AppPurgeScanStatusEnum.failed || _error != null) {
       return [
@@ -340,7 +390,7 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
         ),
       ];
     }
-    if (!_done) {
+    if (!selection.done) {
       return [
         Row(
           key: const ValueKey('purge-progress'),
@@ -372,16 +422,11 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
             style: warn,
           ),
         ),
-      Text(_extrasLine(s, scan), key: const ValueKey('purge-extras')),
+      Text(_extrasLine(s, selection), key: const ValueKey('purge-extras')),
       for (final x in scan.extras)
         Padding(
           padding: const EdgeInsets.only(top: 4),
-          child: Text(
-            _held(scan, x)
-                ? s.purgeExtraHeld('${x.root}/${x.name}')
-                : '${x.root}/${x.name}',
-            style: muted,
-          ),
+          child: Text(selection.extraLabel(s, x), style: muted),
         ),
       if (scan.kept.isNotEmpty)
         _Note(
@@ -418,15 +463,23 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
     ];
   }
 
-  /// 找到的其他位置的链接：几个、多大，其中有不删的（见 _held）时写删其中几个
-  String _extrasLine(S s, AppPurgeScan scan) {
+  /// 找到的其他位置的链接里有多少能随本次选择一起删除。
+  String _extrasLine(S s, _PurgeSelection selection) {
+    final scan = selection.scan;
     final n = scan.extras.length;
     if (n == 0) return s.purgeNoExtras;
     final size = formatBytes(scan.extraBytes);
-    final kept = scan.extras.where((x) => _held(scan, x)).length;
+    final kept = scan.extras.where(selection.held).length;
+    if (kept < n && !selection.canRun) return s.purgeExtrasBlocked(n, size);
     if (kept == 0) return s.purgeExtrasFound(n, size);
-    if (kept >= n) return s.purgeExtrasAllHeld(n, size);
-    return s.purgeExtrasSome(n, size, n - kept, kept);
+    if (scan.extras.any(selection.unverified)) {
+      return kept == n
+          ? s.purgeExtrasKept(n, size)
+          : s.purgeExtrasKeptSome(n, size, n - kept, kept);
+    }
+    return kept == n
+        ? s.purgeExtrasAllHeld(n, size)
+        : s.purgeExtrasSome(n, size, n - kept, kept);
   }
 
   /// 只用着一部分、还有别的文件的种子：不删，写明另外还有几个文件
@@ -465,6 +518,7 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
 
   Widget _torrentRow(
     BuildContext context,
+    _PurgeSelection selection,
     AppPurgeTorrent t, {
     required bool related,
   }) {
@@ -482,12 +536,19 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
         ].join(' · '),
         style: muted,
       ),
-      if (t.keepData != null && t.keepData!.isNotEmpty)
-        Text(
-          s.purgeKeepData(t.keepData!),
-          key: ValueKey('purge-keep-${_key(t)}'),
-          style: theme.textTheme.bodySmall?.copyWith(color: context.pt.warn),
-        ),
+      if (selection.done && t.present && selection.scan.unreachable.isEmpty)
+        if (!selection.tasks.contains(_key(t)))
+          Text(s.purgeStay, style: muted)
+        else if (!selection.data.contains(_key(t)))
+          Text(
+            t.keepData?.isNotEmpty == true
+                ? s.purgeKeepData(t.keepData!)
+                : s.purgeShared,
+            key: ValueKey('purge-keep-${_key(t)}'),
+            style: theme.textTheme.bodySmall?.copyWith(color: context.pt.warn),
+          )
+        else if (selection.canRun)
+          Text(s.purgeDeleteData, style: muted),
       if (!t.present)
         Text(s.purgeGone, style: muted)
       else if (!t.deletable)
@@ -532,13 +593,15 @@ class _TorrentPurgePageState extends ConsumerState<TorrentPurgePage> {
                 Checkbox(
                   key: ValueKey('purge-force-${_key(t)}'),
                   value: _force.contains(_key(t)),
-                  onChanged: (v) => setState(() {
-                    if (v ?? false) {
-                      _force.add(_key(t));
-                    } else {
-                      _force.remove(_key(t));
-                    }
-                  }),
+                  onChanged: _running
+                      ? null
+                      : (v) => setState(() {
+                          if (v ?? false) {
+                            _force.add(_key(t));
+                          } else {
+                            _force.remove(_key(t));
+                          }
+                        }),
                 ),
                 Text(s.purgeForce, style: theme.textTheme.bodySmall),
               ],

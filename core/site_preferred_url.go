@@ -14,7 +14,7 @@ func siteConfigOf(ss models.SiteSetting, cookie string) models.SiteConfig {
 	return models.SiteConfig{
 		Enabled: boolPtr(ss.Enabled), AuthMethod: ss.AuthMethod, Cookie: cookie, APIKey: ss.APIKey, APIUrl: ss.APIUrl, Passkey: ss.Passkey,
 		UploadLimitKBs: ss.UploadLimitKBs, DownloadLimitKBs: ss.DownloadLimitKBs, SeedingCapacityGB: ss.SeedingCapacityGB,
-		HRSeedTimeH: ss.HRSeedTimeH, HRUploadRatio: ss.HRUploadRatio,
+		HRMarkOnly: boolPtr(ss.HRMarkOnly), HRSeedTimeH: ss.HRSeedTimeH, HRUploadRatio: ss.HRUploadRatio,
 		PreferredURL: v2.ResolvePreferredURL(strings.ToLower(ss.Name), ss.PreferredURL),
 		RSS:          []models.RSSConfig{},
 	}

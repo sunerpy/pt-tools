@@ -156,12 +156,15 @@ func (s *Service) SetMonitored(ctx context.Context, id uint, on, searchNow bool)
 			s.mu.Unlock()
 		}
 		upd["status"], upd["next_search_at"] = models.MediaSubActive, s.nextSearch(&row, set, s.withForecast(ctx, &row, lg), now)
+		if row.ScheduleKind == models.MediaScheduleAirtime {
+			upd["airtime_plan_at"] = now
+		}
 	}
 	if len(upd) == 0 {
 		return &row, nil
 	}
 	upd["updated_at"] = now
-	if err = s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", id).Updates(upd).Error; err != nil {
+	if err = s.saveStatus(ctx, id, upd); err != nil {
 		return nil, fmt.Errorf("保存订阅失败: %w", err)
 	}
 	row, err = s.subRow(ctx, id)

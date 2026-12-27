@@ -57,6 +57,16 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "api_key",
   },
   {
+    id: "colapt",
+    name: "ColaPT",
+    domains: ["www.colapt.com", "api.colapt.com"],
+    schema: "mTorrent",
+    authMethod: "cookie_and_api_key",
+    // 手动填写 API Key。保存 Cookie 会切换到只读模式，因此扩展不同步该会话。
+    cookieNames: [],
+    syncField: "api_key",
+  },
+  {
     id: "hddolby",
     name: "UHDDolby",
     domains: ["www.uhddolby.com"],

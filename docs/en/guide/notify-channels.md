@@ -2,7 +2,9 @@
 
 Besides [QQ](chatops-qq-napcat.md), [Telegram](chatops-telegram.md) and the [Feishu app bot](chatops-feishu.md), which also take commands, pt-tools can push notifications to these outbound-only channels: WeCom group bots, DingTalk group bots, Feishu (Lark) group bots, Bark, ServerChan (Server 酱) and ntfy. They only send; you cannot send commands from them. A [WeCom self-built app](#wecom-self-built-app) only sends by default, and takes commands too once Receive messages is turned on; a [WeCom AI bot](#wecom-ai-bot) takes commands and sends notifications over a long connection, without a public address.
 
-In ChatOps → Notifications (消息通知), click Add channel (添加通道), choose the type, and enter a name and the settings. For Bark or ntfy on your own server, enter the server address and credentials in this step: the channel is enabled as soon as it is created, and with the address left empty it first sends to the default public server. After creating it, click Send test message (发送测试消息) to check that it arrives; you can change the settings later in the channel's settings. Credentials are stored encrypted like other channels and are not shown in the list.
+In ChatOps → Notifications (消息通知), click Add channel (添加通道), choose the type, and enter a name and the settings. If you host Bark or ntfy yourself, enter the server address and credentials now. The channel is enabled on creation, and leaving the address blank sends notifications to the default public server. pt-tools encrypts credentials and hides them in the channel list.
+
+Test messages use the saved channel settings. After changing credentials or recipients, click Save credentials (保存凭证) before Send test message (发送测试消息). If delivery fails, follow the troubleshooting steps for that channel and error. For a new WeCom AI bot, [set the recipient](#linking-your-account-and-testing-the-bot) first.
 
 Settings are checked when you save. If one is malformed (for example, a webhook address that is not the service's address, or an ntfy topic containing `.`), nothing is saved and the message names the setting.
 
@@ -49,6 +51,8 @@ Create a self-built app (自建应用) in the WeCom admin console, and pt-tools 
 | Proxy address (代理地址, optional)                                           | Starts with `http://`, `https://` or `socks5://`, with host and port; when empty, the `HTTPS_PROXY` and `NO_PROXY` environment variables apply                                      |
 
 A member's UserID is the Account (账号) field when you open the member under Contacts (通讯录) in the admin console. UserIDs are case-insensitive; pt-tools stores and compares them in lower case.
+
+Once saved, the Corp ID and AgentId are read-only. When switching organisations or apps, create a new channel, check the member list and link accounts again so that a matching UserID cannot inherit an old account's permissions. You can rotate the Secret, Token or EncodingAESKey on the existing channel without losing account links. If you changed the channel's identity before upgrading, review its accounts on the ChatOps binding page and unlink any that no longer belong there.
 
 ### Trusted IPs and a fixed outbound address
 
@@ -105,13 +109,13 @@ The callback address is the only address in pt-tools that works without signing 
 - Requests are rate-limited by source IP and by channel; the logs leave out message contents, the verification string, keys and the random part.
 - The Token, the EncodingAESKey, the Secret and the random part are all stored encrypted, and the AI assistant cannot read them when it changes settings through the configuration interface; only pt-tools generates the random part, and one sent in a request is ignored.
 - The time in each request has to match the clock of the machine pt-tools runs on, so keep that clock accurate (turn on NTP).
-- With Receive messages turned off the address returns 404, and turning it on again brings back the same address.
+- Saving changes that turn off receiving, disable the channel or delete it immediately withdraws the callback. A failed save leaves the current address active. Turning receiving back on restores the same address unless you regenerated it. New settings start receiving when the channel reloads.
 - If the address has leaked, or you want a new one, click Regenerate (重新生成) next to the Callback address (回调地址) on the channel's details page: pt-tools picks a new random segment, and once it is saved the old address returns 404 at once. Then open Receive messages → Set up API receiving (接收消息 → 设置 API 接收) on the app's details page in the WeCom admin console, change the URL to the new address and save (WeCom verifies it again); until you do, messages from members do not arrive. The Token and EncodingAESKey stay the same. When the AI assistant changes settings through the configuration interface, setting `config.regenerate_callback` to `true` does the same, and it cannot read the new address either.
 
 ### Limitations
 
 - Only text messages are handled: images, voice, files, locations and events (such as entering the app) are ignored. Messages go between a member and the app only, never into groups.
-- A received message is acknowledged to WeCom first, then queued per member, so one member's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, and the queued ones pass to the rebuilt channel (messages from members no longer on its lists are not handled); if none takes them over within 2 minutes (for example because the channel was disabled or Receive messages was turned off), they are dropped.
+- pt-tools acknowledges receipt and processes each member's messages in order, separately for each channel and app. During a reload, only the same app can take over after it is ready to reply. It checks the member list again. Any message already being processed may be interrupted. Queued messages expire if the app does not return within 2 minutes.
 - Receiving messages works only with the XML data format.
 - The callback address has to be reachable from the internet; when that is not possible, use this channel for notifications only. For a way that needs no public address, see the [WeCom AI bot](#wecom-ai-bot) below.
 
@@ -135,25 +139,60 @@ Use the AI bot when you have no public address or your outbound address is not f
 
 ### Creating the bot
 
+Sign in to the pt-tools web interface, go to ChatOps → Notifications (消息通知), click Add channel (添加通道) and select WeCom AI bot (企业微信智能机器人).
+
+#### Scan to create (recommended)
+
+1. Leave Scan to create (扫码一键创建（推荐）) selected and click Generate QR code (生成二维码).
+2. Scan the code with the WeCom mobile app within 5 minutes. Check the organisation and confirm. Only scan a code you generated in pt-tools yourself and do not share screenshots of it.
+3. Once authorised, pt-tools saves the Bot ID and Secret in encrypted form, creates the channel and enables it. **Scanning the code does not automatically add you as an administrator.** Wait for Connected (已连接) in the notification channel list, then [set the recipient](#linking-your-account-and-testing-the-bot).
+
+If the code expires, generate another one. If you already confirmed on your phone, check the channel list and your bots in WeCom first to avoid creating a duplicate.
+
+#### Enter the Bot ID and Secret
+
+If you already have a bot configured for a long connection, skip to step 5.
+
 1. Open the WeCom client, go to Workbench → AI bots (工作台 → 智能机器人) and click Create bot → Create manually (创建机器人 → 手动创建).
 2. Choose API mode (API 模式), and on the API settings page choose Use long connection (使用长连接) as the connection method. The page shows the Bot ID and the Secret; note them.
 3. Set the bot's visibility scope so it includes every member who will use it, and leave the rest at the defaults. API mode has no preview or debugging, so save straight away.
 4. If you cannot choose Use long connection, request the permission from the super administrator as the page suggests, or ask an administrator to grant it under Smart Zone → AI bots → Permissions (智能专区 → 智能机器人 → 权限管理), API mode management (API 模式管理), in the admin console.
-5. In pt-tools, add a WeCom AI bot (企业微信智能机器人) channel under ChatOps → Notifications (消息通知) and fill in the Bot ID and the Secret. After saving, the channel connects to WeCom right away and its status turns to Connected (已连接).
-6. In WeCom, open the one-to-one chat with the bot and send `/help`. You are not on the allow lists yet, so the bot replies with your UserID: copy it exactly into Admin UserID (管理员 UserID) in the channel settings and click Save credentials (保存凭证).
-7. Link the account: link a member on the allow lists directly on the ChatOps binding (ChatOps 绑定) page, or send `/bind <binding code>` in the chat. After that, commands, AI assistant conversations and the audit log work as on the other channels.
-8. Click Send test message (发送测试消息): the test message goes to the first administrator's one-to-one chat, and that person has to have messaged the bot first (step 6 did that).
+5. Return to the Add channel dialog in pt-tools, select Enter the Bot ID and Secret (填写 Bot ID 与 Secret), enter both values and save. Wait for Connected (已连接) in the notification channel list.
+
+### Linking your account and testing the bot
+
+**Send a private message first, then set the recipient.** This applies to both setup methods. Opening the chat alone does not enable notifications.
+
+1. Send `/help` as a text message in a private WeCom chat with the bot. If the channel has no administrator and you are outside its allow list, the bot replies with your UserID and a **six-digit verification code**.
+2. Sign in to pt-tools and open the channel details. Within **5 minutes**, find the code that matches your private reply and click Set as administrator (设为管理员) next to it. pt-tools saves your UserID automatically and reconnects. Existing administrators and the default chat remain unchanged. Keep the code private. If it expires or a channel reload invalidates it, send `/help` again in the private chat.
+3. Wait for Connected (已连接) in the Notifications (消息通知) list. Check the recipient before clicking Send test message (发送测试消息). **Default chat (默认会话) takes precedence over the administrator.** A group chat ID sends the test there. If the field is empty, the first administrator is the preferred recipient.
+
+**For notifications only**, enter your UserID in Default chat (默认会话（可选）), then click Save credentials (保存凭证) and test. No administrator or account link is required.
+
+**To set an administrator manually**, copy your UserID exactly into Admin UserID (管理员 UserID) and click Save credentials (保存凭证). Use this option if the channel already has an administrator, you are on its allow list or you have no verification code.
+
+**To send commands**, go to ChatOps binding (ChatOps 绑定), check the channel and account, click Link (绑定) and confirm. You can also send `/bind <binding code>` privately. The verification code is for administrator setup only. Linking requires a separate binding code if you use `/bind`. Every linked account currently has admin rights, so only link accounts you trust. Send `/help` again privately to check that the command list appears.
+
+#### If a test message fails
+
+- If **the test button is disabled** or you see **No recipient available (无可用收件人)**, set an administrator or save a default chat. Click Save credentials (保存凭证) after editing the recipient manually. Adding an allowed member alone does not select a recipient.
+- If **the chat has never messaged the bot**, send a private message from the recipient account or @ the bot in the target group before testing again.
+- If **the long connection is down**, give the bot time to reconnect after saving credentials. If the channel still shows Error (异常), check the Bot ID and Secret and make sure no other program is connected to the same bot.
+
+#### Channel settings
 
 | Setting                  | Description                                                                                                                                                                                                                               |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Bot ID                   | The Bot ID shown when the bot was created                                                                                                                                                                                                 |
-| Secret                   | The long-connection Secret shown with the Bot ID; it is not the Token or EncodingAESKey of the callback-address mode                                                                                                                      |
+| Bot ID                   | The bot's identifier, filled in automatically when you scan the code                                                                                                                                                                      |
+| Secret                   | The long-connection Secret, filled in automatically when you scan the code. The callback Token and EncodingAESKey cannot be used for long connections                                                                                     |
 | Default chat (optional)  | Where notifications without a recipient (daily report, sign-in, follow-show…) are pushed: a member's UserID for a one-to-one chat, or a group's chat ID; when empty, they go to the first administrator, then to the first linked account |
-| Admin UserID             | Members who can send commands, separated by commas; enter the UserID from the bot's reply, case-sensitive                                                                                                                                 |
-| Allowed member UserID    | Can also send commands; permissions depend on the binding                                                                                                                                                                                 |
+| Admin UserID             | Members eligible for linking. Copy each case-sensitive UserID from the bot's reply and separate multiple IDs with commas                                                                                                                  |
+| Allowed member UserID    | These members can also link their accounts and run admin commands once linked                                                                                                                                                             |
 | Proxy address (optional) | Starts with `http://` or `socks5://` and includes host and port; the long connection reaches WeCom through it. When empty, the `HTTPS_PROXY` and `NO_PROXY` environment variables decide                                                  |
 
 When the bot's creator is a super administrator of the organisation, the UserID in the reply is the member's account; otherwise WeCom gives an encrypted UserID. Either way, enter it exactly as the bot's reply shows it.
+
+Once saved, the Bot ID is read-only. To switch bots, create a new channel and link accounts again. You can rotate the Secret on the existing channel without losing account links. If you switched bots before upgrading, review the existing links. Complete multi-step commands in the chat where you started them, as described in [ChatOps quick start](chatops-quickstart.md).
 
 ### Pushing notifications
 
@@ -166,9 +205,9 @@ When the bot's creator is a super administrator of the organisation, the UserID 
 ### Receiving messages and the connection
 
 - Text messages, and the text in mixed text-and-image messages, go to ChatOps. WeCom turns voice messages in private chats into text before sending them to pt-tools, and they are handled like text (a message starting with `/` is a command, anything else goes to the AI assistant); when no text comes out, the bot replies that it did not catch it. Images, files and video get a reply saying only text and voice are handled. In groups, only messages that @ the bot reach pt-tools, and the leading "@bot name" is removed.
-- Anyone not on the allow lists who messages the bot in a one-to-one chat gets a reply with their UserID (once every 10 minutes per person); in groups there is no reply.
+- People outside the allow lists receive their UserID in a private reply. The bot sends this standard reminder at most once every 10 minutes per person. To set the first administrator, send `/help` as a private text message to obtain a verification code. The bot does not reply to people outside the allow lists in groups.
 - The first time each day that someone on the lists opens the private chat with the bot, it replies "pt-tools 已连接：发 /help 查看命令，也可以直接用文字或语音提问。" (pt-tools is connected: send /help for the commands, or ask directly in text or voice). This answers WeCom's enter-chat event, which can be answered only within 5 seconds; if that is missed nothing is sent. People not on the lists get no reply when they open the chat.
-- Each message is handled once, and one person's messages are handled one at a time. Changing any notification setting rebuilds the channels: the message being handled stops, the queued ones pass to the rebuilt channel once its long connection is up (messages from people no longer on its lists are not handled), and they are dropped if none takes them over within 2 minutes.
+- Each channel, Bot ID, conversation and member has a separate queue. A reload can interrupt a message in progress. The same bot resumes queued messages once it can reply, checking the member list again. Its queue expires if the bot does not return within 2 minutes. Other bots keep their own queues.
 - pt-tools sends a heartbeat every 30 seconds and reconnects when nothing arrives from WeCom for 75 seconds; after a disconnect it waits before connecting again, from about 2 seconds, doubling up to about 2 minutes.
 - When the Bot ID or the Secret is wrong, WeCom refuses the connection and the channel shows Error (异常); pt-tools waits about 1 minute, doubling up to about 10 minutes, before trying again. After correcting them, clicking Save credentials reconnects at once.
 - A bot can have only one long connection at a time: when something else (another pt-tools, or a program such as OpenClaw) connects with the same bot, WeCom drops pt-tools' connection. pt-tools then does not reconnect by itself (reconnecting would drop the other side, and the two would keep taking it from each other) and the channel shows Error; once nothing else uses the bot, click Save credentials in the channel settings to reconnect. When two channels in one pt-tools use the same bot, only the one that started first connects, and the other shows Error.
@@ -259,6 +298,7 @@ Every event has these variables: `event` (event type), `event_name` (event name)
 | `subscribe.downloaded` subscription download                      | `subscription`, `media_type`, `year`, `season`, `episodes`, `torrent_title`, `site`, `quality`, `poster`                                                                                                                                                                                                                                                                                                                                                                |
 | `media.followshow.found` followed show updated                    | `subscription`, `season`, `episodes`, `torrent_title`, `site`, `quality`, `version`, `poster`                                                                                                                                                                                                                                                                                                                                                                           |
 | `media.followshow.waiting` followed show waiting                  | `subscription`, `subscription_id`, `season`, `episodes`, `version`, `days`                                                                                                                                                                                                                                                                                                                                                                                              |
+| `media.followshow.missing` missing episodes                       | `subscription`, `subscription_id`, `season`, `episodes`, `days`, `sites`                                                                                                                                                                                                                                                                                                                                                                                                |
 | `media.followshow.failed` followed show failing                   | `subscription`, `season`, `fails`, `error`                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `media.calendar.today` today's updates                            | `day`, `count` (entries), `in_library` (of them in the library), `items` (each with `title`, `media_type`, `season`, `episode`, `name`, `air_time`, `state`, `state_label`)                                                                                                                                                                                                                                                                                             |
 | `subscribe.douban_failed` Douban wish list fetch failed           | `source`, `fails`, `error`                                                                                                                                                                                                                                                                                                                                                                                                                                              |

@@ -69,6 +69,30 @@ const task = (id: number, freeLevel: string, isFree = false): TaskItem => ({
 });
 
 describe("任务列表的优惠一栏", () => {
+  it("任务卡沿用当时的 H&R 判定，单种来源未知或待核实不显示成无 H&R", async () => {
+    mobileViewport();
+    const items = [
+      { ...task(1, "FREE"), hasHR: true, hr_site: true, hr_marked: false },
+      { ...task(2, "FREE"), hasHR: true, hr_site: false, hr_marked: null },
+      { ...task(3, "FREE"), hasHR: false, hr_unverified: true },
+    ];
+    api.list.mockResolvedValue({ items, total: items.length, page: 1, page_size: 20 });
+    api.stats.mockResolvedValue({
+      total: items.length,
+      active: 0,
+      pushedToday: 0,
+      free: 0,
+      daily: [],
+    });
+    view = mountView(TaskList);
+    await flush();
+    const text = document.querySelector(".cards")?.textContent;
+    expect(text).toContain("整站 H&R · 单种未标");
+    expect(text).toContain("H&R · 单种未知");
+    expect(text).toContain("H&R 待核实");
+    expect(text).not.toContain("无 H&R");
+  });
+
   it("建表默认值 normal 显示普通，旧拼法显示规范名", async () => {
     mobileViewport();
     const items = [

@@ -293,17 +293,22 @@ func (s *Service) finishedState(ctx context.Context, t *models.MediaSubscription
 	return false, false, true
 }
 
-// downloadedIDs 是订阅里下载中、在下载器里已经下完的种子（订阅种子的编号）。
-func (s *Service) downloadedIDs(ctx context.Context, subID uint) (map[uint]bool, error) {
-	var ids []uint
-	if err := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscriptionTorrent{}).
-		Where("subscription_id = ? AND status = ? AND downloaded_at IS NOT NULL", subID, models.MediaSubTorrentDownloading).
-		Pluck("id", &ids).Error; err != nil {
-		return nil, fmt.Errorf("读取订阅的种子失败: %w", err)
+// displayTorrentIDs 一次读出进度、日历要区分的订阅种子编号：已下完的与还不能确认集数的包。
+func (s *Service) displayTorrentIDs(ctx context.Context, subIDs []uint) (downloaded, unconfirmed map[uint]bool, err error) {
+	var rows []models.MediaSubscriptionTorrent
+	if err := s.cfg.DB.WithContext(ctx).Select("id", "downloaded_at", "complete", "covered_episodes", "title", "subtitle").
+		Where("subscription_id IN ? AND status = ? AND (downloaded_at IS NOT NULL OR complete = ?)", subIDs, models.MediaSubTorrentDownloading, true).
+		Find(&rows).Error; err != nil {
+		return nil, nil, fmt.Errorf("读取订阅的种子失败: %w", err)
 	}
-	out := make(map[uint]bool, len(ids))
-	for _, id := range ids {
-		out[id] = true
+	downloaded, unconfirmed = map[uint]bool{}, map[uint]bool{}
+	for _, t := range rows {
+		if t.DownloadedAt != nil {
+			downloaded[t.ID] = true
+		}
+		if unconfirmedPack(t) {
+			unconfirmed[t.ID] = true
+		}
 	}
-	return out, nil
+	return downloaded, unconfirmed, nil
 }

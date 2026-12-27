@@ -46,6 +46,8 @@ type PushTorrentRequest struct {
 	Source string
 	// Meta 是调用方已经知道的种子信息（刷流从搜索结果里带来）；为空时不覆盖库里已有的值。
 	Meta *PushTorrentMeta
+	// ManualHR 只有网页搜索的 H&R 信息，不参加免费资格、体积或入场判断。
+	ManualHR *ManualPushHR
 	// ReuseExistingData 用于转移做种与辅种：数据已经在盘上。强制暂停添加（校验完才开始），
 	// 跳过磁盘预留，站点容量闸门照常（辅种记录里的原种子还在这台下载器里时不占容量，见 siteSeedingUsage）；
 	// 不写种子记录，成功后由调用方更新。
@@ -101,6 +103,7 @@ type PushTorrentRequest struct {
 // （scheduler/cleanup_monitor.go 的 getHRInfoMap 按 has_hr、hr_seed_time_h、torrent_size 判断）。
 // IsFree、FreeLevel、FreeEndTime 只在没有 Snapshot 时用来生成记录用的快照。
 type PushTorrentMeta struct {
+	HRSource    models.HRSource
 	SizeBytes   int64
 	HasHR       bool
 	HRSeedTimeH int
@@ -266,6 +269,11 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		// 停下这一轮）
 		key := PushReseedKey{Site: req.SiteID, Hash: torrentHash, TorrentID: cmp.Or(req.DetailID, req.TorrentID)}
 		if st := PushReseedStateOf(ctx, key); st.Result == "active" && st.DownloaderID == target.ID {
+			if req.ReseedCheck == ReseedCheckForce && req.ManualHR != nil && req.ManualHR.HasHR {
+				if rerr := upsertPushRecordTx(global.GlobalDB.DB, req, torrentHash, true); rerr != nil {
+					return nil, fmt.Errorf("已有辅种任务，补上 H&R 记录失败: %w", rerr)
+				}
+			}
 			msg := cmp.Or(st.Message, "已在下载器 "+target.Name+" 里辅种，这次没有推送")
 			return &PushTorrentResult{
 				TorrentHash: torrentHash, Status: PushStatusReseedQueued, Message: msg,
@@ -284,6 +292,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Infof("[PushTorrent] 种子已存在于下载器中，跳过: site=%s, id=%s, hash=%s, downloader=%s",
 			req.SiteID, req.TorrentID, torrentHash, target.Name)
+		if herr := req.verifyExistingHR(ctx, torrentHash); herr != nil {
+			return nil, herr
+		}
 		// 只更新已有的记录：没有记录说明不是经 pt-tools 推送的，不为编号新建一条
 		mergeTorrentExternalIDs(req.SiteID, req.TorrentID, req.IMDbID, req.DoubanID, req.Media)
 		return &PushTorrentResult{
@@ -360,8 +371,13 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 	// 再去接管或记账；记账写成以后也放开，开始并确认（最多几秒）不占着它
 	unlockPush := func() {}
 	defer func() { unlockPush() }()
-	// 数据已经在盘上时不再占用空间，不走磁盘保护
-	diskProtectOn := record && glErr == nil && glOnly.CleanupDiskProtect && glOnly.CleanupMinDiskSpaceGB > 0
+	// 保底可能被设为 0，刷流仍须留出额外空间。其他推送只看保底，复用已有数据不再占用空间。
+	minGB := max(glOnly.CleanupMinDiskSpaceGB, 0)
+	var headroomGB float64
+	if req.KeepDiskHeadroom {
+		headroomGB = max(glOnly.BrushDiskHeadroomGB, 0)
+	}
+	diskProtectOn := record && glErr == nil && glOnly.CleanupDiskProtect && (minGB > 0 || headroomGB > 0)
 	if diskProtectOn {
 		mu := PushMutex()
 		mu.Lock()
@@ -400,21 +416,16 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		if pushTorrentSize <= 0 && req.Meta != nil && req.Meta.SizeBytes > 0 {
 			pushTorrentSize = req.Meta.SizeBytes
 		}
-		minBytes := int64(glOnly.CleanupMinDiskSpaceGB * 1024 * 1024 * 1024)
-		// 刷流在保底之外再留一段（见 PushTorrentRequest.KeepDiskHeadroom）；其他推送只看保底
-		var headroomBytes int64
-		if req.KeepDiskHeadroom && glOnly.BrushDiskHeadroomGB > 0 {
-			headroomBytes = int64(glOnly.BrushDiskHeadroomGB * 1024 * 1024 * 1024)
-		}
+		minBytes, headroomBytes := int64(minGB*gibiByte), int64(headroomGB*gibiByte)
 		effGB := float64(effectiveFreeBytes) / (1024 * 1024 * 1024)
 		tGB := float64(pushTorrentSize) / (1024 * 1024 * 1024)
 		freeGB := float64(freeSpace) / (1024 * 1024 * 1024)
 		pendingGB := float64(pendingBytes) / (1024 * 1024 * 1024)
 		reservedGB := float64(budget.Reserved()) / (1024 * 1024 * 1024)
 		switch {
-		case effectiveFreeBytes <= minBytes:
+		case minBytes > 0 && effectiveFreeBytes <= minBytes:
 			sLogger().Warnf("[磁盘保护] %s: 磁盘空间不足 (qBit可用 %.1f GB - 下载中待占用 %.1f GB - 本进程预留 %.1f GB = 有效 %.1f GB <= 保底 %.1f GB)，暂停推送: site=%s, id=%s",
-				target.Name, freeGB, pendingGB, reservedGB, effGB, glOnly.CleanupMinDiskSpaceGB, req.SiteID, req.TorrentID)
+				target.Name, freeGB, pendingGB, reservedGB, effGB, minGB, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID, "磁盘空间不足，暂停推送")
 			// 让自动删种提前开始一轮（只在打开了「空间低于下限时紧急清理」时）
 			if glOnly.CleanupEnabled && glOnly.CleanupEmergency {
@@ -423,13 +434,13 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			return &PushTorrentResult{
 				Success:     false,
 				TorrentHash: torrentHash,
-				Message:     fmt.Sprintf("磁盘空间不足 (有效 %.1f GB <= %.1f GB)，暂停推送", effGB, glOnly.CleanupMinDiskSpaceGB),
+				Message:     fmt.Sprintf("磁盘空间不足 (有效 %.1f GB <= %.1f GB)，暂停推送", effGB, minGB),
 				Status:      PushStatusRejectedDisk,
 			}, nil
 		case headroomBytes > 0 && effectiveFreeBytes <= minBytes+headroomBytes:
 			// 只是没到刷流该停的线：空间没低于保底，不触发紧急清理
 			msg := fmt.Sprintf("有效空间 %.1f GB，刷流要在保底 %.1f GB 之外再留 %.1f GB 给追剧等推送，暂停加种",
-				effGB, glOnly.CleanupMinDiskSpaceGB, glOnly.BrushDiskHeadroomGB)
+				effGB, minGB, headroomGB)
 			sLogger().Infof("[磁盘保护] %s: %s: site=%s, id=%s", target.Name, msg, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID, msg)
 			return &PushTorrentResult{
@@ -442,7 +453,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			sLogger().Warnf("[磁盘保护] %s: 种子大小未知但有效空间高于保底线，放行推送: site=%s, id=%s", target.Name, req.SiteID, req.TorrentID)
 		case headroomBytes > 0 && effectiveFreeBytes-pushTorrentSize < minBytes+headroomBytes:
 			msg := fmt.Sprintf("种子体积 %.1f GB、有效空间 %.1f GB，放进去以后会低于保底 %.1f GB 加刷流额外保留 %.1f GB，已跳过",
-				tGB, effGB, glOnly.CleanupMinDiskSpaceGB, glOnly.BrushDiskHeadroomGB)
+				tGB, effGB, minGB, headroomGB)
 			sLogger().Infof("[磁盘保护] %s: %s: site=%s, id=%s", target.Name, msg, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID, msg)
 			return &PushTorrentResult{
@@ -453,7 +464,7 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 			}, nil
 		case effectiveFreeBytes-pushTorrentSize < minBytes:
 			sLogger().Warnf("[磁盘保护] %s: 种子体积 %.1f GB 超过当前可用空间 %.1f GB (有效 - 种子 < 保底 %.1f GB)，已跳过: site=%s, id=%s",
-				target.Name, tGB, effGB, glOnly.CleanupMinDiskSpaceGB, req.SiteID, req.TorrentID)
+				target.Name, tGB, effGB, minGB, req.SiteID, req.TorrentID)
 			recordPushDiskProtectError(req.SiteID, req.TorrentID,
 				fmt.Sprintf("种子体积 %.1f GB 超过当前可用空间 %.1f GB，已跳过", tGB, effGB))
 			return &PushTorrentResult{
@@ -538,6 +549,23 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 	}
 
+	// 已知有 H&R 的手动推送：下载器收下以后、记账以前进程中断，自动清理也要能保护它。
+	if record && req.ManualHR != nil && req.ManualHR.HasHR {
+		res := global.GlobalDB.DB.Model(&models.TorrentInfo{}).
+			Where("site_name = ? AND torrent_id = ? AND hr_unverified = ? AND COALESCE(has_hr, 0) = 0", req.SiteID, req.TorrentID, false).
+			UpdateColumn("hr_unverified", true)
+		if res.Error != nil {
+			release()
+			return nil, fmt.Errorf("写入 H&R 保护失败: %w", res.Error)
+		}
+		if res.RowsAffected > 0 {
+			if undo == nil {
+				undo = map[string]any{}
+			}
+			undo["hr_unverified"] = false
+		}
+	}
+
 	// 推送种子到下载器
 	// 下载器支持按 ctx 添加时用它：调用方的超时、关闭时的取消能让上传停下
 	var result downloader.AddTorrentResult
@@ -618,6 +646,9 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		}
 		sLogger().Infof("[PushTorrent] 下载器里已有这个种子，跳过: site=%s, id=%s, hash=%s, downloader=%s",
 			req.SiteID, req.TorrentID, torrentHash, target.Name)
+		if herr := req.verifyExistingHR(ctx, torrentHash); herr != nil {
+			return nil, herr
+		}
 		return &PushTorrentResult{
 			Success:     true,
 			Skipped:     true,
@@ -642,6 +673,10 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		taskID = torrentHash
 	}
 	cols := pushedColumns(target, taskID, req.Policy, snap, decision)
+	if hr := req.ManualHR; hr != nil && hr.HasHR {
+		maps.Copy(cols, hr.columns())
+		cols["hr_unverified"] = false
+	}
 	maps.Copy(cols, FreshAddColumns())
 	if snap == nil {
 		maps.Copy(cols, staleFreeColumns(req.Policy.Now()))
@@ -767,6 +802,12 @@ func (k *keyedMutex) lock(key string) (unlock func()) {
 // upsertPushRecord 建或更新这次推送的种子记录（站点 + 编号）：标题、标签、分类、来源，调用方给了的体积与 H&R。
 // 不写推送状态与免费资格：那些在加入成功以后写。
 func upsertPushRecord(req PushTorrentRequest, torrentHash string) error {
+	return global.GlobalDB.WithTransaction(func(tx *gorm.DB) error {
+		return upsertPushRecordTx(tx, req, torrentHash, false)
+	})
+}
+
+func upsertPushRecordTx(tx *gorm.DB, req PushTorrentRequest, torrentHash string, onlyHR bool) error {
 	now := time.Now()
 	source := req.Source
 	if source == "" {
@@ -786,17 +827,36 @@ func upsertPushRecord(req PushTorrentRequest, torrentHash string) error {
 	updateCols := []string{"torrent_hash", "title", "tag", "category", "is_downloaded", "last_check_time", "download_source"}
 	if m := req.Meta; m != nil {
 		torrentInfo.TorrentSize = m.SizeBytes
+		torrentInfo.HRSource = m.HRSource
 		torrentInfo.HasHR = m.HasHR
 		torrentInfo.HRSeedTimeH = m.HRSeedTimeH
-		updateCols = append(updateCols, "torrent_size", "has_hr", "hr_seed_time_h")
+		updateCols = append(updateCols, "torrent_size")
 	}
-	err := global.GlobalDB.WithTransaction(func(tx *gorm.DB) error {
-		// 使用 upsert 创建或更新记录
-		return tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},
-			DoUpdates: clause.AssignmentColumns(updateCols),
-		}).Create(torrentInfo).Error
-	})
+	updates := clause.AssignmentColumns(updateCols)
+	// 新任务保存当次判定。已有记录只能补强，不能因切换策略或后一次搜索漏标而解除保护。
+	if m := req.Meta; m != nil && m.HasHR {
+		hr := ManualPushHR{Source: m.HRSource, HasHR: true, SeedTimeH: m.HRSeedTimeH}
+		updates = append(updates, clause.Assignments(hr.columns())...)
+	}
+	if hr := req.ManualHR; hr != nil && !hr.HasHR {
+		torrentInfo.HRSource = hr.Source
+	}
+	// 改为辅种：登记任务时就记下标记，后续不会走普通推送的成功记账。
+	if hr := req.ManualHR; req.ReseedCheck == ReseedCheckForce && hr != nil && hr.HasHR {
+		torrentInfo.HRSource = hr.Source
+		torrentInfo.HasHR, torrentInfo.HRSeedTimeH = true, hr.SeedTimeH
+		if onlyHR {
+			// 任务已经在进行，只补标，保留原来的标题、来源等。
+			updates = nil
+		}
+		cols := hr.columns()
+		cols["hr_unverified"] = false
+		updates = append(updates, clause.Assignments(cols)...)
+	}
+	err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "site_name"}, {Name: "torrent_id"}},
+		DoUpdates: updates,
+	}).Create(torrentInfo).Error
 	if err != nil {
 		return fmt.Errorf("保存种子记录失败: %w", err)
 	}
@@ -956,7 +1016,7 @@ func pushedColumns(target pushTarget, taskID string, policy AdmissionPolicy, sna
 // SnapshotColumns 是一份资格快照对应的种子记录列（每次读到站点详情都整套写入，不留旧值）。
 func SnapshotColumns(s v2.PromotionSnapshot) map[string]any {
 	f := snapshotFieldsOf(s)
-	return map[string]any{
+	cols := map[string]any{
 		"is_free":            f.isFree,
 		"free_level":         f.level,
 		"free_end_time":      f.end,
@@ -965,6 +1025,11 @@ func SnapshotColumns(s v2.PromotionSnapshot) map[string]any {
 		"free_status_source": f.source,
 		"free_status_error":  f.errText,
 	}
+	// 站点后来才补上标记时，RSS 复查、暂存重验和已推送记录都要补强；缺失时不清除。
+	if s.HRMarked {
+		cols["hr_marked"], cols["has_hr"] = true, true
+	}
+	return cols
 }
 
 // snapshotFields 是快照落到种子记录上的取值：is_free 包括结束时间未知的免费（是否放行看 free_validity），

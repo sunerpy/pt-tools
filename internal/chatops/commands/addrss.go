@@ -377,9 +377,10 @@ func setAddrssSession(ctx context.Context, src chatops.Source, st addrssWizardSt
 		return okReply(prompt), nil
 	}
 	stateData := string(data)
-	getServices().Sessions.Set(src.ChannelType, src.ChannelConfID, src.ChannelUserID, chatops.SessionState{
-		Step: st.Step,
-		Data: stateData,
+	getServices().Sessions.SetFor(src, chatops.SessionState{
+		AdminOnly: true,
+		Step:      st.Step,
+		Data:      stateData,
 		Handler: func(ctx context.Context, args []string, fsrc chatops.Source) (chatops.Reply, error) {
 			return addrssStepHandler(ctx, args, fsrc, stateData)
 		},

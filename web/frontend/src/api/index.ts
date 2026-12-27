@@ -146,6 +146,10 @@ export interface SiteConfig {
   upload_limit_kbs?: number;
   download_limit_kbs?: number;
   seeding_capacity_gb?: number;
+  /** 站点定义里的整站 H&R，与用户选择的判定策略分开 */
+  readonly hr_site?: boolean;
+  /** 只按单种标记判定，默认同时看整站要求 */
+  hr_mark_only?: boolean;
   /** 站点规则里没有 H&R 做种要求时用户填的（小时），0 = 不知道 */
   hr_seed_time_h?: number;
   /** 站点规则里已经写了 H&R 做种要求（这时不用填 hr_seed_time_h） */
@@ -169,7 +173,13 @@ export interface SiteConfig {
   remind_before_days?: number;
 }
 
-export interface TaskItem {
+/** 记录创建时的两项事实。旧记录没有单种来源，不能由判定结果倒推。 */
+export interface HRSource {
+  hr_site?: boolean;
+  hr_marked?: boolean | null;
+}
+
+export interface TaskItem extends HRSource {
   id: number;
   siteName: string;
   title: string;
@@ -199,6 +209,8 @@ export interface TaskItem {
   pauseOnFreeEnd?: boolean;
   pausePlannedAt?: string | null; // 计划暂停时间（结束时间减提前量）
   freeEndFailures?: number; // 到期暂停连续失败次数
+  hasHR?: boolean;
+  hr_unverified?: boolean;
 }
 
 export interface TaskListResponse {
@@ -692,9 +704,17 @@ export const sitesApi = {
   /** site 是这条 RSS 所属的站点：站点代理按它判定走不走代理 */
   testRssLink: (url: string, site?: string) =>
     api.post<RSSLinkTestResult>("/api/rss/test", site ? { url, site } : { url }),
+  /** 普通保存会保留旧 Cookie。明确清除时只改这一个字段，避免覆盖 RSS 和其他凭据。 */
+  clearCookie: (name: string) =>
+    api.post("/api/app/v1/config/sites/changes", {
+      op: "update",
+      id: name,
+      values: { cookie: "" },
+    }),
   listLoginStates: () => api.get<SiteLoginState[]>("/api/sites/login-state"),
   get: (name: string) => api.get<SiteConfig>(`/api/sites/${name}`),
-  save: (name: string, data: SiteConfig) => api.post<void>(`/api/sites/${name}`, data),
+  save: (name: string, { hr_site: _hrSite, ...data }: SiteConfig) =>
+    api.post<void>(`/api/sites/${name}`, data),
   delete: (name: string) => api.delete<void>(`/api/sites?name=${encodeURIComponent(name)}`),
   deleteRss: (name: string, id: number) =>
     api.delete<void>(`/api/sites/${name}?id=${encodeURIComponent(id.toString())}`),
@@ -1525,7 +1545,10 @@ export interface SearchTorrentItem {
   isFree: boolean;
   discountLevel?: string;
   discountEndTime?: number;
+  /** 关键字搜索的 hasHR 只表示单种标记 */
   hasHR?: boolean;
+  hr_site?: boolean;
+  hr_mark_only?: boolean;
   /** 站点给了 info hash 时有（小写或大写的十六进制） */
   infoHash?: string;
   sourceSite: string;
@@ -2515,10 +2538,10 @@ export interface WebhookPreviewResult {
 }
 
 /**
- * 飞书应用机器人「扫码一键创建」的状态：pending 等扫码与确认；saving 飞书已经建好应用、正在保存通道（这一步不能取消）；
+ * 飞书应用机器人、企业微信智能机器人的扫码状态：pending 等扫码与确认；saving 正在保存通道（这一步不能取消）；
  * done 通道建好（conf_id 是通道编号，message 不为空时是绑定没成之类的提示）；denied / expired / canceled / failed 的原因在 message。
  */
-export type FeishuRegisterState =
+export type BotRegisterState =
   | "pending"
   | "saving"
   | "done"
@@ -2527,37 +2550,62 @@ export type FeishuRegisterState =
   | "canceled"
   | "failed";
 
-/** 开始一键创建的回应：链接（带一次性的 user_code）与二维码只在这里给一次，编号用来查状态与取消 */
-export interface FeishuRegisterStart {
+/** 二维码只在开始时给一次，编号用来查状态与取消。只有飞书还会给在浏览器打开的链接 */
+export interface BotRegisterStart {
   id: string;
-  url: string;
-  /** 链接的二维码（SVG 文本） */
+  url?: string;
   qr_svg: string;
   expires_at: string;
-  state: FeishuRegisterState;
+  state: BotRegisterState;
 }
 
-/** 一次一键创建的状态：不带链接与二维码，也不带 App Secret */
-export interface FeishuRegisterStatus {
+/** 查状态与取消都不带二维码、链接和密钥 */
+export interface BotRegisterStatus {
   id: string;
-  state: FeishuRegisterState;
+  state: BotRegisterState;
   expires_at: string;
+  /** 仅飞书 */
   app_id?: string;
   conf_id?: number;
   message?: string;
 }
 
-export const chatopsApi = {
-  /** 飞书应用机器人的扫码一键创建：同一时间只有一个，查状态与取消都按开始时给的编号 */
-  feishuRegister: {
-    start: (name: string) =>
-      api.post<FeishuRegisterStart>("/api/chatops/feishu-app/register", { name }),
+/** 仅网页登录后可查。核对码供本人核对，提交时只传内存中的一次性票据。 */
+export interface WeComSetup {
+  has_admin: boolean;
+  has_recipient: boolean;
+  runtime_state?: NotificationConfig["runtime_state"];
+  candidates: { code: string; ticket: string; expires_at: string }[];
+}
+
+function botRegister(channel: "feishu-app" | "wecom-aibot") {
+  const path = `/api/chatops/${channel}/register`;
+  return {
+    start: (name: string) => api.post<BotRegisterStart>(path, { name }),
+    // 轮询会等上一次请求返回。单次请求也要有上限，否则断网时整个对话框都无法继续。
     status: (id: string) =>
-      api.get<FeishuRegisterStatus>(`/api/chatops/feishu-app/register/${encodeURIComponent(id)}`),
-    cancel: (id: string) =>
-      api.post<FeishuRegisterStatus>(
-        `/api/chatops/feishu-app/register/${encodeURIComponent(id)}/cancel`,
-      ),
+      api.get<BotRegisterStatus>(`${path}/${encodeURIComponent(id)}`, {
+        signal: AbortSignal.timeout(10_000),
+      }),
+    cancel: (id: string) => api.post<BotRegisterStatus>(`${path}/${encodeURIComponent(id)}/cancel`),
+  };
+}
+
+export const chatopsApi = {
+  feishuRegister: botRegister("feishu-app"),
+  wecomRegister: botRegister("wecom-aibot"),
+  wecomSetup: {
+    status: (id: number, signal: AbortSignal) =>
+      api.get<WeComSetup>(`/api/chatops/notifications/${id}/wecom-setup`, {
+        signal,
+        cache: "no-store",
+      }),
+    confirm: (id: number, ticket: string) =>
+      request<{ status: "ok" }>(`/api/chatops/notifications/${id}/wecom-setup`, {
+        method: "POST",
+        body: JSON.stringify({ ticket }),
+        signal: AbortSignal.timeout(15_000),
+      }),
   },
   templates: {
     list: () => api.get<NotifyTemplateCatalog>("/api/chatops/templates"),
@@ -2579,9 +2627,10 @@ export const chatopsApi = {
       );
       return (raw || []).map(unpackNotificationResponse);
     },
-    get: async (id: number) => {
+    get: async (id: number, signal?: AbortSignal) => {
       const raw = await api.get<NotificationConfig & { config_json?: unknown }>(
         `/api/chatops/notifications/${id}`,
+        { signal },
       );
       return unpackNotificationResponse(raw);
     },
@@ -2960,7 +3009,7 @@ export interface BrushTask extends BrushTaskConfig {
 
 export type BrushTorrentState = "active" | "removed" | "gone";
 
-export interface BrushTorrent {
+export interface BrushTorrent extends HRSource {
   id: number;
   task_id: number;
   info_hash: string;
@@ -5299,8 +5348,10 @@ export interface MediaSearchMember {
   free: boolean;
   /** 免费还剩几秒；不知道结束时间时没有 */
   free_left_seconds?: number;
-  /** 有 H&R 要求（种子自己有，或者站点整站有）；hr_hours 是要做种几小时，不知道时没有 */
+  /** 按站点策略判定后的 H&R 要求。登记或推送时只回传原始的 hr_marked */
   hr: boolean;
+  hr_site?: boolean;
+  hr_marked?: boolean;
   hr_hours?: number;
   url?: string;
   download_url?: string;
@@ -5605,6 +5656,14 @@ export interface DeleteSelector {
 }
 
 /** 删除预览里的一条库文件（整理记录）：state 是 ours（当初放的）、missing（不在了）、changed（换成了别的，删的时候留着） */
+export interface DeleteRelatedFile {
+  path: string;
+  kind: "subtitle" | "meta" | "disc";
+  state: "ours" | "missing" | "changed" | "unknown";
+  /** 整个目录共用，删到目录内不再有视频时再清理。 */
+  conditional?: boolean;
+}
+
 export interface DeleteFile {
   id: number;
   path: string;
@@ -5615,7 +5674,10 @@ export interface DeleteFile {
   season: number;
   episode: number;
   episode_end: number;
-  state: "ours" | "missing" | "changed";
+  state: DeleteRelatedFile["state"];
+  related_files?: DeleteRelatedFile[];
+  /** 已核对的可删文件摘要，空数组表示只有记录可以删除。 */
+  removal_keys?: string[];
   deletable: boolean;
   note?: string;
   downloader_id?: number;
@@ -5627,8 +5689,12 @@ export interface DeleteFile {
  * （默认不勾）；shares 是同一台下载器里和它共用数据的种子
  */
 export interface DeleteTorrent extends ItemTorrent {
+  /** 下载任务及位置的摘要，提交时原样返回供主机复查。 */
+  location_key?: string;
   /** 种子的数据在下载器里的路径（内容路径，没有时是保存路径 + 名字）：连数据删时删的就是它 */
   path?: string;
+  /** 下载数据本身也是库文件时的记录编号，普通硬链接的两个路径各自独立。 */
+  library_file_ids?: number[];
   rule?: string;
   why?: string;
   covers_more: boolean;
@@ -5660,8 +5726,12 @@ export type DeleteSubscriptionAction = "pause" | "delete" | "keep";
  */
 export interface DeleteRequest extends DeleteSelector {
   history_ids: number[];
+  /** 预览里的全部订阅编号。空数组表示当时没有订阅，变更后必须重新预览。 */
+  expected_subscription_ids: number[];
+  /** 选中记录的可删文件摘要。未提供时兼容旧版预览。 */
+  expected_removal_keys?: string[];
   allow_existing: boolean;
-  torrents: (TorrentKey & { delete_data: boolean })[];
+  torrents: (TorrentKey & { delete_data: boolean; location_key?: string })[];
   confirm_protected: TorrentKey[];
   subscription: DeleteSubscriptionAction;
   purge?: boolean;
@@ -5750,6 +5820,7 @@ export interface LinkedTorrent {
 
 /** 查找结果里的关联种子现在的样子：不在下载器里了的 present 为假；能不能删按保护规则 */
 export interface LinkedTorrentView extends LinkedTorrent {
+  location_key?: string;
   present: boolean;
   deletable: boolean;
   rule?: string;
@@ -5776,8 +5847,12 @@ export interface LinkScan {
   partial: LinkedTorrent[];
   /** 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载） */
   unreachable: string[];
-  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按种子名、文件名与大小判断） */
+  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，按文件列表中的文件名和大小核对） */
   notes: string[];
+  /** 查找和复查已经确定要保留的文件，目录或种子后来变动也不扩大删除范围。 */
+  retained_paths?: { path: string; reason: string }[];
+  /** 按实际路径分组，一组内任一种子要保留数据就不能删除这组的文件。 */
+  shared_data?: TorrentKey[][];
   /** 做完以后复查出的、不管怎么勾都只删种子、数据留着的种子与原因 */
   keep_data?: { downloader_id: number; hash: string; reason: string }[];
   /** 其他位置的链接数与它们的大小（不算 kept） */
@@ -5957,7 +6032,7 @@ export const subscribeApi = {
 export type FreeWatchStatus = "watching" | "pushed" | "expired" | "canceled" | "failed";
 
 /** 一条等免费：免费了才推送到记下的下载器与路径 */
-export interface FreeWatch {
+export interface FreeWatch extends HRSource {
   id: number;
   site_name: string;
   torrent_id: string;

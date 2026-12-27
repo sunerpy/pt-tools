@@ -46,6 +46,15 @@ func (s *ConfigStore) EncryptCookie(plain string) (string, error) {
 	return cipherText, nil
 }
 
+// encryptSiteCookie 在加密前按站点定义校验、裁剪显式提交的 Cookie，失败时不改现有设置。
+func (s *ConfigStore) encryptSiteCookie(site models.SiteGroup, raw string) (string, error) {
+	cookie, err := v2.PrepareSiteCookie(string(site), raw)
+	if err != nil {
+		return "", err
+	}
+	return s.EncryptCookie(cookie)
+}
+
 func (s *ConfigStore) DecryptCookie(cipherText string) (string, error) {
 	if err := s.ensureCookieKeyAvailable(); err != nil {
 		return "", err
@@ -544,7 +553,7 @@ func (s *ConfigStore) UpsertSite(site models.SiteGroup, sc models.SiteConfig) (u
 	if strings.TrimSpace(sc.Cookie) == "" {
 		row.CookieEncrypted = ""
 	} else {
-		cookieCipherText, err := s.EncryptCookie(sc.Cookie)
+		cookieCipherText, err := s.encryptSiteCookie(site, sc.Cookie)
 		if err != nil {
 			return 0, err
 		}
@@ -759,7 +768,7 @@ func (s *ConfigStore) UpsertSiteWithRSS(site models.SiteGroup, sc models.SiteCon
 		// Cookie 只以密文落库；旧的明文列不再写入，存量明文由 v11 迁移清除。
 		row.Cookie = ""
 		if strings.TrimSpace(sc.Cookie) != "" {
-			cookieCipherText, err := s.EncryptCookie(sc.Cookie)
+			cookieCipherText, err := s.encryptSiteCookie(site, sc.Cookie)
 			if err != nil {
 				return err
 			}
@@ -772,6 +781,10 @@ func (s *ConfigStore) UpsertSiteWithRSS(site models.SiteGroup, sc models.SiteCon
 		row.UploadLimitKBs = sc.UploadLimitKBs
 		row.DownloadLimitKBs = sc.DownloadLimitKBs
 		row.SeedingCapacityGB = sc.SeedingCapacityGB
+		// 旧客户端与仅保存凭据的调用不传判定方式，保留已有选择。
+		if sc.HRMarkOnly != nil {
+			row.HRMarkOnly = *sc.HRMarkOnly
+		}
 		row.HRSeedTimeH = max(sc.HRSeedTimeH, 0)
 		row.HRUploadRatio = sc.HRUploadRatio
 		row.PreferredURL = preferredURL
@@ -1107,6 +1120,10 @@ func (s *ConfigStore) SetSiteCookies(ctx context.Context, cookies map[models.Sit
 	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, n := range names {
 			sg := models.SiteGroup(n)
+			if !v2.AllowsCookieSync(n) {
+				failed[sg] = errors.New("这个站点的 Cookie 只能在站点设置中手动填写")
+				continue
+			}
 			cookie := strings.TrimSpace(cookies[sg])
 			if cookie == "" {
 				failed[sg] = errors.New("Cookie 为空")

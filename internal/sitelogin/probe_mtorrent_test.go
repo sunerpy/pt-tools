@@ -147,3 +147,11 @@ func TestProbeMTorrentClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestMTorrentProbeMissingAccessIsNotSpecificToMTeam(t *testing.T) {
+	def := &v2.SiteDefinition{ID: "colapt", Schema: v2.SchemaMTorrent}
+	result := ClassifyUserInfo(def, v2.UserInfo{Username: "example"}, nil, nil)
+	assert.Equal(t, PARSE_ERROR, result.Status)
+	assert.NotContains(t, result.Diagnostic, "M-Team")
+	assert.Contains(t, result.Diagnostic, "最近访问")
+}

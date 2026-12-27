@@ -318,10 +318,14 @@ func subscribeNotifier(n *scheduler.MonitorNotifier) subscribe.Notifier {
 		if no.ImageURL != "" {
 			text += "\n" + no.ImageURL
 		}
-		_, err := n.Enqueue(ctx, scheduler.MonitorNotifyEntry{
+		entry := scheduler.MonitorNotifyEntry{
 			Source: "media", Subject: subject, Kind: no.Kind, EventKey: no.EventKey,
 			Title: no.Title, Text: text, ConfIDs: no.Channels, Event: no.Event,
-		})
+		}
+		if no.Kind == subscribe.NoticeFollowMissing {
+			return n.EnqueueRequired(ctx, no.EnqueueTx, entry)
+		}
+		_, err := n.Enqueue(ctx, entry)
 		return err
 	}
 }

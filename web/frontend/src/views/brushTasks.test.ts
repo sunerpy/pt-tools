@@ -953,6 +953,36 @@ describe("刷流任务页", () => {
     expect(document.body.textContent).not.toContain("Stale.Active");
   });
 
+  it("种子抽屉按入场记录区分单种、整站和旧记录，单种策略下仍显示整站事实", async () => {
+    await mountPage([task()]);
+    const items = [
+      { has_hr: true, hr_site: false, hr_marked: true },
+      { has_hr: false, hr_site: true, hr_marked: false },
+      { has_hr: true, hr_site: false, hr_marked: null },
+    ].map((source, i) => ({
+      ...source,
+      id: i + 1,
+      title: `Show.${i}`,
+      state: "active",
+      size_bytes: 1,
+      discount: "FREE",
+      progress: 0.4,
+      ratio: 0,
+      uploaded: 0,
+      added_at: "2026-10-06T08:00:00Z",
+    }));
+    api.torrents.mockResolvedValue({ items, total: items.length });
+    await vi.waitFor(() =>
+      expect(document.querySelector("[aria-label='HDSky 刷流 的种子']")).not.toBeNull(),
+    );
+    document.querySelector<HTMLButtonElement>("[aria-label='HDSky 刷流 的种子']")!.click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".brush-titem")).toHaveLength(3));
+    const rows = [...document.querySelectorAll(".brush-titem")].map((row) => row.textContent);
+    expect(rows[0]).toContain("单种 H&R");
+    expect(rows[1]).toContain("整站有 · 单种未标 · 无 H&R");
+    expect(rows[2]).toContain("H&R · 单种未知");
+  });
+
   it("种子抽屉：刷流暂停着的种子写出暂停时刻（#932 P3）", async () => {
     await mountPage([task()]);
     api.torrents.mockResolvedValue({

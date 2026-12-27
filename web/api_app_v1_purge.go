@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"regexp"
@@ -41,6 +42,9 @@ type AppPurgeTorrent struct {
 	OtherBytes   int64    `json:"other_bytes,omitempty"`
 	// KeepData 不为空时这个种子删的时候只删种子、数据留着（写原因）
 	KeepData string `json:"keep_data,omitempty"`
+	// 仅在本次查找内有效。用分组编号、同位置标志支持勾选联动，无需把路径发给 App。
+	DataGroup       int  `json:"data_group,omitempty"`
+	UsesLibraryPath bool `json:"uses_library_path,omitempty"`
 }
 
 // AppPurgeFile 是这个种子整理进库的一个文件（名字、所在的媒体库、整理方式、大小、季集）；deletable 为假时这次不删，note 写原因。
@@ -390,11 +394,17 @@ func scrubberOf(v *subscribe.TorrentPurgeScan) appScrubber {
 			paths = append(paths, src.Path)
 		}
 	}
+	for _, held := range v.RetainedPaths {
+		paths = append(paths, held.Path)
+	}
 	for _, k := range v.Kept {
 		paths = append(paths, k.Path, k.Root)
 	}
 	for _, r := range v.Records {
 		paths = append(paths, r.TargetPath)
+		for _, f := range r.RelatedFiles {
+			paths = append(paths, f.Path)
+		}
 	}
 	for _, p := range v.Problems {
 		paths = append(paths, p.Path)
@@ -420,23 +430,119 @@ func targetName(t hardlink.Target) string {
 	return t.Key
 }
 
+// appPurgeChoices 只复用主机复查过的路径和任务关系。App 不需要自己通过文件名猜测同一位置。
+type appPurgeChoices struct {
+	groups   map[string]int
+	keep     map[string]string
+	retained map[string]string
+	blocked  bool
+}
+
+func appPurgeChoicesFor(v *subscribe.TorrentPurgeScan) appPurgeChoices {
+	plan := appPurgeChoices{groups: map[string]int{}, keep: map[string]string{}, retained: map[string]string{}}
+	for _, h := range v.RetainedPaths {
+		plan.retained[h.Path] = h.Reason
+		if v.LibraryPaths[h.Path] {
+			plan.blocked = true
+		}
+	}
+	for _, k := range v.KeepData {
+		plan.keep[organize.TorrentUseKey(k.DownloaderID, k.Hash)] = k.Reason
+	}
+	for _, l := range v.LinkedTorrents {
+		if !l.Present {
+			plan.keep[organize.TorrentUseKey(l.DownloaderID, l.Hash)] = "任务已经变化，本次保留原文件"
+		}
+	}
+	for i, group := range v.SharedData {
+		fixed := false
+		for _, t := range group {
+			key := organize.TorrentUseKey(t.DownloaderID, t.Hash)
+			plan.groups[key] = i + 1
+			fixed = fixed || plan.keep[key] != ""
+		}
+		// 同一组内有确定保留数据的任务，所有成员都只能删种子。
+		if fixed {
+			for _, t := range group {
+				k := organize.TorrentUseKey(t.DownloaderID, t.Hash)
+				if plan.keep[k] == "" {
+					plan.keep[k] = "共用文件的其他任务需要保留数据"
+				}
+			}
+		}
+	}
+	for k := range plan.keep {
+		if v.UsesLibraryPath[k] {
+			plan.blocked = true
+		}
+	}
+	for _, l := range v.LinkedTorrents {
+		if reason := plan.keep[organize.TorrentUseKey(l.DownloaderID, l.Hash)]; reason != "" {
+			for _, p := range l.Paths {
+				if plan.retained[p] == "" {
+					plan.retained[p] = reason
+				}
+			}
+		}
+	}
+	// 已有 used_by 和 partial/unknown 能让旧客户端直接识别这些链接，保留这部分列表。
+	for _, l := range slices.Concat(v.Partial, v.Unknown) {
+		for _, p := range l.Paths {
+			delete(plan.retained, p)
+		}
+	}
+	return plan
+}
+
+// appPurgeFileNotes 只展示文件名。共享的海报可能记在多条整理记录里，按完整路径只列一次。
+func appPurgeFileNotes(records []subscribe.TorrentPurgeRecord) []string {
+	var notes []string
+	seen := make(map[string]bool)
+	for _, r := range records {
+		if !r.Deletable {
+			continue
+		}
+		for _, f := range r.RelatedFiles {
+			if f.Path == "" || seen[f.Path] {
+				continue
+			}
+			seen[f.Path] = true
+			action := "无法核实，保留"
+			switch f.State {
+			case organize.FileOurs:
+				action = "随库记录删除"
+				if f.Conditional {
+					action = "目录中没有视频时才删除"
+				}
+			case organize.FileChanged:
+				action = "文件已更换，保留"
+			case organize.FileMissing:
+				action = "文件已不存在"
+			}
+			notes = append(notes, action+" "+appRedactAddr(baseOf(f.Path)))
+		}
+	}
+	return notes
+}
+
 // appPurgeScanView 把查找换成 App 的样子：只给文件名与根目录的名字。
 func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurgeScan) AppPurgeScan {
 	sc := scrubberOf(v)
 	out := AppPurgeScan{
 		ID: v.ID, Status: v.Status, Scanned: v.Scanned, Error: sc.scrub(v.Error), Incomplete: v.Incomplete, Unsupported: v.Unsupported,
 		Related: []AppPurgeTorrent{}, Partial: []AppPurgeTorrent{}, Unknown: []AppPurgeTorrent{}, Files: []AppPurgeFile{}, Extras: []AppPurgeExtra{},
-		Kept: []AppPurgeKept{}, ExtraBytes: v.ExtraBytes, Subscriptions: []AppPurgeSubscription{}, Unreachable: []string{}, Notes: []string{},
+		Kept: []AppPurgeKept{}, Subscriptions: []AppPurgeSubscription{}, Unreachable: []string{}, Notes: []string{},
 	}
-	keep := map[string]string{}
-	for _, k := range v.KeepData {
-		keep[organize.TorrentUseKey(k.DownloaderID, k.Hash)] = k.Reason
+	plan := appPurgeChoicesFor(v)
+	if plan.blocked {
+		out.Unreachable = append(out.Unreachable, "库文件与必须保留的数据在同一位置，请检查下载器和路径映射")
 	}
 	view := func(l subscribe.LinkedView) AppPurgeTorrent {
+		key := organize.TorrentUseKey(l.DownloaderID, l.Hash)
 		t := AppPurgeTorrent{
 			DownloaderID: l.DownloaderID, Downloader: l.Downloader, Hash: l.Hash, Name: l.Name, Present: l.Present, Deletable: l.Deletable,
 			Why: sc.scrub(l.Why), Files: []string{}, Other: l.Other, OtherBytes: l.OtherBytes,
-			KeepData: sc.scrub(keep[organize.TorrentUseKey(l.DownloaderID, l.Hash)]),
+			KeepData: sc.scrub(plan.keep[key]), DataGroup: plan.groups[key], UsesLibraryPath: v.UsesLibraryPath[key],
 		}
 		for _, p := range l.Paths {
 			t.Files = append(t.Files, baseOf(p))
@@ -487,7 +593,17 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 		use(l)
 	}
 	for _, t := range v.Targets {
+		counted := false
 		for _, l := range t.Extra {
+			// 旧客户端会把没有使用者的链接算作一起删除。固定保留的单列在说明里。
+			if why := plan.retained[l.Path]; why != "" {
+				out.Notes = append(out.Notes, fmt.Sprintf("本次保留 %s/%s（%s）", baseOf(l.Root), baseOf(l.Path), sc.scrub(why)))
+				continue
+			}
+			if !counted {
+				out.ExtraBytes += t.Size
+				counted = true
+			}
 			used := append([]AppPurgeKey{}, users[l.Path]...)
 			out.Extras = append(out.Extras, AppPurgeExtra{Name: baseOf(l.Path), Root: baseOf(l.Root), Size: t.Size, UsedBy: used})
 		}
@@ -505,6 +621,7 @@ func (s *Server) appPurgeScanView(ctx context.Context, v *subscribe.TorrentPurge
 	for _, u := range v.Unreachable {
 		out.Unreachable = append(out.Unreachable, sc.scrub(u))
 	}
+	out.Notes = append(out.Notes, appPurgeFileNotes(v.Records)...)
 	for _, n := range v.Notes {
 		out.Notes = append(out.Notes, sc.scrub(n))
 	}

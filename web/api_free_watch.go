@@ -212,6 +212,12 @@ func (s *Server) apiFreeWatchCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictBody(w, r, &in) {
 		return
 	}
+	if searchOrchestrator != nil {
+		if cached, found := searchOrchestrator.CachedTorrent(in.Site, in.TorrentID); found {
+			in.HRKnown = true
+			in.HasHR = in.HasHR || cached.HasHR
+		}
+	}
 	row, err := svc.Create(r.Context(), in)
 	if err != nil {
 		writeFreeWatchError(w, err)
@@ -264,6 +270,7 @@ func enrichFreeWatchItems(items []freewatch.BatchItem, hit func(site, id string)
 				if it.InfoHash == "" {
 					it.InfoHash = c.InfoHash
 				}
+				it.HRKnown = true
 				it.HasHR = it.HasHR || c.HasHR
 				it.Free = it.Free || c.IsFree()
 			}
@@ -273,6 +280,7 @@ func enrichFreeWatchItems(items []freewatch.BatchItem, hit func(site, id string)
 				if it.SizeBytes <= 0 {
 					it.SizeBytes = h.size
 				}
+				it.HRKnown = true
 				it.HasHR = it.HasHR || h.hasHR
 				it.Free = it.Free || h.free
 			}

@@ -264,7 +264,7 @@ func (s *Service) runSearch(ctx context.Context, row models.FreeWatchSearch, dry
 		ri := run.Items[c.run]
 		bi := BatchItem{
 			Site: row.SiteName, TorrentID: c.item.ID, Title: c.item.Title, Subtitle: c.item.Subtitle, SizeBytes: c.item.SizeBytes,
-			HasHR: c.item.HasHR, InfoHash: c.item.InfoHash, Free: c.item.IsFree(),
+			HRKnown: true, HasHR: c.item.HasHR, InfoHash: c.item.InfoHash, Free: c.item.IsFree(),
 			searchID: row.ID, workKey: c.key, replaces: ri.ReplacesID,
 		}
 		if c.item.UploadedAt > 0 {

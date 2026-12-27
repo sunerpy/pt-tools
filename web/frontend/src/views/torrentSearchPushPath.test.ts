@@ -137,6 +137,14 @@ describe("种子搜索：推送时的保存路径", () => {
 });
 
 describe("种子搜索：推送带上 H&R 标记（#936）", () => {
+  it("整站 H&R 在列表生效，推送仍带原始单种标记", async () => {
+    await openPush({ hasHR: false, hr_site: true });
+    expect(document.body.textContent).toContain("整站 H&R · 单种未标");
+    buttonByText("推送").click();
+    await vi.waitFor(() => expect(api.push).toHaveBeenCalledTimes(1));
+    expect(api.push.mock.calls[0]![0].hasHR).toBe(false);
+  });
+
   it("搜索结果标了 H&R 的种子推送时带上 hasHR，后端记进种子记录", async () => {
     await openPush({ hasHR: true });
     buttonByText("推送").click();

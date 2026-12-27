@@ -14,6 +14,7 @@ import {
   type MediaKind,
   type SeasonDetail,
   type SeasonEpisode,
+  type SubscriptionDetail,
   organizeApi,
   subscribeApi,
 } from "@/api";
@@ -33,7 +34,12 @@ import { detailTitle } from "@/composables/useDetailTitle";
 import { useIsMobile } from "@/composables/useIsMobile";
 import { useTmdbImageBase } from "@/composables/useTmdbImageBase";
 import { mediaKindLabel, posterURL, rescrapeOutcome, tmdbPageURL } from "@/utils/media";
-import { type DeletePreset, type DeleteTarget, issueSelector } from "@/utils/mediaDelete";
+import {
+  type DeletePreset,
+  type DeleteTarget,
+  issueSelector,
+  subscriptionDeleteTarget,
+} from "@/utils/mediaDelete";
 import {
   airDayText,
   collapsedCount,
@@ -429,6 +435,18 @@ async function onTorrentCommand(cmd: string, t: ItemTorrent) {
 // ---- 删除（M7） ----
 const deleteOpen = ref(false);
 const deleteTarget = ref<DeleteTarget | null>(null);
+
+// 前进或后退到另一部、另一季时页面组件会复用，旧详情与确认框不能带到新条目。
+watch(
+  () => route.fullPath,
+  () => {
+    subDetailOpen.value = false;
+    subDetailID.value = null;
+    deleteOpen.value = false;
+    deleteTarget.value = null;
+  },
+);
+
 /** 有可删的（库里的文件、种子或订阅）时才给「删除」 */
 const canDeleteItem = computed(() => {
   const d = detail.value;
@@ -456,11 +474,11 @@ function openDelete(preset: DeletePreset, selector?: DeleteTarget["selector"]) {
 }
 
 /** 追剧详情里的「删除」：那个订阅的那一季，默认只删订阅 */
-function deleteFromSub(s: { id: number; season: number }) {
-  openDelete(
-    { kind: "item", subscription: s.id },
-    { media_type: kind.value, tmdb_id: tmdbID.value, season: kind.value === "tv" ? s.season : 0 },
-  );
+function deleteFromSub(s: SubscriptionDetail) {
+  if (s.id !== subDetailID.value || s.media_type !== kind.value || s.tmdb_id !== tmdbID.value)
+    return;
+  deleteTarget.value = subscriptionDeleteTarget(s);
+  deleteOpen.value = true;
 }
 
 /** 剧集的「删除」下拉：删除这一季、删除整部剧（所有季） */
@@ -1183,12 +1201,17 @@ const failedFaces = ref(new Set<string>());
       :season="kind === 'tv' ? subscribeSeason : undefined"
       @saved="load" />
     <SubscriptionDetailDialog
+      v-if="subDetailID !== null"
       v-model="subDetailOpen"
       :id="subDetailID"
       @changed="load"
       @delete="deleteFromSub" />
     <OrganizeDialog v-model="organizeOpen" :target="organizeTarget" @done="load" />
-    <MediaDeleteDialog v-model="deleteOpen" :target="deleteTarget" @done="load" />
+    <MediaDeleteDialog
+      v-if="deleteTarget"
+      v-model="deleteOpen"
+      :target="deleteTarget"
+      @done="load" />
     <BlockDialog
       v-model="blockOpen"
       :torrent-title="blockTarget?.title ?? ''"

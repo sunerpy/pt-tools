@@ -182,6 +182,7 @@ func canRead(site v2.Site) bool {
 
 // CreateInput 是新建一条等免费：要推的种子、推到哪里（同推送弹窗）、等多久。
 type CreateInput struct {
+	HRKnown      bool   `json:"-"` // 只由服务端搜索结果设置
 	Site         string `json:"site"`
 	TorrentID    string `json:"torrent_id"`
 	Title        string `json:"title"`
@@ -281,9 +282,10 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*models.FreeWatch
 		return nil, fmt.Errorf("%w: 这个种子已经在等免费了", ErrInvalid)
 	}
 	now := s.cfg.Now()
+	src, hasHR, hours := s.watchHR(in.Site, in.SizeBytes, in.HasHR, in.HRKnown, in.HRSeedTimeH)
 	row := &models.FreeWatch{
 		SiteName: in.Site, TorrentID: in.TorrentID, Title: in.Title, Subtitle: in.Subtitle, SizeBytes: in.SizeBytes,
-		HasHR: in.HasHR, HRSeedTimeH: in.HRSeedTimeH, DownloaderID: in.DownloaderID, SavePath: in.SavePath,
+		HRSource: src, HasHR: hasHR, HRSeedTimeH: hours, DownloaderID: in.DownloaderID, SavePath: in.SavePath,
 		Category: in.Category, Tags: in.Tags, MediaType: in.MediaType, TMDBID: in.TMDBID, Season: in.Season,
 		Status: models.FreeWatchWatching, NextCheckAt: &now, ExpiresAt: now.Add(time.Duration(in.Days) * 24 * time.Hour),
 		Message: "等第一次检查", Source: SourceManual, CreatedAt: now, UpdatedAt: now,
@@ -516,7 +518,7 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		s.failed(ctx, w, "读不到种子现在的优惠", r)
 		return true
 	}
-	s.recordDiscount(ctx, w, snap)
+	s.recordDiscount(ctx, &w, snap)
 	policy := ptinternal.AdmissionPolicy{
 		RequireFree: true, PauseOnFreeEnd: true, SafetyMargin: s.cfg.SafetyMargin(),
 		SourceKind: ptinternal.SourceKindFreeWatch, AttemptStart: attempt, Clock: s.cfg.Now,
@@ -532,6 +534,13 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 		return true
 	}
 	parsed, perr := v2.ParseTorrent(data)
+	if perr == nil && w.HasHR && parsed.Size > 0 && parsed.Size != w.SizeBytes {
+		// 登记时可能只有列表估值，推送前用种子文件复核分档时长和上传量基数。
+		w.SizeBytes = parsed.Size
+		if def, ok := v2.GetDefinitionRegistry().Get(w.SiteName); ok {
+			w.HRSeedTimeH = max(w.HRSeedTimeH, def.CalcHRSeedTimeH(parsed.Size))
+		}
+	}
 	if perr == nil && w.KnownHash == "" {
 		// 推送以前记下哈希：推送报错、种子其实加进去了时，之后不读详情也能在选的下载器里认出它（见 ownPushPending）；
 		// 这一次连续失败到了上限时也要用（见 failed）
@@ -552,7 +561,7 @@ func (s *Service) check(ctx context.Context, id uint, r *roundState) bool {
 	req := ptinternal.PushTorrentRequest{
 		SiteID: w.SiteName, TorrentID: w.TorrentID, TorrentData: data, Title: w.Title, Category: w.Category, Tags: w.Tags,
 		SavePath: w.SavePath, DownloaderID: w.DownloaderID, Source: ptinternal.SourceKindFreeWatch,
-		Meta:   &ptinternal.PushTorrentMeta{SizeBytes: w.SizeBytes, HasHR: w.HasHR, HRSeedTimeH: w.HRSeedTimeH},
+		Meta:   &ptinternal.PushTorrentMeta{HRSource: w.HRSource, SizeBytes: w.SizeBytes, HasHR: w.HasHR, HRSeedTimeH: w.HRSeedTimeH},
 		Policy: policy, Snapshot: snap, ReseedCheck: ptinternal.ReseedCheckAuto,
 	}
 	if w.TMDBID > 0 {
@@ -678,8 +687,17 @@ const pushBudget = 45 * time.Second
 
 // recordDiscount 记下这次读到的优惠与结束时间（没有优惠、长期免费时结束时间为空）；读到免费时记下第一次免费的时间，之后不改
 // （免费但结束时间未知也算变免费，只是门禁不放行）。出错只记日志。
-func (s *Service) recordDiscount(ctx context.Context, w models.FreeWatch, snap *v2.PromotionSnapshot) {
+func (s *Service) recordDiscount(ctx context.Context, w *models.FreeWatch, snap *v2.PromotionSnapshot) {
 	fields := map[string]any{"last_discount": string(snap.Level), "last_discount_end_at": nil}
+	if snap.HRMarked {
+		w.HRSource = models.NewHRSource(w.HRSite, true)
+		w.HasHR = true
+		if w.HRSeedTimeH == 0 {
+			def, _ := v2.GetDefinitionRegistry().Get(w.SiteName)
+			w.HRSeedTimeH = ptinternal.HRSeedTimeH(w.SiteName, def, w.SizeBytes)
+		}
+		fields["hr_marked"], fields["has_hr"], fields["hr_seed_time_h"] = true, true, w.HRSeedTimeH
+	}
 	if snap.EndsAt != nil && snap.Level != v2.DiscountNone && snap.Level != "" {
 		fields["last_discount_end_at"] = ptinternal.DBTime(*snap.EndsAt)
 	}

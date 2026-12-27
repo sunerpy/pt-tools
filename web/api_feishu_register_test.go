@@ -221,7 +221,7 @@ func newRegEnv(t *testing.T) *regEnv {
 	e.h = mux
 	t.Cleanup(func() {
 		e.r.mu.Lock()
-		if j := e.r.cur; j != nil && j.state == feishuRegPending {
+		if j := e.r.cur; j != nil && j.state == botRegPending {
 			j.cancel()
 		}
 		e.r.mu.Unlock()
@@ -254,11 +254,11 @@ func (e *regEnv) do(t *testing.T, method, path string, body any) *httptest.Respo
 	return w
 }
 
-func (e *regEnv) start(t *testing.T, name string) feishuRegisterStart {
+func (e *regEnv) start(t *testing.T, name string) botRegisterStart {
 	t.Helper()
 	w := e.do(t, http.MethodPost, "/api/chatops/feishu-app/register", map[string]string{"name": name})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var out feishuRegisterStart
+	var out botRegisterStart
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 	return out
 }
@@ -325,13 +325,13 @@ func TestFeishuRegister_StartToDone(t *testing.T) {
 	assert.Regexp(t, `^[0-9a-f]{32}$`, s.ID)
 	assert.Equal(t, fakeRegURL, s.URL)
 	assert.True(t, strings.HasPrefix(s.QRSVG, "<svg"), s.QRSVG)
-	assert.Equal(t, feishuRegPending, s.State)
+	assert.Equal(t, botRegPending, s.State)
 	assert.WithinDuration(t, before.Add(600*time.Second), s.ExpiresAt, 5*time.Second)
 	call := e.run.next(t)
 
 	code, st := e.status(t, s.ID)
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, feishuRegPending, st["state"])
+	assert.Equal(t, botRegPending, st["state"])
 	assert.Equal(t, s.ID, st["id"])
 	assert.NotContains(t, st, "url", "链接只在开始接口的回应里给一次")
 	assert.NotContains(t, st, "qr_svg")
@@ -339,11 +339,11 @@ func TestFeishuRegister_StartToDone(t *testing.T) {
 
 	call.finish(scannedApp(), nil)
 	waitEntered(t, e.st)
-	st = e.waitState(t, s.ID, feishuRegSaving)
+	st = e.waitState(t, s.ID, botRegSaving)
 	assert.Equal(t, "cli_scan_app", st["app_id"])
 	assert.NotContains(t, st, "url")
 	close(e.st.gate)
-	st = e.waitState(t, s.ID, feishuRegDone)
+	st = e.waitState(t, s.ID, botRegDone)
 	assert.EqualValues(t, 41, st["conf_id"])
 	assert.Equal(t, "cli_scan_app", st["app_id"])
 	assert.NotContains(t, st, "message", "绑定成功时没有提示")
@@ -377,10 +377,10 @@ func TestFeishuRegister_StartName(t *testing.T) {
 	for _, body := range []any{nil, map[string]string{"name": "   "}, map[string]string{"name": strings.Repeat("飞", 64)}} {
 		w = e.do(t, http.MethodPost, "/api/chatops/feishu-app/register", body)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var s feishuRegisterStart
+		var s botRegisterStart
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &s))
 		e.run.next(t).finish(scannedApp(), nil)
-		e.waitState(t, s.ID, feishuRegDone)
+		e.waitState(t, s.ID, botRegDone)
 	}
 	creates, _, _, _ := e.st.snapshot()
 	require.Len(t, creates, 3)
@@ -406,7 +406,7 @@ func TestFeishuRegister_BrandAndOpenID(t *testing.T) {
 			e := newRegEnv(t)
 			s := e.start(t, "")
 			e.run.next(t).finish(&feishuapp.RegisteredApp{AppID: "cli_b", AppSecret: fakeRegSecret, OpenID: tc.openID, Brand: tc.brand}, nil)
-			st := e.waitState(t, s.ID, feishuRegDone)
+			st := e.waitState(t, s.ID, botRegDone)
 			creates, _, binds, audits := e.st.snapshot()
 			require.Len(t, creates, 1)
 			var cfg map[string]any
@@ -447,7 +447,7 @@ func TestFeishuRegister_BindOutcomes(t *testing.T) {
 			e.st.bindErr, e.st.auditErr = tc.bindErr, tc.auditErr
 			s := e.start(t, "")
 			e.run.next(t).finish(scannedApp(), nil)
-			st := e.waitState(t, s.ID, feishuRegDone)
+			st := e.waitState(t, s.ID, botRegDone)
 			_, _, binds, audits := e.st.snapshot()
 			require.Len(t, binds, 1)
 			require.Len(t, audits, 1)
@@ -470,7 +470,7 @@ func TestFeishuRegister_CreateFails(t *testing.T) {
 	e.st.createErr = fmt.Errorf("%w: App Secret 不能为空", app.ErrInvalidConf)
 	s := e.start(t, "")
 	e.run.next(t).finish(scannedApp(), nil)
-	st := e.waitState(t, s.ID, feishuRegFailed)
+	st := e.waitState(t, s.ID, botRegFailed)
 	assert.Equal(t, "飞书应用已经建好（App ID cli_scan_app），但保存通道失败：通道配置无效: App Secret 不能为空；请在开发者后台复制 App Secret 手动新建通道", st["message"])
 	assert.Equal(t, "cli_scan_app", st["app_id"])
 	assert.NotContains(t, st, "conf_id")
@@ -486,10 +486,10 @@ func TestFeishuRegister_Outcomes(t *testing.T) {
 		state string
 		msg   string
 	}{
-		{feishuapp.ErrRegisterDenied, feishuRegDenied, "你在飞书里取消了创建"},
-		{feishuapp.ErrRegisterExpired, feishuRegExpired, "二维码过期了"},
+		{feishuapp.ErrRegisterDenied, botRegDenied, "你在飞书里取消了创建"},
+		{feishuapp.ErrRegisterExpired, botRegExpired, "二维码过期了"},
 		{
-			errors.New("飞书一键创建失败: register app error: invalid_client: nope"), feishuRegFailed,
+			errors.New("飞书一键创建失败: register app error: invalid_client: nope"), botRegFailed,
 			"飞书一键创建失败: register app error: invalid_client: nope。可以重新生成二维码，或者改用「填写 App ID 与 App Secret」",
 		},
 	}
@@ -517,13 +517,13 @@ func TestFeishuRegister_CancelPending(t *testing.T) {
 	call := e.run.next(t)
 	code, out := e.cancel(t, s.ID)
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, feishuRegCanceled, out["state"])
+	assert.Equal(t, botRegCanceled, out["state"])
 	assert.NotContains(t, out, "url")
 	waitCtxDone(t, call.ctx)
 	code, out = e.cancel(t, s.ID)
 	assert.Equal(t, http.StatusOK, code)
-	assert.Equal(t, feishuRegCanceled, out["state"])
-	st := e.waitState(t, s.ID, feishuRegCanceled)
+	assert.Equal(t, botRegCanceled, out["state"])
+	st := e.waitState(t, s.ID, botRegCanceled)
 	assert.NotEmpty(t, st["message"])
 	creates, _, _, _ := e.st.snapshot()
 	assert.Empty(t, creates)
@@ -546,7 +546,7 @@ func TestFeishuRegister_SupersedePending(t *testing.T) {
 	}
 	code, out := e.status(t, b.ID)
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, feishuRegPending, out["state"])
+	assert.Equal(t, botRegPending, out["state"])
 }
 
 // 编号不对：查与取消都回 404，当前这一个照旧。
@@ -563,7 +563,7 @@ func TestFeishuRegister_WrongID(t *testing.T) {
 		assert.Equal(t, "这个一键创建已经被新的取代或过期", out["detail"])
 	}
 	_, out = e.status(t, s.ID)
-	assert.Equal(t, feishuRegPending, out["state"])
+	assert.Equal(t, botRegPending, out["state"])
 }
 
 // 飞书已经建好应用（saving）以后：取消不起作用；再开始一个回 409、不取代它（取代了的话，旧标签页按编号查不到它，
@@ -575,18 +575,18 @@ func TestFeishuRegister_SavingSurvivesCancelAndBlocksStart(t *testing.T) {
 	callA := e.run.next(t)
 	callA.finish(scannedApp(), nil)
 	waitEntered(t, e.st)
-	e.waitState(t, a.ID, feishuRegSaving)
+	e.waitState(t, a.ID, botRegSaving)
 
 	code, out := e.cancel(t, a.ID)
 	assert.Equal(t, http.StatusOK, code)
-	assert.Equal(t, feishuRegSaving, out["state"], "saving 时取消不起作用")
+	assert.Equal(t, botRegSaving, out["state"], "saving 时取消不起作用")
 	w := e.do(t, http.MethodPost, "/api/chatops/feishu-app/register", nil)
 	assert.Equal(t, http.StatusConflict, w.Code)
 	assert.Contains(t, w.Body.String(), "上一个一键创建已经在飞书建好应用，正在保存通道，稍等几秒再试")
 	e.run.none(t)
 	close(e.st.gate)
 
-	st := e.waitState(t, a.ID, feishuRegDone)
+	st := e.waitState(t, a.ID, botRegDone)
 	assert.EqualValues(t, 41, st["conf_id"])
 	_, ctxErrs, binds, audits := e.st.snapshot()
 	require.Len(t, ctxErrs, 1)
@@ -596,7 +596,7 @@ func TestFeishuRegister_SavingSurvivesCancelAndBlocksStart(t *testing.T) {
 	b := e.start(t, "")
 	e.run.next(t)
 	_, out = e.status(t, b.ID)
-	assert.Equal(t, feishuRegPending, out["state"])
+	assert.Equal(t, botRegPending, out["state"])
 }
 
 // 取消的那一刻飞书正好给了凭据（SDK 已经读完那次轮询，应用已经建在飞书）：取消不起作用，回的是 saving，
@@ -610,10 +610,10 @@ func TestFeishuRegister_CredentialsAfterCancel(t *testing.T) {
 	go finishWhenCanceled(call, scannedApp(), nil)
 	code, out := e.cancel(t, s.ID)
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, feishuRegSaving, out["state"], "拿到凭据以后取消不起作用")
+	assert.Equal(t, botRegSaving, out["state"], "拿到凭据以后取消不起作用")
 	assert.Equal(t, "cli_scan_app", out["app_id"])
 	close(e.st.gate)
-	st := e.waitState(t, s.ID, feishuRegDone)
+	st := e.waitState(t, s.ID, botRegDone)
 	assert.EqualValues(t, 41, st["conf_id"])
 	// 作业的 ctx 这时已经取消了：保存用的是 WithoutCancel 派生的 ctx，不受影响
 	_, ctxErrs, _, _ := e.st.snapshot()
@@ -632,11 +632,11 @@ func TestFeishuRegister_CancelWaitIsBounded(t *testing.T) {
 	began := time.Now()
 	code, out := e.cancel(t, s.ID)
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, feishuRegPending, out["state"], "还不知道结果")
+	assert.Equal(t, botRegPending, out["state"], "还不知道结果")
 	assert.Less(t, time.Since(began), 2*time.Second)
 	waitCtxDone(t, call.ctx)
 	call.finish(nil, context.Canceled)
-	st := e.waitState(t, s.ID, feishuRegCanceled)
+	st := e.waitState(t, s.ID, botRegCanceled)
 	assert.Equal(t, "已取消", st["message"])
 }
 
@@ -654,9 +654,9 @@ func TestFeishuRegister_StartKeepsPreviousThatGotCredentials(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "正在保存通道")
 	e.run.none(t)
 	_, out := e.status(t, a.ID)
-	assert.Equal(t, feishuRegSaving, out["state"])
+	assert.Equal(t, botRegSaving, out["state"])
 	close(e.st.gate)
-	e.waitState(t, a.ID, feishuRegDone)
+	e.waitState(t, a.ID, botRegDone)
 	_, ctxErrs, _, _ := e.st.snapshot()
 	require.Len(t, ctxErrs, 1)
 	assert.NoError(t, ctxErrs[0], "被取代时取消了作业 ctx，保存用的 ctx 不受影响")
@@ -675,14 +675,14 @@ func TestFeishuRegister_StartWhilePreviousUnsettled(t *testing.T) {
 	e.run.none(t)
 	waitCtxDone(t, callA.ctx)
 	callA.finish(nil, context.Canceled)
-	st := e.waitState(t, a.ID, feishuRegCanceled)
+	st := e.waitState(t, a.ID, botRegCanceled)
 	assert.Equal(t, "开始新的一键创建时取消了这一个", st["message"])
 
 	e.run.setIgnoreCtx(false)
 	b := e.start(t, "")
 	e.run.next(t)
 	_, out := e.status(t, b.ID)
-	assert.Equal(t, feishuRegPending, out["state"])
+	assert.Equal(t, botRegPending, out["state"])
 }
 
 // 上一个是开始接口自己结束的（这里是没等到链接），后台协程还没返回：再开始一个时先等它知道结果，
@@ -722,7 +722,7 @@ func TestFeishuRegister_StartWaitsForAbortedPrevious(t *testing.T) {
 	}
 	e.run.none(t)
 	close(e.st.gate)
-	st := e.waitState(t, idA, feishuRegDone)
+	st := e.waitState(t, idA, botRegDone)
 	assert.EqualValues(t, 41, st["conf_id"])
 }
 
@@ -738,7 +738,7 @@ func TestFeishuRegister_NoLinkInTime(t *testing.T) {
 	e.r.mu.Lock()
 	state, msg := e.r.cur.state, e.r.cur.message
 	e.r.mu.Unlock()
-	assert.Equal(t, feishuRegFailed, state)
+	assert.Equal(t, botRegFailed, state)
 	assert.Equal(t, "飞书没有及时返回二维码", msg)
 }
 
@@ -782,8 +782,8 @@ func TestFeishuRegister_EndsRightAfterLink(t *testing.T) {
 	s := e.start(t, "")
 	e.run.next(t)
 	assert.Equal(t, fakeRegURL, s.URL)
-	assert.Contains(t, []string{feishuRegPending, feishuRegDenied}, s.State)
-	st := e.waitState(t, s.ID, feishuRegDenied)
+	assert.Contains(t, []string{botRegPending, botRegDenied}, s.State)
+	st := e.waitState(t, s.ID, botRegDenied)
 	assert.Equal(t, "你在飞书里取消了创建", st["message"])
 }
 
@@ -804,7 +804,7 @@ func TestFeishuRegister_ClientGoneBeforeLink(t *testing.T) {
 	e.r.mu.Lock()
 	state := e.r.cur.state
 	e.r.mu.Unlock()
-	assert.Equal(t, feishuRegCanceled, state)
+	assert.Equal(t, botRegCanceled, state)
 }
 
 // 链接编不成二维码（超出二维码容量）：作业取消、失败，回 500。
@@ -829,7 +829,7 @@ func TestFeishuRegister_FinishedStateExpires(t *testing.T) {
 	}
 	s := e.start(t, "")
 	e.run.next(t).finish(nil, feishuapp.ErrRegisterExpired)
-	e.waitState(t, s.ID, feishuRegExpired)
+	e.waitState(t, s.ID, botRegExpired)
 	mu.Lock()
 	now = now.Add(29 * time.Minute)
 	mu.Unlock()
@@ -852,7 +852,7 @@ func TestFeishuRegister_LogsWithoutLinkOrSecret(t *testing.T) {
 	e := newRegEnv(t)
 	s := e.start(t, "")
 	e.run.next(t).finish(scannedApp(), nil)
-	e.waitState(t, s.ID, feishuRegDone)
+	e.waitState(t, s.ID, botRegDone)
 	require.Eventually(t, func() bool {
 		for _, l := range logs.All() {
 			if strings.Contains(l.Message, "结束") {
@@ -879,7 +879,7 @@ func TestFeishuRegister_LogsWithoutLinkOrSecret(t *testing.T) {
 func TestFeishuRegister_LoggerNil(t *testing.T) {
 	saved := global.GlobalLogger
 	global.GlobalLogger = nil
-	logf := regLogger()
+	logf := regLogger("飞书应用机器人")
 	global.GlobalLogger = saved
 	assert.NotPanics(t, func() {
 		logf(false, "开始 id=%s", "x")
@@ -939,7 +939,7 @@ func TestFeishuRegister_SessionOnlyAndWired(t *testing.T) {
 	}
 	w := call(http.MethodPost, "/api/chatops/feishu-app/register")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var started feishuRegisterStart
+	var started botRegisterStart
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &started))
 	run.next(t).finish(scannedApp(), nil)
 	var st map[string]any
@@ -947,7 +947,7 @@ func TestFeishuRegister_SessionOnlyAndWired(t *testing.T) {
 		w = call(http.MethodGet, "/api/chatops/feishu-app/register/"+started.ID)
 		st = nil
 		_ = json.Unmarshal(w.Body.Bytes(), &st)
-		return st["state"] == feishuRegDone
+		return st["state"] == botRegDone
 	}, 3*time.Second, 10*time.Millisecond)
 	assert.EqualValues(t, 77, st["conf_id"])
 	assert.Equal(t, "feishu_app", notif.lastCreate.ChannelType)

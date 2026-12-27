@@ -17,6 +17,7 @@ import (
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/cachectl"
+	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/serverindex"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/models"
@@ -38,12 +39,18 @@ type ledger struct {
 	required, missing []int
 	// forecast 是按前几集的发布时间算的预测（按播出时间排下次搜索时用，见 forecast.go）；只有 withForecast 带上
 	forecast releaseForecast
+	// newlyDue 表示后台本次刷新才发现已过正常开搜时刻的缺集。只在日期/状态变化的那一拍成立。
+	newlyDue bool
 	// aired 是必需集里已经播出的集数
 	aired int
 	// listErr 不为空时读不到下载器里的种子：这一轮不推缺的集，免得重复下载正在下载的集
 	listErr string
 	// downloaded 是下载中、在下载器里已经下完的订阅种子（编号，进度里数「下完、等整理」的集用）；重建时带上，读台账时为空
 	downloaded map[uint]bool
+	// 展示层不把仅靠季名推断的包算作每集都在下载。后台仍按 covered 防止重复推送。
+	unconfirmed map[uint]bool
+	today       string
+	start       int
 }
 
 func (lg *ledger) row(n int) *models.MediaSubscriptionEpisode {
@@ -243,6 +250,36 @@ func covered(t models.MediaSubscriptionTorrent) func(n int) bool {
 	}
 	sp := spanOf(t)
 	return sp.covers
+}
+
+// unconfirmedPack 是只由季名推断的包，下载器中一集一个种子的目录名也可能只写了季号。
+// 实际选集优先。未核实选集的包仍参与后台防重，但不能用它的进度填满每张集卡。
+func unconfirmedPack(t models.MediaSubscriptionTorrent) bool {
+	if !t.Complete {
+		return false
+	}
+	if t.CoveredEpisodes != "" {
+		var eps []int
+		return json.Unmarshal([]byte(t.CoveredEpisodes), &eps) != nil || len(eps) == 0
+	}
+	return !meta.ExplicitComplete(t.Title, t.Subtitle)
+}
+
+// visibleEpisode 只修改用于展示的副本，台账本身仍按原规则控制补缺与洗版。
+func visibleEpisode(r models.MediaSubscriptionEpisode, unconfirmed map[uint]bool, start int, today string) models.MediaSubscriptionEpisode {
+	if r.State != models.MediaEpisodeDownloading || !unconfirmed[uint(refID(r.Ref))] {
+		return r
+	}
+	r.Source, r.Ref, r.VersionGroup, r.VersionResolution = "", "", "", ""
+	switch {
+	case r.ManualSkip || r.Episode < start:
+		r.State = models.MediaEpisodeSkipped
+	case airedOn(r.AirDate, today):
+		r.State = models.MediaEpisodeMissing
+	default:
+		r.State = models.MediaEpisodeUpcoming
+	}
+	return r
 }
 
 // ---- 下载器里的种子 ----
@@ -554,14 +591,27 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 		return nil, err
 	}
 	start := max(sub.StartEpisode, 1)
+	lg.start, lg.today = start, s.cfg.Now().In(time.Local).Format(time.DateOnly)
+	lg.unconfirmed = map[uint]bool{}
+	for _, t := range linked {
+		if t.Status == models.MediaSubTorrentDownloading && unconfirmedPack(t) {
+			lg.unconfirmed[t.ID] = true
+		}
+	}
 	required := func(n int) bool { return n >= start && n <= lg.total && !old[n].ManualSkip }
 	downloadingAt := func(n int) *models.MediaSubscriptionTorrent {
+		var fallback *models.MediaSubscriptionTorrent
 		for i := range linked {
 			if linked[i].Status == models.MediaSubTorrentDownloading && covered(linked[i])(n) {
-				return &linked[i]
+				if !lg.unconfirmed[linked[i].ID] {
+					return &linked[i]
+				}
+				if fallback == nil {
+					fallback = &linked[i]
+				}
 			}
 		}
-		return nil
+		return fallback
 	}
 	if opt.adopt && sub.Status == models.MediaSubActive && s.cfg.Downloaders != nil {
 		need := func(n int) bool {
@@ -581,7 +631,7 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 			lg.downloaded[t.ID] = true
 		}
 	}
-	today := s.cfg.Now().In(time.Local).Format(time.DateOnly)
+	today := lg.today
 	now := s.cfg.Now()
 	lockG, lockR, locked := lockOf(sub)
 	seen := lockText(lockG, lockR)
@@ -641,6 +691,15 @@ func (s *Service) rebuildLedger(ctx context.Context, sub *models.MediaSubscripti
 		} else {
 			r.WaitingSince, r.WaitingNotifiedAt = nil, nil
 		}
+		if opt.fresh && sub.ScheduleKind == models.MediaScheduleAirtime && r.State == models.MediaEpisodeMissing {
+			prev := old[n]
+			if prev.AirDate != r.AirDate || prev.State != r.State {
+				if at, ok := airTime(sub, r.AirDate); ok && !now.Before(at.Add(hoursOr(sub.AirDelayHours, defaultAirDelay))) {
+					lg.newlyDue = true
+				}
+			}
+		}
+		trackMissing(&r, sub, opt.set.Enabled && lg.listErr == "", now)
 		if required(n) {
 			lg.required = append(lg.required, n)
 			if aired {
@@ -668,13 +727,40 @@ func sameRow(a, b models.MediaSubscriptionEpisode) bool {
 	}
 	return a.AirDate == b.AirDate && a.Name == b.Name && a.State == b.State && a.Source == b.Source && a.Ref == b.Ref &&
 		a.VersionGroup == b.VersionGroup && a.VersionResolution == b.VersionResolution && a.ManualSkip == b.ManualSkip &&
-		a.ManualUnlock == b.ManualUnlock && tm(a.WaitingSince) == tm(b.WaitingSince) && tm(a.WaitingNotifiedAt) == tm(b.WaitingNotifiedAt)
+		a.ManualUnlock == b.ManualUnlock && tm(a.WaitingSince) == tm(b.WaitingSince) && tm(a.WaitingNotifiedAt) == tm(b.WaitingNotifiedAt) &&
+		tm(a.MissingSince) == tm(b.MissingSince)
+}
+
+// checkMissingStart 只在有集要开始计时时复核一次。读取分集期间订阅可能已暂停或关闭，
+// 不能用旧的开关把刚清空的计时写回去。
+func checkMissingStart(tx *gorm.DB, subID uint, old map[int]models.MediaSubscriptionEpisode, rows []models.MediaSubscriptionEpisode) error {
+	if !slices.ContainsFunc(rows, func(r models.MediaSubscriptionEpisode) bool {
+		return r.MissingSince != nil && r.MissingSince != old[r.Episode].MissingSince
+	}) {
+		return nil
+	}
+	enabled := tx.Model(&models.MediaSubscribeSetting{}).Select("1").Where("id = 1 AND enabled = ?", true)
+	var count int64
+	if err := tx.Model(&models.MediaSubscription{}).
+		Where("id = ? AND status = ? AND schedule_kind <> '' AND EXISTS (?)", subID, models.MediaSubActive, enabled).
+		Count(&count).Error; err != nil {
+		return fmt.Errorf("检查缺集计时状态失败: %w", err)
+	}
+	if count == 0 {
+		for i := range rows {
+			rows[i].MissingSince, rows[i].MissingNotifiedAt = nil, nil
+		}
+	}
+	return nil
 }
 
 // saveLedger 写回台账：只写变了的行，删掉超出总集数的行。
 func (s *Service) saveLedger(ctx context.Context, subID uint, old map[int]models.MediaSubscriptionEpisode, rows []models.MediaSubscriptionEpisode, total int) error {
 	now := s.cfg.Now()
 	return s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := checkMissingStart(tx, subID, old, rows); err != nil {
+			return err
+		}
 		for i := range rows {
 			r := &rows[i]
 			o, ok := old[r.Episode]
@@ -688,11 +774,16 @@ func (s *Service) saveLedger(ctx context.Context, subID uint, old map[int]models
 				}
 				continue
 			}
-			if err := tx.Model(&models.MediaSubscriptionEpisode{}).Where("id = ?", o.ID).Updates(map[string]any{
+			changes := map[string]any{
 				"air_date": r.AirDate, "name": r.Name, "state": r.State, "source": r.Source, "ref": r.Ref,
 				"version_group": r.VersionGroup, "version_resolution": r.VersionResolution,
 				"waiting_since": r.WaitingSince, "waiting_notified_at": r.WaitingNotifiedAt, "updated_at": now,
-			}).Error; err != nil {
+			}
+			// 同一段缺集的重建不能把并发入队刚写的提醒时间覆盖回去。
+			if r.MissingSince != o.MissingSince {
+				changes["missing_since"], changes["missing_notified_at"] = r.MissingSince, nil
+			}
+			if err := tx.Model(&models.MediaSubscriptionEpisode{}).Where("id = ?", o.ID).Updates(changes).Error; err != nil {
 				return fmt.Errorf("保存追剧台账失败: %w", err)
 			}
 		}

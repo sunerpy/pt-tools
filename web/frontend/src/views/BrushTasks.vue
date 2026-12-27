@@ -83,6 +83,7 @@ import {
   saveBrushPeriod,
 } from "@/utils/brushPeriods";
 import { formatBytes, formatRatio, formatShortDateTime } from "@/utils/format";
+import { recordHRLabel } from "@/utils/hr";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 
@@ -1176,7 +1177,7 @@ function progressText(t: BrushTorrent): string {
             每轮只请求一次站点的种子列表（走站点限速），按入场条件在本地挑选，再经和 RSS
             相同的推送闸门（磁盘预留、站点做种容量）送进下载器。
           </li>
-          <li>默认只收免费种、排除 H&amp;R。站点开启了整站 H&amp;R 时，整站都按 H&amp;R 处理。</li>
+          <li>默认只收免费种、排除 H&amp;R。判定依据见站点设置，默认同时看整站规则和单种标记。</li>
           <li>
             站点规则里没有 H&amp;R 做种要求时，在站点设置里填写「H&amp;R
             做种要求」，刷流和自动删种都按它； 没填时有 H&amp;R 的种子刷流不收，自动删种也不删。
@@ -1291,8 +1292,8 @@ function progressText(t: BrushTorrent): string {
             的单种免费、覆盖到这个种子的促销也算免费。「无优惠」是没有任何优惠的普通种
           </div>
           <div v-if="formAllowsPaid" class="field-tip field-tip--warn" data-testid="brush-paid-tip">
-            勾了非免费的类型：推送不再要求免费，下载量按种子的优惠计入账号（普通种全额计入），建议设好「每天加入」和「任务总体积」。整站
-            H&R 的站点要关掉「排除 H&R」，并且要有 H&R
+            勾了非免费的类型：推送不再要求免费，下载量按种子的优惠计入账号（普通种全额计入），建议设好「每天加入」和「任务总体积」。想收
+            H&R 种子要关掉「排除 H&R」，并且要有 H&R
             做种要求。「优惠剩余不少于」和「免费在下一轮检查前到期、尚未下完的删掉」仍对带结束时间的优惠种起作用，想让它们到期后当普通种继续下，把前者设成
             0、关掉后者
           </div>
@@ -1352,9 +1353,7 @@ function progressText(t: BrushTorrent): string {
           </el-form-item>
         </div>
         <el-form-item>
-          <el-checkbox v-model="form.exclude_hr"
-            >排除 H&amp;R 种子（站点开启整站 H&amp;R 时整站都排除）</el-checkbox
-          >
+          <el-checkbox v-model="form.exclude_hr">排除 H&amp;R 种子（按站点设置判定）</el-checkbox>
           <div v-if="!form.exclude_hr" class="field-tip">
             不排除时只收算得出 H&amp;R 做种要求的种子：站点规则里没有的，到站点设置里填写「H&amp;R
             做种要求」
@@ -1949,7 +1948,7 @@ function progressText(t: BrushTorrent): string {
             <div class="brush-titem__meta">
               <span>{{ formatBytes(t.size_bytes) }}</span>
               <span>{{ discountLabel(t.discount) }}</span>
-              <span v-if="t.has_hr">H&amp;R</span>
+              <span v-if="recordHRLabel(t, t.has_hr)">{{ recordHRLabel(t, t.has_hr) }}</span>
               <span>进度 {{ progressText(t) }}</span>
               <span>分享率 {{ formatRatio(t.ratio) }}</span>
               <span>↑{{ formatBytes(t.uploaded) }}</span>

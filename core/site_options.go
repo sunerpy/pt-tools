@@ -19,6 +19,7 @@ type SiteOptions struct {
 	UploadLimitKBs    *int
 	DownloadLimitKBs  *int
 	SeedingCapacityGB *float64
+	HRMarkOnly        *bool
 	HRSeedTimeH       *int
 	HRUploadRatio     *float64
 	Cookie            *string
@@ -26,6 +27,37 @@ type SiteOptions struct {
 	Passkey           *string
 	// PreferredURL 是首选地址（#1001）：空串回到站点定义的第一个地址，否则必须是定义里的地址之一（NormalizePreferredURL）
 	PreferredURL *string
+}
+
+// SiteRegistrationAddress 只读决定是否需要切换或注销站点的字段，不读取凭据。
+func (s *ConfigStore) SiteRegistrationAddress(site models.SiteGroup) (address string, enabled bool, err error) {
+	var row struct {
+		Enabled              bool
+		APIUrl, PreferredURL string
+	}
+	if err := s.db.DB.Model(&models.SiteSetting{}).Select("Enabled", "APIUrl", "PreferredURL").
+		Where("name = ?", string(site)).Take(&row).Error; err != nil {
+		return "", false, err
+	}
+	cfg := models.SiteConfig{APIUrl: row.APIUrl, PreferredURL: v2.ResolvePreferredURL(strings.ToLower(string(site)), row.PreferredURL)}
+	return cfg.RequestBaseURL(), row.Enabled, nil
+}
+
+// GetSiteForRegistration 只读刚保存的一个站点，不连带查 RSS 和过滤规则。
+// 返回的凭据只供站点注册使用，不能写进响应或日志。
+func (s *ConfigStore) GetSiteForRegistration(site models.SiteGroup) (models.SiteConfig, error) {
+	var row models.SiteSetting
+	if err := s.db.DB.Where("name = ?", string(site)).First(&row).Error; err != nil {
+		return models.SiteConfig{}, err
+	}
+	if !row.Enabled {
+		return models.SiteConfig{Enabled: &row.Enabled}, nil
+	}
+	cookie, err := s.cookiePlaintextForSite(row)
+	if err != nil {
+		return models.SiteConfig{}, err
+	}
+	return siteConfigOf(row, cookie), nil
 }
 
 // UpdateSiteOptions 只改给了的几项，不动认证方式、接口地址与 RSS（UpsertSiteWithRSS 要带上整份站点配置和全部 RSS）。
@@ -46,7 +78,7 @@ func (s *ConfigStore) UpdateSiteOptions(site models.SiteGroup, o SiteOptions) er
 		cookie := strings.TrimSpace(*o.Cookie)
 		cols["Cookie"], cols["CookieEncrypted"] = "", ""
 		if cookie != "" {
-			cipherText, err := s.EncryptCookie(cookie)
+			cipherText, err := s.encryptSiteCookie(site, cookie)
 			if err != nil {
 				return err
 			}
@@ -106,6 +138,9 @@ func (s *ConfigStore) UpdateSiteOptions(site models.SiteGroup, o SiteOptions) er
 			return errors.New("做种容量上限不能是负数")
 		}
 		cols["SeedingCapacityGB"] = *o.SeedingCapacityGB
+	}
+	if o.HRMarkOnly != nil {
+		cols["HRMarkOnly"] = *o.HRMarkOnly
 	}
 	if o.HRSeedTimeH != nil {
 		if err := nonNegative("H&R 做种要求", *o.HRSeedTimeH); err != nil {

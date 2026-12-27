@@ -1,6 +1,6 @@
 # Supported sites
 
-**81** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo, TTG and TorrentLeech.
+**82** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo, TTG and TorrentLeech.
 
 ### NexusPHP sites (72)
 
@@ -83,7 +83,7 @@
 > TJUPT warns or permanently bans accounts used by programs or scripts that access the site with your cookie unless the program is on its whitelist; the site's own RSS feed needs no registration. Before turning the site on, register pt-tools in the 机器人爬虫/程序脚本报备专帖 topic on the TJUPT forum (purpose, user ID, IP range, User-Agent, pages visited and how often), and turn it on in pt-tools after the staff approve it.
 
 > [!NOTE]
-> OurBits marks H&R on each torrent: only torrents with the H&R icon in the torrent list and details page are assessed, so pt-tools treats only those as H&R, and brush tasks and subscriptions that exclude H&R still take torrents without the mark (issue #936). The seeding requirement is not in the built-in definition; fill in H&R seeding requirement (hours) (H&R 做种要求（小时）) in the site's settings. Until it is filled in, marked torrents stay protected.
+> OurBits marks H&R on each torrent: only torrents with the H&R icon in the torrent list and details page are assessed, so pt-tools treats only those as H&R, and brush tasks and subscriptions that exclude H&R still take torrents without the mark (issue #936). The seeding requirement is not in the built-in definition; fill in H&R seeding requirement (hours) (H&R 做种要求（小时）) in the site's settings. Until it is filled in, marked torrents stay protected. Older unmarked OurBits records receive temporary protection on upgrade. See [Auto-delete](./guide/auto-cleanup.md#hr-protection) for verification steps.
 
 > [!NOTE]
 > HDWinG (hdwing.org) is HDChina relaunched. Its torrent list and details pages leave the promotion out and fetch it from the site after the page opens; pt-tools makes the same extra request when it reads the list or a details page, so Free, 2X, 50% and their end times show as usual. The sign-in button has not been captured yet, so pt-tools does not sign in automatically; sign in on the website. The site has no H&R, and pt-tools does not treat its torrents as H&R.
@@ -148,11 +148,12 @@
 > [!NOTE]
 > PT@KEEPFRDS (pt.keepfrds.com), checked against the capture in issue #1025: neither the navigation on the home page nor the user bar has a sign-in entry, and sign-in is not mentioned in the FAQ, the rules or the ways of earning bonus points listed on the bonus page. pt-tools does not sign in there and no longer requests `attendance.php`. If you turned on automatic sign-in for KEEPFRDS before, turn its switch off on the Sign-in (自动签到) page under Sites; otherwise every day is recorded as not supported (不支持自动签到).
 
-### Other platforms (9)
+### Other platforms (10)
 
 | Site             | Platform                               | Sign-in                            | Features                                            | Status | Notes                                                                                                                |
 | ---------------- | -------------------------------------- | ---------------------------------- | --------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
 | **M-Team**       | mTorrent                               | API Key                            | RSS, search, user info, class requirements          | ✅     | Fully supported                                                                                                      |
+| **ColaPT**       | ReelCore (mTorrent API)                | API key, optional cookie           | Search and user info                                | ⚠️     | Read-only with a cookie. API key permissions vary.                                                                   |
 | **UHDDolby**     | HDDolby (derived from NexusPHP)        | API key (RSS key), cookie optional | RSS, search, user info, sign-in, class requirements | ✅     | HDDolby (高清杜比); the cookie is used for bonus per hour, sign-in and downloads by torrent ID such as cross-seeding |
 | **Rousi Pro**    | Rousi                                  | Passkey                            | RSS, search, user info                              | ✅     | Supported; please open an issue if something is wrong                                                                |
 | **MooKo**        | Gazelle                                | Cookie                             | RSS, search, user info, class requirements          | ✅     | Supported; please open an issue if something is wrong                                                                |
@@ -161,6 +162,13 @@
 | **PigGo**        | PigGo (the site's own software)        | API key (access token)             | Search, user info                                   | ✅     | 猪猪 (piggo.me); moved to new software in 2026-11; see the note below                                                |
 | **TTG**          | TTG (the site's own software)          | Cookie                             | RSS, search, user info, sign-in, class requirements | ✅     | General tracker at totheglory.im; some torrents carry H&R; see the note below                                        |
 | **TorrentLeech** | TorrentLeech (the site's own software) | Cookie (`PHPSESSID` and others)    | RSS, search, user info, class requirements          | ✅     | English general tracker TL; site-wide H&R; no daily sign-in; several addresses, see the note below                   |
+
+> [!NOTE]
+> **ColaPT** has two [sign-in modes](guide/get-cookie-apikey.md#colapt). We replayed the samples from [issue #1066](https://github.com/sunerpy/pt-tools/issues/1066) and [PR #1005](https://github.com/sunerpy/pt-tools/pull/1005) locally. Live access is unverified.
+>
+> - The native session reads media versions and account statistics, keeping billed and raw traffic separate. It cannot fetch torrent details or download by version ID. An offer with `accounting_applied=false` does not qualify as free.
+> - The compatibility API supports search, user info, details and site-issued download links if the key has permission. If hourly bonus data is unavailable, pt-tools does not estimate it from point changes.
+> - Automatic check-in is unavailable. H&R rules, RSS identifiers, class requirements and account retention rules are unverified. A missing last access time leaves the probe unable to verify activity.
 
 > [!NOTE]
 > IPTorrents (supported in 2026-11 from the site's pages; not yet run against the live site):
@@ -227,6 +235,7 @@
 Some sites come with several built-in addresses (the 4 addresses of GTKPW, for example). Preferred address (首选地址) on the Overview (概览) tab of the site's page picks the address pt-tools uses for the site. The default is the first one, and the option is shown only for sites with more than one built-in address (except M-Team, see below):
 
 - **Where it is used**: user info, search, downloads, sign-in, login checks and the CookieCloud import all go to the chosen address. Torrent page links in search results, Open site (打开站点) on the site list and the user statistics (用户统计) page, and opening the site from the browser extension use it too.
+- **Searching after a change.** Once the new address is active, repeat the search to get the updated links. pt-tools discards cached results for that site, including results that arrive late from the previous address. Links already displayed or restored from your browser history stay as they were until you search again.
 - **Built-in addresses only**: no other address can be entered, so the site's cookie and API key are only sent to the site's own built-in addresses. Changes made through the AI assistant or the App API are checked the same way.
 - **No automatic switch**: when the chosen address cannot be reached, pt-tools reports the failure and does not switch to another address; go back to the site's page and choose another one. If a later version drops the address you chose from the site, pt-tools uses the first address.
 - **Cookies**: sign in at the chosen address before syncing the cookie. The browser extension picks, among the site's addresses, the set of sign-in cookies that expires last, so if you have signed in at several addresses, the synced cookie may come from another address.

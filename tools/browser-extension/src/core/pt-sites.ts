@@ -372,9 +372,11 @@ const TORRENTLEECH_DOMAINS: string[] = [
   "tlgetin.cc",
   "www.tlgetin.cc",
 ];
+const MTORRENT_DOMAINS: string[] = ["api.colapt.com", "www.colapt.com"];
 
 const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [NEXUSPHP_DOMAINS, "NexusPHP"],
+  [MTORRENT_DOMAINS, "mTorrent"],
   [MANUAL_ONLY_DOMAINS, "Unknown"],
   [UNIT3D_DOMAINS, "Unit3D"],
   [GAZELLE_DOMAINS, "Gazelle"],
@@ -387,6 +389,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
   ...NEXUSPHP_DOMAINS,
+  ...MTORRENT_DOMAINS,
   ...MANUAL_ONLY_DOMAINS,
   ...UNIT3D_DOMAINS,
   ...GAZELLE_DOMAINS,

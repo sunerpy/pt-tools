@@ -28,7 +28,13 @@ type BaseSite[Req any, Res any] struct {
 	searchInterval time.Duration
 	gateMu         sync.Mutex
 	searches       *searchGate
+	// 由注册表在返回实例前设置，用来识别重建时搜索地址是否改变。
+	searchOrigin searchOrigin
 }
+
+func (b *BaseSite[Req, Res]) searchAddress() searchOrigin { return b.searchOrigin }
+
+func (b *BaseSite[Req, Res]) setSearchAddress(origin searchOrigin) { b.searchOrigin = origin }
 
 // BaseSiteConfig holds configuration for creating a BaseSite
 type BaseSiteConfig struct {

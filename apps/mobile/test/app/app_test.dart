@@ -533,6 +533,9 @@ class _World {
   /// 查找结果写着有下载器读不到（这次做不了）
   bool purgeBlocked = false;
 
+  /// 直接返回已查完的原始 JSON，覆盖不同主机版本和共享路径。
+  Map<String, Object?>? purgePreview;
+
   /// 不为空时 POST /torrents/actions 的成功结果带这句说明（例如连数据删时只删了种子）
   String? actionsNote;
 
@@ -824,7 +827,8 @@ class _World {
             },
         ],
       },
-      '/api/app/v1/torrents/purge/scan' => _purgeScan('running'),
+      '/api/app/v1/torrents/purge/scan' =>
+        purgePreview ?? _purgeScan('running'),
       '/api/app/v1/torrents/purge/scans/s1' => _purgeScan(
         ++purgeReads > 1 ? 'done' : 'running',
         blocked: purgeBlocked,
@@ -1762,6 +1766,166 @@ void main() {
           .onPressed,
       isNull,
     );
+  });
+
+  Future<_World> openPurgePreview(
+    WidgetTester tester, {
+    Map<String, Object> main = const {},
+    Map<String, Object> related = const {},
+    String? usedBy = 'h1',
+    bool blocked = false,
+  }) async {
+    final w = await _pumpApp(tester, purge: true);
+    final scan = _purgeScan('done', blocked: blocked);
+    (scan['torrent']! as Map<String, Object>)
+      ..remove('keep_data')
+      ..addAll(main);
+    ((scan['related']! as List).single as Map<String, Object>).addAll(related);
+    scan['partial'] = [];
+    scan['extras'] = [
+      if (usedBy != null)
+        {
+          'name': 'movie.mkv',
+          'root': 'downloads',
+          'size': 2147483648,
+          'used_by': [
+            {'downloader_id': 1, 'hash': usedBy},
+          ],
+        },
+    ];
+    if (usedBy == null) {
+      scan['extra_bytes'] = 0;
+      scan['notes'] = ['本次保留 local/movie.mkv（在停用的下载器目录里）'];
+    }
+    w.purgePreview = scan;
+    await _settle(tester);
+    await openDelete(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-how-purge')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('purge-torrent-1|h1')), findsOneWidget);
+    return w;
+  }
+
+  FilledButton purgeRun(WidgetTester tester) =>
+      tester.widget<FilledButton>(find.byKey(const ValueKey('purge-run')));
+
+  testWidgets('种子：彻底删除预览按共享数据组联动，库文件位置冲突只能由用户确认解除', (tester) async {
+    final w = await openPurgePreview(
+      tester,
+      main: {'data_group': 7, 'uses_library_path': true},
+      related: {'data_group': 7},
+    );
+    final force = find.byKey(const ValueKey('purge-force-1|x9'));
+    void checkBlocked() {
+      expect(purgeRun(tester).onPressed, isNull);
+      expect(tester.widget<Checkbox>(force).value, false);
+      expect(find.text('保留种子和下载数据'), findsOneWidget);
+      expect(find.textContaining('库文件和要保留的下载数据在同一位置'), findsOneWidget);
+      expect(find.text('downloads/movie.mkv（不删：还有种子在用）'), findsOneWidget);
+      expect(find.text('找到 1 个（2.0 GiB），都还有种子在用，不删'), findsOneWidget);
+      expect(bodiesOf(w, 'POST', '/api/app/v1/torrents/purge'), isEmpty);
+    }
+
+    checkBlocked();
+    await tester.tap(force);
+    await tester.pump();
+    expect(purgeRun(tester).onPressed, isNotNull);
+    expect(find.textContaining('库文件和要保留的下载数据在同一位置'), findsNothing);
+    expect(find.text('找到 1 个（2.0 GiB），一起删'), findsOneWidget);
+    expect(find.text('downloads/movie.mkv'), findsOneWidget);
+    expect(find.text('删除种子和下载数据'), findsNWidgets(2));
+    await tester.tap(force);
+    await tester.pump();
+    checkBlocked();
+    await tester.tap(force);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('purge-run')));
+    await _settle(tester);
+    expect(bodiesOf(w, 'POST', '/api/app/v1/torrents/purge').single, {
+      'scan_id': 's1',
+      'confirm_protected': [
+        {'downloader_id': 1, 'hash': 'x9'},
+      ],
+      'subscription': 'pause',
+    });
+  });
+
+  testWidgets('种子：彻底删除预览主种未确认时辅种只删任务，确认后恢复', (tester) async {
+    await openPurgePreview(
+      tester,
+      main: {'deletable': false, 'why': '保种', 'data_group': 2},
+      related: {'deletable': true, 'data_group': 2},
+      usedBy: 'x9',
+    );
+    expect(find.text('只删种子，保留共用的下载数据'), findsOneWidget);
+    expect(find.text('downloads/movie.mkv（不删：还有种子在用）'), findsOneWidget);
+    expect(find.text('种子与下载数据'), findsOneWidget);
+    expect(purgeRun(tester).onPressed, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('purge-force-1|h1')));
+    await tester.pump();
+    expect(find.text('只删种子，保留共用的下载数据'), findsNothing);
+    expect(find.text('找到 1 个（2.0 GiB），一起删'), findsOneWidget);
+  });
+
+  testWidgets('种子：彻底删除预览旧主机只删主任务，保留下载数据和对应链接', (tester) async {
+    await openPurgePreview(tester, main: {'keep_data': '还有其他种子在用'});
+    expect(find.text('删的时候只删种子、数据留着：还有其他种子在用'), findsOneWidget);
+    expect(find.text('找到 1 个（2.0 GiB），都还有种子在用，不删'), findsOneWidget);
+    expect(purgeRun(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('种子：彻底删除预览库内同一路径仍有必须保留数据的辅种，确认也不能删', (tester) async {
+    final w = await openPurgePreview(
+      tester,
+      main: {'data_group': 3},
+      related: {
+        'keep_data': '还有其他文件',
+        'data_group': 3,
+        'uses_library_path': true,
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('purge-force-1|x9')));
+    await tester.pump();
+    expect(purgeRun(tester).onPressed, isNull);
+    expect(find.text('删的时候只删种子、数据留着：还有其他文件'), findsOneWidget);
+    expect(find.text('找到 1 个（2.0 GiB），都还有种子在用，不删'), findsOneWidget);
+    expect(bodiesOf(w, 'POST', '/api/app/v1/torrents/purge'), isEmpty);
+  });
+
+  testWidgets('种子：彻底删除预览消失的任务仍保留链接，零组号不影响独立任务', (tester) async {
+    await openPurgePreview(
+      tester,
+      main: {'present': false, 'data_group': 0},
+      related: {'deletable': true, 'data_group': 0, 'uses_library_path': true},
+    );
+    expect(find.text('已经不在下载器里了'), findsOneWidget);
+    expect(find.text('找到 1 个（2.0 GiB），本次全部保留'), findsOneWidget);
+    expect(find.text('downloads/movie.mkv（不删：未能核实关联种子）'), findsOneWidget);
+    expect(purgeRun(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('种子：彻底删除预览无法核实链接关联的任务时保留该链接', (tester) async {
+    await openPurgePreview(tester, usedBy: 'other');
+    expect(find.text('downloads/movie.mkv（不删：未能核实关联种子）'), findsOneWidget);
+    expect(find.text('找到 1 个（2.0 GiB），本次全部保留'), findsOneWidget);
+    expect(purgeRun(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('种子：彻底删除预览无法核实不宣称一起删', (tester) async {
+    await openPurgePreview(tester, blocked: true);
+    expect(find.byKey(const ValueKey('purge-blocked')), findsOneWidget);
+    expect(purgeRun(tester).onPressed, isNull);
+    expect(find.textContaining('一起删'), findsNothing);
+    expect(find.text('找到 1 个（2.0 GiB），本次无法删除'), findsOneWidget);
+    expect(find.text('删除种子和下载数据'), findsNothing);
+  });
+
+  testWidgets('种子：彻底删除预览停用目录的链接已保留，不把没有可删链接说成没找到', (tester) async {
+    await openPurgePreview(tester, usedBy: null);
+    expect(find.text('没有其他待删的硬链接'), findsOneWidget);
+    expect(find.text('本次保留 local/movie.mkv（在停用的下载器目录里）'), findsOneWidget);
   });
 
   testWidgets('种子：只读设备没有操作菜单', (tester) async {

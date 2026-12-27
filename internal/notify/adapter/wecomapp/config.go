@@ -306,7 +306,7 @@ const RegenerateCallback = "regenerate_callback"
 
 // PrepareConfig 在保存前补全配置（实现 notify.ConfigPreparer）：回调地址的随机段只由这里生成，
 // 请求里带来的一律不认。库里已经有的保留（关掉再打开接收消息，地址不变，不用回企业微信后台改）；
-// 没有、且这次打开了接收消息时新生成一个；带着 RegenerateCallback=true 时换一个新的（旧地址随热重载失效）。
+// 没有、且这次打开了接收消息时新生成一个；带着 RegenerateCallback=true 时换一个新的（旧地址在保存成功时撤销）。
 // prev 是库里原有的明文配置（新建时为空）。
 func (*Channel) PrepareConfig(prev, next []byte) ([]byte, error) {
 	var nextMap map[string]json.RawMessage

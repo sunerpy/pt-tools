@@ -130,8 +130,7 @@ func pushTarget(cfg *Config, n notify.Notification) (target, error) {
 		return target{}, err
 	}
 	if !ok {
-		return target{}, fmt.Errorf("企业微信智能机器人：会话 %s 还没有给机器人发过消息，企业微信只允许推送到发过消息的会话："+
-			"请先在企业微信里给机器人发一条消息（群聊里 @ 机器人）", id)
+		return target{}, errors.New("企业微信智能机器人选定的会话还没有给机器人发过消息。请核对收件人，再用该账号单聊机器人发送 /help，或在目标群里 @ 机器人发一条消息，然后重试。")
 	}
 	return target{chatID: e.ID, group: e.Group}, nil
 }
@@ -149,10 +148,18 @@ func (c *Channel) linkFor(cfg *Config) (*link, error) {
 		}
 	}
 	reason := c.lastError()
-	if reason == "" {
-		reason = "正在连接"
+	const problem = "企业微信智能机器人的长连接没有连上。"
+	if c.conflict.Load() {
+		return nil, errors.New(problem + reason + "。请先停用重复的通道，再等待重连。")
 	}
-	return nil, fmt.Errorf("企业微信智能机器人的长连接没有连上（%s），发不出消息", reason)
+	if c.state.Load() == stateKicked {
+		// 被另一条连接顶掉时不会自动重连，lastError 已说明如何恢复。
+		return nil, errors.New(problem + reason)
+	}
+	if reason != "" {
+		reason += "。"
+	}
+	return nil, errors.New(problem + reason + "请等「消息通知」列表显示「已连接」后再试。")
 }
 
 // respond 用回复帧回一段；企业微信拒绝回复帧时改用主动推送发到同一个会话。

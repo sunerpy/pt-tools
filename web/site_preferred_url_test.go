@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
@@ -267,4 +269,302 @@ func TestConfigSites_DefinitionLookupLowercasesName(t *testing.T) {
 	def, ok := v2.GetDefinitionRegistry().Get("gtkpw")
 	require.True(t, ok)
 	assert.Equal(t, def.Name, st.Items[0]["display_name"])
+}
+
+// 模拟启动时的注册和配置重载。重复相同的网页搜索必须使用当前地址，
+// 同一地址重建实例时，保留刚搜到的列表与按站点、编号取种子的索引。
+func TestSearchCacheAfterPreferredURLChange(t *testing.T) {
+	svc := preferredRefreshEnv(t)
+	first, oldHits, _ := countingServer(t, map[string]string{"/torrents.php": preferredSearchPage})
+	next, newHits, _ := countingServer(t, map[string]string{"/torrents.php": preferredSearchPage})
+	const siteID = "gtkpw"
+	site, err := GetSiteRegistry().CreateSite(siteID, v2.SiteCredentials{Cookie: "c=1"}, first.URL)
+	require.NoError(t, err)
+	svc.RegisterSite(site)
+	searchOrchestrator.RegisterSite(site)
+	refresh := func(addr string, enabled bool) {
+		t.Helper()
+		require.NoError(t, RefreshSiteRegistrations(registerRefreshStore{sites: map[models.SiteGroup]models.SiteConfig{
+			siteID: {Enabled: &enabled, AuthMethod: "cookie", Cookie: "c=1", APIUrl: first.URL, PreferredURL: addr},
+		}}))
+	}
+	search := func(want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		(&Server{}).apiMultiSiteSearch(rec, httptest.NewRequest(http.MethodPost, "/api/v2/search/multi",
+			strings.NewReader(`{"keyword":"demo","sites":["gtkpw"]}`)))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp MultiSiteSearchResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Empty(t, resp.Errors)
+		require.Len(t, resp.Items, 1)
+		assert.Equal(t, want+"/details.php?id=7", resp.Items[0].URL)
+		it, ok := searchOrchestrator.CachedTorrent(siteID, "7")
+		require.True(t, ok)
+		assert.Equal(t, want+"/details.php?id=7", it.URL)
+	}
+	search(first.URL)
+	refresh(first.URL+"/", true)
+	search(first.URL)
+	assert.Equal(t, int32(1), oldHits.Load())
+	refresh(next.URL+"/", true)
+	_, ok := searchOrchestrator.CachedTorrent(siteID, "7")
+	assert.False(t, ok)
+	search(next.URL)
+	refresh(next.URL+"/", true)
+	search(next.URL)
+	assert.Equal(t, int32(1), newHits.Load())
+	assert.Equal(t, int32(1), oldHits.Load())
+	refresh("", true)
+	search(first.URL)
+	assert.Equal(t, int32(2), oldHits.Load())
+	refresh("", false)
+	_, ok = searchOrchestrator.CachedTorrent(siteID, "7")
+	assert.False(t, ok)
+	assert.Zero(t, searchOrchestrator.CacheSize())
+}
+
+// 先读到原配置的一轮同步取完站点后被拖慢，用户又改了首选地址。
+// 两轮都结束后，搜索器和用户信息服务应使用后一次保存的地址。
+type delayedSiteConfig struct {
+	registerRefreshStore
+	read, release chan struct{}
+}
+
+func (d delayedSiteConfig) ListSites() (map[models.SiteGroup]models.SiteConfig, error) {
+	close(d.read)
+	<-d.release
+	return d.registerRefreshStore.ListSites()
+}
+
+func TestRefreshSiteRegistrations_PreferredURLConcurrentSaves(t *testing.T) {
+	svc := preferredRefreshEnv(t)
+	old, oldHits, _ := countingServer(t, map[string]string{"/torrents.php": preferredSearchPage})
+	current, newHits, _ := countingServer(t, map[string]string{"/torrents.php": preferredSearchPage})
+	enabled := true
+	config := func(addr string) registerRefreshStore {
+		return registerRefreshStore{sites: map[models.SiteGroup]models.SiteConfig{
+			"gtkpw": {Enabled: &enabled, AuthMethod: "cookie", Cookie: "c=1", PreferredURL: addr},
+		}}
+	}
+	slow := delayedSiteConfig{registerRefreshStore: config(old.URL), read: make(chan struct{}), release: make(chan struct{})}
+	first := make(chan error, 1)
+	go func() { first <- RefreshSiteRegistrations(slow) }()
+	<-slow.read
+	// 允许第二轮先返回，串行读取配置时它会等待第一轮结束。
+	timer := time.AfterFunc(50*time.Millisecond, func() { close(slow.release) })
+	err := RefreshSiteRegistrations(config(current.URL))
+	if timer.Stop() {
+		close(slow.release)
+	}
+	require.NoError(t, <-first)
+	require.NoError(t, err)
+	registered, ok := svc.GetSite("gtkpw")
+	require.True(t, ok)
+	require.Same(t, registered, searchOrchestrator.GetSite("gtkpw"))
+	result, err := searchOrchestrator.Search(t.Context(), v2.MultiSiteSearchQuery{SearchQuery: v2.SearchQuery{Keyword: "demo"}})
+	require.NoError(t, err)
+	require.Empty(t, result.Errors)
+	require.Len(t, result.Items, 1)
+	assert.Equal(t, current.URL+"/details.php?id=7", result.Items[0].URL)
+	assert.Zero(t, oldHits.Load())
+	assert.Equal(t, int32(1), newHits.Load())
+}
+
+func newPreferredSiteEnv(t *testing.T, first, next string) (*Server, models.SiteConfig) {
+	t.Helper()
+	const id = "gtkpw"
+	// 全局注册表惰性初始化，先让它读取正式定义，测试用地址只交给本次临时注册表。
+	_, ok := v2.GetGlobalSiteRegistry().Get(id)
+	require.True(t, ok)
+	def, ok := v2.GetDefinitionRegistry().Get(id)
+	require.True(t, ok)
+	oldURLs := def.URLs
+	def.URLs = []string{first + "/", next + "/"}
+	t.Cleanup(func() { def.URLs = oldURLs })
+	prevDB, prevLog := global.GlobalDB, global.GlobalLogger
+	t.Cleanup(func() { global.GlobalDB, global.GlobalLogger = prevDB, prevLog })
+	preferredRefreshEnv(t)
+	srv := newConfigEnv(t).srv
+	db := global.GlobalDB.DB
+	require.NoError(t, db.AutoMigrate(&models.SiteTemplate{}))
+	enabled := true
+	cfg := models.SiteConfig{Enabled: &enabled, AuthMethod: "cookie", Cookie: "c=demo", APIUrl: first}
+	require.NoError(t, srv.store.UpsertSiteWithRSS(id, cfg))
+	require.NoError(t, RefreshSiteRegistrations(srv.store))
+	return srv, cfg
+}
+
+// A 的保存先提交，等 B 已经提交并读到配置时，A 的刷新才开始。此时库里可能
+// 仍是 B，也可能确实又切回了 A。仅凭 A 的请求体与当前实例相同无法区分两者。
+func TestPreferredURLConcurrentSingleSiteRefresh(t *testing.T) {
+	const id = "gtkpw"
+	for _, tc := range []struct {
+		name  string
+		reset bool
+	}{
+		{"lateA", false},
+		{"backToA", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, oldHits, _ := countingServer(t, nil)
+			next, newHits, _ := countingServer(t, nil)
+			srv, cfg := newPreferredSiteEnv(t, first.URL, next.URL)
+			cfg.Cookie, cfg.PreferredURL = "", next.URL
+			require.NoError(t, srv.store.UpsertSiteWithRSS(id, cfg))
+			read, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var held atomic.Bool
+			require.NoError(t, global.GlobalDB.DB.Callback().Query().After("gorm:query").Register("test:hold-single-site", func(q *gorm.DB) {
+				if _, single := q.Statement.Dest.(*models.SiteSetting); single && held.CompareAndSwap(false, true) {
+					close(read)
+					select {
+					case <-release:
+					case <-time.After(4 * time.Second):
+						t.Error("单站回读阻塞了并发保存")
+					}
+				}
+			}))
+			go func() {
+				defer close(done)
+				srv.refreshPreferredAddress(id, &next.URL)
+			}()
+			finish := sync.OnceFunc(func() {
+				close(release)
+				<-done
+			})
+			defer finish()
+			select {
+			case <-read:
+			case <-time.After(4 * time.Second):
+				t.Fatal("等待单站回读超时")
+			}
+			want := next.URL
+			if tc.reset {
+				want, cfg.PreferredURL = first.URL, ""
+				require.NoError(t, srv.store.UpsertSiteWithRSS(id, cfg))
+			}
+			srv.refreshPreferredAddress(id, &first.URL)
+			finish()
+			site, ok := userInfoService.GetSite(id)
+			require.True(t, ok)
+			require.Same(t, site, searchOrchestrator.GetSite(id))
+			assert.True(t, siteRegistry.UsesBaseURL(site, want), "两次单站刷新结束后应使用最后保存的地址")
+			assert.Zero(t, oldHits.Load())
+			assert.Zero(t, newHits.Load())
+		})
+	}
+}
+
+// 全量重载读到 B 之后才停用。迟到的快照不能重新注册已停用的站点，
+// 但不能因此漏掉同一轮里其他站点的更新。
+func TestPreferredURLDisableDuringBatchRefresh(t *testing.T) {
+	const id = "gtkpw"
+	first, oldHits, _ := countingServer(t, nil)
+	next, newHits, _ := countingServer(t, nil)
+	srv, cfg := newPreferredSiteEnv(t, first.URL, next.URL)
+	enabled := true
+	slow := delayedSiteConfig{
+		registerRefreshStore: registerRefreshStore{sites: map[models.SiteGroup]models.SiteConfig{
+			id:      {Enabled: &enabled, Cookie: "c=demo", PreferredURL: next.URL},
+			"hdsky": {Enabled: &enabled, Cookie: "c=other", APIUrl: first.URL},
+		}},
+		read: make(chan struct{}), release: make(chan struct{}),
+	}
+	done := make(chan error, 1)
+	go func() { done <- RefreshSiteRegistrations(slow) }()
+	finish := sync.OnceFunc(func() {
+		close(slow.release)
+		assert.NoError(t, <-done)
+	})
+	defer finish()
+	<-slow.read
+	*cfg.Enabled = false
+	require.NoError(t, srv.store.UpsertSiteWithRSS(id, cfg))
+	srv.refreshPreferredAddress(id, &first.URL)
+	finish()
+	assert.NotContains(t, userInfoService.ListSites(), id)
+	assert.NotContains(t, searchOrchestrator.ListSites(), id)
+	assert.Contains(t, searchOrchestrator.ListSites(), "hdsky")
+	assert.Zero(t, oldHits.Load())
+	assert.Zero(t, newHits.Load())
+}
+
+// 保存成功后，后台批量读取站点还没完成时也要用新地址。保存不带明文 Cookie，
+// 站点实例只可使用持久化后的配置。这里用两台本机服务替代站点定义中的地址。
+func TestPreferredURLTakesEffectBeforeBackgroundRefresh(t *testing.T) {
+	const id = "gtkpw"
+	first, oldHits, _ := countingServer(t, map[string]string{"/torrents.php": preferredSearchPage})
+	next, newHits, _ := countingServer(t, map[string]string{"/torrents.php": preferredSearchPage})
+	srv, cfg := newPreferredSiteEnv(t, first.URL, next.URL)
+	db := global.GlobalDB.DB
+	search := func(addr string) {
+		t.Helper()
+		res, err := searchOrchestrator.Search(t.Context(), v2.MultiSiteSearchQuery{SearchQuery: v2.SearchQuery{Keyword: "demo"}, Sites: []string{id}})
+		require.NoError(t, err)
+		require.Empty(t, res.Errors)
+		require.Len(t, res.Items, 1)
+		assert.Equal(t, addr+"/details.php?id=7", res.Items[0].URL)
+	}
+	search(first.URL)
+	// 暂停 ListSites 的第一条查询，不阻塞单站回读和配置网关有排序的读回。
+	release := make(chan struct{})
+	defer close(release)
+	var siteReads atomic.Int32
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:hold-all-sites", func(q *gorm.DB) {
+		if _, one := q.Statement.Dest.(*models.SiteSetting); one {
+			siteReads.Add(1)
+		}
+		if _, all := q.Statement.Dest.(*[]models.SiteSetting); all && q.Statement.Clauses["ORDER BY"].Expression == nil {
+			select {
+			case <-release:
+			case <-time.After(4 * time.Second):
+				t.Error("保存等待了全量站点刷新")
+			}
+		}
+	}))
+	post := func(url string) int {
+		cfg.Cookie, cfg.PreferredURL = "", url
+		body, err := json.Marshal(cfg)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		srv.apiSiteDetail(rec, httptest.NewRequest(http.MethodPost, "/api/sites/"+id, bytes.NewReader(body)))
+		return rec.Code
+	}
+	require.Equal(t, http.StatusOK, post(next.URL))
+	assert.Zero(t, newHits.Load(), "注册时不访问站点")
+	search(next.URL)
+	assert.Equal(t, int32(1), newHits.Load())
+	reads := siteReads.Load()
+	srv.refreshPreferredAddress(id, &cfg.PreferredURL)
+	assert.Equal(t, reads, siteReads.Load(), "地址未变不额外读取站点凭据")
+	require.Equal(t, http.StatusBadRequest, post(next.URL+"/unlisted"))
+	search(next.URL)
+	assert.Equal(t, int32(1), newHits.Load(), "保存失败不影响原缓存")
+	_, err := srv.ConfigApply(t.Context(), "sites", ConfigChange{Op: "update", ID: id, Values: map[string]any{"preferred_url": ""}})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), oldHits.Load(), "网关保存时也不访问站点")
+	search(first.URL)
+	assert.Equal(t, int32(2), oldHits.Load())
+	unregistered := func() {
+		t.Helper()
+		_, ok := userInfoService.GetSite(id)
+		assert.False(t, ok, "同一地址停用后用户信息服务立即注销")
+		assert.NotContains(t, searchOrchestrator.ListSites(), id, "搜索不再包含已停用站点")
+		_, hit := searchOrchestrator.CachedTorrent(id, "7")
+		assert.False(t, hit, "停用前的种子链接立即失效")
+	}
+	*cfg.Enabled = false
+	require.Equal(t, http.StatusOK, post(""))
+	unregistered()
+	setEnabled := func(on bool) {
+		t.Helper()
+		_, err := srv.ConfigApply(t.Context(), "sites", ConfigChange{Op: "update", ID: id, Values: map[string]any{"enabled": on}})
+		require.NoError(t, err)
+	}
+	setEnabled(true)
+	search(first.URL)
+	setEnabled(false)
+	unregistered()
+	assert.Equal(t, int32(3), oldHits.Load(), "重新启用后重新搜索，不复用旧缓存")
+	assert.Equal(t, int32(1), newHits.Load())
 }

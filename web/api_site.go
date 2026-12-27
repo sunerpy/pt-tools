@@ -135,6 +135,11 @@ func (s *Server) apiSiteValidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := v2.PrepareSiteCookie(req.Name, req.Cookie); err != nil {
+		writeJSON(w, SiteValidationResponse{Valid: false, Message: err.Error()})
+		return
+	}
+
 	// 这里只检查了必填字段，没有连接站点：不能说「验证成功」，否则填错域名、Cookie 过期也显示成功
 	response := SiteValidationResponse{
 		Valid:   true,

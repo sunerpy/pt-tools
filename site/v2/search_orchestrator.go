@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,24 @@ type SearchOrchestrator struct {
 	ranker     *Ranker
 	logger     *zap.Logger
 	mu         sync.RWMutex
+	// 站点更新从底层和带缓存的搜索器都能进来。changedAt 记每个站点最后一次
+	// 新增、换地址、切换搜索模式或注销时的序号，注销后保留，供之前发出的多站点搜索核对。
+	revision  uint64
+	changedAt map[string]uint64
+}
+
+// 同一配置地址可能对应不同的搜索接口，种子编号与下载能力也随之变化。
+func searchMode(site Site) string {
+	if s, ok := site.(interface{ SearchMode() string }); ok {
+		return s.SearchMode()
+	}
+	return ""
+}
+
+func sameSearchAddress(a, b Site) bool {
+	old, ok1 := a.(registeredSearchSite)
+	next, ok2 := b.(registeredSearchSite)
+	return ok1 && ok2 && old.searchAddress() != (searchOrigin{}) && old.searchAddress() == next.searchAddress() && searchMode(a) == searchMode(b)
 }
 
 // SearchOrchestratorConfig holds configuration for SearchOrchestrator
@@ -38,6 +57,8 @@ type MultiSiteSearchQuery struct {
 	MinSizeBytes int64 `json:"minSizeBytes,omitempty"`
 	// RawTitles 为真时不规整标题：订阅要按站点上原样的标题解析画质（规整会把 UHD 换成 2160p、x265 换成 H.265）
 	RawTitles bool `json:"rawTitles,omitempty"`
+	// RefreshCache 让到期的追剧搜索现读站点，仍按站点限速并更新原来的缓存。只供内部调用。
+	RefreshCache bool `json:"-"`
 	// KeepDuplicates 为真时不按 InfoHash 合并，各站点的结果原样返回：按条目搜索要列出同一资源的每个来源
 	// （合并只留一条，其他站点的种子编号与下载入口就丢了）。缓存键是整个查询，两种结果分开缓存
 	KeepDuplicates bool `json:"keepDuplicates,omitempty"`
@@ -77,6 +98,7 @@ func NewSearchOrchestrator(config SearchOrchestratorConfig) *SearchOrchestrator 
 
 	return &SearchOrchestrator{
 		sites:      make(map[string]Site),
+		changedAt:  make(map[string]uint64),
 		normalizer: NewNormalizer(),
 		deduper:    NewDeduper(),
 		ranker:     NewRanker(RankerConfig{}),
@@ -88,6 +110,10 @@ func NewSearchOrchestrator(config SearchOrchestratorConfig) *SearchOrchestrator 
 func (o *SearchOrchestrator) RegisterSite(site Site) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if !sameSearchAddress(o.sites[site.ID()], site) {
+		o.revision++
+		o.changedAt[strings.ToLower(site.ID())] = o.revision
+	}
 	o.sites[site.ID()] = site
 	o.logger.Info("Registered site for search", zap.String("site", site.ID()))
 }
@@ -96,6 +122,11 @@ func (o *SearchOrchestrator) RegisterSite(site Site) {
 func (o *SearchOrchestrator) UnregisterSite(siteID string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if _, ok := o.sites[siteID]; !ok {
+		return
+	}
+	o.revision++
+	o.changedAt[strings.ToLower(siteID)] = o.revision
 	delete(o.sites, siteID)
 	o.logger.Info("Unregistered site from search", zap.String("site", siteID))
 }
@@ -121,7 +152,12 @@ func (o *SearchOrchestrator) GetSite(siteID string) Site {
 // Search performs a concurrent search across multiple sites
 func (o *SearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQuery) (*MultiSiteSearchResult, error) {
 	start := time.Now()
+	items, errs := o.searchSites(ctx, query)
+	return o.searchResult(start, query, items, errs), nil
+}
 
+// searchSites 只收集各站点原始结果，供带缓存的搜索在去重以前排除已失效的来源。
+func (o *SearchOrchestrator) searchSites(ctx context.Context, query MultiSiteSearchQuery) ([]TorrentItem, []SearchError) {
 	// Apply timeout if specified
 	if query.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -132,16 +168,13 @@ func (o *SearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQu
 	// Determine which sites to search
 	sitesToSearch := o.getSitesToSearch(query.Sites)
 	if len(sitesToSearch) == 0 {
-		return &MultiSiteSearchResult{
-			Items:       []TorrentItem{},
-			SiteResults: make(map[string]int),
-			Duration:    time.Since(start),
-		}, nil
+		return []TorrentItem{}, nil
 	}
 
-	// Execute concurrent searches
-	results, errors := o.searchConcurrently(ctx, sitesToSearch, query.SearchQuery, query.SiteFilters)
+	return o.searchConcurrently(ctx, sitesToSearch, query.SearchQuery, query.SiteFilters)
+}
 
+func (o *SearchOrchestrator) searchResult(start time.Time, query MultiSiteSearchQuery, results []TorrentItem, errors []SearchError) *MultiSiteSearchResult {
 	// Normalize titles
 	if !query.RawTitles {
 		for i := range results {
@@ -173,7 +206,7 @@ func (o *SearchOrchestrator) Search(ctx context.Context, query MultiSiteSearchQu
 		SiteResults:  siteResults,
 		Errors:       errors,
 		Duration:     time.Since(start),
-	}, nil
+	}
 }
 
 // getSitesToSearch returns the sites to search based on the query

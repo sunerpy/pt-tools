@@ -33,6 +33,7 @@ type Source struct {
 	ChannelUserID string
 	Username      string
 	ChatID        string
+	MessageType   string
 	ReplyLang     string
 	PtAdmin       bool
 	IsAdmin       bool

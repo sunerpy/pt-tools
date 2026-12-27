@@ -6,8 +6,10 @@ import PtIcon from "@/components/PtIcon";
 import PtStatusPill from "@/components/ui/PtStatusPill.vue";
 import PtTag from "@/components/ui/PtTag.vue";
 import {
+  COLAPT_READ_ONLY_TIP,
   coverPill,
   type EntryCard,
+  isReadOnlyColaPT,
   lockMismatch,
   memberLine,
   parsedTags,
@@ -66,6 +68,7 @@ function pushLabel(
   m: MediaSearchMember,
   i: number,
 ): { label: string; kind: "primary" | "soft" | "plain" } {
+  if (isReadOnlyColaPT(m)) return { label: "会话只读", kind: "plain" };
   if (!props.card.pass || (m.verdict && m.verdict.reject))
     return { label: "仍然推送", kind: "plain" };
   return i === 0 ? { label: "推送", kind: "primary" } : { label: "推送这个", kind: "soft" };
@@ -131,6 +134,8 @@ function pushLabel(
           class="es-mmember__push"
           :class="`is-${pushLabel(m, i).kind}`"
           :type="pushLabel(m, i).kind === 'primary' ? 'primary' : 'default'"
+          :disabled="isReadOnlyColaPT(m)"
+          :title="isReadOnlyColaPT(m) ? COLAPT_READ_ONLY_TIP : undefined"
           @click.stop="emit('push', m)">
           <PtIcon v-if="pushLabel(m, i).kind === 'primary'" name="download" :size="15" />
           <span>{{ pushLabel(m, i).label }}</span>

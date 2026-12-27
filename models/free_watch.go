@@ -26,6 +26,7 @@ type FreeWatch struct {
 	Subtitle  string `gorm:"size:512;not null;default:''" json:"subtitle"`
 	SizeBytes int64  `gorm:"not null;default:0" json:"size_bytes"`
 	// HasHR、HRSeedTimeH 是建立时知道的 H&R 要求：推送时写进种子记录，自动清理的 H&R 保护要用
+	HRSource
 	HasHR       bool `gorm:"not null;default:false" json:"has_hr"`
 	HRSeedTimeH int  `gorm:"not null;default:0" json:"hr_seed_time_h"`
 	// 推送到哪里，同推送弹窗

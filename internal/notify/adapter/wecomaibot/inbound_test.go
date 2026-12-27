@@ -2,6 +2,7 @@ package wecomaibot
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"sync"
@@ -494,4 +495,46 @@ func TestStripMention(t *testing.T) {
 	} {
 		assert.Equal(t, want, stripMention(in), in)
 	}
+}
+
+// 重建时若 Bot ID 不同，即使通道编号、群聊和成员都相同，旧队列超时也不能带走新消息。
+func TestInboxBotIdentitySurvivesOtherBotTimeout(t *testing.T) {
+	isolate(t)
+	inbox.setWait(300 * time.Millisecond)
+	f := newFakeWeCom(t, false)
+	active, rec, _ := startChannel(t, f, 7, baseConfig(admins))
+	previous := newTestChannel(t, f, 7, strings.Replace(baseConfig(admins), testBotID, "aibPreviousBot", 1))
+	send := func(c *Channel, id string) {
+		t.Helper()
+		m := textCallback("R"+id, "M"+id, "zhangsan", "same-chat", id)
+		m["body"].(map[string]any)["aibotid"] = c.cfg.BotID
+		raw, err := json.Marshal(m)
+		require.NoError(t, err)
+		var frame inFrame
+		require.NoError(t, json.Unmarshal(raw, &frame))
+		c.onCallback(frame)
+	}
+	send(previous, "old")
+	send(active, "new-1")
+	send(active, "new-2")
+	waitFor(t, func() bool {
+		inbox.mu.Lock()
+		defer inbox.mu.Unlock()
+		return len(inbox.queues) == 0
+	}, "交接队列清空")
+	require.Len(t, rec.ch, 2, "旧机器人超时不应清空新机器人的队列")
+	assert.Equal(t, "new-1", rec.wait(t).Text)
+	assert.Equal(t, "new-2", rec.wait(t).Text)
+}
+
+// 旧队首刚等到超时，同一身份的新实例已上线，且在清队列之前已有新消息入队。
+func TestInboxTimeoutKeepsMessagesOfReconnectedInstance(t *testing.T) {
+	isolate(t)
+	active, _, _ := startChannel(t, newFakeWeCom(t, false), 7, baseConfig(admins))
+	b := newInbox()
+	key := inboxKey{conf: 7, botID: active.cfg.BotID, user: "zhangsan", chat: "same-chat"}
+	b.queues[key] = []inboxItem{{msgID: "new"}}
+	b.dropAll(key, inboxItem{msgID: "old"})
+	require.Len(t, b.queues[key], 1, "不清空已经恢复接收的同一身份的队列")
+	assert.Equal(t, "new", b.queues[key][0].msgID)
 }

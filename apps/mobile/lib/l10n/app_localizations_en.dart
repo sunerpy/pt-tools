@@ -1189,7 +1189,21 @@ class SEn extends S {
   String get purgeRescan => 'Search again';
 
   @override
-  String get purgeSectionTorrents => 'Torrents (deleted with their data)';
+  String get purgeSectionTorrents => 'Torrents and downloaded data';
+
+  @override
+  String get purgeDeleteData => 'Delete the torrent and its data';
+
+  @override
+  String get purgeStay => 'Keep the torrent and its data';
+
+  @override
+  String get purgeShared => 'Delete only the torrent and keep the shared data';
+
+  @override
+  String purgeConflict(String names) {
+    return 'A library file is also download data that must be kept. Check “$names” and the torrents sharing that data before deleting.';
+  }
 
   @override
   String purgeRelated(String name) {
@@ -1227,7 +1241,27 @@ class SEn extends S {
   }
 
   @override
-  String get purgeNoExtras => 'No other hard links found';
+  String get purgeNoExtras => 'No other hard links to delete';
+
+  @override
+  String purgeExtrasKept(int count, String size) {
+    return 'All $count ($size) will be kept';
+  }
+
+  @override
+  String purgeExtrasKeptSome(int count, String size, int deleted, int kept) {
+    return 'Of $count found ($size), $deleted will be deleted and $kept will be kept';
+  }
+
+  @override
+  String purgeExtraUnverified(String path) {
+    return 'Keeping $path because the associated torrent could not be verified';
+  }
+
+  @override
+  String purgeExtrasBlocked(int count, String size) {
+    return '$count found ($size). Deletion is blocked.';
+  }
 
   @override
   String purgeExtrasSome(int count, String size, int deleted, int kept) {

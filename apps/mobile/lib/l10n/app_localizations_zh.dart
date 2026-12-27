@@ -1165,7 +1165,21 @@ class SZh extends S {
   String get purgeRescan => '重新查找';
 
   @override
-  String get purgeSectionTorrents => '种子（连数据一起删）';
+  String get purgeSectionTorrents => '种子与下载数据';
+
+  @override
+  String get purgeDeleteData => '删除种子和下载数据';
+
+  @override
+  String get purgeStay => '保留种子和下载数据';
+
+  @override
+  String get purgeShared => '只删种子，保留共用的下载数据';
+
+  @override
+  String purgeConflict(String names) {
+    return '库文件和要保留的下载数据在同一位置，无法彻底删除。请核对「$names」和共用这份数据的种子';
+  }
 
   @override
   String purgeRelated(String name) {
@@ -1203,7 +1217,27 @@ class SZh extends S {
   }
 
   @override
-  String get purgeNoExtras => '没有找到其他位置的硬链接';
+  String get purgeNoExtras => '没有其他待删的硬链接';
+
+  @override
+  String purgeExtrasKept(int count, String size) {
+    return '找到 $count 个（$size），本次全部保留';
+  }
+
+  @override
+  String purgeExtrasKeptSome(int count, String size, int deleted, int kept) {
+    return '找到 $count 个（$size），删其中 $deleted 个，保留 $kept 个';
+  }
+
+  @override
+  String purgeExtraUnverified(String path) {
+    return '$path（不删：未能核实关联种子）';
+  }
+
+  @override
+  String purgeExtrasBlocked(int count, String size) {
+    return '找到 $count 个（$size），本次无法删除';
+  }
 
   @override
   String purgeExtrasSome(int count, String size, int deleted, int kept) {

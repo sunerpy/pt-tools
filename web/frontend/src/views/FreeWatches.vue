@@ -45,6 +45,7 @@ import {
   remainingText,
   sourceLabel,
 } from "@/utils/freeWatch";
+import { recordHRLabel } from "@/utils/hr";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -219,7 +220,7 @@ function metaText(w: FreeWatch): string {
   return [
     w.site_name,
     w.size_bytes > 0 ? formatBytes(w.size_bytes) : "",
-    w.has_hr ? (w.hr_seed_time_h > 0 ? `H&R ${w.hr_seed_time_h} 时` : "H&R") : "",
+    recordHRLabel(w, w.has_hr, w.hr_seed_time_h),
   ]
     .filter(Boolean)
     .join(" · ");

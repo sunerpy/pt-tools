@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/subscribe"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -59,7 +60,9 @@ type TorrentItemResponse struct {
 	SourceSite      string   `json:"sourceSite"`
 	DiscountLevel   string   `json:"discountLevel"`
 	DiscountEndTime int64    `json:"discountEndTime,omitempty"`
-	HasHR           bool     `json:"hasHR,omitempty"`
+	HasHR           bool     `json:"hasHR"`
+	HRSite          bool     `json:"hr_site"`
+	HRMarkOnly      bool     `json:"hr_mark_only"`
 	DownloadURL     string   `json:"downloadUrl,omitempty"`
 	Category        string   `json:"category,omitempty"`
 	IsFree          bool     `json:"isFree"`
@@ -244,9 +247,12 @@ func (s *Server) apiSearchCacheStats(w http.ResponseWriter, r *http.Request) {
 // Helper functions
 
 func toMultiSiteSearchResponse(result *v2.MultiSiteSearchResult) MultiSiteSearchResponse {
+	policies := internal.HRPolicies(nil)
 	items := make([]TorrentItemResponse, len(result.Items))
 	for i, item := range result.Items {
 		items[i] = toTorrentItemResponse(item)
+		p := policies(item.SourceSite)
+		items[i].HRSite, items[i].HRMarkOnly = p.SiteWide, p.MarkOnly
 	}
 
 	errors := make([]SearchErrorResponse, len(result.Errors))

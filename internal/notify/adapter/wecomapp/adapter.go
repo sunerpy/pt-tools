@@ -6,7 +6,7 @@
 // 回调地址（/api/notify/wecom/callback/<随机段>）是 pt-tools 里不经登录、要放到公网上的入口：
 // 只有知道随机段、签名对得上（Token）、能用 EncodingAESKey 解开且 receiveid 是本企业的请求才会被处理（callback.go）。
 // Init 只解析配置、建好发消息用的 client，不登记回调：保存前的检查与 outbox 的回退只 Init 不 OnInbound，
-// 它们不会收消息。第一次 OnInbound（生产里 initEnabledChannels 在 Init 成功后马上调）时才把回调登记上。
+// 它们不会收消息。第一次 OnInbound（生产里 initEnabledChannels 登记该实例的回复通道后调用）时才把回调登记上。
 package wecomapp
 
 import (
@@ -50,10 +50,11 @@ type Channel struct {
 	// base 不为空时替代服务端 API 的地址（测试用）
 	base string
 
-	inited     atomic.Bool
-	closed     atomic.Bool
-	registered bool // 回调已经登记（c.mu 保护）
-	closeOnce  sync.Once
+	inited          atomic.Bool
+	closed          atomic.Bool
+	registered      bool // 回调已经登记（c.mu 保护）
+	callbackRevoked bool // 保存配置时撤销后不可重新登记（c.mu 保护）
+	closeOnce       sync.Once
 
 	// 生命周期：Init 时建好，Close 时取消（进行中的消息处理与后台提示都收到取消）
 	ctx    context.Context
@@ -122,20 +123,33 @@ func (c *Channel) Init(_ context.Context, conf *models.NotificationConf) error {
 func (c *Channel) OnInbound(handler notify.InboundHandler) {
 	c.mu.Lock()
 	c.handler = handler
-	register := handler != nil && c.cfg != nil && c.cfg.Receive && !c.registered && !c.closed.Load()
+	register := handler != nil && c.cfg != nil && c.cfg.Receive && !c.registered && !c.callbackRevoked && !c.closed.Load()
 	if register {
 		c.registered = true
+		receivers.add(c)
 	}
 	c.mu.Unlock()
 	if register {
-		receivers.add(c)
 		c.logger().Infof("企业微信自建应用(%d): 回调地址已启用", c.confID)
 	}
 }
 
-// Healthy 报告通道能不能用：已经初始化、没有关闭。企业微信的 API 是无状态的 HTTPS 请求，没有长连接可判断。
+// RevokeCallback 与登记和最后的入队判断互斥，撤销时不等待网络读写或热重载。
+func (c *Channel) RevokeCallback() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.callbackRevoked = true
+	if c.registered {
+		receivers.remove(c)
+		c.registered = false
+	}
+}
+
+// Healthy 报告通道能不能用：已经初始化、没有关闭，启用接收时回调也没有被撤销。企业微信的 API 是无状态的 HTTPS 请求，没有长连接可判断。
 func (c *Channel) Healthy() bool {
-	return c.inited.Load() && !c.closed.Load()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.inited.Load() && !c.closed.Load() && (!c.cfg.Receive || !c.callbackRevoked)
 }
 
 // Close 只执行一次：撤下回调登记（之后的回调回 404，企业微信会重试，由重建的实例接着收），取消生命周期，
@@ -143,7 +157,7 @@ func (c *Channel) Healthy() bool {
 func (c *Channel) Close(ctx context.Context) error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		receivers.remove(c)
+		c.RevokeCallback()
 		c.goMu.Lock()
 		c.stopping = true
 		c.goMu.Unlock()

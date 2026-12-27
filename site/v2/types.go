@@ -246,6 +246,7 @@ const (
 // PromotionSnapshot 是一次读取站点得到的优惠快照。不变量：free_until 一定有晚于 VerifiedAt 的 EndsAt；
 // free_permanent 只来自站点明确语义；unknown 不是免费放行的凭据。EndsAt 一律是绝对时间。
 type PromotionSnapshot struct {
+	HRMarked   bool // 同一次详情读取还看到了单种 H&R 标记；false 不代表能解除已有保护
 	Level      DiscountLevel
 	Validity   FreeValidity
 	EndsAt     *time.Time
@@ -267,7 +268,7 @@ func (s PromotionSnapshot) FreeFor(now time.Time, margin time.Duration) bool {
 
 // Promotion 把驱动给出的优惠字段整理成规范快照。verifiedAt 是读到这份数据的时间。
 func (t *TorrentItem) Promotion(verifiedAt time.Time) PromotionSnapshot {
-	s := PromotionSnapshot{Level: t.DiscountLevel, VerifiedAt: verifiedAt, Source: t.DiscountSource, Err: t.DiscountErr}
+	s := PromotionSnapshot{HRMarked: t.HasHR, Level: t.DiscountLevel, VerifiedAt: verifiedAt, Source: t.DiscountSource, Err: t.DiscountErr}
 	if !t.DiscountEndTime.IsZero() {
 		end := t.DiscountEndTime.UTC()
 		s.EndsAt = &end
