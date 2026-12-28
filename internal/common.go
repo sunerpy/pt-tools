@@ -540,6 +540,11 @@ func downloadWorkerUnified(
 				torrentURL = item.Link
 			}
 			title := item.Title
+			if other, conflict := rssDownloadConflict(siteDef, item, torrentURL); conflict {
+				sLogger().Warnf("%s: RSS 条目的下载地址是另一个种子（%s，这一条是 %s），跳过", title, other, item.GUID)
+				stats.skipped.Add(1)
+				continue
+			}
 			// 查询数据库记录
 			torrent, err := global.GlobalDB.GetTorrentBySiteAndID(string(siteName), item.GUID)
 			if err != nil {
@@ -1514,16 +1519,41 @@ func rssItemLinks(item *gofeed.Item) []string {
 	return links
 }
 
-// torrentRefFor 是 RSS 条目 <link> 里的种子编号：改过路由的站点（HDCiTY 的 /t-101?id=202）先按定义的路由认（101），
-// 和 rssItemGUID、取详情的认法一致；别的站点照 extractTorrentRef。
+// torrentRefFor 是 RSS 条目的种子编号（详情编号、通知、交给订阅）。改过路由的站点（HDCiTY）只用一个编号：
+// 整理过的 guid（rssItemGUID，纯数字）；还没整理时按站点自己的种子页地址认（/t-101?id=202 是 101），认不出为空，
+// 不用别的主机上的同形链接。别的站点照 extractTorrentRef。
 func torrentRefFor(def *v2.SiteDefinition, item *gofeed.Item) string {
-	if def != nil && def.NexusRoutes != nil && item != nil {
-		if id := def.NexusRoutes.TorrentIDFromPath(item.Link); id != "" {
+	if item == nil {
+		return ""
+	}
+	if def != nil && def.NexusRoutes != nil {
+		if rssNumericGUID.MatchString(strings.TrimSpace(item.GUID)) {
+			return strings.TrimSpace(item.GUID)
+		}
+		if id, ok := v2.ParseTorrentPageURL(def, item.Link); ok {
 			return id
 		}
+		return ""
 	}
 	_, ref := extractTorrentRef(item)
 	return ref
+}
+
+// rssDownloadConflict 判断改过路由的站点的 RSS 条目要下载的地址是不是另一个种子：地址认得出是站点的种子、
+// 编号又和这条记录（整理过的 guid）不一样时返回那个编号。这时资格（按 guid 取详情）与实际下载的文件对不上，不下。
+// 认不出的地址不算冲突（订阅格式没有核实，照旧下）。
+func rssDownloadConflict(def *v2.SiteDefinition, item *gofeed.Item, torrentURL string) (string, bool) {
+	if def == nil || def.NexusRoutes == nil || item == nil {
+		return "", false
+	}
+	id, ok := v2.ParseDownloadURL(def, torrentURL)
+	if !ok {
+		id, ok = v2.ParseTorrentPageURL(def, torrentURL)
+	}
+	if ok && id != strings.TrimSpace(item.GUID) {
+		return id, true
+	}
+	return "", false
 }
 
 func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {
