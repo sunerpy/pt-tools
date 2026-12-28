@@ -453,9 +453,32 @@ func TestHDCity_DownloadIgnoresForeignLinks(t *testing.T) {
 	hs2 := newHDCityServer(t, map[string]string{"/t-300357": onlyForeign})
 	_, err = hs2.site(t).Download(context.Background(), "300357")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "不在站点上")
+	// 按钮不在时不按通用规则在整页里找，简介里的链接根本不会被选中（选中了也会因为不在站点上被拒，见 site/v2 的路由测试）
+	assert.Contains(t, err.Error(), "no download URL")
 
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Zero(t, foreignHits, "不请求别的主机")
+}
+
+// 「种子操作」按钮的编号和这一页的种子对不上时不下载；按钮不在、只有简介里同站的 download?id=（可能是另一个种子）时
+// 也不拿它兜底（1.7.0 发布前评审第二轮）
+func TestHDCity_DownloadRejectsOtherTorrentLinks(t *testing.T) {
+	button := `href="download?id=300357&amp;cuhash=fixture0cuhash"`
+	mismatched := strings.Replace(hdcityDetailFixture, button, `href="download?id=999&amp;cuhash=fixture0cuhash"`, 1)
+	require.NotEqual(t, hdcityDetailFixture, mismatched)
+	hs := newHDCityServer(t, map[string]string{"/t-300357": mismatched, "/download": hdcityTorrentFile})
+	_, err := hs.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "另一个种子")
+	assert.Empty(t, hs.query("/download"), "不去下载别的种子")
+
+	planted := `<div class="block"><div class="blocktitle">简介</div><div class="blockcontent"><a href="download?id=999&amp;cuhash=x">另一部</a></div></div>`
+	onlyPlanted := strings.Replace(strings.Replace(hdcityDetailFixture, button, `href="#"`, 1),
+		`<div id="tdcontainer"`, planted+`<div id="tdcontainer"`, 1)
+	require.Contains(t, onlyPlanted, planted)
+	hs2 := newHDCityServer(t, map[string]string{"/t-300357": onlyPlanted, "/download": hdcityTorrentFile})
+	_, err = hs2.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	assert.Empty(t, hs2.query("/download"), "简介里的链接不拿来兜底")
 }

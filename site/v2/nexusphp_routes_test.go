@@ -1,8 +1,12 @@
 package v2
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/PuerkitoBio/goquery"
@@ -233,6 +237,10 @@ func TestNexusPHPRoutes_IDConsistencyAndValidation(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "101", id)
 	assert.Equal(t, "123", routedDef().NexusRoutes.TorrentIDFromPath("https://routed.example/t-123/"), "末尾的 / 不算")
+	slashed := &NexusPHPRoutes{DetailPath: "/t/{id}/"}
+	p, _ := slashed.DetailURLPath("77")
+	assert.Equal(t, "77", slashed.TorrentIDFromPath("https://routed.example"+p), "模板末尾带 / 时拼出来的地址认得回来")
+	assert.Equal(t, "77", slashed.TorrentIDFromPath("https://routed.example/t/77"))
 
 	for _, bad := range []string{"abc", "../../logout", "1/2", "", "12a"} {
 		_, badErr := d.PrepareDetail(bad)
@@ -245,4 +253,51 @@ func TestNexusPHPRoutes_IDConsistencyAndValidation(t *testing.T) {
 	plain := routedDriver(&SiteDefinition{ID: "plain", Schema: SchemaNexusPHP, URLs: []string{"https://plain.example/"}})
 	_, err = plain.PrepareDetail("abc")
 	assert.NoError(t, err, "没写路由的站点不变")
+}
+
+// 改过路由的站点只认站点地址里写的主机（同可注册域名的别的主机不算），也不按通用规则在整页里找 download.php
+// （1.7.0 发布前评审第二轮）；没写路由的站点照旧
+func TestNexusPHPRoutes_SiteHostAndNoGenericFallback(t *testing.T) {
+	def := routedDef()
+	def.URLs = []string{"https://routed.example/", "https://mirror.shared.example/"}
+	d := routedDriver(def)
+	assert.True(t, d.isSiteHost("routed.example"))
+	assert.True(t, d.isSiteHost("MIRROR.shared.example"))
+	assert.False(t, d.isSiteHost("static.shared.example"), "同可注册域名的别的主机不算")
+	assert.False(t, d.isSiteHost("shared.example"))
+
+	plain := routedDriver(&SiteDefinition{ID: "plain", Schema: SchemaNexusPHP, URLs: []string{"https://pt.plain.example/"}})
+	assert.True(t, plain.isSiteHost("dl.plain.example"), "没写路由的站点照旧认同可注册域名")
+
+	page := `<html><body><div class="blockcontent"><a href="https://routed.example/download.php?id=9&passkey=x">别人贴的</a>` +
+		`<form action="download.php?id=9"></form></div></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	d.Selectors.DetailDownloadLink = "div.blocktitle:contains('种子操作') + div.blockcontent a[href^='download?id=']"
+	detail, err := d.ParseDetail(NexusPHPResponse{Document: doc})
+	require.NoError(t, err)
+	assert.Empty(t, detail.DownloadURL, "改过路由的站点不按通用规则兜底")
+	plainDetail, err := plain.ParseDetail(NexusPHPResponse{Document: doc})
+	require.NoError(t, err)
+	assert.Contains(t, plainDetail.DownloadURL, "download.php?id=9", "没写路由的站点照旧")
+}
+
+// 改过路由的站点：站点定义的选择器选中了别的主机上的下载地址，也不去请求（报「不在站点上」）
+func TestNexusPHPRoutes_RejectsForeignDownloadHost(t *testing.T) {
+	var hits atomic.Int32
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("d8:announce0:e"))
+	}))
+	defer foreign.Close()
+	evil := strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1) + "/download?id=5"
+	page := `<html><body><div class="blocktitle">种子操作</div><div class="blockcontent"><a class="dl" href="` + evil + `">下载</a></div></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	d := routedDriver(routedDef())
+	d.Selectors.DetailDownloadLink = "a.dl"
+	_, err = d.ParseDownloadContext(context.Background(), NexusPHPResponse{Document: doc})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "不在站点上")
+	assert.Zero(t, hits.Load(), "不请求别的主机")
 }

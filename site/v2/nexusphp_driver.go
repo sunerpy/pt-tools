@@ -957,16 +957,17 @@ func (d *NexusPHPDriver) ParseDetail(res NexusPHPResponse) (TorrentDetail, error
 	detail := TorrentDetail{}
 	doc := res.Document
 
-	// 改过路由的站点（HDCiTY）的下载链接不是 download.php：先按站点定义的选择器找。不然下面的通用规则会先在整页里
-	// 找 download.php 链接，简介等用户内容里放一个指向别处的 download.php?id= 就会被当成下载地址
-	if d.routes() != nil {
+	// 改过路由的站点（HDCiTY）的下载链接不是 download.php：只按站点定义的选择器找，找不到就是没有。下面的通用规则
+	// 在整页里找 download.php 链接，简介、评论里别人贴的 download.php?id= 会被当成下载地址
+	routed := d.routes() != nil
+	if routed {
 		detail.DownloadURL = d.customDetailDownloadLink(doc)
 	}
 
 	// Try to find download link using multiple strategies
 	// Strategy 1: Look for "下载链接" row with direct link
 	downloadLinkSelectors := []string{}
-	if detail.DownloadURL == "" {
+	if !routed && detail.DownloadURL == "" {
 		downloadLinkSelectors = []string{
 			"td.rowhead:contains('下载链接') + td a[href*='download.php']",
 			"td.rowhead:contains('下載連結') + td a[href*='download.php']",
@@ -988,7 +989,7 @@ func (d *NexusPHPDriver) ParseDetail(res NexusPHPResponse) (TorrentDetail, error
 	}
 
 	// Strategy 2: Look for download form action
-	if detail.DownloadURL == "" {
+	if !routed && detail.DownloadURL == "" {
 		formSelectors := []string{
 			"form[action*='download.php']:not([action*='type=zip'])",
 			"td.rowhead:contains('下载') + td form[action*='download.php']",
@@ -1006,7 +1007,7 @@ func (d *NexusPHPDriver) ParseDetail(res NexusPHPResponse) (TorrentDetail, error
 	}
 
 	// Strategy 3: Look for any download.php link with id/passkey in URL
-	if detail.DownloadURL == "" {
+	if !routed && detail.DownloadURL == "" {
 		doc.Find("a[href*='download.php']").Each(func(i int, s *goquery.Selection) {
 			if detail.DownloadURL != "" {
 				return // Already found
@@ -1025,7 +1026,7 @@ func (d *NexusPHPDriver) ParseDetail(res NexusPHPResponse) (TorrentDetail, error
 	}
 
 	// Strategy 4: If still not found, look for any download.php link with id parameter
-	if detail.DownloadURL == "" {
+	if !routed && detail.DownloadURL == "" {
 		doc.Find("a[href*='download.php']").Each(func(i int, s *goquery.Selection) {
 			if detail.DownloadURL != "" {
 				return
@@ -1042,7 +1043,7 @@ func (d *NexusPHPDriver) ParseDetail(res NexusPHPResponse) (TorrentDetail, error
 	}
 
 	// Use custom selector if defined
-	if detail.DownloadURL == "" {
+	if !routed && detail.DownloadURL == "" {
 		detail.DownloadURL = d.customDetailDownloadLink(doc)
 	}
 
@@ -2018,6 +2019,20 @@ func (d *NexusPHPDriver) ParseDownload(res NexusPHPResponse) ([]byte, error) {
 	return d.ParseDownloadContext(context.Background(), res)
 }
 
+// routedDownloadMatchesPage 核对改过路由的站点（HDCiTY）详情页上的下载地址是不是这个种子的：页面隐藏的
+// detail_torrent_id 与下载地址的 id 都有、又对不上时不下载（页面上别处的链接可能是另一个种子）。
+func routedDownloadMatchesPage(doc *goquery.Document, downloadURL string) error {
+	pageID := strings.TrimSpace(doc.Find("input[name='detail_torrent_id']").First().AttrOr("value", ""))
+	u, err := url.Parse(downloadURL)
+	if err != nil || pageID == "" {
+		return nil
+	}
+	if linkID := u.Query().Get("id"); linkID != "" && linkID != pageID {
+		return fmt.Errorf("详情页的下载地址是另一个种子（%s，这一页是 %s），不下载", linkID, pageID)
+	}
+	return nil
+}
+
 // nexusTorrentFetchTimeout 是从详情页取到下载地址以后拉一次种子文件的超时；测试里会调小。
 var nexusTorrentFetchTimeout = 30 * time.Second
 
@@ -2050,9 +2065,14 @@ func (d *NexusPHPDriver) ParseDownloadContext(ctx context.Context, res NexusPHPR
 	if err != nil {
 		return nil, err
 	}
-	if !sameSite && d.routes() != nil {
-		// 改过路由的站点只从站点自己的主机下载：下载地址取自详情页，不是站点的主机就不请求
-		return nil, fmt.Errorf("详情页的下载地址不在站点上（%s），不下载", utils.SanitizeURL(downloadURL))
+	if d.routes() != nil {
+		if !sameSite {
+			// 改过路由的站点只从站点自己的主机下载：下载地址取自详情页，不是站点的主机就不请求
+			return nil, fmt.Errorf("详情页的下载地址不在站点上（%s），不下载", utils.SanitizeURL(downloadURL))
+		}
+		if err := routedDownloadMatchesPage(res.Document, downloadURL); err != nil {
+			return nil, err
+		}
 	}
 
 	headers := map[string]string{
@@ -2118,13 +2138,17 @@ func (d *NexusPHPDriver) resolveDetailDownloadURL(href string) (string, bool, er
 }
 
 // isSiteHost 判断 host 是否属于本站：与 BaseURL 或站点定义里任一地址同主机，或同属一个可注册域名
-// （如 pt.example.com 与 dl.example.com）。IP 地址只做精确匹配。
+// （如 pt.example.com 与 dl.example.com）。IP 地址只做精确匹配。改过路由的站点（HDCiTY）只认同主机：
+// 它的几个地址里有 hdcity.leniter.org，同可注册域名的 leniter.org 下还有放静态文件、DirectLink 的别的主机，不带 Cookie 去请求
 func (d *NexusPHPDriver) isSiteHost(host string) bool {
 	candidates := []string{d.BaseURL}
 	if d.siteDefinition != nil {
 		candidates = append(candidates, d.siteDefinition.URLs...)
 	}
 	target := registrableDomain(host)
+	if d.routes() != nil {
+		target = ""
+	}
 	for _, c := range candidates {
 		u, err := url.Parse(c)
 		if err != nil || u.Hostname() == "" {

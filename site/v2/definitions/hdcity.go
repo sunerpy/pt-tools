@@ -67,8 +67,8 @@ var HDCityDefinition = &v2.SiteDefinition{
 		Category:     "td:nth-child(1) img",
 		UploadTime:   "td:nth-child(8)",
 		DownloadLink: "a[href^='download?id=']",
-		// 详情页「种子操作」那一块里的下载按钮；简介里别人贴的 download?id= 链接排在它后面
-		DetailDownloadLink: "div.blocktitle:contains('种子操作') + div.blockcontent a[href^='download?id='], a[href^='download?id=']",
+		// 只认详情页「种子操作」那一块里的下载按钮：简介、评论里别人贴的 download?id= 可能是另一个种子，不拿来兜底
+		DetailDownloadLink: "div.blocktitle:contains('种子操作') + div.blockcontent a[href^='download?id=']",
 	},
 	DetailParser: &v2.DetailParserConfig{
 		TimeLayout:    "2006-01-02 15:04:05",
