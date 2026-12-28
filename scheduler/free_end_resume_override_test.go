@@ -65,3 +65,32 @@ func TestIsFreeEndPause(t *testing.T) {
 		assert.Equal(t, want, IsFreeEndPause(reason), reason)
 	}
 }
+
+// 停止时恰好到点的计时器：回调在 mu 里看上下文再登记到 wg，停止（在 mu 里取消）以后不再开始处理，
+// wg.Wait 返回以后也不会再有处理在跑（以前回调先看上下文、再登记，两步之间停止的话处理在停止以后照样暂停种子）
+func TestFreeEndMonitor_StopBeatsFiringTimer(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	fake.torrentByID["task-st"] = downloader.Torrent{
+		ID: "task-st", Progress: 0.5, State: downloader.TorrentDownloading, TotalSize: 100,
+	}
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	ended := time.Now().Add(-time.Minute)
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "st1", Title: "ST", PauseOnFreeEnd: true, IsFree: true,
+		FreeEndTime: &ended, DownloaderTaskID: "task-st", DownloaderName: "qb1",
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+
+	m.mu.Lock()
+	m.scheduleAtLocked(tor, time.Now()) // 马上到点
+	// 给计时器的回调一点时间跑起来：它要等 mu，停在登记之前（这里没有别的信号可等）
+	time.Sleep(50 * time.Millisecond)
+	m.cancel()
+	m.mu.Unlock()
+	m.wg.Wait()
+
+	assert.Never(t, func() bool {
+		var got models.TorrentInfo
+		return db.DB.First(&got, tor.ID).Error == nil && got.IsPausedBySystem
+	}, 300*time.Millisecond, 20*time.Millisecond, "停止以后不再暂停")
+}

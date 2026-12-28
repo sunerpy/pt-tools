@@ -282,20 +282,7 @@ func (m *FreeEndMonitor) Stop() {
 	m.running = false
 	m.mu.Unlock()
 
-	m.cancel()
-
-	m.mu.Lock()
-	for _, task := range m.pendingTasks {
-		if task.timer != nil {
-			task.timer.Stop()
-		}
-		if task.cancel != nil {
-			task.cancel()
-		}
-	}
-	m.pendingTasks = make(map[uint]*monitorTask)
-	m.mu.Unlock()
-
+	m.stopTimers()
 	m.wg.Wait()
 	global.GetSlogger().Info("免费结束监控器已停止")
 }
@@ -361,6 +348,19 @@ func (m *FreeEndMonitor) ScheduleTorrent(torrent models.TorrentInfo) {
 		torrent.Title, torrent.ID, time.Until(deadline))
 }
 
+// stopTimers 取消监控器的上下文并停掉全部预约，都在 mu 里做。到点的计时器回调也在 mu 里先看上下文、再登记到 wg，
+// 所以 stopTimers 之后的 wg.Wait 要么等到已经开始的处理，要么那次回调看到已取消、不再开始；不然回调在 wg.Wait
+// 返回以后才 Add，处理在停止以后接着跑（读已经关掉的库、和别的代码同时改全局状态）。
+func (m *FreeEndMonitor) stopTimers() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancel()
+	for _, task := range m.pendingTasks {
+		stopTask(task)
+	}
+	m.pendingTasks = make(map[uint]*monitorTask)
+}
+
 func stopTask(task *monitorTask) {
 	if task.timer != nil {
 		task.timer.Stop()
@@ -397,16 +397,18 @@ func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline t
 	}
 
 	task.timer = time.AfterFunc(delay, func() {
-		select {
-		case <-ctx.Done():
+		// 在 mu 里看上下文、登记到 wg（见 stopTimers）：停止与取消也在 mu 里做，两边不会交错
+		m.mu.Lock()
+		if ctx.Err() != nil {
+			m.mu.Unlock()
 			return
-		default:
-			m.wg.Add(1)
-			go func() {
-				defer m.wg.Done()
-				m.handleFreeEndedTorrent(torrent)
-			}()
 		}
+		m.wg.Add(1)
+		m.mu.Unlock()
+		go func() {
+			defer m.wg.Done()
+			m.handleFreeEndedTorrent(torrent)
+		}()
 	})
 
 	m.pendingTasks[torrent.ID] = task
