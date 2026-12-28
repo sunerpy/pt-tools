@@ -2022,26 +2022,42 @@ func (d *NexusPHPDriver) ParseDownload(res NexusPHPResponse) ([]byte, error) {
 	return d.ParseDownloadContext(context.Background(), res)
 }
 
-// routedDownloadMatches 核对改过路由的站点（HDCiTY）详情页上的下载地址是不是要下的那个种子：要下的编号按这次
-// 请求的路径认（/t-<id>），认不出时按页面隐藏的 detail_torrent_id；下载地址的 id 必须只有一个、而且一样，不然不下载
-// （页面上的链接可能是另一个种子；id 写两次时这里取第一个、站点的 PHP 取最后一个）。
-func (d *NexusPHPDriver) routedDownloadMatches(res NexusPHPResponse, downloadURL string) error {
+// routedDownloadMatches 核对改过路由的站点（HDCiTY）详情页上的下载地址是不是要下的那个种子，返回按核对过的参数
+// 重新拼的地址。要下的编号按这次请求的路径认（/t-<id>），认不出时按页面隐藏的 detail_torrent_id；下载地址的查询串
+// 必须完整解析得了，id 只有一个而且一样（id 写两次时这里取第一个、站点的 PHP 取最后一个），cuhash 至多一个。
+// 发出去的只有 id 与 cuhash，查询串里别的东西（解析不了的片段、id[] 这类）不带上。
+func (d *NexusPHPDriver) routedDownloadMatches(res NexusPHPResponse, downloadURL string) (string, error) {
 	want := d.routes().TorrentIDFromPath(res.RequestPath)
 	if want == "" && res.Document != nil {
 		want = strings.TrimSpace(res.Document.Find("input[name='detail_torrent_id']").First().AttrOr("value", ""))
 	}
 	if want == "" {
-		return errors.New("认不出详情页是哪个种子，不下载")
+		return "", errors.New("认不出详情页是哪个种子，不下载")
 	}
 	u, err := url.Parse(downloadURL)
 	if err != nil {
-		return fmt.Errorf("详情页的下载地址解析不了，不下载: %w", utils.RedactURLError(err))
+		return "", fmt.Errorf("详情页的下载地址解析不了，不下载: %w", utils.RedactURLError(err))
 	}
-	ids := u.Query()["id"]
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", fmt.Errorf("详情页的下载地址的参数解析不了（%s），不下载", utils.SanitizeURL(downloadURL))
+	}
+	ids := q["id"]
 	if len(ids) != 1 || ids[0] != want {
-		return fmt.Errorf("详情页的下载地址不是要下的种子（地址里是 %q，要下的是 %s），不下载", strings.Join(ids, ","), want)
+		return "", fmt.Errorf("详情页的下载地址不是要下的种子（地址里是 %q，要下的是 %s），不下载", strings.Join(ids, ","), want)
 	}
-	return nil
+	// 照站点按钮的顺序拼（id 在前），不用 url.Values.Encode（按名字排序）
+	clean := "id=" + url.QueryEscape(want)
+	switch cu := q["cuhash"]; len(cu) {
+	case 0:
+	case 1:
+		clean += "&cuhash=" + url.QueryEscape(cu[0])
+	default:
+		return "", errors.New("详情页的下载地址带了多个 cuhash，不下载")
+	}
+	u.RawQuery = clean
+	u.Fragment = ""
+	return u.String(), nil
 }
 
 // nexusTorrentFetchTimeout 是从详情页取到下载地址以后拉一次种子文件的超时；测试里会调小。
@@ -2081,9 +2097,11 @@ func (d *NexusPHPDriver) ParseDownloadContext(ctx context.Context, res NexusPHPR
 			// 改过路由的站点只从站点自己的主机下载：下载地址取自详情页，不是站点的主机就不请求
 			return nil, fmt.Errorf("详情页的下载地址不在站点上（%s），不下载", utils.SanitizeURL(downloadURL))
 		}
-		if err := d.routedDownloadMatches(res, downloadURL); err != nil {
+		rebuilt, err := d.routedDownloadMatches(res, downloadURL)
+		if err != nil {
 			return nil, err
 		}
+		downloadURL = rebuilt
 	}
 
 	headers := map[string]string{
@@ -2810,15 +2828,21 @@ func extractSiteIDFromURL(baseURL string) string {
 
 func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ string) (*TorrentItem, error) {
 	torrentID := ""
-	if d.routes() != nil && numericID.MatchString(guid) {
+	routed := d.routes() != nil
+	switch {
+	case routed && numericID.MatchString(guid):
 		// 改过路由的站点：RSS 整理过的 guid 就是记录的编号，取详情也用它，资格与记录、下载对得上
 		torrentID = guid
-	} else if link != "" {
-		// 改过路由的站点先按路由认（/t-<id>），和列表、RSS 一致
-		torrentID = d.routes().TorrentIDFromPath(link)
-		if torrentID == "" {
-			torrentID = extractTorrentIDFromURL(link)
+	case routed:
+		// 认不出编号时只认站点自己主机上的种子页（/t-<id>），别的主机上的同形链接与 ?id= 都不认
+		if id, ok := ParseTorrentPageURL(d.siteDefinition, link); ok {
+			torrentID = id
 		}
+		if torrentID == "" {
+			return nil, fmt.Errorf("%w：认不出种子编号", ErrInvalidTorrentID)
+		}
+	case link != "":
+		torrentID = extractTorrentIDFromURL(link)
 	}
 	if torrentID == "" {
 		torrentID = guid
@@ -2850,6 +2874,13 @@ func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ str
 	fetchedAt := time.Now().UTC()
 	parser := NewNexusPHPParserFromDefinition(d.GetSiteDefinition())
 	detailInfo := parser.ParseAll(res.Document.Selection)
+	if routed {
+		// 详情页上的编号是另一个种子时不用这页的资格（订阅会按页面的编号去下载）；页面没写编号时按要的那个
+		if detailInfo.TorrentID != "" && detailInfo.TorrentID != torrentID {
+			return nil, fmt.Errorf("%w：要的是 %s，详情页是 %s", ErrTorrentDetailUnavailable, torrentID, detailInfo.TorrentID)
+		}
+		detailInfo.TorrentID = torrentID
+	}
 
 	item := &TorrentItem{
 		ID:              detailInfo.TorrentID,

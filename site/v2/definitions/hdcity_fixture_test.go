@@ -512,3 +512,45 @@ func TestHDCity_DownloadRejectsOtherTorrentLinks(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, hs2.query("/download"), "简介里的链接不拿来兜底")
 }
+
+// 下载地址按核对过的参数重新拼：只带 id 与 cuhash；查询串解析不了、cuhash 写两次时不下（1.7.0 发布前评审第四轮）
+func TestHDCity_DownloadRebuildsVerifiedQuery(t *testing.T) {
+	button := `href="download?id=300357&amp;cuhash=fixture0cuhash"`
+	extra := strings.Replace(hdcityDetailFixture, button, `href="download?id=300357&amp;cuhash=fixture0cuhash&amp;id%5B%5D=999&amp;+id=999&amp;x=1"`, 1)
+	hs := newHDCityServer(t, map[string]string{"/t-300357": extra, "/download": hdcityTorrentFile})
+	data, err := hs.site(t).Download(context.Background(), "300357")
+	require.NoError(t, err)
+	assert.Equal(t, hdcityTorrentFile, string(data))
+	// id[]、+id（PHP 会去掉参数名前的空格，取最后一个）这类站点会当成 id 的写法都不发出去
+	assert.Equal(t, []string{"id=300357&cuhash=fixture0cuhash"}, hs.query("/download"), "只带核对过的 id 与 cuhash")
+
+	for name, href := range map[string]string{
+		"查询串解析不了":    `href="download?id=300357&amp;cuhash=%zz"`,
+		"cuhash 写两次": `href="download?id=300357&amp;cuhash=a&amp;cuhash=b"`,
+	} {
+		page := strings.Replace(hdcityDetailFixture, button, href, 1)
+		hsx := newHDCityServer(t, map[string]string{"/t-300357": page, "/download": hdcityTorrentFile})
+		_, dlErr := hsx.site(t).Download(context.Background(), "300357")
+		require.Error(t, dlErr, name)
+		assert.Empty(t, hsx.query("/download"), name)
+	}
+}
+
+// 取详情：认不出编号时只认站点自己主机上的种子页；详情页上的编号是另一个种子时不用这页（订阅会按页面的编号去下载）
+func TestHDCity_DetailRequiresConfirmedID(t *testing.T) {
+	hs := newHDCityServer(t, map[string]string{"/t-300357": hdcityDetailFixture, "/t-7": hdcityDetailFixture})
+	fetcher, ok := hs.site(t).(v2.DetailFetcherProvider)
+	require.True(t, ok)
+	_, err := fetcher.GetDetailFetcher().GetTorrentDetail(context.Background(),
+		"0123456789abcdef0123456789abcdef01234567", "https://elsewhere.invalid/t-7?id=7", "")
+	require.ErrorIs(t, err, v2.ErrInvalidTorrentID, "别的主机上的同形链接不认")
+	assert.Empty(t, hs.query("/t-7"))
+
+	item, err := fetcher.GetDetailFetcher().GetTorrentDetail(context.Background(),
+		"0123456789abcdef0123456789abcdef01234567", "https://hdcity.city/t-300357", "")
+	require.NoError(t, err, "站点自己主机上的种子页认得")
+	assert.Equal(t, "300357", item.ID)
+
+	_, err = fetcher.GetDetailFetcher().GetTorrentDetail(context.Background(), "7", "", "")
+	require.ErrorIs(t, err, v2.ErrTorrentDetailUnavailable, "/t-7 返回的页面写着 300357：不用这页")
+}
