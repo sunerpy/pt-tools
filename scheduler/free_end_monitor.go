@@ -372,11 +372,12 @@ func stopTask(task *monitorTask) {
 	}
 }
 
-func (m *FreeEndMonitor) scheduleTask(torrent models.TorrentInfo) {
+// scheduleTask 按当前的提前量登记这条记录，登记了返回 true（监控已停止时不登记）。
+func (m *FreeEndMonitor) scheduleTask(torrent models.TorrentInfo) bool {
 	adv := m.advanceDuration()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.scheduleTaskLockedWithAdvance(torrent, adv)
+	return m.scheduleTaskLockedWithAdvance(torrent, adv)
 }
 
 // scheduleTaskLockedWithAdvance 按提前量登记这条记录（调用方持有 mu），登记了返回 true。
@@ -695,8 +696,9 @@ func (m *FreeEndMonitor) handleFreeEndedTorrent(scheduled models.TorrentInfo) {
 	adv := m.advanceDuration()
 	if deadline := pauseDeadline(torrent, adv); deadline.After(time.Now()) {
 		// 免费延长了（或提前量改小了）：按记录里现在的处理时刻重新预约
-		m.scheduleTask(torrent)
-		global.GetSlogger().Infof("[FreeEndMonitor] 种子 %s 的处理时刻变晚了，改在 %s 处理", torrent.Title, deadline.Format(time.DateTime))
+		if m.scheduleTask(torrent) {
+			global.GetSlogger().Infof("[FreeEndMonitor] 种子 %s 的处理时刻变晚了，改在 %s 处理", torrent.Title, deadline.Format(time.DateTime))
+		}
 		return
 	}
 	advanced := adv > 0
