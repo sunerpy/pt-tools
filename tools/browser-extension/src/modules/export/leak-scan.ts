@@ -25,6 +25,13 @@ const DL_PATH = /\/dl\/\d+\/([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 const PARAM =
   /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash|cuhash)=([^&#"'\s<>\\]{8,})/gi;
 
+/**
+ * DirectLink 的兜底：不管 dl.php 和 k= 怎么编码（&amp;amp;、两次编码的 %253D、%6B、&#46;），同一个地址里
+ * dl.php 后面跟着 k 的长值就报出来。脱敏认得的写法已经换成 REMOVED，这里只拦脱敏认不出的写法，让用户确认。
+ */
+const DL_PHP_LOOSE =
+  /dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php(?:(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>]){0,400}?(?:^|[?&;]|%(?:25)?(?:3[Ff]|26)|\\u00(?:3[Ff]|26))(?:k|%(?:25)?6[Bb])(?:=|%(?:25)?3[Dd]|\\u003[Dd])([A-Za-z0-9_\-]{8,})/gi;
+
 /** 我们自己换上的占位值和测试夹具里的假值 */
 const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
 
@@ -48,6 +55,7 @@ export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
   for (const m of text.matchAll(PARAM)) add("param", m[1]);
   // HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据，和脱敏用同一套匹配（见 sanitizer 的 dlPhpKeyValues）
   for (const value of dlPhpKeyValues(text)) if (value.length >= 8) add("param", value);
+  for (const m of text.matchAll(DL_PHP_LOOSE)) add("param", m[1]);
   return found.slice(0, MAX_PER_FILE);
 }
 

@@ -785,6 +785,16 @@ describe("DirectLink 的编码与实体写法", () => {
       String.raw`{"u":"\/dl.php?k=KKK0112\/abcd\u0026d=DDD0113"}`,
       ["KKK0112", "abcd", "DDD0113"],
     ],
+    [
+      "k 前面的参数值里有编码的撇号 %27",
+      `<a href="/dl.php?n=it%27s&amp;k=KKK0118abcd&amp;d=DDD0119">x</a>`,
+      ["KKK0118abcd", "DDD0119"],
+    ],
+    [
+      "JSON 里带尾斜杠的 dl.php\\/",
+      String.raw`{"u":"https:\/\/hctres.example\/dl.php\/?k=KKK0120abcd\u0026d=DDD0121"}`,
+      ["KKK0120abcd", "DDD0121"],
+    ],
   ];
   it.each(cases)("%s", (_name, raw, secrets) => {
     expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
@@ -807,5 +817,35 @@ describe("DirectLink 的编码与实体写法", () => {
     expect(sanitizeUrl("https://hctres.example/dl.php?K=KKK0116&d=DDD0117")).toBe(
       "https://hctres.example/dl.php?REMOVED",
     );
+  });
+});
+
+// 第四轮评审：k 的值里有 %zz、\x、%22 时整段清掉，不在 REMOVED 后面留下后半段
+describe("DirectLink：值里的怪写法整段清掉", () => {
+  it.each([
+    ["%zz", `<a href="/dl.php?k=KKK0201%zzTAIL0202&amp;d=DDD0203">x</a>`],
+    ["反斜杠转义", String.raw`{"u":"\/dl.php?k=KKK0204\xTAIL0205\u0026d=DDD0206"}`],
+    ["%22", `<a href="/dl.php?k=KKK0207%22TAIL0208&amp;d=DDD0209">x</a>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK02|TAIL02|DDD02/);
+    expect(out).toContain("dl.php?REMOVED");
+  });
+});
+
+// 导出前检查的兜底：脱敏认不出的编码写法也报出来，让用户确认后才导出
+describe("DirectLink：导出前检查的兜底", () => {
+  it.each([
+    ["多编码一次的 &amp;amp;", `<a href="/dl.php?d=1&amp;amp;k=KKK0301abcd">x</a>`],
+    ["两次编码", "go.php?to=https%253A%252F%252Fh.example%252Fdl.php%253Fk%253DKKK0302abcd"],
+    ["参数名编码成 %6B", "https://h.example/dl.php?%6B=KKK0303abcd"],
+    ["点写成 %2E", "https://h.example/dl%2Ephp?k=KKK0304abcd"],
+  ])("%s", (_name, raw) => {
+    expect(scanTextForLeaks("page.html", sanitizeHtml(raw)).length).toBeGreaterThan(0);
+  });
+
+  it("已经脱敏的地址不报", () => {
+    const out = sanitizeHtml(`<a href="/dl.php?k=KKK0305abcd&amp;d=DDD0306">x</a>`);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
   });
 });

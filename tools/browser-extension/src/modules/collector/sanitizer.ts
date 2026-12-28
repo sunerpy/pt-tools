@@ -58,12 +58,13 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  * 页面自己写着「种子和链接包含通行证数据」。带 k 参数的 dl.php 地址整个查询串换成 REMOVED（issue #1078 的附件里它没有打码）；
  * 别的站点的 dl.php?id= 不动，交给按参数名的规则。导出前的检查（leak-scan）用同一套匹配，两边认的写法一样。
  *
- * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、JSON 的 \u002f；后面可以带一个 /
+ * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、JSON 的 \u002f；后面可以带一个 /（或 JSON 的 \/、%2F）
  * - 问号：? 或 %3F、JSON 的 \u003f
- * - 查询串到引号、空白、尖括号、#、&quot; 这类转义的引号为止；&#38;、&#x26;、%XX、JSON 的 \uXXXX 与 \/ 算在里面
+ * - 查询串到引号、空白、尖括号、#、&quot; 与 JSON 的 \" 这类转义的引号为止；&#38;、&#x26;、任何 % 开头的写法
+ *   （值里的 %27 是编码的撇号，不是结尾）、JSON 的 \uXXXX、\/ 与别的反斜杠转义都算在里面
  */
-const DL_PHP_PREFIX = String.raw`((?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<![\w.-]))dl\.php(?:\/|%2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]))`;
-const DL_PHP_QUERY_BODY = String.raw`((?:\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\\/|&#0*38;|&#[xX]0*26;|%(?!2[27]|3[CcEe])[0-9A-Fa-f]{2}|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\%])+)`;
+const DL_PHP_PREFIX = String.raw`((?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<![\w.-]))dl\.php(?:\/|\\\/|%2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]))`;
+const DL_PHP_QUERY_BODY = String.raw`((?:\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\[^"'\s<>u\\]|&#0*38;|&#[xX]0*26;|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\])+)`;
 const DL_PHP_SEP = String.raw`(?:^|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|%26)`;
 const DL_PHP_KEY_EQ = String.raw`k(?:=|%3[Dd]|\\u003[Dd])`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
