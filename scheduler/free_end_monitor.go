@@ -343,7 +343,9 @@ func (m *FreeEndMonitor) ScheduleTorrent(torrent models.TorrentInfo) {
 		delete(m.pendingTasks, torrent.ID)
 	}
 
-	m.scheduleAtLocked(torrent, deadline)
+	if !m.scheduleAtLocked(torrent, deadline) {
+		return
+	}
 	global.GetSlogger().Infof("[FreeEndMonitor] 已调度种子 %s (ID:%d) 的免费结束监控，将在 %v 后检查",
 		torrent.Title, torrent.ID, time.Until(deadline))
 }
@@ -385,10 +387,10 @@ func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInf
 	m.scheduleAtLocked(torrent, deadline)
 }
 
-// scheduleAtLocked 在 deadline 处理这条记录（调用方持有 mu）。到时处理函数会重读记录，不用这里的结构体判断。
-func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline time.Time) {
+// scheduleAtLocked 在 deadline 处理这条记录（调用方持有 mu），登记了返回 true。到时处理函数会重读记录，不用这里的结构体判断。
+func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline time.Time) bool {
 	if m.ctx.Err() != nil {
-		return // 已经停止（stopTimers）：停止时还在跑的处理（重试、改期）不再登记新的计时器
+		return false // 已经停止（stopTimers）：停止时还在跑的处理（重试、改期）不再登记新的计时器
 	}
 	delay := max(time.Until(deadline), 0)
 
@@ -416,6 +418,7 @@ func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline t
 
 	m.pendingTasks[torrent.ID] = task
 	global.GetSlogger().Debugf("已调度种子 %s (ID:%d) 的免费结束监控，将在 %v 后检查", torrent.Title, torrent.ID, delay)
+	return true
 }
 
 func (m *FreeEndMonitor) CancelTorrent(torrentID uint) {
