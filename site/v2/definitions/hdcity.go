@@ -63,11 +63,12 @@ var HDCityDefinition = &v2.SiteDefinition{
 		Snatched:         "td:nth-child(6) a",
 		CountIgnore:      "i.material-icons",
 		// 列表上没有可读的结束时间（见上面的说明）；默认的结束时间元素在这个站的列表上不会出现
-		DiscountIcon:       "td:nth-child(3) font[class]",
-		Category:           "td:nth-child(1) img",
-		UploadTime:         "td:nth-child(8)",
-		DownloadLink:       "a[href^='download?id=']",
-		DetailDownloadLink: "a[href^='download?id=']",
+		DiscountIcon: "td:nth-child(3) font[class]",
+		Category:     "td:nth-child(1) img",
+		UploadTime:   "td:nth-child(8)",
+		DownloadLink: "a[href^='download?id=']",
+		// 详情页「种子操作」那一块里的下载按钮；简介里别人贴的 download?id= 链接排在它后面
+		DetailDownloadLink: "div.blocktitle:contains('种子操作') + div.blockcontent a[href^='download?id='], a[href^='download?id=']",
 	},
 	DetailParser: &v2.DetailParserConfig{
 		TimeLayout:    "2006-01-02 15:04:05",

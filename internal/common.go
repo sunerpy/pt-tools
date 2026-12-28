@@ -1439,7 +1439,7 @@ func downloadWorker[T models.ResType](
 // 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。
 // TTG 的订阅格式没有核实（rsstools.php 要提交表单才建得出订阅）：guid 不是纯数字的种子编号时，依次从 guid、<link>、
 // 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。
-// 改过路由的 NexusPHP 站点（HDCiTY，订阅格式没有核实）：guid 不是纯数字的种子编号时，依次从 <link>、附件、guid 里按定义的
+// 改过路由的 NexusPHP 站点（HDCiTY，订阅格式没有核实）：guid 不是纯数字的种子编号时，依次从附件、<link>、guid 里按定义的
 // 路由取（种子页 /t-{id}、下载地址 /download?id=），认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
@@ -1490,7 +1490,9 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 		if def.NexusRoutes == nil || rssNumericGUID.MatchString(guid) {
 			return item.GUID
 		}
-		for _, link := range append(rssItemLinks(item), guid) {
+		// 附件（实际下载的那个地址）在前，<link> 与 guid 在后：入库的编号与下的种子对得上
+		links := rssItemLinks(item)
+		for _, link := range append(append(links[1:], links[0]), guid) {
 			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
 				return id
 			}

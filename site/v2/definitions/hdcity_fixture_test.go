@@ -422,3 +422,40 @@ func TestHDCity_Fixtures_NoSecrets(t *testing.T) {
 		assert.NotContains(t, data, "dl.php?k=", "%s 不带 DirectLink 通行证链接", name)
 	}
 }
+
+// 详情页上别人贴的下载链接（简介、评论）：按「种子操作」里的按钮下载，不请求别的主机；页面上只有别处的链接时报错、
+// 也不去请求（1.7.0 发布前评审：通用规则会先在整页里找 download.php?id=，HDCiTY 的按钮是 download?id=）
+func TestHDCity_DownloadIgnoresForeignLinks(t *testing.T) {
+	var foreignHits int
+	var mu sync.Mutex
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		foreignHits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-bittorrent")
+		_, _ = w.Write([]byte(hdcityTorrentFile))
+	}))
+	defer foreign.Close()
+	// 站点的测试服务器在 127.0.0.1 上；别的主机用 localhost（主机名不同才认得出不是站点）
+	evil := strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1) + "/download.php?id=1"
+	planted := `<div class="block"><div class="blocktitle">简介</div><div class="blockcontent"><a class="faqlink" href="` + evil + `">点这里下载</a></div></div>`
+
+	withBoth := strings.Replace(hdcityDetailFixture, `<div id="tdcontainer"`, planted+`<div id="tdcontainer"`, 1)
+	require.NotEqual(t, hdcityDetailFixture, withBoth)
+	hs := newHDCityServer(t, map[string]string{"/t-300357": withBoth, "/download": hdcityTorrentFile})
+	data, err := hs.site(t).Download(context.Background(), "300357")
+	require.NoError(t, err)
+	assert.Equal(t, hdcityTorrentFile, string(data))
+	assert.Equal(t, []string{"id=300357&cuhash=fixture0cuhash"}, hs.query("/download"))
+
+	onlyForeign := strings.Replace(withBoth, `href="download?id=300357&amp;cuhash=fixture0cuhash"`, `href="#"`, 1)
+	require.NotEqual(t, withBoth, onlyForeign)
+	hs2 := newHDCityServer(t, map[string]string{"/t-300357": onlyForeign})
+	_, err = hs2.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "不在站点上")
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Zero(t, foreignHits, "不请求别的主机")
+}

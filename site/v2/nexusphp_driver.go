@@ -636,9 +636,10 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		titleElem := s.Find(d.Selectors.Title)
 		item.Title = listTitle(titleElem)
 		if href, exists := titleElem.Attr("href"); exists {
-			item.ID = extractTorrentID(href)
+			// 改过路由的站点先按路由认（标题链接是 t-69265），和 RSS、贴进来的地址认法一致；认不出再按 id= 认
+			item.ID = d.routes().TorrentIDFromPath(href)
 			if item.ID == "" {
-				item.ID = d.routes().TorrentIDFromPath(href) // 改过路由的站点：标题链接是 t-69265 这种
+				item.ID = extractTorrentID(href)
 			}
 			item.URL = d.BaseURL + "/" + href
 		}
@@ -912,14 +913,39 @@ type TorrentDetail struct {
 }
 
 // PrepareDetail prepares a request for torrent detail page
-// 改过路由的站点按 NexusRoutes.DetailPath 取（HDCiTY 是 /t-<id>）。
+// 改过路由的站点按 NexusRoutes.DetailPath 取（HDCiTY 是 /t-<id>），种子编号只认纯数字（编号拼进路径里）。
 func (d *NexusPHPDriver) PrepareDetail(torrentID string) (NexusPHPRequest, error) {
+	if d.routes() != nil && !numericID.MatchString(torrentID) {
+		return NexusPHPRequest{}, fmt.Errorf("%w：%q 不是种子编号", ErrInvalidTorrentID, torrentID)
+	}
 	path, params := d.routes().DetailURLPath(torrentID)
 	return NexusPHPRequest{
 		Path:   path,
 		Params: params,
 		Method: "GET",
 	}, nil
+}
+
+// customDetailDownloadLink 按站点定义的 DetailDownloadLink（逗号分隔的几个选择器，依次试）取详情页上的下载地址；
+// 选中的是表单时取 action。都没有时为空。
+func (d *NexusPHPDriver) customDetailDownloadLink(doc *goquery.Document) string {
+	if d.Selectors.DetailDownloadLink == "" {
+		return ""
+	}
+	for _, sel := range strings.Split(d.Selectors.DetailDownloadLink, ",") {
+		elem := doc.Find(strings.TrimSpace(sel)).First()
+		if elem.Length() == 0 {
+			continue
+		}
+		if elem.Is("form") {
+			if action, exists := elem.Attr("action"); exists {
+				return action
+			}
+		} else if href, exists := elem.Attr("href"); exists {
+			return href
+		}
+	}
+	return ""
 }
 
 // ParseDetail extracts download URL and other info from detail page
@@ -931,16 +957,25 @@ func (d *NexusPHPDriver) ParseDetail(res NexusPHPResponse) (TorrentDetail, error
 	detail := TorrentDetail{}
 	doc := res.Document
 
+	// 改过路由的站点（HDCiTY）的下载链接不是 download.php：先按站点定义的选择器找。不然下面的通用规则会先在整页里
+	// 找 download.php 链接，简介等用户内容里放一个指向别处的 download.php?id= 就会被当成下载地址
+	if d.routes() != nil {
+		detail.DownloadURL = d.customDetailDownloadLink(doc)
+	}
+
 	// Try to find download link using multiple strategies
 	// Strategy 1: Look for "下载链接" row with direct link
-	downloadLinkSelectors := []string{
-		"td.rowhead:contains('下载链接') + td a[href*='download.php']",
-		"td.rowhead:contains('下載連結') + td a[href*='download.php']",
-		"td.rowhead:contains('下载') + td a[href*='download.php']",
-		// Generic download link patterns
-		"a[href*='download.php?id=']",
-		"a[href*='download.php?hash=']",
-		"a.download[href*='download']",
+	downloadLinkSelectors := []string{}
+	if detail.DownloadURL == "" {
+		downloadLinkSelectors = []string{
+			"td.rowhead:contains('下载链接') + td a[href*='download.php']",
+			"td.rowhead:contains('下載連結') + td a[href*='download.php']",
+			"td.rowhead:contains('下载') + td a[href*='download.php']",
+			// Generic download link patterns
+			"a[href*='download.php?id=']",
+			"a[href*='download.php?hash=']",
+			"a.download[href*='download']",
+		}
 	}
 	for _, sel := range downloadLinkSelectors {
 		elem := doc.Find(sel).First()
@@ -1007,24 +1042,8 @@ func (d *NexusPHPDriver) ParseDetail(res NexusPHPResponse) (TorrentDetail, error
 	}
 
 	// Use custom selector if defined
-	if detail.DownloadURL == "" && d.Selectors.DetailDownloadLink != "" {
-		selectors := strings.Split(d.Selectors.DetailDownloadLink, ",")
-		for _, sel := range selectors {
-			sel = strings.TrimSpace(sel)
-			elem := doc.Find(sel).First()
-			if elem.Length() > 0 {
-				// Check if it's a form or a link
-				if elem.Is("form") {
-					if action, exists := elem.Attr("action"); exists {
-						detail.DownloadURL = action
-						break
-					}
-				} else if href, exists := elem.Attr("href"); exists {
-					detail.DownloadURL = href
-					break
-				}
-			}
-		}
+	if detail.DownloadURL == "" {
+		detail.DownloadURL = d.customDetailDownloadLink(doc)
 	}
 
 	// Parse subtitle
@@ -2031,6 +2050,10 @@ func (d *NexusPHPDriver) ParseDownloadContext(ctx context.Context, res NexusPHPR
 	if err != nil {
 		return nil, err
 	}
+	if !sameSite && d.routes() != nil {
+		// 改过路由的站点只从站点自己的主机下载：下载地址取自详情页，不是站点的主机就不请求
+		return nil, fmt.Errorf("详情页的下载地址不在站点上（%s），不下载", utils.SanitizeURL(downloadURL))
+	}
 
 	headers := map[string]string{
 		"User-Agent":      d.userAgent,
@@ -2753,9 +2776,10 @@ func extractSiteIDFromURL(baseURL string) string {
 func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ string) (*TorrentItem, error) {
 	torrentID := ""
 	if link != "" {
-		torrentID = extractTorrentIDFromURL(link)
+		// 改过路由的站点先按路由认（/t-<id>），和列表、RSS 一致
+		torrentID = d.routes().TorrentIDFromPath(link)
 		if torrentID == "" {
-			torrentID = d.routes().TorrentIDFromPath(link)
+			torrentID = extractTorrentIDFromURL(link)
 		}
 	}
 	if torrentID == "" {

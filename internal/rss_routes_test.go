@@ -26,6 +26,10 @@ func TestRSSItemGUID_NexusRoutes(t *testing.T) {
 		{"只有附件里的下载地址", &gofeed.Item{GUID: ssHashGUID, Enclosures: []*gofeed.Enclosure{{URL: "https://routed.example/download?id=300357&passkey=x"}}}, "300357"},
 		{"guid 是种子页地址", &gofeed.Item{GUID: "https://routed.example/t-300357"}, "300357"},
 		{"别的域名上的链接不认", &gofeed.Item{GUID: ssHashGUID, Link: "https://elsewhere.invalid/t-7"}, ssHashGUID},
+		{"附件与链接对不上时按附件（实际下载的那个）", &gofeed.Item{
+			GUID: ssHashGUID, Link: "https://routed.example/t-111",
+			Enclosures: []*gofeed.Enclosure{{URL: "https://routed.example/download?id=222&cuhash=x"}},
+		}, "222"},
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.want, rssItemGUID(routed, c.item), c.name)

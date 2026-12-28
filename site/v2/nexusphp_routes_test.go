@@ -217,3 +217,32 @@ func TestMergeSelectors_CountIgnoreAndSubtitle(t *testing.T) {
 		assert.Equal(t, c.wantIgnore, dst.CountIgnore, c.name)
 	}
 }
+
+// 改过路由的站点：同一个链接在列表、详情、RSS 里认成同一个编号（先按路由认），非数字的编号不拼进路径
+func TestNexusPHPRoutes_IDConsistencyAndValidation(t *testing.T) {
+	d := routedDriver(routedDef())
+	d.Selectors = SiteSelectors{TableRows: "tr:has(a.torname)", Title: "a.torname"}
+	page := `<html><body><a href="logout?key=x">退出</a><table><tr><td><a href="t-101?id=202" class="torname">Demo</a></td></tr></table></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	items, err := d.ParseSearch(NexusPHPResponse{Document: doc})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "101", items[0].ID, "按路由认，不按后面的 id=")
+	id, ok := ParseTorrentPageURL(routedDef(), "https://routed.example/t-101?id=202")
+	require.True(t, ok)
+	assert.Equal(t, "101", id)
+	assert.Equal(t, "123", routedDef().NexusRoutes.TorrentIDFromPath("https://routed.example/t-123/"), "末尾的 / 不算")
+
+	for _, bad := range []string{"abc", "../../logout", "1/2", "", "12a"} {
+		_, badErr := d.PrepareDetail(bad)
+		assert.ErrorIs(t, badErr, ErrInvalidTorrentID, bad)
+	}
+	req, err := d.PrepareDetail("69357")
+	require.NoError(t, err)
+	assert.Equal(t, "/t-69357", req.Path)
+
+	plain := routedDriver(&SiteDefinition{ID: "plain", Schema: SchemaNexusPHP, URLs: []string{"https://plain.example/"}})
+	_, err = plain.PrepareDetail("abc")
+	assert.NoError(t, err, "没写路由的站点不变")
+}

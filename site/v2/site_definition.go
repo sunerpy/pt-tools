@@ -502,7 +502,8 @@ func (r *NexusPHPRoutes) TorrentIDFromPath(link string) string {
 		return ""
 	}
 	prefix, suffix, _ := strings.Cut(strings.TrimPrefix(r.DetailPath, "/"), "{id}")
-	rest, ok := strings.CutPrefix(strings.TrimPrefix(u.EscapedPath(), "/"), prefix)
+	// 末尾的 / 不算（/t-123/ 与 /t-123 是同一页）
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(strings.TrimPrefix(u.EscapedPath(), "/"), "/"), prefix)
 	if !ok {
 		return ""
 	}
