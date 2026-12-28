@@ -32,6 +32,14 @@ describe("scanTextForLeaks", () => {
     expect(scanTextForLeaks("detail.html", sanitizeHtml(raw))).toEqual([]);
   });
 
+  it("相对地址与 JSON 转义的 dl.php?k= 也列出来，脱敏以后没有", () => {
+    const raw =
+      `<a href='dl.php?k=k0002abcdef&d=x'>DirectLink</a>` +
+      `{"u":"https:\\/\\/hctres.example\\/dl.php?d=x\\u0026k=k0003abcdef"}`;
+    expect(scanTextForLeaks("detail.html", raw).map((f) => f.masked)).toEqual(["k000…", "k000…"]);
+    expect(scanTextForLeaks("detail.html", sanitizeHtml(raw))).toEqual([]);
+  });
+
   it("脱敏以后的页面没有发现", () => {
     const raw = `<tr><td>Passkey</td><td>${KEY}</td></tr><a href="/dl/1/${KEY}">dl</a><a href="rss.php?passkey=${KEY}">rss</a>`;
     expect(scanTextForLeaks("x.html", sanitizeHtml(raw))).toEqual([]);

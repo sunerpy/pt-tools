@@ -691,7 +691,9 @@ describe("redactIdentity: 导航里更多的本人 ID", () => {
  */
 describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
   it("清掉 cuhash 的值，留着种子编号", () => {
-    const out = sanitizeHtml(`<a href="download?id=69357&amp;cuhash=CUHASH0001abcdef">下载种子</a>`);
+    const out = sanitizeHtml(
+      `<a href="download?id=69357&amp;cuhash=CUHASH0001abcdef">下载种子</a>`,
+    );
     expect(out).not.toContain("CUHASH0001abcdef");
     expect(out).toContain("download?id=69357");
     expect(out).toContain(">下载种子</a>");
@@ -703,5 +705,45 @@ describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
     for (const v of ["KKK0001", "DDD0002", "UUU0003"]) expect(out).not.toContain(v);
     expect(out).toContain(`/dl.php?REMOVED" class="faqlink">DirectLink</a>`);
   });
+
+  it("相对地址 dl.php?k= 与 JSON 里转义的 \\u0026 也清掉", () => {
+    const rel = sanitizeHtml(`<a href='dl.php?k=KKK0004&d=DDD0005'>DirectLink</a>`);
+    expect(rel).toContain(`href='dl.php?REMOVED'>DirectLink</a>`);
+    const json = sanitizeHtml(
+      `{"u":"https:\\/\\/hctres.example\\/dl.php?k=KKK0006\\u0026d=DDD0007","n":1}`,
+    );
+    for (const v of ["KKK0006", "DDD0007"]) expect(json).not.toContain(v);
+    expect(json).toContain(`dl.php?REMOVED","n":1}`);
+  });
+
+  it("别的站点的 dl.php?id= 不整串清掉，只按参数名清凭证", () => {
+    const out = sanitizeHtml(
+      `<a href="https://t.example/dl.php?id=42&amp;passkey=PK0001abcdef&amp;name=x">dl</a>`,
+    );
+    expect(out).toContain("dl.php?id=42&amp;passkey=REMOVED&amp;name=x");
+    expect(sanitizeHtml(`<a href="xdl.php?k=KEEP0001">x</a>`)).toContain("xdl.php?k=KEEP0001");
+  });
+
+  it("属性里 &quot; 包着的 JSON 不被吞掉", () => {
+    const raw = `<div data-x="{&quot;u&quot;:&quot;/dl.php?k=KKK0008&amp;d=1&quot;,&quot;n&quot;:2}">x</div>`;
+    const out = sanitizeHtml(raw);
+    expect(out).not.toContain("KKK0008");
+    expect(out).toContain(`/dl.php?REMOVED&quot;,&quot;n&quot;:2}">x</div>`);
+  });
 });
 
+describe("sanitizeUrl: HDCiTY 的 DirectLink 页面地址", () => {
+  it("dl.php?k= 的整个查询串换掉，主机与路径留着", () => {
+    const out = sanitizeUrl(
+      "https://hctres.example/dl.php?k=KKK0009&d=DDD0010&u=UUU0011&t=69357#top",
+    );
+    for (const v of ["KKK0009", "DDD0010", "UUU0011"]) expect(out).not.toContain(v);
+    expect(out).toBe("https://hctres.example/dl.php?REMOVED#top");
+  });
+
+  it("别的站点的 dl.php 地址照旧按参数名脱敏", () => {
+    const out = sanitizeUrl("https://t.example/dl.php?id=42&passkey=PK0002abcdef");
+    expect(out).toContain("dl.php?id=42");
+    expect(out).not.toContain("PK0002abcdef");
+  });
+});

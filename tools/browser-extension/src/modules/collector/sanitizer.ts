@@ -55,9 +55,19 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 
 /**
  * HDCiTY 详情页的 DirectLink（hctres.leniter.org/dl.php?k=…&d=…&u=…&v=…&c=…&t=…）：参数名都是单个字母，按名字认不出，
- * 页面自己写着「种子和链接包含通行证数据」。dl.php 地址的整个查询串换成 REMOVED（issue #1078 的附件里它没有打码）
+ * 页面自己写着「种子和链接包含通行证数据」。带 k= 参数的 dl.php 地址（绝对、/dl.php、相对的 dl.php 都算），整个查询串
+ * 换成 REMOVED（issue #1078 的附件里它没有打码）。别的站点的 dl.php?id= 不动，交给按参数名的规则；查询串到引号、
+ * 空白、尖括号、#、反斜杠或 &quot; 这类转义的引号为止，属性和 JSON 的结构留着（JSON 转义的 \u0026 算在查询串里）
  */
-const DL_PHP_QUERY = /(\/dl\.php\?)[^"'\s<>#]+/g;
+const DL_PHP_QUERY =
+  /(?<![\w.-])(dl\.php\?)((?:\\u0026|(?!&(?:quot|apos|#0*3[49]|#x0*2[27]);)[^"'\s<>#\\])+)/gi;
+const DL_PHP_KEY_PARAM = /(?:^|&(?:amp;)?|&#0*38;|\\u0026)k=/i;
+
+function redactDlPhpQuery(text: string): string {
+  return text.replace(DL_PHP_QUERY, (match, prefix: string, query: string) =>
+    DL_PHP_KEY_PARAM.test(query) ? `${prefix}REMOVED` : match,
+  );
+}
 
 /** 名字像 passkey 的输入框：不管什么类型都清空值（有的站点把 passkey 放在只读文本框里给人复制） */
 const CREDENTIAL_INPUT_NAME = /passkey|rsskey|apikey|api_key|authkey|torrent_pass/i;
@@ -116,7 +126,7 @@ export function sanitizeHtml(html: string): string {
   sanitized = sanitized.replace(LABELLED_CELL, "$1REMOVED");
   sanitized = sanitized.replace(LABELLED_TEXT, "$1REMOVED");
   sanitized = sanitized.replace(DL_PATH_SECRET, "$1REMOVED");
-  sanitized = sanitized.replace(DL_PHP_QUERY, "$1REMOVED");
+  sanitized = redactDlPhpQuery(sanitized);
 
   // 服务端回填进表单的秘密：密码框的值，以及名字像 CSRF / 令牌 / 会话的隐藏字段。
   // 普通隐藏字段（如种子 id）保留，适配站点时要用。
@@ -166,8 +176,12 @@ export function sanitizeUrl(raw: string): string {
     return sanitizeHtml(url.toString());
   }
   // 查询参数与 # 后面再按正文脱敏（套在参数里的地址、IP、邮箱）；协议、主机原样留着：站点用 IP 访问时主机不能换成 127.0.0.1。
-  // 路径只换放在路径里的 passkey（/dl/{编号}/{passkey}）
-  return `${url.origin}${url.pathname.replace(DL_PATH_SECRET, "$1REMOVED")}${sanitizeHtml(url.search + url.hash)}`;
+  // 路径只换放在路径里的 passkey（/dl/{编号}/{passkey}）。页面本身就是 HDCiTY 的 DirectLink（…/dl.php?k=…）时整个查询串换掉
+  const path = url.pathname.replace(DL_PATH_SECRET, "$1REMOVED");
+  if (/(?:^|\/)dl\.php$/i.test(url.pathname) && url.searchParams.has("k")) {
+    return `${url.origin}${path}?REMOVED${sanitizeHtml(url.hash)}`;
+  }
+  return `${url.origin}${path}${sanitizeHtml(url.search + url.hash)}`;
 }
 
 function sanitizeJsonValue(value: unknown): unknown {

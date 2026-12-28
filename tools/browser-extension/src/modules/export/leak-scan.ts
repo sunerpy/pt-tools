@@ -23,8 +23,9 @@ const LABELLED =
 const DL_PATH = /\/dl\/\d+\/([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 const PARAM =
   /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash|cuhash)=([^&#"'\s<>\\]{8,})/gi;
-/** HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据 */
-const DL_PHP_KEY = /\/dl\.php\?(?:[^"'\s<>#]*?&(?:amp;)?)?k=([^&#"'\s<>\\]{8,})/gi;
+/** HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据（绝对、/dl.php、相对的 dl.php 都算，同 sanitizer 的 DL_PHP_QUERY） */
+const DL_PHP_KEY =
+  /(?<![\w.-])dl\.php\?(?:[^"'\s<>#]*?(?:&(?:amp;)?|&#0*38;|\\u0026))?k=([^&#"'\s<>\\]{8,})/gi;
 
 /** 我们自己换上的占位值和测试夹具里的假值 */
 const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
