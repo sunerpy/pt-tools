@@ -178,6 +178,9 @@ func NavigationURL(setting models.SiteSetting, def *v2.SiteDefinition, id Identi
 	}
 	switch def.Schema {
 	case v2.SchemaNexusPHP:
+		if r := def.NexusRoutes; r != nil && r.UserDetailsPath != "" && base != "" {
+			return base + r.UserDetailsPath, true // 改过路由的站点：自己的个人页不带用户编号（HDCiTY 的 /userdetails）
+		}
 		if base == "" || id.UserID == "" {
 			return "", false
 		}

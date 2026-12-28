@@ -55,6 +55,9 @@ func mergeSelectors(dst, src *SiteSelectors) {
 	}
 	if src.Subtitle != "" {
 		dst.Subtitle = src.Subtitle
+	}
+	if src.CountIgnore != "" {
+		dst.CountIgnore = src.CountIgnore
 	} else if src.SubtitleSelector != nil {
 		// 只写了 SubtitleSelector：不沿用默认的 Subtitle，否则 ParseSearch 先看 Subtitle，用不上它
 		dst.Subtitle = ""

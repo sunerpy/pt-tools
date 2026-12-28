@@ -1,0 +1,198 @@
+package v2
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// routedDef 是改过路由的 NexusPHP 站点（照 HDCiTY 的写法，issue #1078）。
+func routedDef() *SiteDefinition {
+	return &SiteDefinition{
+		ID: "routed", Name: "Routed", Schema: SchemaNexusPHP, URLs: []string{"https://routed.example/"},
+		NexusRoutes: &NexusPHPRoutes{
+			DetailPath: "/t-{id}", DownloadPath: "/download", SearchKeyword: "iwannaseethis",
+			SearchParams: map[string]string{"notnewword": "1"}, SeedingListPath: "/getusertorrentlistajax",
+			UserDetailsPath: "/userdetails",
+		},
+	}
+}
+
+func routedDriver(def *SiteDefinition) *NexusPHPDriver {
+	d := NewNexusPHPDriver(NexusPHPDriverConfig{BaseURL: "https://routed.example", Cookie: "c=1"})
+	d.SetSiteDefinition(def)
+	return d
+}
+
+func TestNexusPHPRoutes_DetailPathAndID(t *testing.T) {
+	r := routedDef().NexusRoutes
+	path, params := r.DetailURLPath("69357")
+	assert.Equal(t, "/t-69357", path)
+	assert.Nil(t, params)
+
+	for link, want := range map[string]string{
+		"t-69265":                              "69265",
+		"/t-69265":                             "69265",
+		"https://routed.example/t-69265":       "69265",
+		"https://routed.example/t-69265?hit=1": "69265",
+		"t-abc":                                "",
+		"t-":                                   "",
+		"details.php?id=1":                     "",
+		"/u-69265":                             "",
+	} {
+		assert.Equal(t, want, r.TorrentIDFromPath(link), link)
+	}
+
+	// 没写路由（或没写 DetailPath）的站点照上游的写法
+	var none *NexusPHPRoutes
+	path, params = none.DetailURLPath("12")
+	assert.Equal(t, "/details.php", path)
+	assert.Equal(t, url.Values{"id": {"12"}, "hit": {"1"}}, params)
+	assert.Empty(t, none.TorrentIDFromPath("t-12"))
+	assert.Empty(t, (&NexusPHPRoutes{SearchKeyword: "q"}).TorrentIDFromPath("t-12"))
+}
+
+func TestNexusPHPRoutes_Requests(t *testing.T) {
+	d := routedDriver(routedDef())
+
+	req, err := d.PrepareSearch(SearchQuery{Keyword: "Pressure 2026", Page: 2})
+	require.NoError(t, err)
+	assert.Equal(t, "/torrents.php", req.Path)
+	assert.Equal(t, "Pressure 2026", req.Params.Get("iwannaseethis"))
+	assert.Equal(t, "1", req.Params.Get("notnewword"))
+	assert.Empty(t, req.Params.Get("search"))
+	assert.Equal(t, "1", req.Params.Get("page"))
+
+	req, err = d.PrepareDetail("69357")
+	require.NoError(t, err)
+	assert.Equal(t, "/t-69357", req.Path)
+	assert.Empty(t, req.Params)
+	req, err = d.PrepareDownload("69357")
+	require.NoError(t, err)
+	assert.Equal(t, "/t-69357", req.Path, "下载先取详情页")
+
+	req, err = d.PrepareUserSeedingPage("12345", "seeding")
+	require.NoError(t, err)
+	assert.Equal(t, "/getusertorrentlistajax", req.Path)
+	assert.Equal(t, url.Values{"userid": {"12345"}, "type": {"seeding"}}, req.Params)
+
+	// 没写路由的站点不变
+	plain := routedDriver(&SiteDefinition{ID: "plain", Schema: SchemaNexusPHP, URLs: []string{"https://plain.example/"}})
+	req, _ = plain.PrepareSearch(SearchQuery{Keyword: "x"})
+	assert.Equal(t, "x", req.Params.Get("search"))
+	assert.Empty(t, req.Params.Get("notnewword"))
+	req, _ = plain.PrepareDetail("5")
+	assert.Equal(t, "/details.php", req.Path)
+	assert.Equal(t, "5", req.Params.Get("id"))
+	req, _ = plain.PrepareUserSeedingPage("1", "seeding")
+	assert.Equal(t, "/getusertorrentlistajax.php", req.Path)
+}
+
+// 列表的标题链接是 t-<id>、计数格里数字前有图标字：按路由认出编号，按 CountIgnore 去掉图标再读数
+func TestNexusPHPRoutes_ParseSearch(t *testing.T) {
+	d := routedDriver(routedDef())
+	d.Selectors = SiteSelectors{
+		TableRows: "tr:has(a.torname)", Title: "a.torname", Size: "td:nth-child(3) > b",
+		Seeders: "td:nth-child(4) a", Leechers: "td:nth-child(5) a", Snatched: "td:nth-child(6) a",
+		CountIgnore: "i.material-icons",
+	}
+	page := `<html><body><a href="logout?key=x">退出</a><table><tr><td></td><td><a href="t-69265" class="torname">Demo 2026</a></td>` +
+		`<td><b>4.44 GB</b></td><td><a href="t?id=69265"><i class="material-icons">arrow_upward</i><font>1,019</font></a></td>` +
+		`<td><a href="t?id=69265"><i class="material-icons">arrow_downward</i>2</a></td>` +
+		`<td><a href="viewsnatches?id=69265"><i class="material-icons">cloud_done</i>43</a></td></tr></table></body></html>`
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+	require.NoError(t, err)
+	items, err := d.ParseSearch(NexusPHPResponse{Document: doc})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "69265", items[0].ID)
+	assert.Equal(t, 1019, items[0].Seeders)
+	assert.Equal(t, 2, items[0].Leechers)
+	assert.Equal(t, 43, items[0].Snatched)
+	assert.Contains(t, page, "arrow_downward", "只在拷贝上去掉图标，页面不改")
+	assert.Equal(t, 1, doc.Find("i.material-icons:contains('arrow_downward')").Length())
+
+	// 不写 CountIgnore 时照旧读整格的文字（图标字连着数字，读不出数）
+	d.Selectors.CountIgnore = ""
+	items, err = d.ParseSearch(NexusPHPResponse{Document: doc})
+	require.NoError(t, err)
+	assert.Zero(t, items[0].Leechers)
+}
+
+// 登录表单提交到 signinhandler、带密码框的页面认成登录页；只有 signinhandler 字样或只有密码框的不算
+func TestIsLoginPage_SigninHandler(t *testing.T) {
+	for page, want := range map[string]bool{
+		`<html><head><title>HDCiTY</title></head><body><form action="login" method="post"><select name="lang"></select></form>` +
+			`<form method="post" name="llf" action="signinhandler"><input name="nftsidl1c03b"><input type="password" name="insf0urO0abl1i"></form></body></html>`: true,
+		`<html><body><form action="signinhandler"><input name="q"></form></body></html>`:                                               false,
+		`<html><body><a href="logout">退出</a><form action="usercp.php"><input type="password" name="oldpassword"></form></body></html>`: false,
+	} {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(page))
+		require.NoError(t, err)
+		assert.Equal(t, want, isLoginPage(doc), page)
+	}
+}
+
+func TestNexusPHPRoutes_TrackerResolve(t *testing.T) {
+	def := routedDef()
+	id, ok := ParseDownloadURL(def, "https://routed.example/download?id=69357&cuhash=abc")
+	assert.True(t, ok)
+	assert.Equal(t, "69357", id)
+	id, ok = ParseTorrentPageURL(def, "https://routed.example/t-69357")
+	assert.True(t, ok)
+	assert.Equal(t, "69357", id)
+	_, ok = ParseTorrentPageURL(def, "https://other.example/t-69357")
+	assert.False(t, ok, "别的站点的地址不认")
+	_, ok = ParseDownloadURL(def, "https://routed.example/download?id=abc")
+	assert.False(t, ok)
+	id, ok = ParseDownloadURL(def, "https://routed.example/download.php?id=7")
+	assert.True(t, ok, "上游的 download.php 照样认")
+	assert.Equal(t, "7", id)
+
+	// 没写路由的 NexusPHP 站点：/download 与 /t-<id> 都不认，和以前一样
+	plain := &SiteDefinition{ID: "plain", Schema: SchemaNexusPHP, URLs: []string{"https://plain.example/"}}
+	_, ok = ParseDownloadURL(plain, "https://plain.example/download?id=1")
+	assert.False(t, ok)
+	_, ok = ParseTorrentPageURL(plain, "https://plain.example/t-1")
+	assert.False(t, ok)
+}
+
+// 定义校验只看 NexusRoutes 自己的写法（这份测试定义没写选择器与用户信息，那几条错误不管）
+func TestNexusPHPRoutes_Validate(t *testing.T) {
+	routeErr := func(def *SiteDefinition) string {
+		err := def.Validate()
+		if err == nil {
+			return ""
+		}
+		var lines []string
+		for _, line := range strings.Split(err.Error(), "\n") {
+			if strings.Contains(line, "NexusRoutes") {
+				lines = append(lines, line)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	assert.Empty(t, routeErr(routedDef()))
+	cases := []struct {
+		want   string
+		mutate func(*NexusPHPRoutes)
+	}{
+		{"NexusRoutes.DetailPath", func(r *NexusPHPRoutes) { r.DetailPath = "/t-" }},
+		{"NexusRoutes.DetailPath", func(r *NexusPHPRoutes) { r.DetailPath = "/t-{id}-{id}" }},
+		{"NexusRoutes.DetailPath", func(r *NexusPHPRoutes) { r.DetailPath = "/t?id={id}" }},
+		{"NexusRoutes.SeedingListPath", func(r *NexusPHPRoutes) { r.SeedingListPath = "getusertorrentlistajax" }},
+		{"NexusRoutes.DownloadPath", func(r *NexusPHPRoutes) { r.DownloadPath = "/download?x=1" }},
+	}
+	for _, c := range cases {
+		d := routedDef()
+		c.mutate(d.NexusRoutes)
+		assert.Contains(t, routeErr(d), c.want)
+	}
+	other := routedDef()
+	other.Schema = SchemaGazelle
+	assert.Contains(t, routeErr(other), "SchemaUnsupported")
+}
