@@ -283,17 +283,27 @@ function toggleSelect(torrent: PausedTorrent) {
   else selectedIds.value.splice(i, 1);
 }
 
+/** 免费结束的处理暂停的（到期暂停、提前暂停、受保护改成的暂停），与后端 scheduler.IsFreeEndPause 一致 */
+function isFreeEndPause(reason: string): boolean {
+  return reason.startsWith("免费期结束") || reason.startsWith("免费期临近结束");
+}
+
 async function resumeTorrent(torrent: PausedTorrent) {
+  // 恢复免费结束暂停的种子以后，免费结束的处理不再暂停它（issue #1079）：先写明之后的下载要计入下载量
+  const freeEnd = isFreeEndPause(torrent.pause_reason);
+  const message = freeEnd
+    ? `"${torrent.title}" 是免费结束时暂停的。恢复后会接着下载，免费结束以后下载的部分按站点当时的优惠计入下载量；免费结束的处理不再暂停它。确定恢复？`
+    : `确定恢复下载 "${torrent.title}"？`;
   try {
-    await ElMessageBox.confirm(`确定恢复下载 "${torrent.title}"？`, "确认恢复", {
+    await ElMessageBox.confirm(message, "确认恢复", {
       confirmButtonText: "恢复",
       cancelButtonText: "取消",
-      type: "info",
+      type: freeEnd ? "warning" : "info",
     });
 
     const result = await pausedTorrentsApi.resume(torrent.id);
     if (result.success) {
-      ElMessage.success("已恢复下载");
+      ElMessage.success(freeEnd ? "已恢复下载，免费结束的处理不再暂停它" : "已恢复下载");
       await loadPausedTorrents();
     } else {
       ElMessage.error(result.message || "恢复失败");

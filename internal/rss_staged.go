@@ -731,7 +731,8 @@ func freeEndedAtExpr(ended time.Time) clause.Expr {
 
 // monitoredPushed 报告这是已推送、正受到期监控的种子：刷新资格时还要改计划暂停（见 refreshPushedRecord）。
 func monitoredPushed(t *models.TorrentInfo) bool {
-	return t != nil && isPushed(t) && t.PauseOnFreeEnd && !t.IsCompleted && !t.IsPausedBySystem && t.DownloaderTaskID != ""
+	return t != nil && isPushed(t) && t.PauseOnFreeEnd && !t.FreeEndPauseOverridden && !t.IsCompleted && !t.IsPausedBySystem &&
+		t.DownloaderTaskID != ""
 }
 
 // refreshPushedRecord 用这一轮读到的详情刷新已推送的种子：资格整套写入，推送时的下载策略不改。自动删种的
