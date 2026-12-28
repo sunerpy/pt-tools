@@ -4,80 +4,81 @@
 
 ### NexusPHP 系列（72）
 
-| 站点                  | 认证方式 | 支持功能                      | 适配情况 | 备注                                                                         |
-| --------------------- | -------- | ----------------------------- | -------- | ---------------------------------------------------------------------------- |
-| **HDSky**             | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 完全适配                                                                     |
-| **SpringSunday**      | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 完全适配                                                                     |
-| **NovaHD**            | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **OpenCD**            | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配（繁体界面/自定义模板）                                                |
-| **PTT (pttime)**      | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配（PTT-NP 分支）                                                        |
-| **Farmm (pt.0ff.cc)** | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配（基本信息行内嵌大小）                                                 |
-| **AGSVPT**            | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **XingYunGe**         | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **HDHome**            | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **HDTime**            | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **HDFans**            | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **LemonHD**           | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **BTSCHOOL**          | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **BYRPT**             | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **Audiences**         | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **CarPT**             | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **52PT**              | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 我爱PT（52pt.site，整站 H&R；签到要过人机验证，暂不自动签到，issue #937）    |
-| **HXPT**              | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **MyPTCC**            | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **PTLover**           | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **PTSKIT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **RainGFH**           | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **SoulVoice**         | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **TMPT**              | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **UBits**             | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配，有问题请提交 issue                                                   |
-| **CrabPT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 蟹黄堡（crabpt.vip）                                                         |
-| **GameGamePT**        | Cookie   | RSS、搜索、用户信息           | ✅       | GGPT（gamegamept.com，整站 H&R，做种要求在站点设置里填，issue #727）         |
-| **Dubhe**             | Cookie   | RSS、搜索、用户信息           | ✅       | 天枢（dubhe.site）                                                           |
-| **PTCafe**            | Cookie   | RSS、搜索、用户信息           | ✅       | 咖啡（ptcafe.club）                                                          |
-| **CyanBug**           | Cookie   | RSS、搜索、用户信息           | ✅       | 大青虫（cyanbug.net）                                                        |
-| **DuckBoobee**        | Cookie   | RSS、搜索、用户信息           | ✅       | 鸭鸭（duckboobee.org）                                                       |
-| **LongPT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 龙PT（longpt.org）                                                           |
-| **HDVideo**           | Cookie   | RSS、搜索、用户信息           | ✅       | HD视频（hdvideo.top）                                                        |
-| **GTKPW**             | Cookie   | RSS、搜索、用户信息           | ✅       | 多镜像（pt.gtkpw.xyz / pt.gtk.pw / pt.gtk.xyz / t.myaltbox.com）             |
-| **NicePT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 好趣（www.nicept.net，繁体）                                                 |
-| **OurBits**           | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配（ourbits.club，issue #329），促销种子显示方式选图标或文字             |
-| **Mua**               | Cookie   | RSS、搜索、用户信息           | ✅       | 二次元站点（mua.xloli.cc，userdetails 走 uuid，issue #339）                  |
-| **1PTBar**            | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **lajidui**           | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配，有问题请提交 issue                                                   |
-| **PTLGS**             | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配（ptlgs.org，issue #377）                                              |
-| **ZmPT**              | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 织梦（zmpt.cc，电力值=魔力值）                                               |
-| **PandaPT**           | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配（pandapt.net，info_block 取上传/下载/魔力，issue #416）               |
-| **PTFans**            | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配（ptfans.cc，含 H&R，info_block 取数据，issue #417）                   |
-| **KamePT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 已适配（kamept.com，info_block 含做种积分，issue #418）                      |
-| **PTCHDBits**         | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 已适配（ptchdbits.co；文字与图标促销都认；H&R 只算 H3/H5 种子，按 120 小时） |
-| **PTerClub**          | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 猫站（pterclub.net，魔力值=猫粮，无 H&R，自动签到不算登录）                  |
-| **PTHome**            | Cookie   | RSS、搜索、用户信息           | ✅       | 铂金家（pthome.net，info_block 取上传/下载/魔力/做种积分）                   |
-| **TangPT**            | Cookie   | RSS、搜索、用户信息           | ✅       | 糖果（www.tangpt.top，CHD 模板，issue #456）                                 |
-| **T-Baozi**           | Cookie   | RSS、搜索、用户信息           | ✅       | 包子（p.t-baozi.cc，info_block 取数据，issue #457）                          |
-| **PT@KEEPFRDS**       | Cookie   | RSS、搜索、用户信息           | ✅       | 朋友/FRDS（pt.keepfrds.com，没有签到，不自动签到，issue #449、#1025）        |
-| **DiscFan**           | Cookie   | RSS、搜索、用户信息           | ✅       | 碟粉（discfan.net，繁体界面，issue #494）                                    |
-| **TCCF**              | Cookie   | RSS、搜索、用户信息           | ✅       | TorrentCCF（et8.org，种子列表含进度列，issue #496）                          |
-| **TLFBits**           | Cookie   | RSS、搜索、用户信息           | ✅       | TLF / The Last Fantasy（pt.eastgame.org，issue #502）                        |
-| **LuckPT**            | Cookie   | RSS、搜索、用户信息           | ✅       | pt.luckpt.de（issue #498）                                                   |
-| **青蛙**              | Cookie   | RSS、搜索、用户信息           | ✅       | QingWaPT（www.qingwapt.com，自定义 span 优惠标签，issue #501）               |
-| **RailgunPT**         | Cookie   | RSS、搜索、用户信息           | ✅       | 站名与域名不一致（bilibili.download，issue #500）                            |
-| **HDArea**            | Cookie   | RSS、搜索、用户信息           | ✅       | 高清视界（hdarea.club，issue #495）                                          |
-| **财神**              | Cookie   | RSS、搜索、用户信息           | ✅       | cspt.top（种子列表为 div 布局，issue #499）                                  |
-| **HHCLUB**            | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | hhanclub.net（列表与详情页均为 div 布局，优惠标签为自定义 span，issue #492） |
-| **U2分享園@動漫花園** | Cookie   | RSS、搜索、用户信息           | ✅       | U2 / 動漫花園（u2.dmhy.org，详情页无隐藏标题域，标题走文本解析，issue #497） |
-| **PTzone**            | Cookie   | RSS、搜索、用户信息           | ✅       | ptzone.xyz（繁体界面，tg群内提交）                                           |
-| **TJUPT**             | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 北洋园PT（不记下载量，全站 H&R；未报备的程序访问可能封号，禁止自动签到）     |
-| **库非**              | Cookie   | RSS、搜索、用户信息           | ✅       | kufei.org（种子页面没有 H&R 标记，pt-tools 不按 H&R 处理，issue #870）       |
-| **杏坛**              | Cookie   | RSS、搜索、用户信息           | ✅       | xingtan.one（书籍、课程资源，魔力值叫「杏仁值」，issue #880）                |
-| **HDKylin**           | Cookie   | RSS、搜索、用户信息           | ✅       | 麒麟（www.hdkyl.in，issue #881）                                             |
-| **OshenPT**           | Cookie   | RSS、搜索、用户信息           | ✅       | www.oshen.win（issue #882）                                                  |
-| **Kelu**              | Cookie   | RSS、搜索、用户信息           | ✅       | our.kelu.one（成人内容；H&R 情况同库非，issue #861）                         |
-| **HDWinG**            | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | HDChina 重开（hdwing.org，没有 H&R，暂不支持自动签到，issue #910）           |
-| **葡萄**              | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | 上海交大 PT（pt.sjtu.edu.cn，规则里没有 H&R，免费不写结束时间，issue #931）  |
-| **烧包**              | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | ptsbao.club（新版 NexusPHP，没有看到开启 H&R，暂不支持自动签到，issue #995） |
-| **HDU**               | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | pt.hdupt.com（旧版 NexusPHP，整站 H&R，暂不支持自动签到，issue #1028）       |
-| **PT分享站**          | Cookie   | RSS、搜索、用户信息、等级要求 | ✅       | pt.itzmx.com（旧版 NexusPHP，没有 H&R，没有签到，issue #988）                |
+| 站点                  | 认证方式 | 支持功能                       | 适配情况 | 备注                                                                         |
+| --------------------- | -------- | ------------------------------ | -------- | ---------------------------------------------------------------------------- |
+| **HDSky**             | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 完全适配                                                                     |
+| **SpringSunday**      | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 完全适配                                                                     |
+| **NovaHD**            | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **OpenCD**            | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配（繁体界面/自定义模板）                                                |
+| **PTT (pttime)**      | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配（PTT-NP 分支）                                                        |
+| **Farmm (pt.0ff.cc)** | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配（基本信息行内嵌大小）                                                 |
+| **AGSVPT**            | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **XingYunGe**         | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **HDHome**            | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **HDTime**            | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **HDFans**            | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **LemonHD**           | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **BTSCHOOL**          | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **BYRPT**             | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **Audiences**         | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **CarPT**             | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **52PT**              | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 我爱PT（52pt.site，整站 H&R；签到要过人机验证，暂不自动签到，issue #937）    |
+| **HXPT**              | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **MyPTCC**            | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **PTLover**           | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **PTSKIT**            | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **RainGFH**           | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **SoulVoice**         | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **TMPT**              | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **UBits**             | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配，有问题请提交 issue                                                   |
+| **CrabPT**            | Cookie   | RSS、搜索、用户信息            | ✅       | 蟹黄堡（crabpt.vip）                                                         |
+| **GameGamePT**        | Cookie   | RSS、搜索、用户信息            | ✅       | GGPT（gamegamept.com，整站 H&R，做种要求在站点设置里填，issue #727）         |
+| **Dubhe**             | Cookie   | RSS、搜索、用户信息            | ✅       | 天枢（dubhe.site）                                                           |
+| **PTCafe**            | Cookie   | RSS、搜索、用户信息            | ✅       | 咖啡（ptcafe.club）                                                          |
+| **CyanBug**           | Cookie   | RSS、搜索、用户信息            | ✅       | 大青虫（cyanbug.net）                                                        |
+| **DuckBoobee**        | Cookie   | RSS、搜索、用户信息            | ✅       | 鸭鸭（duckboobee.org）                                                       |
+| **LongPT**            | Cookie   | RSS、搜索、用户信息            | ✅       | 龙PT（longpt.org）                                                           |
+| **HDVideo**           | Cookie   | RSS、搜索、用户信息            | ✅       | HD视频（hdvideo.top）                                                        |
+| **GTKPW**             | Cookie   | RSS、搜索、用户信息            | ✅       | 多镜像（pt.gtkpw.xyz / pt.gtk.pw / pt.gtk.xyz / t.myaltbox.com）             |
+| **NicePT**            | Cookie   | RSS、搜索、用户信息            | ✅       | 好趣（www.nicept.net，繁体）                                                 |
+| **OurBits**           | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配（ourbits.club，issue #329），促销种子显示方式选图标或文字             |
+| **Mua**               | Cookie   | RSS、搜索、用户信息            | ✅       | 二次元站点（mua.xloli.cc，userdetails 走 uuid，issue #339）                  |
+| **1PTBar**            | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **lajidui**           | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配，有问题请提交 issue                                                   |
+| **PTLGS**             | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配（ptlgs.org，issue #377）                                              |
+| **ZmPT**              | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 织梦（zmpt.cc，电力值=魔力值）                                               |
+| **PandaPT**           | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配（pandapt.net，info_block 取上传/下载/魔力，issue #416）               |
+| **PTFans**            | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配（ptfans.cc，含 H&R，info_block 取数据，issue #417）                   |
+| **KamePT**            | Cookie   | RSS、搜索、用户信息            | ✅       | 已适配（kamept.com，info_block 含做种积分，issue #418）                      |
+| **PTCHDBits**         | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 已适配（ptchdbits.co；文字与图标促销都认；H&R 只算 H3/H5 种子，按 120 小时） |
+| **PTerClub**          | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 猫站（pterclub.net，魔力值=猫粮，无 H&R，自动签到不算登录）                  |
+| **PTHome**            | Cookie   | RSS、搜索、用户信息            | ✅       | 铂金家（pthome.net，info_block 取上传/下载/魔力/做种积分）                   |
+| **TangPT**            | Cookie   | RSS、搜索、用户信息            | ✅       | 糖果（www.tangpt.top，CHD 模板，issue #456）                                 |
+| **T-Baozi**           | Cookie   | RSS、搜索、用户信息            | ✅       | 包子（p.t-baozi.cc，info_block 取数据，issue #457）                          |
+| **PT@KEEPFRDS**       | Cookie   | RSS、搜索、用户信息            | ✅       | 朋友/FRDS（pt.keepfrds.com，没有签到，不自动签到，issue #449、#1025）        |
+| **DiscFan**           | Cookie   | RSS、搜索、用户信息            | ✅       | 碟粉（discfan.net，繁体界面，issue #494）                                    |
+| **TCCF**              | Cookie   | RSS、搜索、用户信息            | ✅       | TorrentCCF（et8.org，种子列表含进度列，issue #496）                          |
+| **TLFBits**           | Cookie   | RSS、搜索、用户信息            | ✅       | TLF / The Last Fantasy（pt.eastgame.org，issue #502）                        |
+| **LuckPT**            | Cookie   | RSS、搜索、用户信息            | ✅       | pt.luckpt.de（issue #498）                                                   |
+| **青蛙**              | Cookie   | RSS、搜索、用户信息            | ✅       | QingWaPT（www.qingwapt.com，自定义 span 优惠标签，issue #501）               |
+| **RailgunPT**         | Cookie   | RSS、搜索、用户信息            | ✅       | 站名与域名不一致（bilibili.download，issue #500）                            |
+| **HDArea**            | Cookie   | RSS、搜索、用户信息            | ✅       | 高清视界（hdarea.club，issue #495）                                          |
+| **财神**              | Cookie   | RSS、搜索、用户信息            | ✅       | cspt.top（种子列表为 div 布局，issue #499）                                  |
+| **HHCLUB**            | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | hhanclub.net（列表与详情页均为 div 布局，优惠标签为自定义 span，issue #492） |
+| **U2分享園@動漫花園** | Cookie   | RSS、搜索、用户信息            | ✅       | U2 / 動漫花園（u2.dmhy.org，详情页无隐藏标题域，标题走文本解析，issue #497） |
+| **PTzone**            | Cookie   | RSS、搜索、用户信息            | ✅       | ptzone.xyz（繁体界面，tg群内提交）                                           |
+| **TJUPT**             | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 北洋园PT（不记下载量，全站 H&R；未报备的程序访问可能封号，禁止自动签到）     |
+| **库非**              | Cookie   | RSS、搜索、用户信息            | ✅       | kufei.org（种子页面没有 H&R 标记，pt-tools 不按 H&R 处理，issue #870）       |
+| **杏坛**              | Cookie   | RSS、搜索、用户信息            | ✅       | xingtan.one（书籍、课程资源，魔力值叫「杏仁值」，issue #880）                |
+| **HDKylin**           | Cookie   | RSS、搜索、用户信息            | ✅       | 麒麟（www.hdkyl.in，issue #881）                                             |
+| **OshenPT**           | Cookie   | RSS、搜索、用户信息            | ✅       | www.oshen.win（issue #882）                                                  |
+| **Kelu**              | Cookie   | RSS、搜索、用户信息            | ✅       | our.kelu.one（成人内容；H&R 情况同库非，issue #861）                         |
+| **HDWinG**            | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | HDChina 重开（hdwing.org，没有 H&R，暂不支持自动签到，issue #910）           |
+| **葡萄**              | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 上海交大 PT（pt.sjtu.edu.cn，规则里没有 H&R，免费不写结束时间，issue #931）  |
+| **烧包**              | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | ptsbao.club（新版 NexusPHP，没有看到开启 H&R，暂不支持自动签到，issue #995） |
+| **HDU**               | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | pt.hdupt.com（旧版 NexusPHP，整站 H&R，暂不支持自动签到，issue #1028）       |
+| **PT分享站**          | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | pt.itzmx.com（旧版 NexusPHP，没有 H&R，没有签到，issue #988）                |
+| **HDCiTY**            | Cookie   | 搜索、用户信息、签到、等级要求 | ✅       | 高清城市（hdcity.city，改过路由的 NexusPHP，没有 H&R，issue #1078）          |
 
 > [!WARNING]
 > 北洋园（TJUPT）规定：没在白名单里的程序、脚本用 Cookie 访问站点，会被警告或永久封号；站点自带的 RSS 不用报备。启用这个站点前，先在北洋园论坛的「机器人爬虫/程序脚本报备专帖」回帖报备 pt-tools（用途、用户 ID、IP 段、User-Agent、访问的页面与频率），管理组通过后再在 pt-tools 里启用。
@@ -87,6 +88,15 @@
 
 > [!NOTE]
 > HDWinG（hdwing.org）是 HDChina 重开的站点。它的种子列表和详情页不直接写优惠，页面打开后再向站点另取一次，pt-tools 读列表、取详情时也会这样多请求一次，免费、2X、50% 和结束时间照常显示。签到入口和签到回执没有采集到，pt-tools 暂不自动签到，请在网页上签到。站点没有 H&R，pt-tools 不按 H&R 处理它的种子。
+
+> [!NOTE]
+> HDCiTY（高清城市，hdcity.city；2026-12 按 issue #1078 采集的页面适配，未在实站上验证）：
+>
+> - **Cookie**：用 `c_secure_uid`、`c_secure_pass` 等登录 Cookie，用浏览器扩展同步或手动复制整串 Cookie 都可以。报告人提到要 `cf_clearance`，采集时浏览器里并没有这个 Cookie；pt-tools 从服务器访问时如果被 Cloudflare 拦下，请提交 issue。
+> - **优惠**：种子列表上的免费、2X、50% 等照常显示，但站点不写免费的结束时间（50% 只写剩余时长），这些种子按「结束时间未知」处理：RSS 的「仅免费」不推送，刷流也不选。详情页有优惠时的写法没有样本，pt-tools 按列表的写法推测；推测不对时，取详情会读成没有优惠。
+> - **签到**：打开签到页就算签到，pt-tools 按这个方式自动签到。当天第一次签到的回执没有样本，认不出时签到记录里会写明。
+> - **H&R**：规则页与常见问题没有 H&R 条款，种子列表与详情页也没有 H&R 标记，pt-tools 不按 H&R 处理它的种子。
+> - **限制**：RSS 订阅链接的格式没有核实；tracker 的域名没有核实，没有单独登记。
 
 > [!NOTE]
 > 葡萄（pt.sjtu.edu.cn，上海交通大学的校园 PT；2026-11 按 issue #931 采集的页面适配，未在实站上验证）：

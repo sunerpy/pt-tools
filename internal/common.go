@@ -1438,7 +1438,9 @@ func downloadWorker[T models.ResType](
 // 猪猪的订阅格式也没有核实（订阅页提到 24 小时有效的短链），guid 同样可能是详情页地址或者没有：这两种情况依次从 <link>、
 // 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。
 // TTG 的订阅格式没有核实（rsstools.php 要提交表单才建得出订阅）：guid 不是纯数字的种子编号时，依次从 guid、<link>、
-// 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。别的站点不动。
+// 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。
+// 改过路由的 NexusPHP 站点（HDCiTY，订阅格式没有核实）：guid 不是纯数字的种子编号时，依次从 <link>、附件、guid 里按定义的
+// 路由取（种子页 /t-{id}、下载地址 /download?id=），认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
@@ -1480,6 +1482,15 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 			return item.GUID
 		}
 		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaNexusPHP:
+		if def.NexusRoutes == nil || rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append(rssItemLinks(item), guid) {
 			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
 				return id
 			}

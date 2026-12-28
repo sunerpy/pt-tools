@@ -141,6 +141,21 @@ func (d *SiteDefinition) Validate() error {
 		}
 	}
 
+	if r := d.NexusRoutes; r != nil {
+		if d.Schema != SchemaNexusPHP {
+			addErr("NexusRoutes", "SchemaUnsupported", "only the NexusPHP driver uses NexusRoutes")
+		}
+		if r.DetailPath != "" && (!strings.HasPrefix(r.DetailPath, "/") || strings.Count(r.DetailPath, "{id}") != 1 || strings.Contains(r.DetailPath, "?")) {
+			addErr("NexusRoutes.DetailPath", "Format", fmt.Sprintf("%q must be a site path with exactly one {id} and no query", r.DetailPath))
+		}
+		for name, path := range map[string]string{
+			"DownloadPath": r.DownloadPath, "SeedingListPath": r.SeedingListPath,
+		} {
+			if path != "" && (!strings.HasPrefix(path, "/") || strings.Contains(path, "?")) {
+				addErr("NexusRoutes."+name, "Format", fmt.Sprintf("%q must be a site path starting with \"/\" and no query", path))
+			}
+		}
+	}
 	if d.BrushList != nil {
 		d.validateBrushList(addErr)
 	}
@@ -442,10 +457,60 @@ type SiteDefinition struct {
 	// 没写的站点刷流照旧只读第 1 页。
 	BrushList *BrushListConfig `json:"brushList,omitempty"`
 
+	// NexusRoutes 是改过地址写法的 NexusPHP 站点（HDCiTY：详情页 /t-<id>、下载 /download、做种列表不带 .php）的地址。
+	// 没写的项、没写这一项的站点照上游 NexusPHP 的写法。只对 NexusPHP 驱动与 tracker 地址识别有效。
+	NexusRoutes *NexusPHPRoutes `json:"nexusRoutes,omitempty"`
+
 	// CreateDriver is an optional custom driver factory for this site.
 	// If nil, the driver is created based on Schema field.
 	// This allows sites with unique APIs to provide custom driver logic.
 	CreateDriver DriverFactory `json:"-"`
+}
+
+// NexusPHPRoutes 是 NexusPHP 站点不同于上游写法的地址（见 SiteDefinition.NexusRoutes）。空的项照上游的写法。
+type NexusPHPRoutes struct {
+	// DetailPath 是种子详情页的路径，"{id}" 换成种子编号（HDCiTY 是 "/t-{id}"）；空时是 /details.php?id={id}&hit=1。
+	// 也按它从列表的标题链接、RSS 的链接与贴进来的种子页地址里认出种子编号
+	DetailPath string `json:"detailPath,omitempty"`
+	// DownloadPath 是下载地址的路径（HDCiTY 是 "/download"，参数 id 与 cuhash）；空时是 /download.php。
+	// 只用来认出贴进来的下载地址（qB 兼容入口、MCP、助手），下载照旧先取详情页再按页面上的链接下
+	DownloadPath string `json:"downloadPath,omitempty"`
+	// SearchKeyword 是搜索关键字的参数名（HDCiTY 是 iwannaseethis）；空时是 search
+	SearchKeyword string `json:"searchKeyword,omitempty"`
+	// SearchParams 是搜索时另加的固定参数（HDCiTY 的 notnewword=1：关键字不记进站点的热门搜索）
+	SearchParams map[string]string `json:"searchParams,omitempty"`
+	// SeedingListPath 是做种列表（个人页「当前做种」由页面脚本另取的那一段）的路径；空时是 /getusertorrentlistajax.php
+	SeedingListPath string `json:"seedingListPath,omitempty"`
+}
+
+// DetailURLPath 是种子 id 的详情页路径与参数（见 NexusPHPRoutes.DetailPath）。
+func (r *NexusPHPRoutes) DetailURLPath(id string) (string, url.Values) {
+	if r == nil || !strings.Contains(r.DetailPath, "{id}") {
+		return "/details.php", url.Values{"id": {id}, "hit": {"1"}}
+	}
+	return strings.ReplaceAll(r.DetailPath, "{id}", url.PathEscape(id)), nil
+}
+
+// TorrentIDFromPath 按 DetailPath 从链接的路径里认出种子编号（"t-69265"、"/t-69265"、完整地址都认）；
+// 没写 DetailPath、认不出时为空。
+func (r *NexusPHPRoutes) TorrentIDFromPath(link string) string {
+	if r == nil || !strings.Contains(r.DetailPath, "{id}") {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil {
+		return ""
+	}
+	prefix, suffix, _ := strings.Cut(strings.TrimPrefix(r.DetailPath, "/"), "{id}")
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(u.EscapedPath(), "/"), prefix)
+	if !ok {
+		return ""
+	}
+	id, ok := strings.CutSuffix(rest, suffix)
+	if !ok || !numericID.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 // UserInfoConfig defines how to fetch and parse user info
