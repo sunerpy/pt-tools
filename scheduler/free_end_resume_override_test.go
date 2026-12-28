@@ -103,5 +103,10 @@ func TestFreeEndMonitor_NoTimerAfterStop(t *testing.T) {
 	scheduled := m.scheduleAtLocked(models.TorrentInfo{ID: 42, Title: "late"}, time.Now().Add(time.Hour))
 	m.mu.Unlock()
 	assert.False(t, scheduled, "停止以后不登记，调用方据此不写「已调度」日志")
+	end := time.Now().Add(2 * time.Hour)
+	m.mu.Lock()
+	viaAdvance := m.scheduleTaskLockedWithAdvance(models.TorrentInfo{ID: 43, Title: "late2", IsFree: true, FreeEndTime: &end}, time.Minute)
+	m.mu.Unlock()
+	assert.False(t, viaAdvance, "周期补预约停止以后也不算补上了")
 	assert.NotContains(t, m.pendingTaskIDs(), uint(42))
 }

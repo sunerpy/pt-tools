@@ -379,12 +379,13 @@ func (m *FreeEndMonitor) scheduleTask(torrent models.TorrentInfo) {
 	m.scheduleTaskLockedWithAdvance(torrent, adv)
 }
 
-func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInfo, advance time.Duration) {
+// scheduleTaskLockedWithAdvance 按提前量登记这条记录（调用方持有 mu），登记了返回 true。
+func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInfo, advance time.Duration) bool {
 	deadline := pauseDeadline(torrent, advance)
 	if deadline.IsZero() {
-		return
+		return false
 	}
-	m.scheduleAtLocked(torrent, deadline)
+	return m.scheduleAtLocked(torrent, deadline)
 }
 
 // scheduleAtLocked 在 deadline 处理这条记录（调用方持有 mu），登记了返回 true。到时处理函数会重读记录，不用这里的结构体判断。
@@ -639,8 +640,9 @@ func (m *FreeEndMonitor) rescheduleMissingFutureTorrents(cutoff time.Time) {
 		if _, exists := m.pendingTasks[t.ID]; exists {
 			continue
 		}
-		m.scheduleTaskLockedWithAdvance(t, adv)
-		rescheduled++
+		if m.scheduleTaskLockedWithAdvance(t, adv) {
+			rescheduled++
+		}
 	}
 	m.mu.Unlock()
 
@@ -1027,8 +1029,14 @@ func (m *FreeEndMonitor) markRetry(torrent models.TorrentInfo, errMsg string) {
 	if old, exists := m.pendingTasks[torrent.ID]; exists {
 		stopTask(old)
 	}
-	m.scheduleAtLocked(retry, now.Add(freeEndBackoff(failures)))
+	scheduled := m.scheduleAtLocked(retry, now.Add(freeEndBackoff(failures)))
 	m.mu.Unlock()
+	if !scheduled {
+		// 监控已经停止：不再重试，下次启动时按记录重新预约
+		global.GetSlogger().Warnf("[FreeEndMonitor] 种子 %s 到期处理失败（第 %d 次），监控已停止，没有安排重试: %s",
+			torrent.Title, failures, errMsg)
+		return
+	}
 	global.GetSlogger().Warnf("[FreeEndMonitor] 种子 %s 到期处理失败（第 %d 次），%v 后重试: %s",
 		torrent.Title, failures, freeEndBackoff(failures), errMsg)
 }
