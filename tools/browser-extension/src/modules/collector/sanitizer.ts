@@ -60,11 +60,12 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  *
  * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、JSON 的 \u002f；后面可以带一个 /（或 JSON 的 \/、%2F）
  * - 问号：? 或 %3F、JSON 的 \u003f
- * - 查询串到引号、空白、尖括号、#、&quot; 与 JSON 的 \" 这类转义的引号为止；&#38;、&#x26;、任何 % 开头的写法
- *   （值里的 %27 是编码的撇号，不是结尾）、JSON 的 \uXXXX、\/ 与别的反斜杠转义都算在里面
+ * - 查询串到引号、空白、尖括号、#、&quot; 与 JSON 的 \" 这类转义的引号为止，编码的 %22、%3C、%3E 也算结尾（整段
+ *   百分号编码的 JSON 里它们是字符串的边界）；&#38;、&#x26;、别的 % 写法（值里的 %27 是编码的撇号）、JSON 的 \uXXXX、
+ *   \\、\/ 与别的反斜杠转义都算在里面；遇到下一个 dl.php 就停（前一个不带 k 的地址不吞掉后面的 DirectLink）
  */
 const DL_PHP_PREFIX = String.raw`((?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<![\w.-]))dl\.php(?:\/|\\\/|%2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]))`;
-const DL_PHP_QUERY_BODY = String.raw`((?:\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\[^"'\s<>u\\]|&#0*38;|&#[xX]0*26;|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\])+)`;
+const DL_PHP_QUERY_BODY = String.raw`((?:(?!dl\.php)(?:\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\\\|\\[^"'\s<>u\\]|&#0*38;|&#[xX]0*26;|%(?!22|3[CcEe])|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\%]))+)`;
 const DL_PHP_SEP = String.raw`(?:^|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|%26)`;
 const DL_PHP_KEY_EQ = String.raw`k(?:=|%3[Dd]|\\u003[Dd])`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");

@@ -825,7 +825,7 @@ describe("DirectLink：值里的怪写法整段清掉", () => {
   it.each([
     ["%zz", `<a href="/dl.php?k=KKK0201%zzTAIL0202&amp;d=DDD0203">x</a>`],
     ["反斜杠转义", String.raw`{"u":"\/dl.php?k=KKK0204\xTAIL0205\u0026d=DDD0206"}`],
-    ["%22", `<a href="/dl.php?k=KKK0207%22TAIL0208&amp;d=DDD0209">x</a>`],
+    ["成对的反斜杠", String.raw`{"u":"\/dl.php?k=KKK0207\\TAIL0208&d=DDD0209"}`],
   ])("%s", (_name, raw) => {
     const out = sanitizeHtml(raw);
     expect(out).not.toMatch(/KKK02|TAIL02|DDD02/);
@@ -847,5 +847,54 @@ describe("DirectLink：导出前检查的兜底", () => {
   it("已经脱敏的地址不报", () => {
     const out = sanitizeHtml(`<a href="/dl.php?k=KKK0305abcd&amp;d=DDD0306">x</a>`);
     expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+});
+
+// 第五轮评审：整段百分号编码的 JSON 里，%22 是字符串的边界：只清掉 dl.php 的查询串，后面的字段留着、解码后还是 JSON；
+// 导出前检查的宽松兜底不把 xdl.php 当成 dl.php
+describe("DirectLink：编码的 JSON 与兜底的边界", () => {
+  it("编码的 JSON 解码后还是合法的 JSON", () => {
+    const json = JSON.stringify({
+      u: "https://h.example/dl.php?k=KKK0401abcd&d=DDD0402",
+      caption: "it's ok",
+    });
+    const out = sanitizeHtml(`<div data-x="${encodeURIComponent(json)}">x</div>`);
+    const encoded = /data-x="([^"]*)"/.exec(out)?.[1] ?? "";
+    const decoded = JSON.parse(decodeURIComponent(encoded)) as { u: string; caption: string };
+    expect(decoded.u).not.toMatch(/KKK0401|DDD0402/);
+    expect(decoded.caption).toBe("it's ok");
+  });
+
+  it("xdl.php 不报", () => {
+    expect(scanTextForLeaks("page.html", `<a href="xdl.php?k=KEEP0001abcd">x</a>`)).toEqual([]);
+  });
+});
+
+// 第五轮评审（Claude）：前一个不带 k 的 dl.php 地址不吞掉后面的 DirectLink；宽松兜底不把正文里的中文当成同一个地址
+describe("DirectLink：相邻的地址与正文", () => {
+  it.each([
+    [
+      "JSON 里 \\n 隔开",
+      String.raw`{"a":"\/dl.php?id=1\nhttps:\/\/h\/dl.php?k=KKK0501abcd\u0026d=DDD0502"}`,
+    ],
+    [
+      "JSON 里 \\t 隔开",
+      String.raw`{"a":"\/dl.php?id=1\thttps:\/\/h\/dl.php?k=KKK0503abcd\u0026d=DDD0504"}`,
+    ],
+    [
+      "编码的属性里套着",
+      "go.php?u=https%3A%2F%2Fh%2Fdl.php%3Fid%3D1%22%3E%3Ca%20href%3D%22https%3A%2F%2Fh%2Fdl.php%3Fk%3DKKK0505abcd%26d%3DDDD0506",
+    ],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK05|DDD05/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("正文里的中文不当成同一个地址", () => {
+    expect(scanTextForLeaks("page.html", "dl.php说明：在&k=abcdefghijk里")).toEqual([]);
+    expect(
+      scanTextForLeaks("page.html", `<a href="rssdl.php?id=1&amp;k=abcdefgh123">x</a>`),
+    ).toEqual([]);
   });
 });
