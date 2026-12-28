@@ -61,19 +61,28 @@ func TestApiResumeTorrent_FreeEndPauseOverridden(t *testing.T) {
 // 恢复期间记录变了（1.7.0 发布前评审第二轮）：重新推送后又被暂停（暂停时间不同）、或已经不是系统暂停，
 // 恢复接口都不把「手动恢复过」写到新的那一次上，并照实说明
 func TestApiResumeTorrent_RecordChangedMeanwhile(t *testing.T) {
-	cases := map[string]func(id uint) map[string]any{
-		"又暂停了一次": func(uint) map[string]any {
+	type changeCase struct {
+		change   func(id uint) map[string]any
+		repaused bool // 同一个任务又被系统暂停：恢复让它跑起来了，要停回去
+	}
+	cases := map[string]changeCase{
+		"又暂停了一次": {func(uint) map[string]any {
 			later := time.Now().Add(time.Minute)
 			return map[string]any{"paused_at": later}
-		},
-		"已经不是系统暂停": func(uint) map[string]any {
+		}, true},
+		"已经不是系统暂停": {func(uint) map[string]any {
 			return map[string]any{"is_paused_by_system": false, "pause_reason": ""}
-		},
-		"暂停原因换了": func(uint) map[string]any {
+		}, false},
+		"暂停原因换了": {func(uint) map[string]any {
 			return map[string]any{"pause_reason": scheduler.PauseReasonPeerRatio}
-		},
+		}, true},
+		"重新推送成了别的任务又被暂停": {func(uint) map[string]any {
+			later := time.Now().Add(time.Minute)
+			return map[string]any{"paused_at": later, "downloader_task_id": "task-new"}
+		}, false},
 	}
-	for name, change := range cases {
+	for name, c := range cases {
+		change := c.change
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeDownloader{}
 			server, _ := setupServerWithFakeDownloader(t, fake)
@@ -99,6 +108,12 @@ func TestApiResumeTorrent_RecordChangedMeanwhile(t *testing.T) {
 			var got models.TorrentInfo
 			require.NoError(t, global.GlobalDB.DB.First(&got, ti.ID).Error)
 			assert.False(t, got.FreeEndPauseOverridden, "不写到新的那一次上")
+			if c.repaused {
+				assert.Equal(t, []string{"task-r2"}, fake.paused, "按新的这次暂停停回去")
+				assert.Contains(t, resp.Message, "停回去")
+			} else {
+				assert.Empty(t, fake.paused, "不是同一个任务的系统暂停时不动下载器")
+			}
 		})
 	}
 }
@@ -144,4 +159,28 @@ func TestApiResumeTorrent_RecordWriteFails(t *testing.T) {
 	assert.Contains(t, resp.Message, "没有写成")
 	assert.True(t, resp.Warning)
 	assert.NotContains(t, resp.Message, "不再暂停")
+}
+
+// 恢复期间同一个任务又被暂停、停回去也失败了：提示到下载器里手动暂停
+func TestApiResumeTorrent_RepauseFails(t *testing.T) {
+	fake := &fakeDownloader{pauseErr: fmt.Errorf("qb 不通")}
+	server, _ := setupServerWithFakeDownloader(t, fake)
+	require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
+	pausedAt := time.Now().Add(-time.Hour)
+	ti := models.TorrentInfo{
+		SiteName: "s", TorrentID: "r5", IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
+		PausedAt: &pausedAt, PauseOnFreeEnd: true, DownloaderTaskID: "task-r5", DownloaderName: "qb1",
+	}
+	require.NoError(t, global.GlobalDB.DB.Create(&ti).Error)
+	fake.onResume = func(string) {
+		require.NoError(t, global.GlobalDB.DB.Model(&models.TorrentInfo{}).Where("id = ?", ti.ID).
+			Update("paused_at", time.Now().Add(time.Minute)).Error)
+	}
+	w := httptest.NewRecorder()
+	server.apiResumeTorrent(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/torrents/%d/resume", ti.ID), nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp ResumeTorrentResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.True(t, resp.Warning)
+	assert.Contains(t, resp.Message, "手动暂停")
 }

@@ -464,9 +464,10 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 	// 只改还是这一次暂停的那一份：读完记录以后这个种子又推送了一次（新加入时清掉暂停与手动恢复的标记）、
 	// 甚至又被暂停了一次，迟到的恢复不能把「手动恢复过」写到新的那一次上。事务里重读，暂停原因与暂停时间都对得上才改
 	var changed, warning bool
+	var cur models.TorrentInfo
 	txErr := db.Transaction(func(tx *gorm.DB) error {
-		var cur models.TorrentInfo
-		if err := tx.Select("id", "is_paused_by_system", "pause_reason", "paused_at").First(&cur, torrent.ID).Error; err != nil {
+		if err := tx.Select("id", "is_paused_by_system", "pause_reason", "paused_at", "downloader_name", "downloader_task_id").
+			First(&cur, torrent.ID).Error; err != nil {
 			return err
 		}
 		if !samePause(torrent, cur) {
@@ -481,6 +482,17 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		// 下载器已恢复，数据库没写成：照样返回成功，但不说「不再暂停」（记录没改，下一轮巡检可能再暂停它）
 		message = "种子已恢复下载，但记录没有写成，下一轮检查可能再次暂停它"
 		warning = true
+	} else if !changed && cur.IsPausedBySystem && cur.DownloaderName == torrent.DownloaderName &&
+		cur.DownloaderTaskID == torrent.DownloaderTaskID {
+		// 读完记录以后同一个任务又被系统暂停了一次（暂停原因或时间变了）：上面的恢复让它又跑起来了，
+		// 按新的这次暂停把它停回去，下载器与记录一致
+		warning = true
+		if err := dl.PauseTorrent(torrent.DownloaderTaskID); err != nil {
+			global.GetSlogger().Errorf("恢复期间种子又被暂停，停回去失败 (种子:%s): %v", torrent.Title, err)
+			message = "种子刚又被系统暂停了一次（" + cur.PauseReason + "），恢复让它又跑起来了，停回去失败，请在下载器里手动暂停"
+		} else {
+			message = "种子刚又被系统暂停了一次（" + cur.PauseReason + "），已按这次暂停停回去，没有改动"
+		}
 	} else if !changed {
 		message = "种子已恢复下载（这条记录已经不是这一次的系统暂停了，没有改动）"
 		warning = true

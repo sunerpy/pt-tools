@@ -119,6 +119,12 @@ describe("暂停任务：恢复免费结束暂停的种子", () => {
     expect(ui.success).toHaveBeenCalledWith("已恢复下载");
   });
 
+  it("成功时以后端的说明为准（列表加载后暂停原因变了）", async () => {
+    ui.resume.mockResolvedValue({ success: true, message: "种子已恢复下载" });
+    await resume("免费结束的种子");
+    expect(ui.success).toHaveBeenCalledWith("种子已恢复下载");
+  });
+
   it("恢复了但记录没有改动：按后端的说明提醒，不说「不再暂停」", async () => {
     const note = "种子已恢复下载（这条记录已经不是这一次的系统暂停了，没有改动）";
     ui.resume.mockResolvedValue({ success: true, warning: true, message: note });

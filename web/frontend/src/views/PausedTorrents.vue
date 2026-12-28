@@ -307,7 +307,10 @@ async function resumeTorrent(torrent: PausedTorrent) {
       ElMessage.warning(result.message || "已恢复下载，但记录没有改动");
       await loadPausedTorrents();
     } else if (result.success) {
-      ElMessage.success(freeEnd ? "已恢复下载，免费结束的处理不再暂停它" : "已恢复下载");
+      // 以后端的说明为准：列表加载后暂停原因可能已经变了，按点击前的原因拼的话会说错
+      ElMessage.success(
+        result.message || (freeEnd ? "已恢复下载，免费结束的处理不再暂停它" : "已恢复下载"),
+      );
       await loadPausedTorrents();
     } else {
       ElMessage.error(result.message || "恢复失败");
