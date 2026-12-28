@@ -18,10 +18,11 @@ import (
 //   - 报告人说没有 H&R：列表、详情页没有 H&R 标记，首页顶栏的 H&R 计数被注释掉了（魔力值商店还留着「消除H&R」一项），
 //     不按 H&R 处理
 //   - 时魔在 mybonus.php：「你当前每小时能获取X个魔力值」（捐赠者前面还有一句不算捐赠加成的，不取它）
+//   - 做种体积：个人页「当前做种」一格在展开链接后面写着「　(N个种子，共计X TB)」（issue #1076 报告人 2026-12-28 的样本，
+//     和点开后 POST ajax_getusertorrentlist.php 回的列表逐行加起来一样），直接取这个数。站点没有通用的
+//     getusertorrentlistajax.php（回自家的 404 页），所以不请求做种列表
 //
-// 没核实的：RSS 的 guid 与链接；Cookie 失效时站点回什么页面（PT-depiler 记的是「阻断页面」，样本里没有）；做种列表：
-// 个人页的「当前做种」由页面脚本另取（PT-depiler 记的是带 csrf 的 POST ajax_getusertorrentlist.php），没采到返回，
-// 做种体积照通用写法请求 getusertorrentlistajax.php，这一页在不在没核实，读不到时做种体积记不上。
+// 没核实的：RSS 的 guid 与链接；Cookie 失效时站点回什么页面（PT-depiler 记的是「阻断页面」，样本里没有）。
 var HDWinGDefinition = &v2.SiteDefinition{
 	ID:          "hdwing",
 	Name:        "HDWinG",
@@ -50,7 +51,7 @@ var HDWinGDefinition = &v2.SiteDefinition{
 				RequestConfig: v2.RequestConfig{URL: "/userdetails.php", ResponseType: "document"},
 				Assertion:     map[string]string{"id": "params.id"},
 				Fields: []string{
-					"uploaded", "downloaded", "ratio", "levelName", "seedingBonus", "joinTime", "lastAccessAt",
+					"uploaded", "downloaded", "ratio", "levelName", "seedingBonus", "seedingSize", "joinTime", "lastAccessAt",
 				},
 			},
 			{
@@ -139,6 +140,15 @@ var HDWinGDefinition = &v2.SiteDefinition{
 			"seedingBonus": {
 				Selector: []string{"td.rowhead:contains('做种积分') + td"},
 				Filters:  []v2.Filter{{Name: "parseNumber"}},
+			},
+			// 个人页「当前做种」一格：「　(128个种子，共计1.250 TB)」。选择器要求这一格写着「共计」：站点改了写法时一格都不匹配，
+			// 首页又说在做种，做种体积按没取到算（保存时沿用上一次的），不会被正则落空后的 0 当成取到了
+			"seedingSize": {
+				Selector: []string{"td.rowhead:contains('当前做种') + td:contains('共计')"},
+				Filters: []v2.Filter{
+					{Name: "regex", Args: []any{`共计[\s\p{Zs}]*([\d.,]+[\s\p{Zs}]*[KMGTPE]?i?B)`}},
+					{Name: "parseSize"},
+				},
 			},
 			"joinTime": {
 				Selector: []string{"td.rowhead:contains('加入日期') + td"},

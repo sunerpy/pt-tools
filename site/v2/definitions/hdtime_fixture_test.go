@@ -67,6 +67,11 @@ const hdtimeUserinfoFixture = `<html><body>
 </table>
 </body></html>`
 
+// mybonus.php 说明时魔的一段（数值虚构）：照 issue #1076 的样本，基本奖励一行加后宫加成一行，合计一格跨两行
+var hdtimeBonusFixture = nexusphpBonusPage(false, "52.346", "52.346",
+	`<td>基本奖励</td><td>8</td><td>320.00 GB</td><td>1,234.500</td><td>52.346</td><td>1</td><td>52.346</td>`,
+	`<td>后宫加成</td><td>--</td><td>--</td><td>--</td><td>0.000</td><td>0.05</td><td>0.000</td>`)
+
 const hdtimeDetailFixture = `<html><body>
 <h1 align="center" id="top">Sample.Movie.2026.1080p.WEB-DL <b>[<font class='twoupfree'>2X免费</font>]</b> <font color='#00CC66'>剩余时间：<span title="2026-03-28 22:39:54">1天10时</span></font></h1>
 <table width="97%" cellspacing="0" cellpadding="5">
@@ -149,6 +154,26 @@ func testHDTimeUserInfo(t *testing.T) {
 	assert.Equal(t, "12.34", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["ratio"]))
 	assert.Equal(t, "Veteran User", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["levelName"]))
 	assert.Equal(t, "1746249977", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["joinTime"]))
+
+	bonus := FixtureDoc(t, "hdtime_mybonus", hdtimeBonusFixture)
+	assert.Equal(t, "52.346", driver.ExtractFieldValuePublic(bonus, def.UserInfo.Selectors["bonusPerHour"]))
+}
+
+// 走真实的 GetUserInfo：首页取 ID 与做种数，个人页按 ID 取流量与等级，魔力值页取时魔（issue #1076：以前没取，一直是 0）
+func TestHDTime_GetUserInfo(t *testing.T) {
+	info, queries, err := userInfoFromPages(t, getHDTimeDef(t), map[string]string{
+		"/index.php":       hdtimeUserinfoFixture,
+		"/userdetails.php": hdtimeUserinfoFixture,
+		"/mybonus.php":     hdtimeBonusFixture,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id=106612"}, queries["/userdetails.php"])
+	assert.Equal(t, []string{""}, queries["/mybonus.php"])
+	assert.Equal(t, "106612", info.UserID)
+	assert.Equal(t, 8, info.Seeding)
+	assert.Equal(t, int64(11274289152), info.Uploaded)
+	assert.InDelta(t, 4567.8, info.Bonus, 1e-6)
+	assert.InDelta(t, 52.346, info.BonusPerHour, 1e-9)
 }
 
 func TestHDTime_Fixtures_NoSecrets(t *testing.T) {
