@@ -333,7 +333,7 @@ func TestHDCity_Download(t *testing.T) {
 	assert.Equal(t, []string{"id=300357&cuhash=fixture0cuhash"}, hs.query("/download"))
 }
 
-// 贴进来的下载地址与种子页地址（qB 兼容入口、MCP、助手、RSS 的链接）认得出是 HDCiTY 的哪个种子
+// 下载地址（qB 兼容入口、MCP、助手按它认）与种子页地址（RSS 的链接按它认）认得出是 HDCiTY 的哪个种子
 func TestHDCity_TrackerResolve(t *testing.T) {
 	def := getHDCityDef(t)
 	for raw, want := range map[string]string{
@@ -383,6 +383,28 @@ func TestHDCity_Attendance(t *testing.T) {
 			assert.Equal(t, http.MethodGet, method)
 		})
 	}
+}
+
+// 带 class 的副标题 span 是空的时候，中文名写在后面只带 style 的灰色 span 里（真实列表 50 行里有 3 行）：取灰色的
+func TestHDCity_SubtitleFallback(t *testing.T) {
+	row := hdcityRow("401", "Movies/电影", "300932", "Demo Heart 2010 1080p WEB-DL x264-DEMO", "", "3.20 GB", `100%`, "5", "", "9", "2026-12-21 10:00:00")
+	row = strings.Replace(row, `导演: 示例导演 | 主演: 示例演员`, `示例赤子|2010|中国大陆`, 1)
+	hs := newHDCityServer(t, map[string]string{"/torrents.php": hdcityPage("种子", row)})
+	items, err := hs.site(t).Search(context.Background(), v2.SearchQuery{})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "示例赤子|2010|中国大陆", items[0].Subtitle)
+}
+
+// 详情页有优惠时的写法没有样本：按列表的写法（「[<font class="free">免费</font>]」）推测，写在「种子操作」那个标题里。
+// 认得出时是免费（结束时间未知），认不出的 [100%] 是没有优惠
+func TestHDCity_DetailPromotionInferred(t *testing.T) {
+	def := getHDCityDef(t)
+	page := strings.Replace(hdcityDetailFixture, `种子操作  [100%]`, `种子操作  [<font class="free" title="">免费</font>]`, 1)
+	require.NotEqual(t, hdcityDetailFixture, page)
+	info := v2.NewNexusPHPParserFromDefinition(def).ParseAll(FixtureDoc(t, "hdcity_detail_free", page).Selection)
+	assert.Equal(t, v2.DiscountFree, info.DiscountLevel)
+	assert.True(t, info.DiscountEnd.IsZero(), "没有写结束时间：结束时间未知")
 }
 
 func TestHDCity_NoHR(t *testing.T) {

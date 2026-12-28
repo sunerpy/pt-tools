@@ -13,7 +13,8 @@ import (
 //   - 优惠写在大小一格里的 [<font class="free|twoup|halfdown|…">]，没有优惠的写 [100%]；免费、2X 等不写结束时间，
 //     50% 只写相对的「剩余时间：12月2天」，所以列表上的免费都是「结束时间未知」
 //   - 详情页是 /t-<id>：大小在「基本信息」一块，下载链接是 download?id=<id>&cuhash=<hash>（按编号下载时先取详情页再按这个链接下）。
-//     详情页上优惠怎么写没有样本（采到的两个种子都是 [100%]），取详情时按没有优惠算
+//     没有优惠时「种子操作」一块的标题写 [100%]，和列表一样；有优惠时怎么写没有样本（采到的两个种子都是 [100%]），
+//     按列表的写法认这个标题里的 <font class>
 //   - 自己的个人页是 /userdetails（不带编号）：ID、加入日期、最近动向、上传量与下载量、魅力值（站点把魔力值叫魅力值）；
 //     等级取页面底栏用户名后面的「[天使]」。首页上没有自己的用户编号，所以先取个人页
 //   - 做种列表是 getusertorrentlistajax?userid=&type=seeding（不带 .php，页面脚本 common.min.js 这样请求）
@@ -42,7 +43,6 @@ var HDCityDefinition = &v2.SiteDefinition{
 		SearchKeyword:   "iwannaseethis",
 		SearchParams:    map[string]string{"notnewword": "1"},
 		SeedingListPath: "/getusertorrentlistajax",
-		UserDetailsPath: "/userdetails",
 	},
 	Attendance: &v2.AttendanceConfig{
 		Path:            "/sign",
@@ -54,13 +54,14 @@ var HDCityDefinition = &v2.SiteDefinition{
 		TableRows: "div.text > table > tbody > tr:has(a.torname), div.text > table > tr:has(a.torname)",
 		Title:     "a.torname",
 		TitleLink: "a.torname",
-		// 副标题是带 class 的那个 span（red、yellow……），后面不带 class 的 span 是导演与主演
-		Subtitle:    "td:nth-child(2) > span[class]",
-		Size:        "td:nth-child(3) > b",
-		Seeders:     "td:nth-child(4) a",
-		Leechers:    "td:nth-child(5) a",
-		Snatched:    "td:nth-child(6) a",
-		CountIgnore: "i.material-icons",
+		// 副标题是带 class 的那个 span（red、yellow……），后面只带 style 的灰色 span 多是导演与主演；带 class 的那个是空的时候，
+		// 中文名写在灰色的里面（50 行里有 3 行这样）。按顺序取第一个不空的
+		SubtitleSelector: &v2.FieldSelector{Selector: []string{"td:nth-child(2) > span[class]", "td:nth-child(2) > span[style]"}},
+		Size:             "td:nth-child(3) > b",
+		Seeders:          "td:nth-child(4) a",
+		Leechers:         "td:nth-child(5) a",
+		Snatched:         "td:nth-child(6) a",
+		CountIgnore:      "i.material-icons",
 		// 列表上没有可读的结束时间（见上面的说明）；默认的结束时间元素在这个站的列表上不会出现
 		DiscountIcon:       "td:nth-child(3) font[class]",
 		Category:           "td:nth-child(1) img",
@@ -72,7 +73,9 @@ var HDCityDefinition = &v2.SiteDefinition{
 		TimeLayout:    "2006-01-02 15:04:05",
 		TitleSelector: "input[name='torrent_name']",
 		IDSelector:    "input[name='detail_torrent_id']",
-		// 详情页的优惠写法没有样本，不写优惠的选择器：默认的 h1 在这个站的详情页上没有，取详情时按没有优惠算。
+		// 「种子操作  [100%]」这个标题里的优惠：有优惠时的写法按列表的「[<font class="free">免费</font>]」推测，没有样本。
+		// 不写的话用默认的 h1 font，这个站的详情页上没有 h1，有优惠也会读成确定的不免费
+		DiscountSelector: "div.blocktitle:contains('种子操作') font[class]",
 		// 「基本信息」一块：标题后面那一格是「sd_storage6.17 GB」（体积图标字连着数字）
 		SizeSelector: "div.blocktitle:contains('基本信息')",
 		SizeRegex:    `([\d.]+)\s*(TB|GB|MB|KB)`,
