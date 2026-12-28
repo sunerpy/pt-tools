@@ -2,12 +2,18 @@ package internal
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mmcdole/gofeed"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -65,56 +71,102 @@ func TestTorrentRefFor_NexusRoutes(t *testing.T) {
 	assert.Equal(t, "", torrentRefFor(routed, &gofeed.Item{GUID: ssHashGUID, Link: "https://elsewhere.invalid/t-7"}))
 }
 
-// 改过路由的站点：RSS 要下载的地址是另一个种子时跳过（按 guid 取的资格与实际下载的文件对不上）；
-// 认不出的地址与没写路由的站点不算冲突
-func TestRSSDownloadConflict(t *testing.T) {
-	routed := &v2.SiteDefinition{
-		ID: "routed", Schema: v2.SchemaNexusPHP, URLs: []string{"https://routed.example/"},
-		NexusRoutes: &v2.NexusPHPRoutes{DetailPath: "/t-{id}", DownloadPath: "/download"},
-	}
-	item := &gofeed.Item{GUID: "111", Link: "https://routed.example/t-111"}
-	other, conflict := rssDownloadConflict(routed, item, "https://routed.example/download?id=222&cuhash=x")
-	assert.True(t, conflict)
-	assert.Equal(t, "222", other)
-	_, conflict = rssDownloadConflict(routed, item, "https://routed.example/download?id=111&cuhash=x")
-	assert.False(t, conflict, "同一个种子")
-	_, conflict = rssDownloadConflict(routed, item, "https://routed.example/t-111")
-	assert.False(t, conflict, "没有附件时下载 <link>，同一个种子")
-	_, conflict = rssDownloadConflict(routed, item, "https://elsewhere.invalid/download?id=222")
-	assert.False(t, conflict, "认不出的地址不算冲突")
-	plain := &v2.SiteDefinition{ID: "plain", Schema: v2.SchemaNexusPHP, URLs: []string{"https://plain.example/"}}
-	_, conflict = rssDownloadConflict(plain, item, "https://plain.example/download.php?id=222")
-	assert.False(t, conflict, "没写路由的站点不动")
+// hdcityFake 是站点分组为 hdcity 的 unifiedFake：RSS 按 HDCiTY 的站点定义（改过路由）认条目的编号，
+// 并记下按编号下载（DownloadTorrentByID）的编号。
+type hdcityFake struct {
+	*unifiedFake
+	mu      sync.Mutex
+	byID    []string
+	byIDErr error
 }
 
-// hdcityFake 是站点分组为 hdcity 的 unifiedFake：RSS 按 HDCiTY 的站点定义（改过路由）认条目的编号。
-type hdcityFake struct{ *unifiedFake }
+func (*hdcityFake) SiteGroup() models.SiteGroup { return models.SiteGroup("hdcity") }
 
-func (hdcityFake) SiteGroup() models.SiteGroup { return models.SiteGroup("hdcity") }
+func (f *hdcityFake) DownloadTorrentByID(_ context.Context, torrentID, title, downloadDir string) (string, error) {
+	f.mu.Lock()
+	f.byID = append(f.byID, torrentID)
+	f.mu.Unlock()
+	if f.byIDErr != nil {
+		return "", f.byIDErr
+	}
+	return writeTorrentFile([]byte(testTorrentFile), 0, title, downloadDir)
+}
 
-// 整条 RSS 流程（1.7.0 发布前评审第三轮）：附件是另一个种子时不下载、不记成已下载；附件与记录同一个种子时照常下载
-func TestFetchUnified_RoutedSiteSkipsConflictingEnclosure(t *testing.T) {
+func (f *hdcityFake) ids() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.byID...)
+}
+
+// testTorrentFile 是最小的合法种子文件（示例值）。
+const testTorrentFile = "d8:announce14:http://tr.test4:infod6:lengthi1e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee"
+
+// 整条 RSS 流程（1.7.0 发布前评审第四轮）：改过路由的站点按记录的编号经站点下载，不用 RSS 给的地址（附件指向
+// 另一个种子时下的仍是这一条）；认不出编号时不下载
+func TestFetchUnified_RoutedSiteDownloadsByID(t *testing.T) {
 	db := setupDB(t)
 	t.Cleanup(func() { global.GlobalDB = nil })
-	item := func(enclosureID string) string {
-		return `<item><title>Demo.2006.1080p</title><link>https://hdcity.city/t-300357</link>` +
-			`<guid isPermaLink="false">300357</guid>` +
-			`<enclosure url="https://hdcity.city/download?id=` + enclosureID + `&amp;cuhash=FAKE_CUHASH" type="application/x-bittorrent" /></item>`
-	}
 	free := &v2.TorrentItem{ID: "300357", Title: "Demo.2006.1080p", DiscountLevel: v2.DiscountFree, SizeBytes: 1024}
+	item := `<item><title>Demo.2006.1080p</title><link>https://hdcity.city/t-300357</link>` +
+		`<guid isPermaLink="false">300357</guid>` +
+		`<enclosure url="https://hdcity.city/download?id=999&amp;cuhash=FAKE_CUHASH" type="application/x-bittorrent" /></item>`
 
-	conflict := hdcityFake{&unifiedFake{enabled: true, writeFile: true, detail: free}}
-	require.NoError(t, FetchAndDownloadFreeRSSUnified(context.Background(), conflict,
-		models.RSSConfig{Name: "r", URL: feedServerUnified(t, rssBody(item("999"))).URL, Tag: "tv"}))
-	assert.Zero(t, conflict.downloadCalls.Load(), "附件是另一个种子：不下载")
+	site := &hdcityFake{unifiedFake: &unifiedFake{enabled: true, writeFile: true, detail: free}}
+	require.NoError(t, FetchAndDownloadFreeRSSUnified(context.Background(), site,
+		models.RSSConfig{Name: "r", URL: feedServerUnified(t, rssBody(item)).URL, Tag: "tv"}))
+	assert.Equal(t, []string{"300357"}, site.ids(), "按记录的编号下载")
+	assert.Zero(t, site.downloadCalls.Load(), "不用 RSS 给的地址")
 	ti, err := db.GetTorrentBySiteAndID("hdcity", "300357")
 	require.NoError(t, err)
-	if ti != nil {
-		assert.False(t, ti.IsDownloaded)
-	}
+	require.NotNil(t, ti)
+	assert.True(t, ti.IsDownloaded)
 
-	same := hdcityFake{&unifiedFake{enabled: true, writeFile: true, detail: free}}
-	require.NoError(t, FetchAndDownloadFreeRSSUnified(context.Background(), same,
-		models.RSSConfig{Name: "r2", URL: feedServerUnified(t, rssBody(item("300357"))).URL, Tag: "tv"}))
-	assert.Equal(t, int32(1), same.downloadCalls.Load(), "同一个种子照常下载")
+	unknown := `<item><title>Unknown</title><link>https://elsewhere.invalid/t-7</link>` +
+		`<guid isPermaLink="false">` + ssHashGUID + `</guid></item>`
+	site2 := &hdcityFake{unifiedFake: &unifiedFake{enabled: true, writeFile: true, detail: free}}
+	require.NoError(t, FetchAndDownloadFreeRSSUnified(context.Background(), site2,
+		models.RSSConfig{Name: "r2", URL: feedServerUnified(t, rssBody(unknown)).URL, Tag: "tv"}))
+	assert.Empty(t, site2.ids(), "认不出编号：不下载")
+	assert.Zero(t, site2.downloadCalls.Load())
+}
+
+// UnifiedSiteImpl.DownloadTorrentByID 走真的 HDCiTY 驱动：先取 /t-<id>，再按「种子操作」按钮带 Cookie 下载、写文件
+func TestUnifiedSite_DownloadTorrentByID_HDCity(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path+"?"+r.URL.RawQuery+" cookie="+r.Header.Get("Cookie"))
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/t-300357":
+			_, _ = w.Write([]byte(`<html><body><a href="logout">退出</a>` +
+				`<div class="block"><div class="blocktitle">种子操作  [100%]</div><div class="blockcontent">` +
+				`<a href="download?id=300357&amp;cuhash=FAKE_CUHASH">下载种子</a></div></div>` +
+				`<input type="hidden" name="detail_torrent_id" value="300357" /></body></html>`))
+		case "/download":
+			w.Header().Set("Content-Type", "application/x-bittorrent")
+			_, _ = w.Write([]byte(testTorrentFile))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	require.NoError(t, core.NewConfigStore(db).UpsertSiteWithRSS(models.SiteGroup("hdcity"), models.SiteConfig{
+		Enabled: boolPtrPS(true), AuthMethod: "cookie", Cookie: "c_secure_pass=FAKE", APIUrl: srv.URL,
+	}))
+	live, err := NewUnifiedSiteImpl(context.Background(), models.SiteGroup("hdcity"))
+	require.NoError(t, err)
+	dir := t.TempDir()
+	hash, err := live.DownloadTorrentByID(context.Background(), "300357", "hdcity-300357", dir)
+	require.NoError(t, err)
+	assert.Len(t, hash, 40)
+	assert.FileExists(t, filepath.Join(dir, "hdcity-300357.torrent"))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, paths, 2)
+	assert.Equal(t, "/t-300357?", strings.SplitN(paths[0], " ", 2)[0])
+	assert.Equal(t, "/download?id=300357&cuhash=FAKE_CUHASH cookie=c_secure_pass=FAKE", paths[1])
 }

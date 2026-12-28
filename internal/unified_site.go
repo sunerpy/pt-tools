@@ -139,6 +139,33 @@ func (u *UnifiedSiteImpl) DownloadTorrent(url, title, downloadDir string) (strin
 	return downloadTorrent(u.siteID, url, title, downloadDir, u.maxRetries, u.retryDelay)
 }
 
+// DownloadTorrentByID 按种子编号经站点下载（site/v2 的 Download：改过路由的站点先取详情页、按「种子操作」按钮
+// 核对过编号再下），写到 downloadDir/<title>.torrent，返回 info hash。RSS 给的下载地址认不准是哪个种子时用它。
+func (u *UnifiedSiteImpl) DownloadTorrentByID(ctx context.Context, torrentID, title, downloadDir string) (string, error) {
+	if !u.IsEnabled() {
+		return "", errors.New(enableError)
+	}
+	if err := u.waitForRateLimit(ctx); err != nil {
+		return "", fmt.Errorf("速率限制等待失败: %w", err)
+	}
+	cfg, err := core.NewConfigStore(global.GlobalDB).Load()
+	if err != nil {
+		return "", fmt.Errorf("加载配置失败: %w", err)
+	}
+	sc := cfg.Sites[u.siteGroup]
+	site, err := u.registry.CreateSite(u.siteID, v2.SiteCredentials{Cookie: sc.Cookie, APIKey: sc.APIKey, Passkey: sc.Passkey},
+		detailBaseURL(u.siteID, sc))
+	if err != nil {
+		return "", fmt.Errorf("创建站点实例失败: %w", err)
+	}
+	defer site.Close()
+	data, err := site.Download(ctx, torrentID)
+	if err != nil {
+		return "", fmt.Errorf("下载种子失败: %w", err)
+	}
+	return writeTorrentFile(data, 0, title, downloadDir)
+}
+
 // waitForRateLimit 等待速率限制，返回等待时间
 func (u *UnifiedSiteImpl) waitForRateLimit(ctx context.Context) error {
 	return u.limiter.Wait(ctx)

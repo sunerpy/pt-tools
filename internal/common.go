@@ -363,13 +363,15 @@ func attemptDownloadWithContext(ctx context.Context, siteID, url, title, downloa
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP 状态码错误: %d", resp.StatusCode)
 	}
-	// 获取响应体字节
-	bodyBytes := resp.Bytes()
-	// 先计算种子的 torrentHash，确认响应体确实是合法 .torrent 后再落盘。
-	// 旧逻辑先写文件再算 hash，站点返回 HTML/JSON 错误页时会留下无效 .torrent，后续推送扫描反复报错。
+	return writeTorrentFile(resp.Bytes(), resp.StatusCode, title, downloadDir)
+}
+
+// writeTorrentFile 把下载到的种子文件写到 downloadDir/<title>.torrent，返回 info hash。先算 hash、确认是合法种子再落盘：
+// 旧逻辑先写文件再算 hash，站点返回 HTML/JSON 错误页时会留下无效 .torrent，后续推送扫描反复报错。
+func writeTorrentFile(bodyBytes []byte, status int, title, downloadDir string) (string, error) {
 	torrentHash, err := qbit.ComputeTorrentHash(bodyBytes)
 	if err != nil {
-		return "", fmt.Errorf("下载到的内容不是有效种子文件，无法解析 info hash: status=%d, size=%d, preview=%q, err=%w", resp.StatusCode, len(bodyBytes), invalidTorrentPreview(bodyBytes), err)
+		return "", fmt.Errorf("下载到的内容不是有效种子文件，无法解析 info hash: status=%d, size=%d, preview=%q, err=%w", status, len(bodyBytes), invalidTorrentPreview(bodyBytes), err)
 	}
 	// 创建下载目录
 	if err = os.MkdirAll(downloadDir, os.ModePerm); err != nil {
@@ -540,11 +542,6 @@ func downloadWorkerUnified(
 				torrentURL = item.Link
 			}
 			title := item.Title
-			if other, conflict := rssDownloadConflict(siteDef, item, torrentURL); conflict {
-				sLogger().Warnf("%s: RSS 条目的下载地址是另一个种子（%s，这一条是 %s），跳过", title, other, item.GUID)
-				stats.skipped.Add(1)
-				continue
-			}
 			// 查询数据库记录
 			torrent, err := global.GlobalDB.GetTorrentBySiteAndID(string(siteName), item.GUID)
 			if err != nil {
@@ -770,7 +767,21 @@ func downloadWorkerUnified(
 				stats.skipped.Add(1)
 				continue
 			}
-			hash, downloadErr := site.DownloadTorrent(torrentURL, fileBase, downloadPath)
+			var hash string
+			var downloadErr error
+			if siteDef != nil && siteDef.NexusRoutes != nil {
+				// 改过路由的站点按记录的编号经站点下载（详情页「种子操作」按钮、核对过编号），不用 RSS 给的地址：
+				// 资格是按这个编号取的详情，下载的就是这个种子
+				idl, ok := site.(idDownloader)
+				if !ok || !rssNumericGUID.MatchString(item.GUID) {
+					sLogger().Warnf("%s: 认不出 RSS 条目的种子编号（%s），不下载", title, item.GUID)
+					stats.skipped.Add(1)
+					continue
+				}
+				hash, downloadErr = idl.DownloadTorrentByID(ctx, item.GUID, fileBase, downloadPath)
+			} else {
+				hash, downloadErr = site.DownloadTorrent(torrentURL, fileBase, downloadPath)
+			}
 			if downloadErr != nil {
 				sLogger().Errorf("%s: 种子下载失败, %v", title, downloadErr)
 				stats.downloadFailed.Add(1)
@@ -1537,23 +1548,6 @@ func torrentRefFor(def *v2.SiteDefinition, item *gofeed.Item) string {
 	}
 	_, ref := extractTorrentRef(item)
 	return ref
-}
-
-// rssDownloadConflict 判断改过路由的站点的 RSS 条目要下载的地址是不是另一个种子：地址认得出是站点的种子、
-// 编号又和这条记录（整理过的 guid）不一样时返回那个编号。这时资格（按 guid 取详情）与实际下载的文件对不上，不下。
-// 认不出的地址不算冲突（订阅格式没有核实，照旧下）。
-func rssDownloadConflict(def *v2.SiteDefinition, item *gofeed.Item, torrentURL string) (string, bool) {
-	if def == nil || def.NexusRoutes == nil || item == nil {
-		return "", false
-	}
-	id, ok := v2.ParseDownloadURL(def, torrentURL)
-	if !ok {
-		id, ok = v2.ParseTorrentPageURL(def, torrentURL)
-	}
-	if ok && id != strings.TrimSpace(item.GUID) {
-		return id, true
-	}
-	return "", false
 }
 
 func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {
