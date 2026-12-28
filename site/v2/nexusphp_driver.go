@@ -51,6 +51,8 @@ type NexusPHPResponse struct {
 	StatusCode int
 	// Header 是响应头（下载字幕时取 Content-Disposition 里的文件名）
 	Header http.Header
+	// RequestPath 是这次请求的路径（不含查询）：改过路由的站点下载时按它认出要的是哪个种子
+	RequestPath string
 }
 
 // SiteSelectors defines CSS selectors for parsing NexusPHP pages
@@ -425,9 +427,10 @@ func (d *NexusPHPDriver) executeDirectly(ctx context.Context, req NexusPHPReques
 	}
 
 	result := NexusPHPResponse{
-		RawBody:    resp.Body,
-		StatusCode: resp.StatusCode,
-		Header:     resp.Headers,
+		RawBody:     resp.Body,
+		StatusCode:  resp.StatusCode,
+		Header:      resp.Headers,
+		RequestPath: req.Path,
 	}
 
 	if resp.IsCloudflareChallenge() {
@@ -2019,16 +2022,24 @@ func (d *NexusPHPDriver) ParseDownload(res NexusPHPResponse) ([]byte, error) {
 	return d.ParseDownloadContext(context.Background(), res)
 }
 
-// routedDownloadMatchesPage 核对改过路由的站点（HDCiTY）详情页上的下载地址是不是这个种子的：页面隐藏的
-// detail_torrent_id 与下载地址的 id 都有、又对不上时不下载（页面上别处的链接可能是另一个种子）。
-func routedDownloadMatchesPage(doc *goquery.Document, downloadURL string) error {
-	pageID := strings.TrimSpace(doc.Find("input[name='detail_torrent_id']").First().AttrOr("value", ""))
-	u, err := url.Parse(downloadURL)
-	if err != nil || pageID == "" {
-		return nil
+// routedDownloadMatches 核对改过路由的站点（HDCiTY）详情页上的下载地址是不是要下的那个种子：要下的编号按这次
+// 请求的路径认（/t-<id>），认不出时按页面隐藏的 detail_torrent_id；下载地址的 id 必须只有一个、而且一样，不然不下载
+// （页面上的链接可能是另一个种子；id 写两次时这里取第一个、站点的 PHP 取最后一个）。
+func (d *NexusPHPDriver) routedDownloadMatches(res NexusPHPResponse, downloadURL string) error {
+	want := d.routes().TorrentIDFromPath(res.RequestPath)
+	if want == "" && res.Document != nil {
+		want = strings.TrimSpace(res.Document.Find("input[name='detail_torrent_id']").First().AttrOr("value", ""))
 	}
-	if linkID := u.Query().Get("id"); linkID != "" && linkID != pageID {
-		return fmt.Errorf("详情页的下载地址是另一个种子（%s，这一页是 %s），不下载", linkID, pageID)
+	if want == "" {
+		return errors.New("认不出详情页是哪个种子，不下载")
+	}
+	u, err := url.Parse(downloadURL)
+	if err != nil {
+		return fmt.Errorf("详情页的下载地址解析不了，不下载: %w", utils.RedactURLError(err))
+	}
+	ids := u.Query()["id"]
+	if len(ids) != 1 || ids[0] != want {
+		return fmt.Errorf("详情页的下载地址不是要下的种子（地址里是 %q，要下的是 %s），不下载", strings.Join(ids, ","), want)
 	}
 	return nil
 }
@@ -2070,7 +2081,7 @@ func (d *NexusPHPDriver) ParseDownloadContext(ctx context.Context, res NexusPHPR
 			// 改过路由的站点只从站点自己的主机下载：下载地址取自详情页，不是站点的主机就不请求
 			return nil, fmt.Errorf("详情页的下载地址不在站点上（%s），不下载", utils.SanitizeURL(downloadURL))
 		}
-		if err := routedDownloadMatchesPage(res.Document, downloadURL); err != nil {
+		if err := d.routedDownloadMatches(res, downloadURL); err != nil {
 			return nil, err
 		}
 	}
@@ -2799,7 +2810,10 @@ func extractSiteIDFromURL(baseURL string) string {
 
 func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ string) (*TorrentItem, error) {
 	torrentID := ""
-	if link != "" {
+	if d.routes() != nil && numericID.MatchString(guid) {
+		// 改过路由的站点：RSS 整理过的 guid 就是记录的编号，取详情也用它，资格与记录、下载对得上
+		torrentID = guid
+	} else if link != "" {
 		// 改过路由的站点先按路由认（/t-<id>），和列表、RSS 一致
 		torrentID = d.routes().TorrentIDFromPath(link)
 		if torrentID == "" {

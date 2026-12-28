@@ -226,6 +226,14 @@ func testHDCityDetail(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "300357", item.ID)
 	assert.Equal(t, []string{""}, hs.query("/t-300357"))
+
+	// RSS 整理过的 guid（纯数字）和 <link> 对不上时按 guid 取：记录、资格、下载用同一个编号
+	hs2 := newHDCityServer(t, map[string]string{"/t-300357": hdcityDetailFixture})
+	fetcher2, ok := hs2.site(t).(v2.DetailFetcherProvider)
+	require.True(t, ok)
+	_, err = fetcher2.GetDetailFetcher().GetTorrentDetail(context.Background(), "300357", "https://hdcity.city/t-111", "")
+	require.NoError(t, err)
+	assert.Len(t, hs2.query("/t-300357"), 1, "按 guid 取，不按 <link> 的 111")
 }
 
 func testHDCityUserInfo(t *testing.T) {
@@ -470,8 +478,30 @@ func TestHDCity_DownloadRejectsOtherTorrentLinks(t *testing.T) {
 	hs := newHDCityServer(t, map[string]string{"/t-300357": mismatched, "/download": hdcityTorrentFile})
 	_, err := hs.site(t).Download(context.Background(), "300357")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "另一个种子")
+	assert.Contains(t, err.Error(), "不是要下的种子")
 	assert.Empty(t, hs.query("/download"), "不去下载别的种子")
+
+	// 按要下的编号（请求的 /t-<id>）核对，不只看页面隐藏的编号：隐藏编号缺了、或者也写成别的种子，都不下
+	hidden := `<input type="hidden" name="detail_torrent_id" value="300357" />`
+	require.Contains(t, mismatched, hidden)
+	for name, page := range map[string]string{
+		"隐藏编号缺了":         strings.Replace(mismatched, hidden, "", 1),
+		"隐藏编号也是别的种子":     strings.Replace(mismatched, hidden, `<input type="hidden" name="detail_torrent_id" value="999" />`, 1),
+		"编号写两次（站点取最后一个）": strings.Replace(hdcityDetailFixture, button, `href="download?id=300357&amp;id=999&amp;cuhash=fixture0cuhash"`, 1),
+		"第一个编号空着":        strings.Replace(hdcityDetailFixture, button, `href="download?id=&amp;id=999&amp;cuhash=fixture0cuhash"`, 1),
+	} {
+		hsx := newHDCityServer(t, map[string]string{"/t-300357": page, "/download": hdcityTorrentFile})
+		_, dlErr := hsx.site(t).Download(context.Background(), "300357")
+		require.Error(t, dlErr, name)
+		assert.Contains(t, dlErr.Error(), "不是要下的种子", name)
+		assert.Empty(t, hsx.query("/download"), name)
+	}
+	// 按钮的地址里没有编号：选择器只认 download?id=，选不到就是没有下载地址，也不请求
+	noID := strings.Replace(hdcityDetailFixture, button, `href="download?cuhash=fixture0cuhash"`, 1)
+	hsn := newHDCityServer(t, map[string]string{"/t-300357": noID, "/download": hdcityTorrentFile})
+	_, err = hsn.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	assert.Empty(t, hsn.query("/download"))
 
 	planted := `<div class="block"><div class="blocktitle">简介</div><div class="blockcontent"><a href="download?id=999&amp;cuhash=x">另一部</a></div></div>`
 	onlyPlanted := strings.Replace(strings.Replace(hdcityDetailFixture, button, `href="#"`, 1),
