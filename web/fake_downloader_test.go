@@ -30,6 +30,7 @@ type fakeDownloader struct {
 	getErr         error
 	pauseErr       error
 	resumeErr      error
+	onResume       func(id string) // 恢复成功前调用（测试在这里改记录，模拟恢复期间别处的写入）
 	removeErr      error
 	batchPauseErr  error
 	batchResumeErr error
@@ -118,8 +119,14 @@ func (f *fakeDownloader) AddTorrentFileEx(_ []byte, _ downloader.AddTorrentOptio
 	}
 	return f.addResult, f.addErr
 }
-func (f *fakeDownloader) PauseTorrent(_ string) error  { return f.pauseErr }
-func (f *fakeDownloader) ResumeTorrent(_ string) error { return f.resumeErr }
+func (f *fakeDownloader) PauseTorrent(_ string) error { return f.pauseErr }
+func (f *fakeDownloader) ResumeTorrent(id string) error {
+	if f.onResume != nil && f.resumeErr == nil {
+		f.onResume(id)
+	}
+	return f.resumeErr
+}
+
 func (f *fakeDownloader) RemoveTorrent(id string, removeData bool) error {
 	if f.onRemove != nil && f.removeErr == nil {
 		f.onRemove(id, removeData)

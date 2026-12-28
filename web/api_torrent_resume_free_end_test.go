@@ -57,3 +57,91 @@ func TestApiResumeTorrent_FreeEndPauseOverridden(t *testing.T) {
 		})
 	}
 }
+
+// 恢复期间记录变了（1.7.0 发布前评审第二轮）：重新推送后又被暂停（暂停时间不同）、或已经不是系统暂停，
+// 恢复接口都不把「手动恢复过」写到新的那一次上，并照实说明
+func TestApiResumeTorrent_RecordChangedMeanwhile(t *testing.T) {
+	cases := map[string]func(id uint) map[string]any{
+		"又暂停了一次": func(uint) map[string]any {
+			later := time.Now().Add(time.Minute)
+			return map[string]any{"paused_at": later}
+		},
+		"已经不是系统暂停": func(uint) map[string]any {
+			return map[string]any{"is_paused_by_system": false, "pause_reason": ""}
+		},
+		"暂停原因换了": func(uint) map[string]any {
+			return map[string]any{"pause_reason": scheduler.PauseReasonPeerRatio}
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeDownloader{}
+			server, _ := setupServerWithFakeDownloader(t, fake)
+			require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
+			pausedAt := time.Now().Add(-time.Hour)
+			ti := models.TorrentInfo{
+				SiteName: "s", TorrentID: "r2", IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
+				PausedAt: &pausedAt, PauseOnFreeEnd: true, DownloaderTaskID: "task-r2", DownloaderName: "qb1",
+			}
+			require.NoError(t, global.GlobalDB.DB.Create(&ti).Error)
+			fake.onResume = func(string) {
+				require.NoError(t, global.GlobalDB.DB.Model(&models.TorrentInfo{}).Where("id = ?", ti.ID).Updates(change(ti.ID)).Error)
+			}
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/torrents/%d/resume", ti.ID), nil)
+			server.apiResumeTorrent(w, req)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var resp ResumeTorrentResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.True(t, resp.Success)
+			assert.Contains(t, resp.Message, "没有改动")
+			assert.True(t, resp.Warning)
+			var got models.TorrentInfo
+			require.NoError(t, global.GlobalDB.DB.First(&got, ti.ID).Error)
+			assert.False(t, got.FreeEndPauseOverridden, "不写到新的那一次上")
+		})
+	}
+}
+
+// 记录没变时照常写上（暂停时间从库里读出来再比，时区与精度不影响）
+func TestApiResumeTorrent_SamePauseStillWrites(t *testing.T) {
+	server, _ := setupServerWithFakeDownloader(t, &fakeDownloader{})
+	require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
+	pausedAt := time.Now().Add(-90 * time.Minute)
+	ti := models.TorrentInfo{
+		SiteName: "s", TorrentID: "r3", IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
+		PausedAt: &pausedAt, PauseOnFreeEnd: true, DownloaderTaskID: "task-r3", DownloaderName: "qb1",
+	}
+	require.NoError(t, global.GlobalDB.DB.Create(&ti).Error)
+	w := httptest.NewRecorder()
+	server.apiResumeTorrent(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/torrents/%d/resume", ti.ID), nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got models.TorrentInfo
+	require.NoError(t, global.GlobalDB.DB.First(&got, ti.ID).Error)
+	assert.True(t, got.FreeEndPauseOverridden)
+	assert.False(t, got.IsPausedBySystem)
+}
+
+// 下载器恢复了、记录没写成：照样返回成功，提示可能再被暂停，不说「不再暂停」
+func TestApiResumeTorrent_RecordWriteFails(t *testing.T) {
+	fake := &fakeDownloader{}
+	server, _ := setupServerWithFakeDownloader(t, fake)
+	require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
+	ti := models.TorrentInfo{
+		SiteName: "s", TorrentID: "r4", IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
+		PauseOnFreeEnd: true, DownloaderTaskID: "task-r4", DownloaderName: "qb1",
+	}
+	require.NoError(t, global.GlobalDB.DB.Create(&ti).Error)
+	fake.onResume = func(string) {
+		require.NoError(t, global.GlobalDB.DB.Migrator().DropTable(&models.TorrentInfo{}))
+	}
+	w := httptest.NewRecorder()
+	server.apiResumeTorrent(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/torrents/%d/resume", ti.ID), nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var resp ResumeTorrentResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.True(t, resp.Success)
+	assert.Contains(t, resp.Message, "没有写成")
+	assert.True(t, resp.Warning)
+	assert.NotContains(t, resp.Message, "不再暂停")
+}

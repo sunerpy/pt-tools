@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/taskrecord"
 	"github.com/sunerpy/pt-tools/models"
@@ -85,6 +87,8 @@ type ArchiveTorrentResponse struct {
 type ResumeTorrentResponse struct {
 	Success bool   `json:"success"`
 	Message string `json:"message,omitempty"`
+	// Warning：下载器恢复了，但记录没有按预期改（没写成，或已经不是这一次的系统暂停），页面按提醒显示 Message
+	Warning bool `json:"warning,omitempty"`
 }
 
 // apiPausedTorrents 获取已暂停种子列表
@@ -457,15 +461,29 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		updates["free_end_pause_overridden"] = true
 		message = "种子已恢复下载，免费结束的处理不再暂停它"
 	}
-	// 只改还是系统暂停着的那一份：读完记录以后这个种子又推送了一次（新加入时清掉暂停与手动恢复的标记），
-	// 迟到的恢复不能把「手动恢复过」写到新的那一次上
-	res := db.Model(&models.TorrentInfo{}).Where("id = ? AND is_paused_by_system = ?", torrent.ID, true).Updates(updates)
-	if res.Error != nil {
-		global.GetSlogger().Errorf("更新种子恢复状态失败 (种子:%s): %v", torrent.Title, res.Error)
+	// 只改还是这一次暂停的那一份：读完记录以后这个种子又推送了一次（新加入时清掉暂停与手动恢复的标记）、
+	// 甚至又被暂停了一次，迟到的恢复不能把「手动恢复过」写到新的那一次上。事务里重读，暂停原因与暂停时间都对得上才改
+	var changed, warning bool
+	txErr := db.Transaction(func(tx *gorm.DB) error {
+		var cur models.TorrentInfo
+		if err := tx.Select("id", "is_paused_by_system", "pause_reason", "paused_at").First(&cur, torrent.ID).Error; err != nil {
+			return err
+		}
+		if !samePause(torrent, cur) {
+			return nil
+		}
+		res := tx.Model(&models.TorrentInfo{}).Where("id = ? AND is_paused_by_system = ?", torrent.ID, true).Updates(updates)
+		changed = res.RowsAffected > 0
+		return res.Error
+	})
+	if txErr != nil {
+		global.GetSlogger().Errorf("更新种子恢复状态失败 (种子:%s): %v", torrent.Title, txErr)
 		// 下载器已恢复，数据库没写成：照样返回成功，但不说「不再暂停」（记录没改，下一轮巡检可能再暂停它）
-		message = "种子已恢复下载，但记录没有写成，免费结束的处理可能再次暂停它"
-	} else if res.RowsAffected == 0 {
-		message = "种子已恢复下载（这条记录已经不是系统暂停的了，没有改动）"
+		message = "种子已恢复下载，但记录没有写成，下一轮检查可能再次暂停它"
+		warning = true
+	} else if !changed {
+		message = "种子已恢复下载（这条记录已经不是这一次的系统暂停了，没有改动）"
+		warning = true
 	}
 
 	global.GetSlogger().Infof("已恢复暂停种子: %s (ID:%d)", torrent.Title, torrent.ID)
@@ -473,7 +491,19 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, ResumeTorrentResponse{
 		Success: true,
 		Message: message,
+		Warning: warning,
 	})
+}
+
+// samePause 判断重读的记录还是不是读到的那一次系统暂停（暂停原因、暂停时间都一样）
+func samePause(read, cur models.TorrentInfo) bool {
+	if !cur.IsPausedBySystem || cur.PauseReason != read.PauseReason {
+		return false
+	}
+	if read.PausedAt == nil || cur.PausedAt == nil {
+		return read.PausedAt == nil && cur.PausedAt == nil
+	}
+	return read.PausedAt.Equal(*cur.PausedAt)
 }
 
 // apiTorrentManagementRouter 种子管理路由
