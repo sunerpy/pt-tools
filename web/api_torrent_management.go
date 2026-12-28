@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -402,9 +403,12 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 	}
 	// 同一条记录的恢复一个一个来：读记录、恢复下载器、核对并写记录、必要时停回去是一整段，两个恢复交错时
 	// 后一个的「停回去」会盖掉前一个刚做完的恢复（库里已恢复、下载器却暂停）
-	lock := resumeLock(id)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock, lockErr := resumeLocks.lock(r.Context(), id)
+	if lockErr != nil {
+		http.Error(w, "请求已取消（这条记录的上一个恢复还没做完）", http.StatusServiceUnavailable)
+		return
+	}
+	defer unlock()
 
 	db := global.GlobalDB.DB
 
@@ -513,10 +517,52 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// resumeLocks 让同一条记录的恢复按顺序进行（按记录编号分到固定的几把锁上，不随记录数增长）。
-var resumeLocks [64]sync.Mutex
+// resumeLocks 让同一条记录的恢复按顺序进行；不同记录互不等待。用完的锁随即删掉，不随记录数增长。
+var resumeLocks = &keyedLock{m: map[uint64]*keyedEntry{}}
 
-func resumeLock(id uint64) *sync.Mutex { return &resumeLocks[id%uint64(len(resumeLocks))] }
+// keyedLock 是按编号的锁：等锁时请求取消了就不再等（用户放弃以后排着的恢复不会接着执行）。
+type keyedLock struct {
+	mu sync.Mutex
+	m  map[uint64]*keyedEntry
+}
+
+type keyedEntry struct {
+	ch   chan struct{} // 容量 1：放得进去就是拿到了锁
+	refs int           // 正在用或等着用的请求数，为 0 时从表里删掉
+}
+
+func (k *keyedLock) lock(ctx context.Context, key uint64) (func(), error) {
+	k.mu.Lock()
+	e := k.m[key]
+	if e == nil {
+		e = &keyedEntry{ch: make(chan struct{}, 1)}
+		k.m[key] = e
+	}
+	e.refs++
+	k.mu.Unlock()
+	select {
+	case e.ch <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				<-e.ch
+				k.release(key, e)
+			})
+		}, nil
+	case <-ctx.Done():
+		k.release(key, e)
+		return nil, ctx.Err()
+	}
+}
+
+func (k *keyedLock) release(key uint64, e *keyedEntry) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e.refs--
+	if e.refs == 0 && k.m[key] == e {
+		delete(k.m, key)
+	}
+}
 
 // samePause 判断重读的记录还是不是读到的那一次系统暂停：同一个下载器上的同一个任务，暂停原因、暂停时间都一样
 // （转移做种只改下载器与任务、不改暂停时间和原因）

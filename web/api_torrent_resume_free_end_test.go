@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -214,5 +215,63 @@ func TestSamePause(t *testing.T) {
 	bothNil, bothNilCur := base, base
 	bothNil.PausedAt, bothNilCur.PausedAt = nil, nil
 	assert.True(t, samePause(bothNil, bothNilCur))
-	assert.Same(t, resumeLock(5), resumeLock(5), "同一条记录用同一把锁")
+}
+
+// 恢复的锁：同一条记录排队，不同记录互不等待；等锁时请求取消了就不再等；用完的锁从表里删掉
+func TestResumeKeyedLock(t *testing.T) {
+	k := &keyedLock{m: map[uint64]*keyedEntry{}}
+	unlock5, err := k.lock(context.Background(), 5)
+	require.NoError(t, err)
+
+	unlock69, err := k.lock(context.Background(), 69) // 69 % 64 == 5：不同记录不等
+	require.NoError(t, err)
+	unlock69()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = k.lock(ctx, 5)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "同一条记录在用：等到取消就放弃")
+
+	got := make(chan struct{})
+	go func() {
+		u, lerr := k.lock(context.Background(), 5)
+		if lerr == nil {
+			u()
+		}
+		close(got)
+	}()
+	unlock5()
+	unlock5() // 重复调用无害
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("放开以后排着的请求拿得到锁")
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	assert.Empty(t, k.m, "用完的锁删掉")
+}
+
+// 同一条记录的上一个恢复还没做完、这次请求已经取消：不再等，返回 503，也不去恢复下载器
+func TestApiResumeTorrent_CancelledWhileWaiting(t *testing.T) {
+	resumed := 0
+	fake := &fakeDownloader{onResume: func(string) { resumed++ }}
+	server, _ := setupServerWithFakeDownloader(t, fake)
+	require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
+	ti := models.TorrentInfo{
+		SiteName: "s", TorrentID: "r6", IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
+		DownloaderTaskID: "task-r6", DownloaderName: "qb1",
+	}
+	require.NoError(t, global.GlobalDB.DB.Create(&ti).Error)
+	unlock, err := resumeLocks.lock(context.Background(), uint64(ti.ID))
+	require.NoError(t, err)
+	defer unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/torrents/%d/resume", ti.ID), nil).WithContext(ctx)
+	server.apiResumeTorrent(w, req)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Zero(t, resumed)
 }
