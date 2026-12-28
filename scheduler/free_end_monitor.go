@@ -91,11 +91,23 @@ func freeEndBackoff(n int) time.Duration {
 	return min(d, maxRetryDelay)
 }
 
-// freeEndMonitored 报告这条记录现在还归免费结束监控管：开着到期暂停、没暂停也没完成、有任务编号，
+// freeEndMonitored 报告这条记录现在还归免费结束监控管：开着到期暂停、没有手动恢复过、没暂停也没完成、有任务编号，
 // 而且有处理时刻（计划暂停时间，或者免费的结束时间）。
 func freeEndMonitored(t models.TorrentInfo) bool {
-	return t.PauseOnFreeEnd && !t.IsPausedBySystem && !t.IsCompleted && t.DownloaderTaskID != "" &&
+	return t.PauseOnFreeEnd && !t.FreeEndPauseOverridden && !t.IsPausedBySystem && !t.IsCompleted && t.DownloaderTaskID != "" &&
 		(t.PausePlannedAt != nil || (t.IsFree && t.FreeEndTime != nil))
+}
+
+// 免费结束处理写下的暂停原因的开头（见 markPaused、markAutoDeleted）
+const (
+	freeEndedReasonPrefix  = "免费期结束"
+	freeEndingReasonPrefix = "免费期临近结束"
+)
+
+// IsFreeEndPause 报告暂停原因是免费结束处理写下的（到期暂停、提前暂停、受保护改成的暂停）。
+// 「暂停任务」页手动恢复这样的种子时记下 FreeEndPauseOverridden，免费结束的处理不再暂停它。
+func IsFreeEndPause(reason string) bool {
+	return strings.HasPrefix(reason, freeEndedReasonPrefix) || strings.HasPrefix(reason, freeEndingReasonPrefix)
 }
 
 // pauseDeadline 是这条记录该处理（暂停或删除）的时刻：计划暂停时间与「免费结束时间减提前量」里更早的那个，
@@ -117,7 +129,8 @@ func pauseDeadline(t models.TorrentInfo, advance time.Duration) time.Time {
 func dbTime(t time.Time) time.Time { return t.In(time.Local) }
 
 // 归免费结束监控管的记录（与 freeEndMonitored 同一个条件）
-const monitoredWhere = "pause_on_free_end = ? AND is_paused_by_system = ? AND is_completed = ? AND downloader_task_id != '' AND " +
+const monitoredWhere = "pause_on_free_end = ? AND free_end_pause_overridden = ? AND is_paused_by_system = ? AND is_completed = ? AND " +
+	"downloader_task_id != '' AND " +
 	"(pause_planned_at IS NOT NULL OR (is_free = ? AND free_end_time IS NOT NULL))"
 
 // 到了处理时刻的记录：计划暂停时间已到，或者免费结束时间减提前量已到
@@ -138,7 +151,7 @@ func (m *FreeEndMonitor) monitoredRows(query *gorm.DB) ([]freeEndRow, error) {
 	var rows []freeEndRow
 	err := query.Model(&models.TorrentInfo{}).
 		Select("*, CAST(free_end_time AS TEXT) AS end_text, CAST(pause_planned_at AS TEXT) AS plan_text").
-		Where(monitoredWhere, true, false, false, true).Find(&rows).Error
+		Where(monitoredWhere, true, false, false, false, true).Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +328,7 @@ func (m *FreeEndMonitor) loadPendingTasksFromDB() error {
 // ScheduleTorrent 按记录预约到期处理。已经预约过、处理时刻没变的不重复预约；时刻变了（RSS 读到免费缩短、取消或延长）就换掉旧的。
 func (m *FreeEndMonitor) ScheduleTorrent(torrent models.TorrentInfo) {
 	// 只管免费的种子：半价、2X 这类优惠结束时不暂停也不删（以前 RSS 把它们的结束时间也记成了免费到期）
-	if !torrent.PauseOnFreeEnd {
+	if !torrent.PauseOnFreeEnd || torrent.FreeEndPauseOverridden {
 		return
 	}
 	if torrent.PausePlannedAt == nil && (!torrent.IsFree || torrent.FreeEndTime == nil) {
@@ -957,14 +970,14 @@ func publishCompleted(t models.TorrentInfo, hash string) {
 // markPaused 记下免费结束暂停了这个种子。protectedWhy 不为空时是推送时选了删除、但种子受保护而改成暂停的原因。
 func (m *FreeEndMonitor) markPaused(torrent models.TorrentInfo, progress float64, totalSize int64, advanced bool, protectedWhy string) {
 	now := time.Now()
-	reason := "免费期结束，下载未完成"
+	reason := freeEndedReasonPrefix + "，下载未完成"
 	switch {
 	case advanced && protectedWhy != "":
-		reason = "免费期临近结束，已暂停（未完成；受保护，没有删除：" + protectedWhy + "）"
+		reason = freeEndingReasonPrefix + "，已暂停（未完成；受保护，没有删除：" + protectedWhy + "）"
 	case advanced:
-		reason = "免费期临近结束，已暂停（未完成）"
+		reason = freeEndingReasonPrefix + "，已暂停（未完成）"
 	case protectedWhy != "":
-		reason = "免费期结束，下载未完成（受保护，没有删除：" + protectedWhy + "）"
+		reason = freeEndedReasonPrefix + "，下载未完成（受保护，没有删除：" + protectedWhy + "）"
 	}
 	updates := map[string]any{
 		"is_paused_by_system": true,
@@ -1150,9 +1163,9 @@ func (m *FreeEndMonitor) markRemovedFromDownloader(torrent models.TorrentInfo) {
 
 func (m *FreeEndMonitor) markAutoDeleted(torrent models.TorrentInfo, progress float64, totalSize int64, advanced bool) {
 	now := time.Now()
-	reason := "免费期结束，自动删除（未完成）"
+	reason := freeEndedReasonPrefix + "，自动删除（未完成）"
 	if advanced {
-		reason = "免费期临近结束，自动删除（未完成）"
+		reason = freeEndingReasonPrefix + "，自动删除（未完成）"
 	}
 	updates := map[string]any{
 		"is_paused_by_system": true,

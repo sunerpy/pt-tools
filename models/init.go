@@ -74,6 +74,9 @@ type TorrentInfo struct {
 	// PeerPauseOverridden 是做种竞争度暂停过、用户又手动开始了的种子（在下载器里或「暂停任务」页）：
 	// 自动删种的竞争度不再暂停它，其他删除条件照常
 	PeerPauseOverridden bool `gorm:"default:false" json:"peerPauseOverridden"`
+	// FreeEndPauseOverridden 是免费结束暂停过、用户又在「暂停任务」页手动恢复了的种子：免费结束的处理不再暂停或删除它
+	//（PauseOnFreeEnd 与计划暂停时间留着，自动删种据此认出它归免费结束处理，不按「免费过了没下完」删掉）。重新加进下载器时清掉
+	FreeEndPauseOverridden bool `gorm:"default:false" json:"freeEndPauseOverridden"`
 	// IMDbID、DoubanID 是站点给的外部编号（详情页或接口里有时才有），媒体识别优先用它们
 	IMDbID   string `gorm:"column:imdb_id;size:16;default:''" json:"imdbId"`
 	DoubanID string `gorm:"column:douban_id;size:16;default:''" json:"doubanId"`
