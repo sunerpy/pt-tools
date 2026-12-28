@@ -949,10 +949,12 @@ func adoptExistingTorrent(ctx context.Context, dl downloader.Downloader, target 
 // 再推进来的同理：暂停标记不清的话免费结束的监控不看它，过了免费期接着下，暂停任务页还把它当暂停的列出。
 // 上一次自己暂停加入、记账没写成的（补记账、对账补上）也算新加的；下载器里本来就有的不清。
 // 「免费期过了」的时间（free_ended_at）也是以前那一份的：不清的话「免费到期没下完就删」会删掉刚推进来的种子。
+// 以前那一份在「暂停任务」页手动恢复过（free_end_pause_overridden）的也清掉：这一次按新的推送重新受免费结束的处理。
 func FreshAddColumns() map[string]any {
 	return map[string]any{
 		"is_completed": false, "completed_at": nil, "progress": 0,
 		"is_paused_by_system": false, "paused_at": nil, "pause_reason": "", "free_ended_at": nil,
+		"free_end_pause_overridden": false,
 	}
 }
 

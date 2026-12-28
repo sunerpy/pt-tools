@@ -446,9 +446,16 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		"pause_reason":        "",
 		"last_check_time":     now,
 	}
+	message := "种子已恢复下载"
 	// 竞争度暂停的种子手动恢复了：自动删种的竞争度以后不再暂停它（别的删除条件照常）
 	if torrent.PauseReason == scheduler.PauseReasonPeerRatio {
 		updates["peer_pause_overridden"] = true
+	}
+	// 免费结束暂停的种子手动恢复了：免费结束的处理以后不再暂停它（issue #1079，以前下一轮巡检又暂停）。
+	// 到期暂停的选择与计划暂停时间不改：自动删种按它认出这个种子归免费结束处理，不按「免费过了没下完」删掉
+	if scheduler.IsFreeEndPause(torrent.PauseReason) {
+		updates["free_end_pause_overridden"] = true
+		message = "种子已恢复下载，免费结束的处理不再暂停它"
 	}
 	if err := db.Model(&torrent).Updates(updates).Error; err != nil {
 		global.GetSlogger().Errorf("更新种子恢复状态失败 (种子:%s): %v", torrent.Title, err)
@@ -459,7 +466,7 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, ResumeTorrentResponse{
 		Success: true,
-		Message: "种子已恢复下载",
+		Message: message,
 	})
 }
 
