@@ -178,8 +178,10 @@ func NavigationURL(setting models.SiteSetting, def *v2.SiteDefinition, id Identi
 	}
 	switch def.Schema {
 	case v2.SchemaNexusPHP:
-		if r := def.NexusRoutes; r != nil && r.UserDetailsPath != "" && base != "" {
-			return base + r.UserDetailsPath, true // 改过路由的站点：自己的个人页不带用户编号（HDCiTY 的 /userdetails）
+		if def.NexusRoutes != nil {
+			// 改过路由的站点（HDCiTY）个人页不是上游的表格写法，CloakBrowser 的 NexusPHP 驱动等不到 #info_block、也认不出
+			// 最近访问那一行，每次都会超时记成质询：不启用后备
+			return "", false
 		}
 		if base == "" || id.UserID == "" {
 			return "", false

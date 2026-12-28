@@ -17,7 +17,6 @@ func routedDef() *SiteDefinition {
 		NexusRoutes: &NexusPHPRoutes{
 			DetailPath: "/t-{id}", DownloadPath: "/download", SearchKeyword: "iwannaseethis",
 			SearchParams: map[string]string{"notnewword": "1"}, SeedingListPath: "/getusertorrentlistajax",
-			UserDetailsPath: "/userdetails",
 		},
 	}
 }
@@ -195,4 +194,26 @@ func TestNexusPHPRoutes_Validate(t *testing.T) {
 	other := routedDef()
 	other.Schema = SchemaGazelle
 	assert.Contains(t, routeErr(other), "SchemaUnsupported")
+}
+
+// mergeSelectors：CountIgnore 照写的取；只写了 SubtitleSelector 时不沿用默认的 Subtitle（两项互不影响）
+func TestMergeSelectors_CountIgnoreAndSubtitle(t *testing.T) {
+	cases := []struct {
+		name         string
+		src          SiteSelectors
+		wantSubtitle string
+		wantIgnore   string
+	}{
+		{"only SubtitleSelector", SiteSelectors{SubtitleSelector: &FieldSelector{Selector: []string{"span"}}}, "", ""},
+		{"Subtitle and SubtitleSelector", SiteSelectors{Subtitle: "span.sub", SubtitleSelector: &FieldSelector{Selector: []string{"span"}}}, "span.sub", ""},
+		{"SubtitleSelector and CountIgnore", SiteSelectors{SubtitleSelector: &FieldSelector{Selector: []string{"span"}}, CountIgnore: "i"}, "", "i"},
+		{"only CountIgnore", SiteSelectors{CountIgnore: "i"}, DefaultNexusPHPSelectors().Subtitle, "i"},
+	}
+	for _, c := range cases {
+		dst := DefaultNexusPHPSelectors()
+		src := c.src
+		mergeSelectors(&dst, &src)
+		assert.Equal(t, c.wantSubtitle, dst.Subtitle, c.name)
+		assert.Equal(t, c.wantIgnore, dst.CountIgnore, c.name)
+	}
 }

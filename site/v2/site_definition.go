@@ -149,7 +149,7 @@ func (d *SiteDefinition) Validate() error {
 			addErr("NexusRoutes.DetailPath", "Format", fmt.Sprintf("%q must be a site path with exactly one {id} and no query", r.DetailPath))
 		}
 		for name, path := range map[string]string{
-			"DownloadPath": r.DownloadPath, "SeedingListPath": r.SeedingListPath, "UserDetailsPath": r.UserDetailsPath,
+			"DownloadPath": r.DownloadPath, "SeedingListPath": r.SeedingListPath,
 		} {
 			if path != "" && (!strings.HasPrefix(path, "/") || strings.Contains(path, "?")) {
 				addErr("NexusRoutes."+name, "Format", fmt.Sprintf("%q must be a site path starting with \"/\" and no query", path))
@@ -481,9 +481,6 @@ type NexusPHPRoutes struct {
 	SearchParams map[string]string `json:"searchParams,omitempty"`
 	// SeedingListPath 是做种列表（个人页「当前做种」由页面脚本另取的那一段）的路径；空时是 /getusertorrentlistajax.php
 	SeedingListPath string `json:"seedingListPath,omitempty"`
-	// UserDetailsPath 是自己的个人页（不带用户编号，HDCiTY 是 "/userdetails"）：CloakBrowser 登录探测打开它；
-	// 空时是 /userdetails.php?id={用户编号}
-	UserDetailsPath string `json:"userDetailsPath,omitempty"`
 }
 
 // DetailURLPath 是种子 id 的详情页路径与参数（见 NexusPHPRoutes.DetailPath）。
