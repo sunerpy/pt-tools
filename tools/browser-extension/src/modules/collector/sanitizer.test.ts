@@ -13,6 +13,7 @@ import {
   sanitizeParams,
   sanitizeUrl,
 } from "./sanitizer";
+import { scanTextForLeaks } from "../export/leak-scan";
 
 /**
  * Counts `<tr` start tags that a real HTML tokenizer would see, i.e. tags that are
@@ -745,5 +746,66 @@ describe("sanitizeUrl: HDCiTY 的 DirectLink 页面地址", () => {
     const out = sanitizeUrl("https://t.example/dl.php?id=42&passkey=PK0002abcdef");
     expect(out).toContain("dl.php?id=42");
     expect(out).not.toContain("PK0002abcdef");
+  });
+});
+
+/*
+ * DirectLink 的各种写法（1.7.0 发布前评审第三轮）：脱敏与导出前的检查用同一套匹配。每种写法都要满足两条：
+ * 原文能被检查报出来，脱敏以后 k 和其余参数都不在、检查也不再报。
+ */
+describe("DirectLink 的编码与实体写法", () => {
+  const cases: [string, string, string[]][] = [
+    [
+      "编码进跳转地址",
+      "go.php?to=https%3A%2F%2Fhctres.example%2Fdl.php%3Fk%3DKKK0101abcd%26d%3DDDD0102",
+      ["KKK0101abcd", "DDD0102"],
+    ],
+    [
+      "&#38; 分隔、k 在后",
+      `<a href="/dl.php?d=DDD0103&#38;k=KKK0104abcd">x</a>`,
+      ["KKK0104abcd", "DDD0103"],
+    ],
+    [
+      "&#38; 分隔、k 在前",
+      `<a href="/dl.php?k=KKK0105abcd&#038;d=DDD0106&#38;u=UUU0107">x</a>`,
+      ["KKK0105abcd", "DDD0106", "UUU0107"],
+    ],
+    [
+      "&#x26; 分隔",
+      `<a href="/dl.php?d=DDD0108&#x26;k=KKK0109abcd">x</a>`,
+      ["KKK0109abcd", "DDD0108"],
+    ],
+    [
+      "JSON 的 \\u002f 与 \\u003f",
+      String.raw`{"u":"https:\/\/hctres.example\u002fdl.php\u003fk\u003dKKK0110abcd\u0026d=DDD0111"}`,
+      ["KKK0110abcd", "DDD0111"],
+    ],
+    [
+      "k 的值里带 JSON 转义的 \\/",
+      String.raw`{"u":"\/dl.php?k=KKK0112\/abcd\u0026d=DDD0113"}`,
+      ["KKK0112", "abcd", "DDD0113"],
+    ],
+  ];
+  it.each(cases)("%s", (_name, raw, secrets) => {
+    expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
+    const out = sanitizeHtml(raw);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(out).toContain("REMOVED");
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("&quot; 后面无关的 k= 不误报，也不改", () => {
+    const raw = `<div data-x="{&quot;u&quot;:&quot;/dl.php?id=1&quot;,&quot;t&quot;:&quot;k=abcdefgh1234&quot;}">x</div>`;
+    expect(scanTextForLeaks("page.html", raw)).toEqual([]);
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("页面地址：路径带尾斜杠、参数名大写的 K 也整串换掉", () => {
+    expect(sanitizeUrl("https://hctres.example/dl.php/?k=KKK0114&d=DDD0115")).toBe(
+      "https://hctres.example/dl.php/?REMOVED",
+    );
+    expect(sanitizeUrl("https://hctres.example/dl.php?K=KKK0116&d=DDD0117")).toBe(
+      "https://hctres.example/dl.php?REMOVED",
+    );
   });
 });

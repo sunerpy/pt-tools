@@ -55,16 +55,35 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 
 /**
  * HDCiTY 详情页的 DirectLink（hctres.leniter.org/dl.php?k=…&d=…&u=…&v=…&c=…&t=…）：参数名都是单个字母，按名字认不出，
- * 页面自己写着「种子和链接包含通行证数据」。带 k= 参数的 dl.php 地址（绝对、/dl.php、相对的 dl.php 都算），整个查询串
- * 换成 REMOVED（issue #1078 的附件里它没有打码）。别的站点的 dl.php?id= 不动，交给按参数名的规则；查询串到引号、
- * 空白、尖括号、#、反斜杠或 &quot; 这类转义的引号为止，属性和 JSON 的结构留着（JSON 转义的 \u0026 算在查询串里）
+ * 页面自己写着「种子和链接包含通行证数据」。带 k 参数的 dl.php 地址整个查询串换成 REMOVED（issue #1078 的附件里它没有打码）；
+ * 别的站点的 dl.php?id= 不动，交给按参数名的规则。导出前的检查（leak-scan）用同一套匹配，两边认的写法一样。
+ *
+ * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、JSON 的 \u002f；后面可以带一个 /
+ * - 问号：? 或 %3F、JSON 的 \u003f
+ * - 查询串到引号、空白、尖括号、#、&quot; 这类转义的引号为止；&#38;、&#x26;、%XX、JSON 的 \uXXXX 与 \/ 算在里面
  */
-const DL_PHP_QUERY =
-  /(?<![\w.-])(dl\.php\?)((?:\\u0026|(?!&(?:quot|apos|#0*3[49]|#x0*2[27]);)[^"'\s<>#\\])+)/gi;
-const DL_PHP_KEY_PARAM = /(?:^|&(?:amp;)?|&#0*38;|\\u0026)k=/i;
+const DL_PHP_PREFIX = String.raw`((?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<![\w.-]))dl\.php(?:\/|%2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]))`;
+const DL_PHP_QUERY_BODY = String.raw`((?:\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\\/|&#0*38;|&#[xX]0*26;|%(?!2[27]|3[CcEe])[0-9A-Fa-f]{2}|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\%])+)`;
+const DL_PHP_SEP = String.raw`(?:^|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|%26)`;
+const DL_PHP_KEY_EQ = String.raw`k(?:=|%3[Dd]|\\u003[Dd])`;
+const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
+const DL_PHP_KEY_VALUE = new RegExp(
+  DL_PHP_SEP +
+    DL_PHP_KEY_EQ +
+    String.raw`((?:\\\/|%(?!26)[0-9A-Fa-f]{2}|\\u(?!0026)[0-9A-Fa-f]{4}|[^&%\\])+)`,
+  "gi",
+);
+const DL_PHP_URL = new RegExp(DL_PHP_PREFIX + DL_PHP_QUERY_BODY, "gi");
+
+/** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有 */
+export function dlPhpKeyValues(text: string): string[] {
+  return [...text.matchAll(DL_PHP_URL)].flatMap((m) =>
+    [...m[2].matchAll(DL_PHP_KEY_VALUE)].map((k) => k[1]),
+  );
+}
 
 function redactDlPhpQuery(text: string): string {
-  return text.replace(DL_PHP_QUERY, (match, prefix: string, query: string) =>
+  return text.replace(DL_PHP_URL, (match, prefix: string, query: string) =>
     DL_PHP_KEY_PARAM.test(query) ? `${prefix}REMOVED` : match,
   );
 }
@@ -178,7 +197,10 @@ export function sanitizeUrl(raw: string): string {
   // 查询参数与 # 后面再按正文脱敏（套在参数里的地址、IP、邮箱）；协议、主机原样留着：站点用 IP 访问时主机不能换成 127.0.0.1。
   // 路径只换放在路径里的 passkey（/dl/{编号}/{passkey}）。页面本身就是 HDCiTY 的 DirectLink（…/dl.php?k=…）时整个查询串换掉
   const path = url.pathname.replace(DL_PATH_SECRET, "$1REMOVED");
-  if (/(?:^|\/)dl\.php$/i.test(url.pathname) && url.searchParams.has("k")) {
+  if (
+    /(?:^|\/)dl\.php\/?$/i.test(url.pathname) &&
+    [...url.searchParams.keys()].some((name) => name.toLowerCase() === "k")
+  ) {
     return `${url.origin}${path}?REMOVED${sanitizeHtml(url.hash)}`;
   }
   return `${url.origin}${path}${sanitizeHtml(url.search + url.hash)}`;

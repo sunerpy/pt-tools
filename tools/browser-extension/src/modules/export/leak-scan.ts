@@ -1,4 +1,5 @@
 import type { CollectionSession } from "../../core/types";
+import { dlPhpKeyValues } from "../collector/sanitizer";
 import { type ExportFile, buildExportFiles } from "./zipper";
 
 /**
@@ -23,9 +24,6 @@ const LABELLED =
 const DL_PATH = /\/dl\/\d+\/([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 const PARAM =
   /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash|cuhash)=([^&#"'\s<>\\]{8,})/gi;
-/** HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据（绝对、/dl.php、相对的 dl.php 都算，同 sanitizer 的 DL_PHP_QUERY） */
-const DL_PHP_KEY =
-  /(?<![\w.-])dl\.php\?(?:[^"'\s<>#]*?(?:&(?:amp;)?|&#0*38;|\\u0026))?k=([^&#"'\s<>\\]{8,})/gi;
 
 /** 我们自己换上的占位值和测试夹具里的假值 */
 const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
@@ -48,7 +46,8 @@ export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
   for (const m of text.matchAll(LABELLED)) add("labelled", m[1]);
   for (const m of text.matchAll(DL_PATH)) add("dl_path", m[1]);
   for (const m of text.matchAll(PARAM)) add("param", m[1]);
-  for (const m of text.matchAll(DL_PHP_KEY)) add("param", m[1]);
+  // HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据，和脱敏用同一套匹配（见 sanitizer 的 dlPhpKeyValues）
+  for (const value of dlPhpKeyValues(text)) if (value.length >= 8) add("param", value);
   return found.slice(0, MAX_PER_FILE);
 }
 
