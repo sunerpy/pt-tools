@@ -170,3 +170,35 @@ func TestUnifiedSite_DownloadTorrentByID_HDCity(t *testing.T) {
 	assert.Equal(t, "/t-300357?", strings.SplitN(paths[0], " ", 2)[0])
 	assert.Equal(t, "/download?id=300357&cuhash=FAKE_CUHASH cookie=c_secure_pass=FAKE", paths[1])
 }
+
+// DownloadTorrentByID 的失败分支：站点没启用、限速等待被取消、站点返回错误（不写文件）
+func TestUnifiedSite_DownloadTorrentByID_Errors(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	store := core.NewConfigStore(db)
+	require.NoError(t, store.UpsertSiteWithRSS(models.SiteGroup("hdcity"), models.SiteConfig{
+		Enabled: boolPtrPS(true), AuthMethod: "cookie", Cookie: "c_secure_pass=FAKE", APIUrl: srv.URL,
+	}))
+	live, err := NewUnifiedSiteImpl(context.Background(), models.SiteGroup("hdcity"))
+	require.NoError(t, err)
+	dir := t.TempDir()
+
+	_, err = live.DownloadTorrentByID(context.Background(), "300357", "hdcity-300357", dir)
+	require.Error(t, err, "站点返回 404")
+	assert.NoFileExists(t, filepath.Join(dir, "hdcity-300357.torrent"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = live.DownloadTorrentByID(ctx, "300357", "hdcity-300357", dir)
+	require.Error(t, err, "限速等待被取消")
+
+	require.NoError(t, store.UpsertSiteWithRSS(models.SiteGroup("hdcity"), models.SiteConfig{
+		Enabled: boolPtrPS(false), AuthMethod: "cookie", Cookie: "c_secure_pass=FAKE", APIUrl: srv.URL,
+	}))
+	_, err = live.DownloadTorrentByID(context.Background(), "300357", "hdcity-300357", dir)
+	require.Error(t, err, "站点没启用")
+}

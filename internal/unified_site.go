@@ -145,8 +145,11 @@ func (u *UnifiedSiteImpl) DownloadTorrentByID(ctx context.Context, torrentID, ti
 	if !u.IsEnabled() {
 		return "", errors.New(enableError)
 	}
-	if err := u.waitForRateLimit(ctx); err != nil {
-		return "", fmt.Errorf("速率限制等待失败: %w", err)
+	// 按编号下载要发两个请求（详情页、种子文件），站点的持久限速按两次算
+	for range 2 {
+		if err := u.waitForRateLimit(ctx); err != nil {
+			return "", fmt.Errorf("速率限制等待失败: %w", err)
+		}
 	}
 	cfg, err := core.NewConfigStore(global.GlobalDB).Load()
 	if err != nil {
