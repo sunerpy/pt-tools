@@ -22,6 +22,16 @@ describe("scanTextForLeaks", () => {
     expect(JSON.stringify(found)).not.toContain(KEY);
   });
 
+  it("HDCiTY 的 cuhash= 参数与 DirectLink 的 dl.php?k= 也列出来（issue #1078）", () => {
+    const raw =
+      `<a href="download?id=69357&amp;cuhash=cuhash0001abcdef">dl</a>` +
+      `<a href="https://hctres.example/dl.php?k=k0001abcdef&amp;d=x&amp;c=12345">DirectLink</a>`;
+    const found = scanTextForLeaks("detail.html", raw);
+    expect(found.map((f) => f.kind)).toEqual(["param", "param"]);
+    expect(found.map((f) => f.masked)).toEqual(["cuha…", "k000…"]);
+    expect(scanTextForLeaks("detail.html", sanitizeHtml(raw))).toEqual([]);
+  });
+
   it("脱敏以后的页面没有发现", () => {
     const raw = `<tr><td>Passkey</td><td>${KEY}</td></tr><a href="/dl/1/${KEY}">dl</a><a href="rss.php?passkey=${KEY}">rss</a>`;
     expect(scanTextForLeaks("x.html", sanitizeHtml(raw))).toEqual([]);

@@ -21,7 +21,10 @@ export interface LeakFinding {
 const LABELLED =
   /(?:passkey|pass_key|authkey|rsskey|torrent_?pass|密钥|秘钥)(?:[^A-Za-z0-9<]|<[^<>]{0,200}>){1,40}?([A-Za-z0-9]{16,128})(?![A-Za-z0-9])/gi;
 const DL_PATH = /\/dl\/\d+\/([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
-const PARAM = /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash)=([^&#"'\s<>\\]{8,})/gi;
+const PARAM =
+  /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash|cuhash)=([^&#"'\s<>\\]{8,})/gi;
+/** HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据 */
+const DL_PHP_KEY = /\/dl\.php\?(?:[^"'\s<>#]*?&(?:amp;)?)?k=([^&#"'\s<>\\]{8,})/gi;
 
 /** 我们自己换上的占位值和测试夹具里的假值 */
 const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
@@ -44,6 +47,7 @@ export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
   for (const m of text.matchAll(LABELLED)) add("labelled", m[1]);
   for (const m of text.matchAll(DL_PATH)) add("dl_path", m[1]);
   for (const m of text.matchAll(PARAM)) add("param", m[1]);
+  for (const m of text.matchAll(DL_PHP_KEY)) add("param", m[1]);
   return found.slice(0, MAX_PER_FILE);
 }
 

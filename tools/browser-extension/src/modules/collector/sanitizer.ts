@@ -6,7 +6,7 @@ import type { CollectedFacts, PageFormat, UserIdentity } from "../../core/types"
  * 地址里的凭证（RSS 的 passkey、HDDolby 的 downhash、Gazelle 的 torrent_pass、签名下载链接的 hash 等）都在这里。
  */
 const SENSITIVE_NAME =
-  /^(passkey|authkey|apikey|api_key|rsskey|key|token|access_token|refresh_token|auth|auth_token|secret|sign|signature|downhash|hash|torrent_pass|tp|sid|sessionid|phpsessid|csrf|csrf_token|csrftoken|_csrf|xsrf|xsrf_token|_token|nonce|password|passwd|pwd)$/i;
+  /^(passkey|authkey|apikey|api_key|rsskey|key|token|access_token|refresh_token|auth|auth_token|secret|sign|signature|downhash|hash|cuhash|torrent_pass|tp|sid|sessionid|phpsessid|csrf|csrf_token|csrftoken|_csrf|xsrf|xsrf_token|_token|nonce|password|passwd|pwd)$/i;
 
 /** 名字里出现这些词也算：csrf_hash、session_token 这类 */
 const SENSITIVE_NAME_PART = /csrf|xsrf|passkey|password|passwd|token|secret|session/i;
@@ -52,6 +52,12 @@ const LABELLED_TEXT = new RegExp(
 
 /** 下载地址把 passkey 放在路径里：TTG 的 /dl/{种子编号}/{passkey}。种子编号留着，后面那段换掉 */
 const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
+
+/**
+ * HDCiTY 详情页的 DirectLink（hctres.leniter.org/dl.php?k=…&d=…&u=…&v=…&c=…&t=…）：参数名都是单个字母，按名字认不出，
+ * 页面自己写着「种子和链接包含通行证数据」。dl.php 地址的整个查询串换成 REMOVED（issue #1078 的附件里它没有打码）
+ */
+const DL_PHP_QUERY = /(\/dl\.php\?)[^"'\s<>#]+/g;
 
 /** 名字像 passkey 的输入框：不管什么类型都清空值（有的站点把 passkey 放在只读文本框里给人复制） */
 const CREDENTIAL_INPUT_NAME = /passkey|rsskey|apikey|api_key|authkey|torrent_pass/i;
@@ -110,6 +116,7 @@ export function sanitizeHtml(html: string): string {
   sanitized = sanitized.replace(LABELLED_CELL, "$1REMOVED");
   sanitized = sanitized.replace(LABELLED_TEXT, "$1REMOVED");
   sanitized = sanitized.replace(DL_PATH_SECRET, "$1REMOVED");
+  sanitized = sanitized.replace(DL_PHP_QUERY, "$1REMOVED");
 
   // 服务端回填进表单的秘密：密码框的值，以及名字像 CSRF / 令牌 / 会话的隐藏字段。
   // 普通隐藏字段（如种子 id）保留，适配站点时要用。

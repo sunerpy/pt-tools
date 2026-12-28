@@ -112,6 +112,12 @@ func TestSanitizeURL(t *testing.T) {
 			expected: "https://rss.m-team.cc/api/rss/fetch?sign=%2A%2A%2A",
 		},
 		{
+			// HDCiTY 的下载地址：cuhash 是按用户签的下载凭证
+			name:     "hdcity cuhash",
+			input:    "https://hdcity.city/download?id=69357&cuhash=abcdef0123456789",
+			expected: "https://hdcity.city/download?cuhash=%2A%2A%2A&id=69357",
+		},
+		{
 			name:     "M-Team download node",
 			input:    "https://fr1.halomt.com?app_id=1&playload=iKC6lo%2FKiJk%3D&sign=50643b91&t=1792588965&v=v2",
 			expected: "https://fr1.halomt.com?app_id=1&playload=%2A%2A%2A&sign=%2A%2A%2A&t=1792588965&v=v2",

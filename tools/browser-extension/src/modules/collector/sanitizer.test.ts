@@ -684,3 +684,24 @@ describe("redactIdentity: 导航里更多的本人 ID", () => {
     expect(redactIdentity(html, identity)).toBe(html);
   });
 });
+
+/*
+ * HDCiTY（issue #1078）：下载地址 download?id=…&cuhash=… 的 cuhash 是按用户签的下载凭证；详情页的 DirectLink
+ * dl.php?k=…&d=…&u=… 参数名都是单个字母，按名字认不出，整个查询串清掉。
+ */
+describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
+  it("清掉 cuhash 的值，留着种子编号", () => {
+    const out = sanitizeHtml(`<a href="download?id=69357&amp;cuhash=CUHASH0001abcdef">下载种子</a>`);
+    expect(out).not.toContain("CUHASH0001abcdef");
+    expect(out).toContain("download?id=69357");
+    expect(out).toContain(">下载种子</a>");
+  });
+
+  it("DirectLink 的整个查询串换成 REMOVED，链接的引号和标签留着", () => {
+    const raw = `<a href="https://hctres.example/dl.php?k=KKK0001&amp;d=DDD0002&amp;u=UUU0003&amp;v=1&amp;c=12345&amp;t=69357" class="faqlink">DirectLink</a>`;
+    const out = sanitizeHtml(raw);
+    for (const v of ["KKK0001", "DDD0002", "UUU0003"]) expect(out).not.toContain(v);
+    expect(out).toContain(`/dl.php?REMOVED" class="faqlink">DirectLink</a>`);
+  });
+});
+
