@@ -387,6 +387,9 @@ func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInf
 
 // scheduleAtLocked 在 deadline 处理这条记录（调用方持有 mu）。到时处理函数会重读记录，不用这里的结构体判断。
 func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline time.Time) {
+	if m.ctx.Err() != nil {
+		return // 已经停止（stopTimers）：停止时还在跑的处理（重试、改期）不再登记新的计时器
+	}
 	delay := max(time.Until(deadline), 0)
 
 	ctx, cancel := context.WithCancel(m.ctx)

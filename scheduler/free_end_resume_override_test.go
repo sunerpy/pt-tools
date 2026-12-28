@@ -94,3 +94,13 @@ func TestFreeEndMonitor_StopBeatsFiringTimer(t *testing.T) {
 		return db.DB.First(&got, tor.ID).Error == nil && got.IsPausedBySystem
 	}, 300*time.Millisecond, 20*time.Millisecond, "停止以后不再暂停")
 }
+
+// 停止以后（stopTimers）还在跑的处理（重试、改期）不再登记新的计时器
+func TestFreeEndMonitor_NoTimerAfterStop(t *testing.T) {
+	m, _ := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	m.stopTimers()
+	m.mu.Lock()
+	m.scheduleAtLocked(models.TorrentInfo{ID: 42, Title: "late"}, time.Now().Add(time.Hour))
+	m.mu.Unlock()
+	assert.NotContains(t, m.pendingTaskIDs(), uint(42))
+}
