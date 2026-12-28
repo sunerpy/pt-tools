@@ -76,6 +76,9 @@ func TestApiResumeTorrent_RecordChangedMeanwhile(t *testing.T) {
 		"暂停原因换了": {func(uint) map[string]any {
 			return map[string]any{"pause_reason": scheduler.PauseReasonPeerRatio}
 		}, true},
+		"转移到了别的下载器（暂停时间与原因没变）": {func(uint) map[string]any {
+			return map[string]any{"downloader_name": "qb2", "downloader_task_id": "task-moved"}
+		}, false},
 		"重新推送成了别的任务又被暂停": {func(uint) map[string]any {
 			later := time.Now().Add(time.Minute)
 			return map[string]any{"paused_at": later, "downloader_task_id": "task-new"}
@@ -183,4 +186,33 @@ func TestApiResumeTorrent_RepauseFails(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.True(t, resp.Warning)
 	assert.Contains(t, resp.Message, "手动暂停")
+}
+
+// samePause：同一个下载器上的同一个任务、暂停原因与时间都一样才算同一次暂停
+func TestSamePause(t *testing.T) {
+	at := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	base := models.TorrentInfo{
+		IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成", PausedAt: &at,
+		DownloaderName: "qb1", DownloaderTaskID: "h1",
+	}
+	same := base
+	local := at.In(time.FixedZone("CST", 8*3600))
+	same.PausedAt = &local
+	assert.True(t, samePause(base, same), "同一时刻换了时区")
+	for name, mut := range map[string]func(*models.TorrentInfo){
+		"不是系统暂停": func(c *models.TorrentInfo) { c.IsPausedBySystem = false },
+		"原因不同":   func(c *models.TorrentInfo) { c.PauseReason = "做种竞争度过高" },
+		"时间不同":   func(c *models.TorrentInfo) { later := at.Add(time.Second); c.PausedAt = &later },
+		"一边没有时间": func(c *models.TorrentInfo) { c.PausedAt = nil },
+		"下载器不同":  func(c *models.TorrentInfo) { c.DownloaderName = "qb2" },
+		"任务不同":   func(c *models.TorrentInfo) { c.DownloaderTaskID = "h2" },
+	} {
+		cur := base
+		mut(&cur)
+		assert.False(t, samePause(base, cur), name)
+	}
+	bothNil, bothNilCur := base, base
+	bothNil.PausedAt, bothNilCur.PausedAt = nil, nil
+	assert.True(t, samePause(bothNil, bothNilCur))
+	assert.Same(t, resumeLock(5), resumeLock(5), "同一条记录用同一把锁")
 }

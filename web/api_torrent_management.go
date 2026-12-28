@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -399,6 +400,11 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无效的种子ID", http.StatusBadRequest)
 		return
 	}
+	// 同一条记录的恢复一个一个来：读记录、恢复下载器、核对并写记录、必要时停回去是一整段，两个恢复交错时
+	// 后一个的「停回去」会盖掉前一个刚做完的恢复（库里已恢复、下载器却暂停）
+	lock := resumeLock(id)
+	lock.Lock()
+	defer lock.Unlock()
 
 	db := global.GlobalDB.DB
 
@@ -507,9 +513,16 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// samePause 判断重读的记录还是不是读到的那一次系统暂停（暂停原因、暂停时间都一样）
+// resumeLocks 让同一条记录的恢复按顺序进行（按记录编号分到固定的几把锁上，不随记录数增长）。
+var resumeLocks [64]sync.Mutex
+
+func resumeLock(id uint64) *sync.Mutex { return &resumeLocks[id%uint64(len(resumeLocks))] }
+
+// samePause 判断重读的记录还是不是读到的那一次系统暂停：同一个下载器上的同一个任务，暂停原因、暂停时间都一样
+// （转移做种只改下载器与任务、不改暂停时间和原因）
 func samePause(read, cur models.TorrentInfo) bool {
-	if !cur.IsPausedBySystem || cur.PauseReason != read.PauseReason {
+	if !cur.IsPausedBySystem || cur.PauseReason != read.PauseReason ||
+		cur.DownloaderName != read.DownloaderName || cur.DownloaderTaskID != read.DownloaderTaskID {
 		return false
 	}
 	if read.PausedAt == nil || cur.PausedAt == nil {
