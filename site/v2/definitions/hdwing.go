@@ -146,7 +146,7 @@ var HDWinGDefinition = &v2.SiteDefinition{
 			"seedingSize": {
 				Selector: []string{"td.rowhead:contains('当前做种') + td:contains('共计')"},
 				Filters: []v2.Filter{
-					{Name: "regex", Args: []any{`共计[\s\p{Zs}]*([\d.,]+[\s\p{Zs}]*[KMGTPE]?i?B)`}},
+					{Name: "regex", Args: []any{`共计[:：\s\p{Zs}]*([\d.,]+[\s\p{Zs}]*[KMGTPE]?i?B)`}},
 					{Name: "parseSize"},
 				},
 			},

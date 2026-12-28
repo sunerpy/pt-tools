@@ -669,3 +669,12 @@ func TestHDWinG_Fixtures_NoSecrets(t *testing.T) {
 	}
 	_ = DecodeFixtureJSON[map[string]any](t, "search_promotions", hdwingSearchPromotions(t))
 }
+
+// 「共计」后面带冒号（「(128个种子，共计：1.250 TB)」）也取得到总体积，不读成 0
+func TestHDWinG_SeedingSizeWithColon(t *testing.T) {
+	def := getHDWinGDef(t)
+	page := strings.Replace(hdwingUserdetailsFixture, "共计1.250 TB", "共计：1.250 TB", 1)
+	require.NotEqual(t, hdwingUserdetailsFixture, page)
+	doc := FixtureDoc(t, "hdwing_userdetails_colon", page)
+	assert.Equal(t, "1374389534720", newTestNexusPHPDriver(def).ExtractFieldValuePublic(doc, def.UserInfo.Selectors["seedingSize"]))
+}
