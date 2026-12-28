@@ -572,7 +572,7 @@ func downloadWorkerUnified(
 			// 已跳过的记录也每轮读详情、整套刷新并按这一轮重新判断（不再等 6 小时）
 			if notifier := getRSSNotifier(); notifier != nil {
 				if rssCfg.NotifyMode == "all" || rssCfg.NotifyMode == "both" {
-					_, torrentRef := extractTorrentRef(item)
+					torrentRef := torrentRefFor(siteDef, item)
 					if torrentRef == "" {
 						torrentRef = item.GUID
 					}
@@ -603,7 +603,7 @@ func downloadWorkerUnified(
 			}
 			snap := detailSnapshot(siteName, item.GUID, detail, requestedAt)
 			// 订阅也看 RSS 拉到的种子（不阻塞；对上了由订阅自己推送，和这里的过滤规则各管各的）
-			offerToSubscriptions(siteID, detail, item)
+			offerToSubscriptions(siteID, siteDef, detail, item)
 			dec := decideItem(title, detail, snap, gl, rssCfg, filterSvc, hasAssociatedRules, margin)
 			isFree, canFinished, detailTag, sizeGB := dec.isFree, dec.canFinished, dec.tag, dec.sizeGB
 			if dec.freeShort {
@@ -622,7 +622,7 @@ func downloadWorkerUnified(
 					isFree, rssCfg.ID,
 				)
 				if matched {
-					_, torrentRef := extractTorrentRef(item)
+					torrentRef := torrentRefFor(siteDef, item)
 					if torrentRef == "" {
 						torrentRef = item.GUID
 					}
@@ -661,7 +661,7 @@ func downloadWorkerUnified(
 			if len(item.Categories) > 0 {
 				cat = strings.Join(item.Categories, "/")
 			}
-			_, detailRef := extractTorrentRef(item)
+			detailRef := torrentRefFor(siteDef, item)
 			now := time.Now()
 			facts := SnapshotColumns(snap)
 			facts["is_expired"] = promotionEnded(snap)
@@ -1439,7 +1439,7 @@ func downloadWorker[T models.ResType](
 // 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。
 // TTG 的订阅格式没有核实（rsstools.php 要提交表单才建得出订阅）：guid 不是纯数字的种子编号时，依次从 guid、<link>、
 // 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。
-// 改过路由的 NexusPHP 站点（HDCiTY，订阅格式没有核实）：guid 不是纯数字的种子编号时，依次从附件、<link>、guid 里按定义的
+// 改过路由的 NexusPHP 站点（HDCiTY，订阅格式没有核实）：guid 不是纯数字的种子编号时，依次从 <link>、附件、guid 里按定义的
 // 路由取（种子页 /t-{id}、下载地址 /download?id=），认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
@@ -1490,9 +1490,8 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 		if def.NexusRoutes == nil || rssNumericGUID.MatchString(guid) {
 			return item.GUID
 		}
-		// 附件（实际下载的那个地址）在前，<link> 与 guid 在后：入库的编号与下的种子对得上
-		links := rssItemLinks(item)
-		for _, link := range append(append(links[1:], links[0]), guid) {
+		// <link> 在前、附件与 guid 在后：取详情（按 <link>）与入库用同一个编号
+		for _, link := range append(rssItemLinks(item), guid) {
 			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
 				return id
 			}
@@ -1513,6 +1512,18 @@ func rssItemLinks(item *gofeed.Item) []string {
 		}
 	}
 	return links
+}
+
+// torrentRefFor 是 RSS 条目 <link> 里的种子编号：改过路由的站点（HDCiTY 的 /t-101?id=202）先按定义的路由认（101），
+// 和 rssItemGUID、取详情的认法一致；别的站点照 extractTorrentRef。
+func torrentRefFor(def *v2.SiteDefinition, item *gofeed.Item) string {
+	if def != nil && def.NexusRoutes != nil && item != nil {
+		if id := def.NexusRoutes.TorrentIDFromPath(item.Link); id != "" {
+			return id
+		}
+	}
+	_, ref := extractTorrentRef(item)
+	return ref
 }
 
 func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {
