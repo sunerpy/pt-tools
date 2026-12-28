@@ -55,15 +55,8 @@ func freeEndZoneEnv(t *testing.T) (*FreeEndMonitor, *freeEndBatchDownloader, *ob
 	require.NoError(t, dm.RegisterConfig(fake.name, downloader.NewGenericConfig(downloader.DownloaderQBittorrent, "http://localhost:8080", "u", "p", true), true))
 	_, err = dm.GetDownloader(fake.name)
 	require.NoError(t, err)
-	m := NewFreeEndMonitor(db, dm)
+	m := newTestFreeEndMonitor(t, db, dm)
 	m.pauseConfirmWait = time.Millisecond
-	t.Cleanup(func() {
-		m.cancel()
-		for _, id := range m.pendingTaskIDs() {
-			m.CancelTorrent(id)
-		}
-		m.wg.Wait()
-	})
 	return m, fake, logs
 }
 

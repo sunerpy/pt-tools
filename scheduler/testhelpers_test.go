@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
@@ -257,4 +258,16 @@ func registerFakeDownloader(t *testing.T, dm *downloader.DownloaderManager, fake
 	require.NoError(t, dm.RegisterConfig(fake.name, downloader.NewGenericConfig(
 		downloader.DownloaderQBittorrent, "http://localhost:8080", "u", "p", true,
 	), isDefault))
+}
+
+// newTestFreeEndMonitor 建测试用的免费结束监控器，测试结束时停掉它预约的计时器、等已经开始的处理做完（比关库的 Cleanup 先执行）。
+// 不停的话，预约在几分钟后的计时器会在后面的测试里触发：读已经关掉的库，和那个测试同时改全局的日志、数据库（#1083 CI 的 DATA RACE）。
+func newTestFreeEndMonitor(t *testing.T, db *gorm.DB, dm *downloader.DownloaderManager) *FreeEndMonitor {
+	t.Helper()
+	m := NewFreeEndMonitor(db, dm)
+	t.Cleanup(func() {
+		m.stopTimers()
+		m.wg.Wait()
+	})
+	return m
 }

@@ -163,7 +163,7 @@ func TestFreeEnd_RestartRebuildsMonitoring(t *testing.T) {
 	require.True(t, m1.pending(future.ID))
 	m1.Stop() // 进程退出，内存里的预约没了
 
-	m2 := NewFreeEndMonitor(db.DB, m1.downloaderMgr)
+	m2 := newTestFreeEndMonitor(t, db.DB, m1.downloaderMgr)
 	m2.pauseConfirmWait = time.Millisecond
 	m2.checkInterval = time.Hour
 	require.NoError(t, m2.Start())

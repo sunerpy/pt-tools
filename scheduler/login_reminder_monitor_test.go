@@ -350,7 +350,7 @@ func TestUpdateAllMonitoredProgress_UpdatesProgress(t *testing.T) {
 	srv := createMockQBitServer(t, 0.5, false)
 	defer srv.Close()
 	dlMgr := setupTestDownloaderManager(t, srv)
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	future := time.Now().Add(time.Hour)
 	pushed := true
