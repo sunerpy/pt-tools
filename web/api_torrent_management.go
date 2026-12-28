@@ -457,9 +457,15 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		updates["free_end_pause_overridden"] = true
 		message = "种子已恢复下载，免费结束的处理不再暂停它"
 	}
-	if err := db.Model(&torrent).Updates(updates).Error; err != nil {
-		global.GetSlogger().Errorf("更新种子恢复状态失败 (种子:%s): %v", torrent.Title, err)
-		// 下载器已恢复，即使数据库更新失败也返回成功
+	// 只改还是系统暂停着的那一份：读完记录以后这个种子又推送了一次（新加入时清掉暂停与手动恢复的标记），
+	// 迟到的恢复不能把「手动恢复过」写到新的那一次上
+	res := db.Model(&models.TorrentInfo{}).Where("id = ? AND is_paused_by_system = ?", torrent.ID, true).Updates(updates)
+	if res.Error != nil {
+		global.GetSlogger().Errorf("更新种子恢复状态失败 (种子:%s): %v", torrent.Title, res.Error)
+		// 下载器已恢复，数据库没写成：照样返回成功，但不说「不再暂停」（记录没改，下一轮巡检可能再暂停它）
+		message = "种子已恢复下载，但记录没有写成，免费结束的处理可能再次暂停它"
+	} else if res.RowsAffected == 0 {
+		message = "种子已恢复下载（这条记录已经不是系统暂停的了，没有改动）"
 	}
 
 	global.GetSlogger().Infof("已恢复暂停种子: %s (ID:%d)", torrent.Title, torrent.ID)
