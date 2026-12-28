@@ -2040,7 +2040,8 @@ func (d *NexusPHPDriver) routedDownloadMatches(res NexusPHPResponse, downloadURL
 	}
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return "", fmt.Errorf("详情页的下载地址的参数解析不了（%s），不下载", utils.SanitizeURL(downloadURL))
+		// 不带地址：解析不了的那段可能就是 cuhash，SanitizeURL 认不出它，会原样写进日志
+		return "", errors.New("详情页的下载地址的参数解析不了，不下载")
 	}
 	ids := q["id"]
 	if len(ids) != 1 || ids[0] != want {

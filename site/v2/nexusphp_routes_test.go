@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -300,4 +301,110 @@ func TestNexusPHPRoutes_RejectsForeignDownloadHost(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "不在站点上")
 	assert.Zero(t, hits.Load(), "不请求别的主机")
+}
+
+// routedDownloadMatches 的各个分支（在 site/v2 包里测，覆盖率按包统计）：要下的编号从请求路径或页面隐藏编号认，
+// 查询串严格解析，只发 id 与 cuhash，去掉 #
+func TestNexusPHPRoutes_RoutedDownloadMatches(t *testing.T) {
+	d := routedDriver(routedDef())
+	page := func(hidden string) *goquery.Document {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body>` + hidden + `</body></html>`))
+		require.NoError(t, err)
+		return doc
+	}
+	hidden := `<input type="hidden" name="detail_torrent_id" value="5" />`
+	cases := []struct {
+		name, path, hidden, link, want, errPart string
+	}{
+		{"按请求路径", "/t-5", "", "https://routed.example/download?id=5&cuhash=c#x", "https://routed.example/download?id=5&cuhash=c", ""},
+		{"没有 cuhash", "/t-5", "", "https://routed.example/download?id=5", "https://routed.example/download?id=5", ""},
+		{"路径认不出时按隐藏编号", "", hidden, "https://routed.example/download?id=5&cuhash=c", "https://routed.example/download?id=5&cuhash=c", ""},
+		{"都认不出", "", "", "https://routed.example/download?id=5", "", "认不出"},
+		{"地址解析不了", "/t-5", "", "http://[::1", "", "解析不了"},
+		{"参数解析不了", "/t-5", "", "https://routed.example/download?id=5&cuhash=SECRET%zz", "", "参数解析不了"},
+		{"编号两次", "/t-5", "", "https://routed.example/download?id=5&id=6", "", "不是要下的种子"},
+		{"编号不同", "/t-5", "", "https://routed.example/download?id=6", "", "不是要下的种子"},
+		{"cuhash 两次", "/t-5", "", "https://routed.example/download?id=5&cuhash=a&cuhash=b", "", "多个 cuhash"},
+	}
+	for _, c := range cases {
+		got, err := d.routedDownloadMatches(NexusPHPResponse{RequestPath: c.path, Document: page(c.hidden)}, c.link)
+		if c.errPart != "" {
+			require.Error(t, err, c.name)
+			assert.Contains(t, err.Error(), c.errPart, c.name)
+			assert.NotContains(t, err.Error(), "SECRET", c.name)
+			continue
+		}
+		require.NoError(t, err, c.name)
+		assert.Equal(t, c.want, got, c.name)
+	}
+}
+
+// customDetailDownloadLink：没写选择器时为空；选中表单时取 action；改过路由的站点按它下载，地址里的编号要对得上
+func TestNexusPHPRoutes_CustomDetailDownloadLinkAndDownload(t *testing.T) {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body><form class="dl" action="download?id=5&cuhash=c"></form></body></html>`))
+	require.NoError(t, err)
+	d := routedDriver(routedDef())
+	assert.Empty(t, d.customDetailDownloadLink(doc), "没写选择器")
+	d.Selectors.DetailDownloadLink = "a.none, form.dl"
+	assert.Equal(t, "download?id=5&cuhash=c", d.customDetailDownloadLink(doc), "选中表单时取 action")
+
+	var hits atomic.Int32
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotQuery = r.URL.RawQuery
+		_, _ = w.Write([]byte("d8:announce4:test4:infod4:name4:teste"))
+	}))
+	defer srv.Close()
+	def := routedDef()
+	def.URLs = []string{srv.URL + "/"}
+	live := NewNexusPHPDriver(NexusPHPDriverConfig{BaseURL: srv.URL, Cookie: "c=1"})
+	live.SetSiteDefinition(def)
+	live.Selectors.DetailDownloadLink = "form.dl"
+	data, err := live.ParseDownloadContext(context.Background(), NexusPHPResponse{Document: doc, RequestPath: "/t-5"})
+	require.NoError(t, err)
+	assert.NotEmpty(t, data)
+	assert.Equal(t, "id=5&cuhash=c", gotQuery)
+
+	_, err = live.ParseDownloadContext(context.Background(), NexusPHPResponse{Document: doc, RequestPath: "/t-6"})
+	require.Error(t, err, "要下的是 6，地址里是 5")
+	assert.Equal(t, int32(1), hits.Load(), "对不上时不请求")
+}
+
+// GetTorrentDetail（改过路由的站点）：guid 是纯数字时按它取；不是时只认站点主机上的种子页，认不出就报错、不请求；
+// 页面上的编号是另一个种子时不用这页
+func TestNexusPHPRoutes_GetTorrentDetailIDs(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		id := strings.TrimPrefix(r.URL.Path, "/t-")
+		if id == "8" {
+			id = "9" // 这一页写的是另一个种子
+		}
+		_, _ = w.Write([]byte(`<html><body><a href="logout">退出</a><input type="hidden" name="torrent_name" value="Demo" />` +
+			`<input type="hidden" name="detail_torrent_id" value="` + id + `" /></body></html>`))
+	}))
+	defer srv.Close()
+	def := routedDef()
+	def.URLs = []string{srv.URL + "/"}
+	def.DetailParser = &DetailParserConfig{TitleSelector: "input[name='torrent_name']", IDSelector: "input[name='detail_torrent_id']"}
+	d := NewNexusPHPDriver(NexusPHPDriverConfig{BaseURL: srv.URL, Cookie: "c=1"})
+	d.SetSiteDefinition(def)
+
+	item, err := d.GetTorrentDetail(context.Background(), "7", srv.URL+"/t-3", "")
+	require.NoError(t, err)
+	assert.Equal(t, "7", item.ID, "纯数字 guid 优先")
+	item, err = d.GetTorrentDetail(context.Background(), "0123456789abcdef0123456789abcdef01234567", srv.URL+"/t-3?id=4", "")
+	require.NoError(t, err)
+	assert.Equal(t, "3", item.ID, "站点主机上的种子页")
+	_, err = d.GetTorrentDetail(context.Background(), "0123456789abcdef0123456789abcdef01234567", "https://elsewhere.invalid/t-3", "")
+	require.ErrorIs(t, err, ErrInvalidTorrentID)
+	_, err = d.GetTorrentDetail(context.Background(), "8", "", "")
+	require.ErrorIs(t, err, ErrTorrentDetailUnavailable, "页面写着 9")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"/t-7", "/t-3", "/t-8"}, paths, "认不出编号时不请求")
 }

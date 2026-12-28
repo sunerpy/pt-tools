@@ -524,6 +524,13 @@ func TestHDCity_DownloadRebuildsVerifiedQuery(t *testing.T) {
 	// id[]、+id（PHP 会去掉参数名前的空格，取最后一个）这类站点会当成 id 的写法都不发出去
 	assert.Equal(t, []string{"id=300357&cuhash=fixture0cuhash"}, hs.query("/download"), "只带核对过的 id 与 cuhash")
 
+	// 解析不了的那段可能就是 cuhash：错误（会写进日志）里不带地址
+	leaky := strings.Replace(hdcityDetailFixture, button, `href="download?id=300357&amp;cuhash=SECRETCU0001%zz"`, 1)
+	hsl := newHDCityServer(t, map[string]string{"/t-300357": leaky, "/download": hdcityTorrentFile})
+	_, leakErr := hsl.site(t).Download(context.Background(), "300357")
+	require.Error(t, leakErr)
+	assert.NotContains(t, leakErr.Error(), "SECRETCU0001")
+
 	for name, href := range map[string]string{
 		"查询串解析不了":    `href="download?id=300357&amp;cuhash=%zz"`,
 		"cuhash 写两次": `href="download?id=300357&amp;cuhash=a&amp;cuhash=b"`,
@@ -553,4 +560,24 @@ func TestHDCity_DetailRequiresConfirmedID(t *testing.T) {
 
 	_, err = fetcher.GetDetailFetcher().GetTorrentDetail(context.Background(), "7", "", "")
 	require.ErrorIs(t, err, v2.ErrTorrentDetailUnavailable, "/t-7 返回的页面写着 300357：不用这页")
+}
+
+// 改过路由的站点认种子页、下载地址里的编号时只认站点地址里写的主机：同可注册域名的别的主机（leniter.org 下放静态文件、
+// DirectLink 的）不算（1.7.0 发布前评审第五轮）
+func TestHDCity_PageAndDownloadURLExactHost(t *testing.T) {
+	def := getHDCityDef(t)
+	for _, raw := range []string{"https://hdcity.city/t-5", "https://HDCity.Leniter.Org/t-5", "https://hdcity.work/t-5/"} {
+		id, ok := v2.ParseTorrentPageURL(def, raw)
+		assert.True(t, ok, raw)
+		assert.Equal(t, "5", id, raw)
+	}
+	for _, raw := range []string{"https://static.leniter.org/t-5", "https://leniter.org/t-5", "https://www.hdcity.work/t-5", "https://x.hdcity.city/t-5"} {
+		_, ok := v2.ParseTorrentPageURL(def, raw)
+		assert.False(t, ok, raw)
+	}
+	_, ok := v2.ParseDownloadURL(def, "https://hctres.leniter.org/download?id=5")
+	assert.False(t, ok)
+	id, ok := v2.ParseDownloadURL(def, "https://hdcity.city/download?id=5&cuhash=x")
+	assert.True(t, ok)
+	assert.Equal(t, "5", id)
 }
