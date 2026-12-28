@@ -112,3 +112,64 @@ func TestFreeEndMonitor_NoTimerAfterStop(t *testing.T) {
 		"到期回调改期时停止了：不算登记上，不写「改在……处理」")
 	assert.NotContains(t, m.pendingTaskIDs(), uint(42))
 }
+
+// rescheduleLocked：先停掉已有的预约再登记，同一条记录只挂一个计时器；停止以后不登记
+func TestFreeEndMonitor_RescheduleLocked(t *testing.T) {
+	m, _ := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	tor := models.TorrentInfo{ID: 51, Title: "r"}
+	m.mu.Lock()
+	require.True(t, m.scheduleAtLocked(tor, time.Now().Add(time.Hour)))
+	old := m.pendingTasks[tor.ID]
+	require.True(t, m.rescheduleLocked(tor, time.Now().Add(2*time.Hour)))
+	cur := m.pendingTasks[tor.ID]
+	m.mu.Unlock()
+	require.NotSame(t, old, cur)
+	assert.False(t, old.timer.Stop(), "原来的计时器已经停了")
+
+	m.stopTimers()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	assert.False(t, m.rescheduleLocked(tor, time.Now().Add(time.Hour)), "停止以后不登记")
+}
+
+// 停止以后：推送后的预约（ScheduleTorrent）与到期处理失败的重试（markRetry）都不登记计时器
+func TestFreeEndMonitor_ScheduleAndRetryAfterStop(t *testing.T) {
+	m, db := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	end := time.Now().Add(2 * time.Hour)
+	pushed := true
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "late", Title: "late", IsFree: true, FreeEndTime: &end, PauseOnFreeEnd: true,
+		DownloaderName: "qb1", DownloaderTaskID: "h-late", IsPushed: &pushed,
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+	m.stopTimers()
+	m.ScheduleTorrent(tor)
+	assert.NotContains(t, m.pendingTaskIDs(), tor.ID)
+	m.markRetry(tor, "暂停失败")
+	assert.NotContains(t, m.pendingTaskIDs(), tor.ID)
+	var got models.TorrentInfo
+	require.NoError(t, db.DB.First(&got, tor.ID).Error)
+	assert.Equal(t, 1, got.FreeEndFailures, "失败次数照记")
+}
+
+// 到点处理时发现免费延长了：按记录里现在的处理时刻重新预约，不暂停（停止以后不登记）
+func TestFreeEndMonitor_HandleLaterDeadlineReschedules(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	end := time.Now().Add(3 * time.Hour)
+	pushed := true
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "ext", Title: "ext", IsFree: true, FreeEndTime: &end, PauseOnFreeEnd: true,
+		DownloaderName: "qb1", DownloaderTaskID: "h-ext", IsPushed: &pushed,
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+	m.handleFreeEndedTorrent(tor)
+	assert.Contains(t, m.pendingTaskIDs(), tor.ID, "按延长后的时刻重新预约")
+	var got models.TorrentInfo
+	require.NoError(t, db.DB.First(&got, tor.ID).Error)
+	assert.False(t, got.IsPausedBySystem, "还没到时候，不暂停")
+
+	m.stopTimers()
+	m.handleFreeEndedTorrent(tor)
+	assert.Empty(t, m.pendingTaskIDs(), "停止以后不再登记")
+}
