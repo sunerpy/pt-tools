@@ -363,7 +363,7 @@ func (d *tlDriver) Execute(ctx context.Context, req tlRequest) (tlResponse, erro
 		return tlResponse{}, fmt.Errorf("请求 %s: %w", req.Path, err)
 	}
 	res := tlResponse{StatusCode: resp.StatusCode, Body: resp.Body, FreeOnly: req.FreeOnly}
-	if err := tlResponseError(resp, req.Detail); err != nil {
+	if err = tlResponseError(resp, req.Detail); err != nil {
 		return res, err
 	}
 	if jsonRequest {
@@ -374,7 +374,7 @@ func (d *tlDriver) Execute(ctx context.Context, req tlRequest) (tlResponse, erro
 			return res, fmt.Errorf("%w: JSON 里没有 torrentList", v2.ErrParseError)
 		}
 		var parsed tlSearchResponse
-		if err := json.Unmarshal(resp.Body, &parsed); err != nil {
+		if err = json.Unmarshal(resp.Body, &parsed); err != nil {
 			return res, fmt.Errorf("%w: 解析搜索 JSON: %v", v2.ErrParseError, err)
 		}
 		res.Search = &parsed
@@ -563,14 +563,14 @@ func tlDiscountFromMultiplier(m *float64) v2.DiscountLevel {
 	if m == nil {
 		return v2.DiscountNone
 	}
-	switch v := *m; {
-	case v == 0:
+	switch *m {
+	case 0:
 		return v2.DiscountFree
-	case v == 0.5:
+	case 0.5:
 		return v2.DiscountPercent50
-	case v == 0.3:
+	case 0.3:
 		return v2.DiscountPercent30
-	case v == 0.7:
+	case 0.7:
 		return v2.DiscountPercent70
 	default:
 		return v2.DiscountNone
@@ -834,7 +834,7 @@ func (d *tlDriver) Download(ctx context.Context, torrentID string) ([]byte, erro
 		return nil, fmt.Errorf("打开种子详情页: %w", err)
 	}
 	// 详情页与种子文件之间也留出请求间隔，避免连续请求触发限流
-	if err := tlPause(ctx); err != nil {
+	if err = tlPause(ctx); err != nil {
 		return nil, err
 	}
 	return d.ParseDownloadContext(ctx, res)
@@ -866,7 +866,7 @@ func (d *tlDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
 	if !tlApplyTopBar(&info, home.Document) {
 		return v2.UserInfo{}, tlWithTitle(fmt.Errorf("%w: 页头没有找到自己的用户链接", v2.ErrParseError), home.Document)
 	}
-	if err := tlPause(ctx); err != nil {
+	if err = tlPause(ctx); err != nil {
 		return v2.UserInfo{}, err
 	}
 	profilePath := "/profile/" + url.PathEscape(info.Username) + "/view"
@@ -874,10 +874,10 @@ func (d *tlDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
 	if err != nil {
 		return v2.UserInfo{}, fmt.Errorf("打开资料页: %w", err)
 	}
-	if err := tlApplyProfile(&info, profile.Document); err != nil {
+	if err = tlApplyProfile(&info, profile.Document); err != nil {
 		return v2.UserInfo{}, err
 	}
-	if err := tlPause(ctx); err != nil {
+	if err = tlPause(ctx); err != nil {
 		return v2.UserInfo{}, err
 	}
 	seedingPath := "/profile/" + url.PathEscape(info.Username) + "/seeding"
