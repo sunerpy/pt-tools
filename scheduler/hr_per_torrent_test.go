@@ -121,7 +121,7 @@ func TestHRSourcePreservedAfterArchive(t *testing.T) {
 		require.True(t, m["uncertain"].Unverified)
 	}
 	check()
-	monitor := NewFreeEndMonitor(db, nil)
+	monitor := newTestFreeEndMonitor(t, db, nil)
 	defer monitor.Stop()
 	monitor.archiveOldTorrents()
 	var archived []models.TorrentInfoArchive

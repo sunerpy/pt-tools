@@ -80,7 +80,7 @@ func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
 	ended := time.Now().Add(-48 * time.Hour)
 	require.NoError(t, db.DB.Create(&models.TorrentInfo{
 		SiteName: "springsunday", TorrentID: "again-2", IsPausedBySystem: true, PausedAt: &paused, PauseReason: "免费期结束，自动删除（未完成）",
-		IsFree: true, FreeEndTime: &ended, FreeEndedAt: &ended,
+		IsFree: true, FreeEndTime: &ended, FreeEndedAt: &ended, FreeEndPauseOverridden: true,
 	}).Error)
 
 	require.NoError(t, db.DB.Model(&models.TorrentInfo{}).Where("torrent_id = ?", "again-2").Update("free_end_alerted_at", paused).Error)
@@ -102,6 +102,7 @@ func TestPushTorrent_FreshAddClearsSystemPause(t *testing.T) {
 	assert.Nil(t, ti.FreeEndAlertedAt, "上一次到期处理的告警不带到这一次")
 	assert.Nil(t, ti.FreeEndTime, "这次没有资格快照：以前那一份已经过去的免费结束时间不再用")
 	assert.Nil(t, ti.FreeEndedAt, "「免费期过了」也是以前那一份的")
+	assert.False(t, ti.FreeEndPauseOverridden, "以前那一份手动恢复过：这一次重新受免费结束的处理")
 	assert.False(t, ti.IsFree, "以前那一份的免费期过了：按已经不免费记")
 	assert.Equal(t, string(v2.FreeNotFree), ti.FreeValidity)
 
@@ -205,4 +206,29 @@ func TestRefreshPushedRecord_FreeEndedAtUsesStoredRow(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, ti.FreeEndedAt, "原来免费、现在不免费：记下免费结束")
 	assert.True(t, ended.Equal(*ti.FreeEndedAt), "取原来的结束时间（比读到的早）")
+}
+
+// 免费结束暂停过、在「暂停任务」页手动恢复了的种子（issue #1079）：RSS 刷新资格时不再改它的计划暂停，也不再交给监控器预约
+func TestRefreshPushedRecord_OverriddenNotMonitored(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	pushed := true
+	planned := time.Now().Add(-time.Hour)
+	rec := models.TorrentInfo{
+		SiteName: "springsunday", TorrentID: "ov-1", IsPushed: &pushed, PauseOnFreeEnd: true, FreeEndPauseOverridden: true,
+		PausePlannedAt: &planned, DownloaderTaskID: "task-ov", DownloaderName: "qb",
+	}
+	require.NoError(t, db.DB.Create(&rec).Error)
+	assert.False(t, monitoredPushed(&rec))
+
+	end := time.Now().Add(3 * time.Hour)
+	_, err := refreshPushedRecord(&rec, v2.PromotionSnapshot{
+		Level: v2.DiscountFree, Validity: v2.FreeUntil, EndsAt: &end, VerifiedAt: time.Now(),
+	}, time.Now())
+	require.NoError(t, err)
+	got, err := db.GetTorrentBySiteAndID("springsunday", "ov-1")
+	require.NoError(t, err)
+	require.NotNil(t, got.PausePlannedAt)
+	assert.WithinDuration(t, planned, *got.PausePlannedAt, time.Second, "计划暂停时间不跟着新的免费结束时间改")
+	assert.True(t, got.FreeEndPauseOverridden)
 }

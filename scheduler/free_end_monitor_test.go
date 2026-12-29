@@ -299,7 +299,7 @@ func closedFreeEndMonitor(t *testing.T) *FreeEndMonitor {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	require.NoError(t, sqlDB.Close())
-	return NewFreeEndMonitor(db, downloader.NewDownloaderManager())
+	return newTestFreeEndMonitor(t, db, downloader.NewDownloaderManager())
 }
 
 func TestMarkFuncs_DBErrorNoPanic(t *testing.T) {
@@ -356,7 +356,7 @@ func newFreeEndMonitorWithFake(t *testing.T, fake *schedFakeDownloader) (*FreeEn
 	registerFakeDownloader(t, dm, fake, true)
 	_, err := dm.GetDownloader(fake.name)
 	require.NoError(t, err)
-	return NewFreeEndMonitor(db.DB, dm), db
+	return newTestFreeEndMonitor(t, db.DB, dm), db
 }
 
 func TestHandleFreeEnded_AutoDelete(t *testing.T) {
@@ -444,7 +444,7 @@ func TestHandleFreeEnded_AutoDelete_RealError_Retries(t *testing.T) {
 func TestHandleFreeEnded_GetDownloaderError_Retries(t *testing.T) {
 	db := setupTestDB(t)
 	// no downloader registered → getDownloader returns error
-	m := NewFreeEndMonitor(db.DB, downloader.NewDownloaderManager())
+	m := newTestFreeEndMonitor(t, db.DB, downloader.NewDownloaderManager())
 
 	freeEnd := time.Now().Add(-time.Minute)
 	tor := models.TorrentInfo{
@@ -890,7 +890,7 @@ func TestFreeEndMonitor_NewAndStart(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
 
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 	require.NotNil(t, monitor)
 
 	err := monitor.Start()
@@ -904,7 +904,7 @@ func TestFreeEndMonitor_NewAndStart(t *testing.T) {
 func TestFreeEndMonitor_DoubleStart(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	err := monitor.Start()
 	require.NoError(t, err)
@@ -918,7 +918,7 @@ func TestFreeEndMonitor_DoubleStart(t *testing.T) {
 func TestFreeEndMonitor_DoubleStop(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	err := monitor.Start()
 	require.NoError(t, err)
@@ -933,7 +933,7 @@ func TestFreeEndMonitor_DoubleStop(t *testing.T) {
 func TestFreeEndMonitor_ScheduleTorrent(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	err := monitor.Start()
 	require.NoError(t, err)
@@ -965,7 +965,7 @@ func TestFreeEndMonitor_ScheduleTorrent(t *testing.T) {
 func TestFreeEndMonitor_ScheduleTorrent_SkipConditions(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	err := monitor.Start()
 	require.NoError(t, err)
@@ -1020,7 +1020,7 @@ func TestFreeEndMonitor_CancelTorrent(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
 	// 不 Start：周期巡检会把这里刚取消的预约补回来
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEndTime := time.Now().Add(1 * time.Hour)
 	torrent := models.TorrentInfo{
@@ -1059,7 +1059,7 @@ func TestFreeEndMonitor_HandleFreeEndedTorrent_Completed(t *testing.T) {
 	dlMgr := setupTestDownloaderManager(t, srv)
 
 	// 不 Start：周期巡检会和这里抢同一个种子（直接调用被 inFlight 挡掉，断言读到处理前的记录），这里只测处理函数本身
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEndTime := time.Now().Add(-1 * time.Minute)
 	torrent := models.TorrentInfo{
@@ -1093,7 +1093,7 @@ func TestFreeEndMonitor_HandleFreeEndedTorrent_NotCompleted(t *testing.T) {
 	dlMgr := setupTestDownloaderManager(t, srv)
 
 	// 不 Start：周期巡检会和这里抢同一个种子（直接调用被 inFlight 挡掉，断言读到处理前的记录），这里只测处理函数本身
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEndTime := time.Now().Add(-1 * time.Minute)
 	torrent := models.TorrentInfo{
@@ -1128,7 +1128,7 @@ func TestFreeEndMonitor_UpdateAllMonitoredProgress(t *testing.T) {
 
 	dlMgr := setupTestDownloaderManager(t, srv)
 
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEndTime := time.Now().Add(1 * time.Hour)
 	isPushed := true
@@ -1162,7 +1162,7 @@ func TestFreeEndMonitor_UpdateAllPushedTasksProgress(t *testing.T) {
 
 	dlMgr := setupTestDownloaderManager(t, srv)
 
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	isPushed := true
 	torrent := models.TorrentInfo{
@@ -1187,7 +1187,7 @@ func TestFreeEndMonitor_UpdateAllPushedTasksProgress(t *testing.T) {
 func TestFreeEndMonitor_ArchiveOldTorrents(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	oldTime := time.Now().AddDate(0, 0, -15)
 	torrent := models.TorrentInfo{
@@ -1216,7 +1216,7 @@ func TestFreeEndMonitor_ArchiveOldTorrents(t *testing.T) {
 func TestFreeEndMonitor_ArchiveConditions(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	oldTime := time.Now().AddDate(0, 0, -15)
 
@@ -1307,7 +1307,7 @@ func TestFreeEndMonitor_LoadPendingTasksFromDB(t *testing.T) {
 	err := db.DB.Create(&torrent).Error
 	require.NoError(t, err)
 
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	err = monitor.loadPendingTasksFromDB()
 	require.NoError(t, err)
@@ -1326,7 +1326,7 @@ func TestFreeEndMonitor_GetDownloader(t *testing.T) {
 
 	dlMgr := setupTestDownloaderManager(t, srv)
 
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	torrent := models.TorrentInfo{
 		DownloaderName: "test-qbit",
@@ -1346,7 +1346,7 @@ func TestFreeEndMonitor_GetDownloader(t *testing.T) {
 func TestFreeEndMonitor_GetDownloader_NoManager(t *testing.T) {
 	db := setupTestDB(t)
 
-	monitor := NewFreeEndMonitor(db.DB, nil)
+	monitor := newTestFreeEndMonitor(t, db.DB, nil)
 
 	torrent := models.TorrentInfo{
 		DownloaderName: "test-qbit",
@@ -1358,7 +1358,7 @@ func TestFreeEndMonitor_GetDownloader_NoManager(t *testing.T) {
 func TestFreeEndMonitor_MarkCompleted(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	torrent := models.TorrentInfo{
 		SiteName:  "test",
@@ -1381,7 +1381,7 @@ func TestFreeEndMonitor_MarkCompleted(t *testing.T) {
 func TestFreeEndMonitor_MarkPaused(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	torrent := models.TorrentInfo{
 		SiteName:  "test",
@@ -1405,7 +1405,7 @@ func TestFreeEndMonitor_MarkPaused(t *testing.T) {
 func TestFreeEndMonitor_MarkRetry(t *testing.T) {
 	db := setupTestDB(t)
 	dlMgr := downloader.NewDownloaderManager()
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	err := monitor.Start()
 	require.NoError(t, err)
@@ -1456,7 +1456,7 @@ func TestFreeEndMonitor_CheckTorrentCompletion(t *testing.T) {
 			dl, err := dlMgr.GetDownloader("test-qbit")
 			require.NoError(t, err)
 
-			monitor := NewFreeEndMonitor(db.DB, dlMgr)
+			monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 			ctx := context.Background()
 
 			completed, progress, _, err := monitor.checkTorrentCompletion(ctx, dl, "test-hash-123")
@@ -1510,7 +1510,7 @@ func TestFreeEndMonitor_UpdateProgress_DoesNotMarkCompletedOnNoiseStates(t *test
 			defer srv.Close()
 			dlMgr := setupTestDownloaderManager(t, srv)
 
-			monitor := NewFreeEndMonitor(db.DB, dlMgr)
+			monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 			freeEndTime := time.Now().Add(1 * time.Hour)
 			isPushed := true
@@ -1549,7 +1549,7 @@ func TestFreeEndMonitor_UpdateProgress_MarksCompletedOnSeedingStates(t *testing.
 			defer srv.Close()
 			dlMgr := setupTestDownloaderManager(t, srv)
 
-			monitor := NewFreeEndMonitor(db.DB, dlMgr)
+			monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 			freeEndTime := time.Now().Add(1 * time.Hour)
 			isPushed := true
@@ -1588,7 +1588,7 @@ func TestFreeEndMonitor_PeriodicCheck_RescheduleMissingFutureTorrents(t *testing
 	defer srv.Close()
 	dlMgr := setupTestDownloaderManager(t, srv)
 
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEndTime := time.Now().Add(2 * time.Hour)
 	isPushed := true
@@ -1633,7 +1633,7 @@ func TestFreeEndMonitor_ScheduleTorrent_LogsSkipReason(t *testing.T) {
 	srv := createMockQBitServer(t, 0.5, false)
 	defer srv.Close()
 	dlMgr := setupTestDownloaderManager(t, srv)
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEnd := time.Now().Add(1 * time.Hour)
 
@@ -1668,7 +1668,7 @@ func TestEffectiveDeadline(t *testing.T) {
 func TestAdvanceDuration_ClampAndDefault(t *testing.T) {
 	t.Run("no config row", func(t *testing.T) {
 		db := setupTestDB(t)
-		monitor := NewFreeEndMonitor(db.DB, downloader.NewDownloaderManager())
+		monitor := newTestFreeEndMonitor(t, db.DB, downloader.NewDownloaderManager())
 		assert.Equal(t, time.Duration(0), monitor.advanceDuration(), "no config row should yield 0")
 	})
 
@@ -1686,7 +1686,7 @@ func TestAdvanceDuration_ClampAndDefault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupTestDB(t)
 			setAdvanceMinutes(t, db, tc.minutes)
-			monitor := NewFreeEndMonitor(db.DB, downloader.NewDownloaderManager())
+			monitor := newTestFreeEndMonitor(t, db.DB, downloader.NewDownloaderManager())
 			assert.Equal(t, tc.want, monitor.advanceDuration())
 		})
 	}
@@ -1699,7 +1699,7 @@ func TestScheduleTask_AdvanceShiftsDelay(t *testing.T) {
 	dlMgr := setupTestDownloaderManager(t, srv)
 
 	setAdvanceMinutes(t, db, 10)
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEnd := time.Now().Add(12 * time.Minute)
 	torrent := models.TorrentInfo{
@@ -1740,7 +1740,7 @@ func TestCheckExpired_AdvancedCutoff(t *testing.T) {
 		dlMgr := setupTestDownloaderManager(t, srv)
 
 		setAdvanceMinutes(t, db, 5)
-		monitor := NewFreeEndMonitor(db.DB, dlMgr)
+		monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 		freeEnd := time.Now().Add(3 * time.Minute)
 		torrent := models.TorrentInfo{
@@ -1770,7 +1770,7 @@ func TestCheckExpired_AdvancedCutoff(t *testing.T) {
 		dlMgr := setupTestDownloaderManager(t, srv)
 
 		setAdvanceMinutes(t, db, 0)
-		monitor := NewFreeEndMonitor(db.DB, dlMgr)
+		monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 		freeEnd := time.Now().Add(3 * time.Minute)
 		torrent := models.TorrentInfo{
@@ -1801,7 +1801,7 @@ func TestBackwardCompat_AdvanceZero(t *testing.T) {
 	dlMgr := setupTestDownloaderManager(t, srv)
 
 	setAdvanceMinutes(t, db, 0)
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	expired := time.Now().Add(-1 * time.Second)
 	expiredTorrent := models.TorrentInfo{
@@ -1848,12 +1848,7 @@ func TestAdvanceLargerThanFreeWindow_Immediate(t *testing.T) {
 	dlMgr := setupTestDownloaderManager(t, srv)
 
 	setAdvanceMinutes(t, db, 10)
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
-	// 计时器起的处理做完再关库（这个 Cleanup 比关库的先执行）
-	t.Cleanup(func() {
-		monitor.cancel()
-		monitor.wg.Wait()
-	})
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEnd := time.Now().Add(2 * time.Minute)
 	torrent := models.TorrentInfo{
@@ -1892,7 +1887,7 @@ func TestMarkRetry_NotDoubleAdvanced(t *testing.T) {
 	dlMgr := downloader.NewDownloaderManager()
 
 	setAdvanceMinutes(t, db, 10)
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 	require.NoError(t, monitor.Start())
 	defer monitor.Stop()
 
@@ -1944,7 +1939,7 @@ func TestPauseReason_TextByAdvance(t *testing.T) {
 		dlMgr := setupTestDownloaderManager(t, srv)
 
 		setAdvanceMinutes(t, db, 10)
-		monitor := NewFreeEndMonitor(db.DB, dlMgr)
+		monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 		freeEnd := time.Now().Add(-1 * time.Minute)
 		torrent := models.TorrentInfo{
@@ -1974,7 +1969,7 @@ func TestPauseReason_TextByAdvance(t *testing.T) {
 		dlMgr := setupTestDownloaderManager(t, srv)
 
 		setAdvanceMinutes(t, db, 0)
-		monitor := NewFreeEndMonitor(db.DB, dlMgr)
+		monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 		freeEnd := time.Now().Add(-1 * time.Minute)
 		torrent := models.TorrentInfo{
@@ -2009,7 +2004,7 @@ func TestRescheduleMissingFutureTorrents_MultipleWithAdvance(t *testing.T) {
 	dlMgr := setupTestDownloaderManager(t, srv)
 
 	setAdvanceMinutes(t, db, 10)
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEnd := time.Now().Add(2 * time.Hour)
 	ids := make([]uint, 0, 3)
@@ -2057,7 +2052,7 @@ func TestRescheduleMissingFutureTorrents_RespectsBatchLimit(t *testing.T) {
 	defer srv.Close()
 	dlMgr := setupTestDownloaderManager(t, srv)
 
-	monitor := NewFreeEndMonitor(db.DB, dlMgr)
+	monitor := newTestFreeEndMonitor(t, db.DB, dlMgr)
 
 	freeEnd := time.Now().Add(2 * time.Hour)
 	const n = 5

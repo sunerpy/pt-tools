@@ -718,6 +718,16 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "cookie",
   },
   {
+    // 高清城市（issue #1078）：改过路由的 NexusPHP，登录 Cookie 照上游的 c_secure_*（采集时浏览器里没有 cf_clearance）
+    id: "hdcity",
+    name: "HDCiTY",
+    domains: ["hdcity.city", "hdcity.leniter.org", "hdcity.work"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
     // 葡萄（上海交大）是很老的 NexusPHP：issue #931 采集到的 Cookie 是 c_secure_uid、c_secure_pass，另有 c_secure_ssl、
     // c_secure_login 两个偏好，没有 c_secure_tracker_ssl，所以只要求登录用的这两个
     id: "sjtu",

@@ -1443,6 +1443,8 @@ func downloadWorker[T models.ResType](
 // /rss/download/{id}/{rsskey}/{filename}（filename 里可能有 /，如 FLAC 16/44.1），RSS 没有 enclosure。
 // guid 不是纯数字时，依次从 guid、<link>、附件里认种子页 /torrent/{id}、下载地址 /download/{id}/… 与
 // /rss/download/{id}/{rsskey}/…，认不出时照旧。
+// 改过路由的 NexusPHP 站点（HDCiTY，订阅格式没有核实）：guid 不是纯数字的种子编号时，依次从 <link>、附件、guid 里按定义的
+// 路由取（种子页 /t-{id}、下载地址 /download?id=），认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
@@ -1493,6 +1495,15 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 			return item.GUID
 		}
 		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaNexusPHP:
+		if def.NexusRoutes == nil || rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append(rssItemLinks(item), guid) {
 			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
 				return id
 			}

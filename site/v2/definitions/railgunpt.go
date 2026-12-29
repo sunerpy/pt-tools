@@ -56,8 +56,22 @@ var RailgunptDefinition = &v2.SiteDefinition{
 					"levelName", "joinTime", "lastAccessAt",
 				},
 			},
+			{
+				RequestConfig: v2.RequestConfig{URL: "/mybonus.php", ResponseType: "document"},
+				Fields:        []string{"bonusPerHour"},
+			},
 		},
 		Selectors: map[string]v2.FieldSelector{
+			// 魔力值页「每小时获得的合计魔力值」表格的「合计」一格（rowspan 跨过各奖励行）。上面「你当前每小时能获取X个魔力值」
+			// 只是基本奖励的基础魔力，有勋章、官种这类加成时比合计小；那句话在表格前面，不能和合计写成交替（正则取最左匹配）。
+			"bonusPerHour": {
+				Selector: []string{"#outer", "body"},
+				Attr:     "html",
+				Filters: []v2.Filter{
+					{Name: "regex", Args: []any{`(?:合计|合計|Total)</td>.*?<td rowspan="\d+">([\d.,]+)</td>`}},
+					{Name: "parseNumber"},
+				},
+			},
 			// info_block 里的用户链接是绝对地址（https://bilibili.download/userdetails.php?id=...）
 			"id": {
 				Selector: []string{

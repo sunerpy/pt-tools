@@ -76,6 +76,10 @@ func TestNavigationURL(t *testing.T) {
 		{"hddolby has no fallback", models.SiteSetting{}, &v2.SiteDefinition{ID: "hddolby", Schema: v2.SchemaHDDolby, URLs: []string{"https://x/"}}, id, "", false},
 		{"rousi has no fallback", models.SiteSetting{}, &v2.SiteDefinition{ID: "rousipro", Schema: v2.SchemaRousi, URLs: []string{"https://x/"}}, id, "", false},
 		{"no address", models.SiteSetting{}, &v2.SiteDefinition{ID: "x", Schema: v2.SchemaNexusPHP}, id, "", false},
+		// 改过路由的 NexusPHP 站点（HDCiTY）：个人页不是上游的表格写法，CloakBrowser 解析不了，不启用后备
+		{"routed nexusphp has no fallback", models.SiteSetting{}, &v2.SiteDefinition{
+			ID: "hdcity", Schema: v2.SchemaNexusPHP, URLs: []string{"https://hdcity.city/"}, NexusRoutes: &v2.NexusPHPRoutes{DetailPath: "/t-{id}"},
+		}, id, "", false},
 		// 首选地址（#1001）：与主通道一样访问用户选的那个地址；不在定义里的不用
 		{"nexusphp preferred url", models.SiteSetting{PreferredURL: "https://T.MIRROR.example"}, multiDef, id, "https://t.mirror.example/userdetails.php?id=93012", true},
 		{"preferred url beats api url", models.SiteSetting{APIUrl: "https://mirror.example/", PreferredURL: "https://t.mirror.example/"}, multiDef, id, "https://t.mirror.example/userdetails.php?id=93012", true},

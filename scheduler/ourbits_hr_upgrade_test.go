@@ -56,7 +56,7 @@ func TestOurBitsLegacyHRCleanupPreview(t *testing.T) {
 		assert.Empty(t, fake.removedBatch)
 	}
 	check()
-	m := NewFreeEndMonitor(db, nil)
+	m := newTestFreeEndMonitor(t, db, nil)
 	defer m.Stop()
 	m.archiveOldTorrents()
 	var count int64
@@ -82,7 +82,7 @@ func TestOurBitsLegacyHRArchiveRace(t *testing.T) {
 			require.NoError(t, db.Model(&row).UpdateColumn("has_hr", true).Error)
 		}
 	}))
-	m := NewFreeEndMonitor(db, nil)
+	m := newTestFreeEndMonitor(t, db, nil)
 	defer m.Stop()
 	m.archiveOldTorrents()
 	require.True(t, updated)

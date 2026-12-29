@@ -153,6 +153,11 @@ func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
 		if strings.HasSuffix(path, "/download.php") && numericID.MatchString(q.Get("id")) {
 			return q.Get("id"), true
 		}
+		// 改过路由的站点（HDCiTY 的 /download?id=…&cuhash=…）：按站点定义里的下载路径认
+		if r := def.NexusRoutes; r != nil && r.DownloadPath != "" && path == strings.TrimRight(r.DownloadPath, "/") &&
+			numericID.MatchString(q.Get("id")) {
+			return q.Get("id"), true
+		}
 	case SchemaUnit3D:
 		if m := unit3dDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
 			return m[1], true
@@ -195,11 +200,21 @@ func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
 // 另认几种架构的种子页面：FireFly（Star-space）视频区与音乐区的详情页（/p_torrent/video_detail.php?tid=、
 // /p_music/music_detail.php?tid=）与下载地址共用编号；猪猪的网页详情页 /detail/{id}、/torrents/{id} 与实验室接口的
 // /v1/api/torrents/{id}（它的订阅格式没有核实，guid 可能是详情页地址）；TTG 的种子页 /t/{id}/ 与 details.php?id=
-// （它的订阅格式也没有核实）；TorrentLeech 的种子页 /torrent/{id}。别的架构的详情页不认；
+// （它的订阅格式也没有核实）；TorrentLeech 的种子页 /torrent/{id}；改过路由的 NexusPHP 站点按定义里的详情路径认
+// （HDCiTY 的 /t-{id}）。别的架构的详情页不认；
 // 地址的主机不属于这个站点时返回 false。
 func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 	if id, ok := ParseDownloadURL(def, rawURL); ok {
 		return id, true
+	}
+	if def != nil && def.Schema == SchemaNexusPHP && def.NexusRoutes != nil {
+		u, err := url.Parse(strings.TrimSpace(rawURL))
+		if err == nil && u.Hostname() != "" && belongsToSite(def, strings.ToLower(u.Hostname())) {
+			if id := def.NexusRoutes.TorrentIDFromPath(u.String()); id != "" {
+				return id, true
+			}
+		}
+		return "", false
 	}
 	if def == nil || (def.Schema != SchemaFireFly && def.Schema != SchemaPigGo && def.Schema != SchemaTTG && def.Schema != SchemaTorrentLeech) {
 		return "", false

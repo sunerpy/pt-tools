@@ -100,6 +100,8 @@ func TestAttendanceDefinitions(t *testing.T) {
 			wantPath = "/attendance-ajax.php"
 		case "hdarea":
 			wantPath, wantMethod = "/sign_in.php?action=sign_in", http.MethodPost
+		case "hdcity":
+			wantPath = "/sign" // 改过路由：GET /sign 就签到（issue #1078）
 		}
 		assert.Equal(t, wantPath, cfg.Path, def.ID)
 		assert.Equal(t, wantMethod, cfg.Method, def.ID)
