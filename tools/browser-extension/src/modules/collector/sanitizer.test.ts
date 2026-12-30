@@ -841,7 +841,11 @@ describe("DirectLink：导出前检查的兜底", () => {
     ["参数名编码成 %6B", "https://h.example/dl.php?%6B=KKK0303abcd"],
     ["点写成 %2E", "https://h.example/dl%2Ephp?k=KKK0304abcd"],
   ])("%s", (_name, raw) => {
-    expect(scanTextForLeaks("page.html", sanitizeHtml(raw)).length).toBeGreaterThan(0);
+    // 要么脱敏清掉了 k 的值，要么导出前检查报出来：不会悄悄带进导出文件
+    const secret = /KKK030\dabcd/.exec(raw)?.[0] ?? "";
+    expect(secret).not.toBe("");
+    const out = sanitizeHtml(raw);
+    expect(!out.includes(secret) || scanTextForLeaks("page.html", out).length > 0).toBe(true);
   });
 
   it("已经脱敏的地址不报", () => {
@@ -850,19 +854,36 @@ describe("DirectLink：导出前检查的兜底", () => {
   });
 });
 
-// 第五轮评审：整段百分号编码的 JSON 里，%22 是字符串的边界：只清掉 dl.php 的查询串，后面的字段留着、解码后还是 JSON；
-// 导出前检查的宽松兜底不把 xdl.php 当成 dl.php
+// 第六轮评审：普通链接里 %22 可以是参数值的一部分，按它截断会留下尾巴；所以清到真正的边界为止。整段百分号编码的
+// JSON 里后面的字段会一起换掉（样本的结构坏了），换来的是凭据一个都不留；导出前的宽松兜底不把 xdl.php 当成 dl.php
 describe("DirectLink：编码的 JSON 与兜底的边界", () => {
-  it("编码的 JSON 解码后还是合法的 JSON", () => {
+  it("整段百分号编码的 JSON：凭据与后面的字段一起清掉，属性的引号留着", () => {
     const json = JSON.stringify({
       u: "https://h.example/dl.php?k=KKK0401abcd&d=DDD0402",
       caption: "it's ok",
     });
     const out = sanitizeHtml(`<div data-x="${encodeURIComponent(json)}">x</div>`);
-    const encoded = /data-x="([^"]*)"/.exec(out)?.[1] ?? "";
-    const decoded = JSON.parse(decodeURIComponent(encoded)) as { u: string; caption: string };
-    expect(decoded.u).not.toMatch(/KKK0401|DDD0402/);
-    expect(decoded.caption).toBe("it's ok");
+    expect(out).not.toMatch(/KKK0401|DDD0402/);
+    expect(out).toMatch(/data-x="[^"]*dl\.php%3FREMOVED[^"]*">x<\/div>/);
+  });
+
+  it("普通链接的参数值里有 %22：整段清掉，不留尾巴", () => {
+    const out = sanitizeHtml(`<a href="/dl.php?k=KKK0403abcd&amp;n=a%22b&amp;d=DDD0404">x</a>`);
+    expect(out).not.toMatch(/KKK0403|DDD0404/);
+    expect(out).toContain(`/dl.php?REMOVED">x</a>`);
+  });
+
+  it("值里有别的 dl.php 文件名：整段清掉", () => {
+    const out = sanitizeHtml(
+      `<a href="/dl.php?k=KKK0405abcd&amp;f=readme-dl.php&amp;d=DDD0406">x</a>`,
+    );
+    expect(out).not.toMatch(/KKK0405|DDD0406/);
+  });
+
+  it("内联 JSON：\\u002f 斜杠与编码的参数名 %6B 一起出现也认", () => {
+    const raw = String.raw`<script>var a = {"u":"https:\/\/h\u002fdl.php\u003f%6B=KKK0407abcd\u0026d=DDD0408"};</script>`;
+    expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
+    expect(sanitizeHtml(raw)).not.toMatch(/KKK0407|DDD0408/);
   });
 
   it("xdl.php 不报", () => {
@@ -896,5 +917,16 @@ describe("DirectLink：相邻的地址与正文", () => {
     expect(
       scanTextForLeaks("page.html", `<a href="rssdl.php?id=1&amp;k=abcdefgh123">x</a>`),
     ).toEqual([]);
+  });
+});
+
+// 第七轮：k 前面放很长的参数也认（整段只扫一遍、没有上限）；脱敏后导出前检查不报
+describe("DirectLink：k 前面很长", () => {
+  it("k 之前 5000 个字符的参数", () => {
+    const raw = `<a href="/dl.php?pad=${"a".repeat(5000)}&amp;k=KKK0601abcd&amp;d=DDD0602">x</a>`;
+    expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK0601|DDD0602/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
   });
 });

@@ -56,26 +56,28 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 /**
  * HDCiTY 详情页的 DirectLink（hctres.leniter.org/dl.php?k=…&d=…&u=…&v=…&c=…&t=…）：参数名都是单个字母，按名字认不出，
  * 页面自己写着「种子和链接包含通行证数据」。带 k 参数的 dl.php 地址整个查询串换成 REMOVED（issue #1078 的附件里它没有打码）；
- * 别的站点的 dl.php?id= 不动，交给按参数名的规则。导出前的检查（leak-scan）用同一套匹配，两边认的写法一样。
+ * 别的站点的 dl.php?id= 不动，交给按参数名的规则。导出前的检查（leak-scan）用同一套匹配，另有一条宽松兜底。
  *
  * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、JSON 的 \u002f；后面可以带一个 /（或 JSON 的 \/、%2F）
  * - 问号：? 或 %3F、JSON 的 \u003f
- * - 查询串到引号、空白、尖括号、#、&quot; 与 JSON 的 \" 这类转义的引号为止，编码的 %22、%3C、%3E 也算结尾（整段
- *   百分号编码的 JSON 里它们是字符串的边界）；&#38;、&#x26;、别的 % 写法（值里的 %27 是编码的撇号）、JSON 的 \uXXXX、
- *   \\、\/ 与别的反斜杠转义都算在里面；遇到下一个 dl.php 就停（前一个不带 k 的地址不吞掉后面的 DirectLink）
+ * - 先从 dl.php 一直认到真正的边界：原样的引号、空白、尖括号、#、&quot; 与 JSON 的 \" 这类转义的引号。%22、值里的 dl.php
+ *   都不算结尾。整段只扫一遍，没有长度上限，很长的怪输入也是线性的
+ * - 这一段里有 k 参数（k=、编码的 %6B=、%3D、\u003d，前面是 ?、&、&#38;、%26、%3F 这类分隔符）就整段换成 REMOVED：
+ *   前一个不带 k 的地址里嵌着 DirectLink 时一起清掉。宁可多清：整段百分号编码的 JSON 里后面的字段会一起换掉
  */
 const DL_PHP_PREFIX = String.raw`((?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<![\w.-]))dl\.php(?:\/|\\\/|%2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]))`;
-const DL_PHP_QUERY_BODY = String.raw`((?:(?!dl\.php)(?:\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\\\|\\[^"'\s<>u\\]|&#0*38;|&#[xX]0*26;|%(?!22|3[CcEe])|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\%]))+)`;
-const DL_PHP_SEP = String.raw`(?:^|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|%26)`;
-const DL_PHP_KEY_EQ = String.raw`k(?:=|%3[Dd]|\\u003[Dd])`;
+const DL_PHP_UNIT = String.raw`(?:&#0*38;|&#[xX]0*26;|\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\\\|\\[^"'\s<>u\\]|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\])`;
+const DL_PHP_SEP = String.raw`(?:^|[?]|%3[Ff]|\\u003[Ff]|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|%26)`;
+const DL_PHP_KEY_EQ = String.raw`(?:k|%6[Bb])(?:=|%3[Dd]|\\u003[Dd])`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
 const DL_PHP_KEY_VALUE = new RegExp(
   DL_PHP_SEP +
     DL_PHP_KEY_EQ +
-    String.raw`((?:\\\/|%(?!26)[0-9A-Fa-f]{2}|\\u(?!0026)[0-9A-Fa-f]{4}|[^&%\\])+)`,
+    String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|[^&?%\\])+)`,
   "gi",
 );
-const DL_PHP_URL = new RegExp(DL_PHP_PREFIX + DL_PHP_QUERY_BODY, "gi");
+/** dl.php 地址到边界为止的一整段（不管带不带 k）；带不带 k 另外看 */
+const DL_PHP_URL = new RegExp(DL_PHP_PREFIX + `(${DL_PHP_UNIT}+)`, "gi");
 
 /** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有 */
 export function dlPhpKeyValues(text: string): string[] {
