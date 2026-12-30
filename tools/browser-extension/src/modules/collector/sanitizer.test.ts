@@ -1900,3 +1900,85 @@ describe("DirectLink：换行隔开的值、正文引号后的参数与平方耗
     expect(performance.now() - t0).toBeLessThan(1500);
   });
 });
+
+// 第十七轮评审（两路）：引号后面参数超过 256 个字符；&equals;；c_secure_pass= 后面空格加引号；路径和查询值里都有双引号；
+// 中文参数名后面还有 k；查询串里嵌着不带 k 的 dl.php；引号里一串中间的 dl.php；object data；值里的 faq.php?；
+// title 里的「Link =」；末尾的 &amp;k=；单引号收尾后的 ===；ping 列表；脚本里叫 src 的变量；JSON 冒号旁的换行
+describe("DirectLink：第十七轮（两路）", () => {
+  it.each([
+    [
+      "引号后面参数超过 256 个字符",
+      `<p>https://h/dl.php?n=&quot;${"x".repeat(300)}&amp;k=KKK3801abcd&amp;d=DDD3802</p>`,
+    ],
+    ["&equals;", `<p>https://h/dl.php?n=&quot;x&quot;&amp;k&equals;KKK3803abcd</p>`],
+    ["路径和查询值里都有双引号", `<a href='/p"q/dl.php?n=a"b&k=KKK3804abcd&d=DDD3805'>x</a>`],
+    [
+      "路径和查询值里都有 &quot;",
+      `<a href="/p&quot;q/dl.php?n=a&quot;b&amp;k=KKK3806abcd&amp;d=DDD3807">x</a>`,
+    ],
+    ["中文参数名后面还有 k", `<p>https://h/dl.php?d=DDD3808&amp; 说明=x&amp;k=KKK3809abcd</p>`],
+    [
+      "查询串里嵌着编码的 dl.php",
+      `<td>https://hctres.x/dl.php?k=KKK3810abcd&amp;r=%2Fdl.php%3Fid%3D1&amp;d=DDD3811&amp;u=UUU3812</td>`,
+    ],
+    [
+      "查询串里嵌着原样的 dl.php",
+      `<p>https://h/dl.php?k=KKK3813abcd&r=/dl.php?id=1&d=DDD3814&u=UUU3815</p>`,
+    ],
+    [
+      "引号里一串中间的 dl.php",
+      `<a title="https://h/dl.php?d=DDD3816 &amp;k=KKK3817abcd&amp;r=/dl.php?x=1">x</a>`,
+    ],
+    ["object 的 data", `<object data="/dl.php?k=KKK3818abcd&n=a b.php?c=1&d=DDD3819"></object>`],
+    ["值里的 faq.php?", `<a title="/dl.php?d=DDD3820&amp;r=x faq.php?&amp;k=KKK3821abcd">x</a>`],
+    [
+      "title 里的「Link =」",
+      `<a title="Link = https://h/dl.php?d=DDD3822&amp; k=KKK3823abcd">x</a>`,
+    ],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK38|DDD38|UUU38/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("c_secure_pass= 后面隔着空格的引号值：值照样清掉", () => {
+    const out = sanitizeHtml(
+      `<p>https://h/dl.php?k=KKK3824abcd&amp; c_secure_pass= "CSP3825abcdef"</p>`,
+    );
+    expect(out).not.toMatch(/KKK3824|CSP3825/);
+  });
+
+  it("末尾的 &amp;k=：前面的参数照样清掉", () => {
+    expect(sanitizeHtml(`<p>https://h/dl.php?d=DDD3826&amp;k=</p>`)).toBe(
+      `<p>https://h/dl.php?REMOVED</p>`,
+    );
+  });
+
+  it("JSON 地址里冒号旁边的换行：后面的部分一起清掉", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?k=KKK3827abcd&d=DDD:\nX3828" }),
+    );
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED" });
+  });
+
+  it.each([
+    ["单引号收尾后的 ===", `x=function(e){return'/dl.php?id=1'===e?1:0};var y="/s?q=1&k=sort";`],
+    ["ping 是空白分开的地址列表", `<a ping="/dl.php?id=1 /s?q=1&k=sort" href="/a">x</a>`],
+    ["脚本里叫 src 的变量", `var src = "/dl.php?id=1 公开说明 /s?q=1&k=sort";`],
+  ])("不带 k 的 dl.php 原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("JSON 说明里没有查询串的帮助链接后面的公开参数留着", () => {
+    const note = "/dl.php?id=1 说明 https://help.example/page 后面 a&k=sortvalue";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ u: note })))).toEqual({ u: note });
+  });
+
+  it("紧凑脚本里很多带括号的字符串不按平方增长", () => {
+    const raw = `[${Array.from({ length: 12_000 }, (_, i) => `"(/dl.php?id=${i}"`).join(",")}]`;
+    const t0 = performance.now();
+    sanitizeHtml(raw);
+    scanTextForLeaks("page.html", raw);
+    expect(performance.now() - t0).toBeLessThan(1500);
+  });
+});
