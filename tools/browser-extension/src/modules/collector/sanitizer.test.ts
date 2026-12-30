@@ -1065,8 +1065,8 @@ describe("DirectLink：脚本、正文实体、JSON 里的 HTML、页面地址",
   it("正文里的 &quot; 是结尾，后面的说明留着", () => {
     const out = sanitizeHtml(`<p>dl.php?k=KKK1103abcd&quot; 公开说明</p>`);
     expect(out).not.toContain("KKK1103");
-    // 前面没有包着它的引号：清到空白为止（紧挨着的 &quot; 一起清掉），后面的说明留着
-    expect(out).toContain("dl.php?REMOVED 公开说明</p>");
+    // 前面没有包着它的引号：清到 &quot; 为止（第十五轮起 &quot; 本身留着），后面的说明留着
+    expect(out).toContain("dl.php?REMOVED&quot; 公开说明</p>");
   });
 
   it("JSON 字段里的 HTML 片段：属性的引号留着", () => {
@@ -1744,5 +1744,50 @@ describe("DirectLink：查询值里的 ?、实体、in 与布尔属性（第十�
       JSON.stringify({ u: "https://h/dl.php?k=KKK2909abcd\n下载说明：保留本段" }),
     );
     expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED\n下载说明：保留本段" });
+  });
+});
+
+// 第十五轮评审（Claude）：撇号收尾后面隔几个字符又是「&名字=」；正文里 k= 后面换行再接参数；编码的括号；
+// 引号里的说明文字后面没有收尾的地址；多字母参数名；不带分号的数字实体；不带引号的地址后面空格前的「名字=」
+describe("DirectLink：撇号、编码括号、正文引号与无分号实体（第十五轮 Claude）", () => {
+  it.each([
+    [
+      "撇号收尾后面是 ');&",
+      `<a href="Players'/dl.php?n=Players');&amp;k=KKK3101abcd&amp;u=UUU3102">x</a>`,
+    ],
+    [
+      "路径中间的撇号",
+      `<a href="https://h/Ocean's.Eleven/dl.php?d=Players'&amp;k=KKK3103abcd&amp;u=UUU3104">x</a>`,
+    ],
+    [
+      "正文里 k= 后面换行再接参数",
+      `<p>https://h/dl.php?k=\nKKK3105abcd&amp;d=DDD3106&amp;u=UUU3107</p>`,
+    ],
+    ["正文里换行后的 k%5B%5D=", `<p>https://h/dl.php?d=1&amp;\nk%5B%5D=KKK3108abcd</p>`],
+    ["正文里 &amp; 后面先是多字母参数", `<p>/dl.php?d=1&amp; kk=1&amp;k=KKK3109abcd</p>`],
+    ["不带分号的数字实体 &#38k", `<a href="/dl.php?d=DDD3110&#38k=KKK3111abcd">x</a>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK31|UUU31|DDD31/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("路径里有撇号：属性的收尾引号与后面的属性留着", () => {
+    expect(
+      sanitizeHtml(`<a href="/Ocean's/dl.php?k=KKK3112abcd&amp;u=UUU3113" alt='-'>x</a>`),
+    ).toBe(`<a href="/Ocean's/dl.php?REMOVED" alt='-'>x</a>`);
+  });
+
+  it("字符串里的说明文字后面接地址：字符串的收尾引号和后面的脚本留着", () => {
+    const js = `var a="复制 https://h/dl.php?k=KKK3114abcd";var b=1;`;
+    expect(sanitizeContent(js, "js")).toBe(`var a="复制 https://h/dl.php?REMOVED";var b=1;`);
+  });
+
+  it("不带引号的地址：等号后面隔着空格的值，名字留着交给按名字的规则", () => {
+    const out = sanitizeHtml(
+      `<a href=https://h/dl.php?k=KKK3115abcd&amp;c_secure_pass= "CSP3116abcdef">x</a>`,
+    );
+    expect(out).not.toMatch(/KKK3115|CSP3116/);
+    expect(out).toContain("dl.php?REMOVED&amp;c_secure_pass=");
   });
 });
