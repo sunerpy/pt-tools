@@ -113,23 +113,35 @@ func TestFreeEndMonitor_NoTimerAfterStop(t *testing.T) {
 	assert.NotContains(t, m.pendingTaskIDs(), uint(42))
 }
 
-// rescheduleLocked：先停掉已有的预约再登记，同一条记录只挂一个计时器；停止以后不登记
+// rescheduleLocked：处理期间别处登记了更早的预约（RSS 刷新到缩短了的免费期）就留着它；更晚的才换掉；
+// 同一条记录只挂一个计时器；停止以后不登记（第六轮评审）
 func TestFreeEndMonitor_RescheduleLocked(t *testing.T) {
 	m, _ := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
 	tor := models.TorrentInfo{ID: 51, Title: "r"}
+	early, late := time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
+
 	m.mu.Lock()
-	require.True(t, m.scheduleAtLocked(tor, time.Now().Add(time.Hour)))
+	require.True(t, m.scheduleAtLocked(tor, early))
+	kept := m.pendingTasks[tor.ID]
+	at, ok := m.rescheduleLocked(tor, late)
+	require.True(t, ok)
+	assert.True(t, at.Equal(early), "更早的预约留着")
+	assert.Same(t, kept, m.pendingTasks[tor.ID])
+
+	m.pendingTasks[tor.ID].deadline = late.Add(time.Hour) // 表里的比要登记的晚
 	old := m.pendingTasks[tor.ID]
-	require.True(t, m.rescheduleLocked(tor, time.Now().Add(2*time.Hour)))
-	cur := m.pendingTasks[tor.ID]
+	at, ok = m.rescheduleLocked(tor, late)
+	require.True(t, ok)
+	assert.True(t, at.Equal(late))
+	assert.NotSame(t, old, m.pendingTasks[tor.ID], "更晚的换掉")
 	m.mu.Unlock()
-	require.NotSame(t, old, cur)
-	assert.False(t, old.timer.Stop(), "原来的计时器已经停了")
+	assert.False(t, old.timer.Stop(), "换掉的计时器已经停了")
 
 	m.stopTimers()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	assert.False(t, m.rescheduleLocked(tor, time.Now().Add(time.Hour)), "停止以后不登记")
+	_, ok = m.rescheduleLocked(tor, time.Now().Add(time.Hour))
+	assert.False(t, ok, "停止以后不登记")
 }
 
 // 停止以后：推送后的预约（ScheduleTorrent）与到期处理失败的重试（markRetry）都不登记计时器
@@ -172,4 +184,48 @@ func TestFreeEndMonitor_HandleLaterDeadlineReschedules(t *testing.T) {
 	m.stopTimers()
 	m.handleFreeEndedTorrent(tor)
 	assert.Empty(t, m.pendingTaskIDs(), "停止以后不再登记")
+}
+
+// 到点处理读记录时免费还长、改期前 RSS 已按缩短的免费期登记了更早的预约：改期不把它换成按旧记录算的晚时刻
+func TestFreeEndMonitor_HandleKeepsEarlierRSSSchedule(t *testing.T) {
+	m, db := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	end := time.Now().Add(3 * time.Hour)
+	pushed := true
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "short", Title: "short", IsFree: true, FreeEndTime: &end, PauseOnFreeEnd: true,
+		DownloaderName: "qb1", DownloaderTaskID: "h-short", IsPushed: &pushed,
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+	shortened := time.Now().Add(30 * time.Minute)
+	// 模拟处理期间 RSS 登记的更早预约：处理开始时会从表里删掉自己的那个，这里在删之后、改期之前放进去
+	m.beforeReschedule = func() {
+		m.mu.Lock()
+		m.scheduleAtLocked(tor, shortened)
+		m.mu.Unlock()
+	}
+	m.handleFreeEndedTorrent(tor)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	require.Contains(t, m.pendingTasks, tor.ID)
+	assert.True(t, m.pendingTasks[tor.ID].deadline.Equal(shortened), "留着更早的预约")
+}
+
+// 周期巡检触发到期处理时，表里那条记录的预约（别处刚登记、还没到点）先停掉：处理完改期只剩一个计时器（第六轮评审）
+func TestFreeEndMonitor_HandleStopsPendingTimer(t *testing.T) {
+	m, db := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	end := time.Now().Add(3 * time.Hour)
+	pushed := true
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "one", Title: "one", IsFree: true, FreeEndTime: &end, PauseOnFreeEnd: true,
+		DownloaderName: "qb1", DownloaderTaskID: "h-one", IsPushed: &pushed,
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+	m.mu.Lock()
+	require.True(t, m.scheduleAtLocked(tor, time.Now().Add(time.Hour)))
+	pending := m.pendingTasks[tor.ID]
+	m.mu.Unlock()
+
+	m.handleFreeEndedTorrent(tor)
+	assert.False(t, pending.timer.Stop(), "原来挂着的计时器已经停了")
+	assert.Contains(t, m.pendingTaskIDs(), tor.ID, "处理完按记录改期")
 }
