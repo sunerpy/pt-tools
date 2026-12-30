@@ -2578,3 +2578,80 @@ describe("DirectLink：第二十二轮 Codex", () => {
     );
   });
 });
+
+// 第二十二轮评审（Claude）：引号值以 + : ( ; 结尾或以 ) ; + : 开头、值里有空格和反引号；c_secure 包在别的标签里、后面是 <br>；
+// 说明后面紧贴着的分隔符；多套几层的 &amp;；括号里单引号包着的值；"c_secure_pass=",b="x"；紧凑函数里另一个 return 的字符串
+describe("DirectLink：第二十二轮 Claude", () => {
+  const H = "https://hctres.leniter.org";
+  it.each([
+    ["值是 C++", `<p>${H}/dl.php?n="C++"&amp;k=KKK5301abcd&amp;d=DDD5302&amp;u=UUU5303</p>`],
+    [
+      "k 在前、值以冒号结尾",
+      `<p>${H}/dl.php?k=KKK5304abcd&amp;n="a:"&amp;d=DDD5305&amp;u=UUU5306</p>`,
+    ],
+    ["值里有空格", `<p>${H}/dl.php?n="电影 2024"&amp;k=KKK5307abcd&amp;d=DDD5308</p>`],
+    ["值以右括号开头", `<p>${H}/dl.php?n=")x"&amp;k=KKK5309abcd&amp;d=DDD5310</p>`],
+    ["值以分号开头", `<p>${H}/dl.php?n=";x"&amp;k=KKK5311abcd&amp;d=DDD5312</p>`],
+    ["值以加号开头", `<p>${H}/dl.php?n="+1"&amp;k=KKK5313abcd&amp;d=DDD5314</p>`],
+    ["值里有反引号", `<p>${H}/dl.php?n="a\`b"&amp;k=KKK5315abcd&amp;d=DDD5316</p>`],
+    ["说明后面紧贴着分隔符", `<p>${H}/dl.php?k=KKK5317abcd 说明&amp;d=DDD5318</p>`],
+    ["多套几层的 &amp;", `<p>${H}/dl.php?d=DDD5319 说明 &amp;amp;amp;k=KKK5320abcd</p>`],
+    ["括号里单引号包着的值", `[x](${H}/dl.php?k=KKK5321abcd&n='a)'&d=DDD5322)`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK53|DDD53|UUU53/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 说明里值是 C++", () => {
+    const note = `复制 ${H}/dl.php?n="C++"&k=KKK5323abcd&d=DDD5324 使用`;
+    const out = JSON.parse(sanitizeJsonText(JSON.stringify({ note }))).note;
+    expect(out).toBe(`复制 ${H}/dl.php?REMOVED 使用`);
+  });
+
+  it("括号里单引号没配上：还是按右括号收尾", () => {
+    expect(sanitizeHtml(`.a{background:url(/dl.php?k=KKK5325abcd&n='x);color:red}`)).toBe(
+      `.a{background:url(/dl.php?REMOVED);color:red}`,
+    );
+  });
+
+  it.each([
+    [
+      "<a>",
+      `<p>c_secure_pass=<a href="#">CSP5326abcd</a></p>`,
+      `<p>c_secure_pass=<a href="#">REMOVED</a></p>`,
+    ],
+    [
+      "<td>",
+      `<tr><td>c_secure_pass=<td>CSP5327abcd</td></tr>`,
+      `<tr><td>c_secure_pass=<td>REMOVED</td></tr>`,
+    ],
+    [
+      "<label>",
+      `<p>c_secure_pass=<label>CSP5328abcd</label></p>`,
+      `<p>c_secure_pass=<label>REMOVED</label></p>`,
+    ],
+    [
+      "后面是 <br>",
+      `<p>c_secure_pass=<b>CSP5329abcd<br></b></p>`,
+      `<p>c_secure_pass=<b>REMOVED<br></b></p>`,
+    ],
+  ])("c_secure 的值包在 %s 里", (_name, raw, expected) => {
+    expect(sanitizeHtml(raw)).toBe(expected);
+  });
+
+  it.each([
+    ["字符串收尾后面的另一个变量", `a="c_secure_pass=",b="x";`],
+    [
+      "紧凑函数里另一个 return 的字符串",
+      `function f(a){if(a){return"Download /dl.php?id=1"}return"&amp;k=sort"}`,
+    ],
+    [
+      "else 里的字符串",
+      `function f(a){if(a){return"Download /dl.php?id=1"}else{return"&amp;k=sort"}}`,
+    ],
+    ["拼接后面的字符串", `x="Download /dl.php?id=" + y + "&k=sort";`],
+  ])("原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+});
