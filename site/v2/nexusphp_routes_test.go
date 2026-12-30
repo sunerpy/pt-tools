@@ -324,6 +324,7 @@ func TestNexusPHPRoutes_RoutedDownloadMatches(t *testing.T) {
 		{"参数解析不了", "/t-5", "", "https://routed.example/download?id=5&cuhash=SECRET%zz", "", "参数解析不了"},
 		{"编号两次", "/t-5", "", "https://routed.example/download?id=5&id=6", "", "不是要下的种子"},
 		{"编号不同", "/t-5", "", "https://routed.example/download?id=6", "", "不是要下的种子"},
+		{"编号里编码进了凭据（不回显）", "/t-5", "", "https://routed.example/download?id=5%26cuhash%3DSECRET", "", "不是要下的种子"},
 		{"cuhash 两次", "/t-5", "", "https://routed.example/download?id=5&cuhash=a&cuhash=b", "", "多个 cuhash"},
 	}
 	for _, c := range cases {

@@ -128,6 +128,10 @@ func TestFetchUnified_RoutedSiteDownloadsByID(t *testing.T) {
 		models.RSSConfig{Name: "r2", URL: feedServerUnified(t, rssBody(unknown)).URL, Tag: "tv"}))
 	assert.Empty(t, site2.ids(), "认不出编号：不下载")
 	assert.Zero(t, site2.downloadCalls.Load())
+	assert.Zero(t, site2.detailCalls.Load(), "认不出编号：不取详情（guid 可能是带凭据的地址，不进日志）")
+	byHash, err := db.GetTorrentBySiteAndID("hdcity", ssHashGUID)
+	require.NoError(t, err)
+	assert.Nil(t, byHash, "认不出编号：不入库、不通知")
 }
 
 // UnifiedSiteImpl.DownloadTorrentByID 走真的 HDCiTY 驱动：先取 /t-<id>，再按「种子操作」按钮带 Cookie 下载、写文件

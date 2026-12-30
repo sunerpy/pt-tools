@@ -2045,7 +2045,8 @@ func (d *NexusPHPDriver) routedDownloadMatches(res NexusPHPResponse, downloadURL
 	}
 	ids := q["id"]
 	if len(ids) != 1 || ids[0] != want {
-		return "", fmt.Errorf("详情页的下载地址不是要下的种子（地址里是 %q，要下的是 %s），不下载", strings.Join(ids, ","), want)
+		// 不带地址里的 id：值里可能编码进了 &cuhash=…（解析得了、却连着凭据）
+		return "", fmt.Errorf("详情页的下载地址不是要下的种子（要下的是 %s），不下载", want)
 	}
 	// 照站点按钮的顺序拼（id 在前），不用 url.Values.Encode（按名字排序）
 	clean := "id=" + url.QueryEscape(want)

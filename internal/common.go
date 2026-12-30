@@ -1111,6 +1111,11 @@ func FetchAndDownloadFreeRSSUnified(ctx context.Context, m UnifiedPTSite, rssCfg
 			continue
 		}
 		item.GUID = rssItemGUID(siteDef, item)
+		if siteDef != nil && siteDef.NexusRoutes != nil && !rssNumericGUID.MatchString(strings.TrimSpace(item.GUID)) {
+			// 改过路由的站点只认站点的种子编号：认不出时（guid 可能是别的主机上带凭据的地址）不入库、不通知、不进日志
+			discarded++
+			continue
+		}
 		select {
 		case <-ctxWithTimeout.Done():
 			sLogger().Info("任务被取消")
@@ -1121,7 +1126,7 @@ func FetchAndDownloadFreeRSSUnified(ctx context.Context, m UnifiedPTSite, rssCfg
 		}
 	}
 	if discarded > 0 {
-		sLogger().Warnf("[RSS] 站点=%s, RSS=%s, 丢弃 %d 个无下载链接条目", siteName, rssCfg.Name, discarded)
+		sLogger().Warnf("[RSS] 站点=%s, RSS=%s, 丢弃 %d 个无下载链接或认不出种子编号的条目", siteName, rssCfg.Name, discarded)
 	}
 	close(torrentChan)
 	wg.Wait()
