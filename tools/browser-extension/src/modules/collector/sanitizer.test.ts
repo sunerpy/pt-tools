@@ -2379,3 +2379,93 @@ describe("DirectLink：第二十轮 Claude", () => {
     ).toEqual([]);
   });
 });
+
+// 第二十一轮评审（Codex）：脚本里另一个变量的字符串；Cookie 拼接脚本；地址里 c_secure_uid 后面的参数；往后看的位置弄乱共用的缓存；
+// 隔着空行的说明；括号里实体引号包着的值；<br> 后面的文字；空行后面的标题；导出前检查跨空行、跨别的地址；[HD] 标题；值里的 &amp;
+describe("DirectLink：第二十一轮 Codex", () => {
+  it.each([
+    ["脚本里另一个变量的字符串", `const label="Download /dl.php?id=1",sort="&k=sort";`],
+    [
+      "Cookie 拼接脚本",
+      `document.cookie = "c_secure_pass=" + encodeURIComponent(value) + "; path=/";`,
+    ],
+    ["<br> 后面的文字", `<p>Empty value: c_secure_pass=<br>Instructions for setup</p>`],
+    ["隔着空行的说明", `<pre>GET /dl.php?id=1\n\nSearch options: q=title &amp; k=sort</pre>`],
+  ])("原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("JSON 说明里隔着空行的说明原样留着", () => {
+    const note = "GET /dl.php?id=1\n\nSearch options: q=title & k=sort";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ note }))).note).toBe(note);
+  });
+
+  it("地址里 c_secure_uid 后面的参数留着", () => {
+    expect(sanitizeUrl("https://t.example/prefs?c_secure_uid=42&sort=title&page=2")).toBe(
+      "https://t.example/prefs?c_secure_uid=REMOVED&sort=title&page=2",
+    );
+    expect(sanitizeHtml(`<a href="/prefs?c_secure_uid=42&amp;sort=title&amp;page=2">x</a>`)).toBe(
+      `<a href="/prefs?c_secure_uid=REMOVED&amp;sort=title&amp;page=2">x</a>`,
+    );
+  });
+
+  it("c_secure 值里的 &amp; 一起清掉", () => {
+    expect(sanitizeHtml(`<p>c_secure_pass=ab&amp;CSP5001cd; x</p>`)).toBe(
+      `<p>c_secure_pass=REMOVED; x</p>`,
+    );
+  });
+
+  it("往后看过的位置不影响后面的地址", () => {
+    const raw = `<p>First /dl.php?id=1 then /dl.php?k=REMOVED read the public manual today</p>`;
+    expect(sanitizeHtml(raw)).toBe(
+      `<p>First /dl.php?id=1 then /dl.php?REMOVED read the public manual today</p>`,
+    );
+  });
+
+  it.each([
+    [
+      "CSS",
+      `<style>.i{background:url(/dl.php?k=KKK5002abcd&n=&quot;x&quot;&d=DDD5003);color:red}</style>`,
+      `<style>.i{background:url(/dl.php?REMOVED);color:red}</style>`,
+    ],
+    [
+      "Markdown",
+      `[Download](/dl.php?k=KKK5004abcd&n=&quot;x&quot;&d=DDD5005)[Help](/docs)`,
+      `[Download](/dl.php?REMOVED)[Help](/docs)`,
+    ],
+    [
+      "值里的右括号",
+      `[x](/dl.php?k=KKK5006abcd&n="a)"&d=DDD5007) 后面`,
+      `[x](/dl.php?REMOVED) 后面`,
+    ],
+  ])("括号里引号包着的值：%s", (_name, raw, expected) => {
+    expect(sanitizeHtml(raw)).toBe(expected);
+  });
+
+  it("JSON 说明里空行后面的标题留着", () => {
+    const u = "https://h/dl.php?k=KKK5008abcd\n\nSize: 12 MB";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ u }))).u).toBe(
+      "https://h/dl.php?REMOVED\n\nSize: 12 MB",
+    );
+  });
+
+  it("[HD] 标题后面的参数清掉", () => {
+    const out = sanitizeHtml(
+      `<p>https://h/dl.php?k=KKK5009abcd&amp;n="[HD]Movie"&amp;d=DDD5010</p>`,
+    );
+    expect(out).not.toMatch(/KKK50|DDD50/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("导出前检查不越过空行和别的地址", () => {
+    expect(
+      scanTextForLeaks(
+        "faq.html",
+        `<pre>/dl.php?id=1\n\nGET /search?q=books&amp;k=published</pre>`,
+      ),
+    ).toEqual([]);
+    expect(
+      scanTextForLeaks("faq.html", `<p>/dl.php?id=1 搜索 /search?q=books &amp; k=published</p>`),
+    ).toEqual([]);
+  });
+});

@@ -846,19 +846,23 @@ const IPV6_PATTERN: RegExp = (() => {
 const C_SECURE_NAMES = ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl", "c_secure_login"];
 /** 实体写的引号 */
 const C_SECURE_QUOTE = String.raw`(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)`;
-/** 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止（Cookie 值里可以有 &） */
-const C_SECURE_VALUE = String.raw`[^;\s<>"'\x60\\]+`;
+/**
+ * 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止。Cookie 值里可以有 &（ab&cd、页面里写成 ab&amp;cd），后面接着
+ * 「名字=」或 &#… 时是地址里的分隔符（c_secure_uid=42&sort=title、42&amp;sort=），值到此为止
+ */
+const C_SECURE_VALUE = String.raw`(?:[^;\s<>"'\x60\\&]|&amp;(?![\w.%[\]-]{1,40}=)|&(?!amp;|#|[\w.%[\]-]{1,40}=))+`;
 
 /**
  * c_secure_* 的值：引号（原样、实体、转义的 \" \'）包着的整个换掉，引号里前后可以有空格；没有收尾引号时换到值的结尾。
- * 后面是「引号+引号」的字符串拼接时不在这里换（下面的拼接规则只换值，脚本还能解析）
+ * 后面是「引号 + …」的字符串拼接时不在这里换（"c_secure_pass=" + encodeURIComponent(v) 原样留着；拼的是字面值时下面的规则
+ * 只换值，脚本还能解析）
  */
 function cSecurePattern(name: string): RegExp {
   const q = C_SECURE_QUOTE;
   const v = C_SECURE_VALUE;
   return new RegExp(
-    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*\+\s*\\?["'\x60])` +
-      String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|(?:(?:${q}|["']|\\["'])\s*)?${v})`,
+    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*\+)` +
+      String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|(?:${q}|["']|\\["'])?${v})`,
     "gi",
   );
 }
@@ -879,11 +883,13 @@ export const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }>
     ),
     replacement: "$1$2REMOVED",
   },
-  // 值包在行内标签里（c_secure_pass=<b>值</b>）：只换值，标签留着
+  // 值包在行内标签里（c_secure_pass=<b>值</b>）：只换值，标签留着。只认 b、code 这类包文字的标签，值后面要紧跟收尾的
+  // </…>（<br>后面的下一行文字不是值）
   {
     pattern: new RegExp(
-      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<[A-Za-z][\w-]{0,15}(?:\s[^<>]{0,100})?>\s*){1,3}(?:${C_SECURE_QUOTE}|["'])?\s*)` +
-        C_SECURE_VALUE,
+      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<(?:b|strong|i|em|u|s|code|kbd|samp|tt|var|span|mark|font|small|big)(?:\s[^<>]{0,100})?>\s*){1,3}(?:(?:${C_SECURE_QUOTE}|["'])\s*)?)` +
+        C_SECURE_VALUE +
+        String.raw`(?=(?:${C_SECURE_QUOTE}|["'])?\s*<\/)`,
       "gi",
     ),
     replacement: "$1$2REMOVED",
