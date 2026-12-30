@@ -170,28 +170,21 @@ const RAW_PARAM = new RegExp(
   "gi",
 );
 /**
- * 「&名字=」前面紧挨着的是另一个字符串开头的引号：引号前面是 : , ; ( [ { ? +（{s:"&k=…、"a","&k=…、?a:"&k=…），或者是
- * 「;名字=」「,名字=」（+b;c="&k=…）。值里 Base64 的「YWJj=="&k=…」不算
- */
-const OPENING_QUOTE_BEFORE = String.raw`(?<![:,;([{?+](?:"|&quot;|&#0*34;|&#[xX]0*22;|\\"))(?<![;,]\s*[\w$]{1,40}=(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\"))`;
-/**
- * 正文里双引号后面接着的还是查询串：值（地址里会有的字符、{}[]，可以再有一个收尾引号）后面紧跟「&名字=」；");location… 不算。
- * 等号后面紧跟引号的（,sort="&k=…）是脚本里另一个变量，不算；「&名字=」前面紧挨着的引号前面是 : , ( 这类（{s:"&k=…、"a","&k=…）时
- * 那个引号是另一个字符串的开头，也不算
+ * 正文里双引号后面接着的还是查询串：值（地址里会有的字符、{}[]，可以再有一个收尾引号）后面紧跟「&名字=」。
+ * 引号后面紧跟 ) ; , . : } ] ? + | 的是字符串的收尾（");location…、",sort="&k=…、"},{s:"&k=…、",{query:"…&k=…、"?a:"&k=…），不算
  */
 const QUOTE_CONTINUES = new RegExp(
-  String.raw`^(?:[\w%~.!*+,:@/$[\]{}-]|=(?!"|&quot;|&#0*34;|&#[xX]0*22;|\\")|"|&quot;|&#0*34;|&#[xX]0*22;|\\"){0,2048}` +
-    OPENING_QUOTE_BEFORE +
+  String.raw`^(?![);,.:}\]?+|])(?:[\w%~.!*+,:@/$=[\]{}-]|"|&quot;|&#0*34;|&#[xX]0*22;|\\"){0,2048}` +
     `(?:${RAW_PARAM.source})`,
   "i",
 );
 /**
- * 等号后面紧跟的双引号是值的开头（n="电影"&k=…、n=&quot;a?b&quot;&amp;d=…、n="[HD]x"）：到下一个双引号之前什么字符都可以
- * （不越过空白、尖括号和反引号），那个引号后面紧跟「&名字=」就还在地址里。引号后面紧跟 ) ; , . } ] 的是字符串的收尾
- * （"…?id=");…、".concat(、"},{…）
+ * 等号后面紧跟的双引号是值的开头（n="电影"&k=…、n=&quot;a?b&quot;&amp;d=…、n="[HD]x"、n="a:"）：到下一个双引号之前什么字符都
+ * 可以（不越过空白、尖括号和反引号），那个引号后面紧跟「&名字=」就还在地址里。引号后面紧跟 ) ; , . : } ] ? + | & 的是字符串的
+ * 收尾（"…?id=");…、".concat(、"},{…、"?a:"&k=…、"+b;c="&k=…）
  */
 const QUOTED_VALUE_CONTINUES = new RegExp(
-  String.raw`^(?![);,.}\]])[^\s<>"\x60]{0,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")${OPENING_QUOTE_BEFORE}(?:${RAW_PARAM.source})`,
+  String.raw`^(?![);,.:}\]?+|&])[^\s<>"\x60]{0,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")(?:${RAW_PARAM.source})`,
   "i",
 );
 /** DirectLink 自己的一个字母的参数名：k、d、u、v、c、t，也认 %64、%2564、\u0064、\x64 这类写法（PHP 会解开） */
@@ -569,6 +562,8 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         let j = end;
         while (j < stop && /\s/.test(text[j])) j++;
         if (j >= stop || text[j] === "<" || text[j] === ">") break;
+        // 隔着空行的是另一段：隔着说明往后接的两种都不越过它
+        const blankBefore = /\n[^\S\n]*\n/.test(text.slice(end, j));
         const raw = text.slice(j, wordEnd(j));
         if (!raw) break;
         const next = decodeForKey(raw);
@@ -585,7 +580,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         // 分隔符后面先是一串说明（中文参数名 名字=x），再隔着空白是以分隔符开头的参数（&amp;k=…）：也接着清
         // 这一段已经有 k 时，中间可以隔着最多 8 串说明（&amp; 名字 说明 &amp;d=D），没有 k 时只隔一串
         let bridgeEnd = -1;
-        if (!goOn && afterSep) {
+        if (!goOn && afterSep && !blankBefore) {
           let n2 = j + raw.length;
           for (let hop = 0; hop < (hasKeyNow() ? 8 : 1); hop++) {
             const gapStart = n2;
@@ -605,7 +600,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         // 说明后面以分隔符结尾的一串再接 DirectLink 自己的参数（k=K 说明 &amp; d=D，PHP 会去掉名字前面的空格）：这一段已经
         // 有 k 时隔着最多 8 串，接上的是 k 时隔着最多 2 串，清到那个分隔符为止，下一圈从参数接着看。不越过另一个地址
         // （有自己的 ?，后面的参数是它的）和空行
-        if (!goOn && bridgeEnd === -1) {
+        if (!goOn && bridgeEnd === -1 && !blankBefore) {
           let s2 = j;
           let e2 = j + raw.length;
           let w2 = next;
@@ -671,6 +666,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       let prevEnd = space; // 上一串的结尾（相对 queryStart）
       let prevIn = true; // 上一串算不算地址里的（第一个空白前面那串算）
       let bareSepBefore = false; // 上一串不算地址里的、以分隔符结尾（说明 &amp;、说明&amp;）
+      let regionKey: boolean | undefined; // 第一次隔着空行时这一段有没有 k（只算一次）
       for (const run of region.slice(space).matchAll(QUOTED_WORD)) {
         const at = space + run.index;
         // 只隔着 \t \n \r、两边都是地址字符：浏览器解析地址时去掉它们，前后是同一串（k=AAAA\nBBBB）
@@ -682,6 +678,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           JOIN_CHAR.test(region[prevEnd - 1] ?? "") &&
           JOIN_CHAR.test(run[0][0]) &&
           (!/\n[\t\r]*\n/.test(gap) || /^[\w%~.+/=-]+$/.test(run[0]));
+        // 隔着空行、又不是接着的值：这一段到这里还没有 k 时，后面是另一段文字（另一段里的 &k=… 不算这个地址的）
+        if (!joined && /\n[^\S\n]*\n/.test(gap)) {
+          regionKey ??= DL_PHP_KEY_PARAM.test(decodeForKey(region.slice(0, keep)));
+          if (!regionKey) break;
+        }
         prevEnd = at + run[0].length;
         const word = decodeForKey(run[0]);
         const sep = word.search(DL_PHP_INNER_SEP);

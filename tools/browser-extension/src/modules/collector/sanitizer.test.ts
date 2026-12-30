@@ -2532,3 +2532,49 @@ describe("DirectLink：第二十一轮 Claude", () => {
     expect(sanitizeHtml(raw)).toBe(raw);
   });
 });
+
+// 第二十二轮评审（Codex）：紧凑脚本里下一个对象字符串中的 &k=；正文、JSON 说明里隔着空行的另一段；导出前检查不越过 &#63;；
+// 以及按引号前面的标点判断「另一个字符串的开头」带来的漏清（值以 : , ; 结尾）
+describe("DirectLink：第二十二轮 Codex", () => {
+  it.each([
+    ["下一个对象的字符串", `const menu=["Download /dl.php?id=1",{query:"view=list&k=sort"}];`],
+    ["对象的键", `const m={"Download /dl.php?id=1":{query:"view=list&k=sort"}};`],
+    ["隔着空行的另一段", `<pre>GET /dl.php?id=1\n\nSort: &amp;k=title</pre>`],
+  ])("原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it.each([
+    ["GET 开头", "GET /dl.php?id=1\n\nSort: &k=title"],
+    ["Download: 开头", "Download: /dl.php?id=1\n\nSort: &k=title"],
+  ])("JSON 说明里隔着空行的另一段原样留着：%s", (_name, note) => {
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ note }))).note).toBe(note);
+  });
+
+  it("JSON 地址里隔着空行的 k 照样清掉", () => {
+    const u = "https://h/dl.php?d=DDD5201\n\n&k=KKK5202abcd";
+    expect(sanitizeJsonText(JSON.stringify({ u }))).not.toMatch(/KKK52|DDD52/);
+  });
+
+  it("导出前检查不越过别的地址的 &#63;", () => {
+    const raw = `<p>下载 dl.php?id=42 搜索 /search&#63;q=1&amp;&#107;&#61;published</p>`;
+    expect(scanTextForLeaks("faq.html", raw)).toEqual([]);
+  });
+
+  it.each([
+    ["值以冒号结尾", `<p>https://h/dl.php?n="a:"&amp;k=KKK5203abcd&amp;d=DDD5204</p>`],
+    ["值以逗号结尾", `<p>https://h/dl.php?n="a,"&amp;k=KKK5205abcd&amp;d=DDD5206</p>`],
+    ["值像另一句", `<p>https://h/dl.php?n="a;b="&amp;k=KKK5207abcd&amp;d=DDD5208</p>`],
+    ["k 后面的引号值", `<p>https://h/dl.php?k=KKK5209abcd"x:"&amp;d=DDD5210</p>`],
+  ])("引号值后面的参数清掉：%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK52|DDD52/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("c_secure 的值和说明在同一个行内标签里：只换值", () => {
+    expect(sanitizeHtml(`<p>c_secure_pass=<b>CSP5211abcd 说明</b></p>`)).toBe(
+      `<p>c_secure_pass=<b>REMOVED 说明</b></p>`,
+    );
+  });
+});

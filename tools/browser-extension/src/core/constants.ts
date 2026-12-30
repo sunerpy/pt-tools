@@ -885,13 +885,13 @@ export const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }>
     ),
     replacement: "$1$2REMOVED",
   },
-  // 值包在行内标签里（c_secure_pass=<b>值</b>）：只换值，标签留着。只认 b、code 这类包文字的标签，值后面要紧跟收尾的
-  // </…>（<br>后面的下一行文字不是值）
+  // 值包在行内标签里（c_secure_pass=<b>值</b>、<code>值; path=/</code>、<b>值 说明</b>）：只换值，标签留着。只认 b、code 这类
+  // 包文字的标签（<br> 后面的下一行文字不是值），值后面是空白、分号或收尾的 </…>
   {
     pattern: new RegExp(
       String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<(?:b|strong|i|em|u|s|code|kbd|samp|tt|var|span|mark|font|small|big)(?:\s[^<>]{0,100})?>\s*){1,3}(?:(?:${C_SECURE_QUOTE}|["'])\s*)?)` +
         C_SECURE_VALUE +
-        String.raw`(?=(?:${C_SECURE_QUOTE}|["'])?\s*<\/)`,
+        String.raw`(?=(?:${C_SECURE_QUOTE}|["'])?(?:[\s;]|<\/|$))`,
       "gi",
     ),
     replacement: "$1$2REMOVED",
