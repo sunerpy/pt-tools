@@ -529,9 +529,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       const limit = Math.min(wholeValue ? text.length : plainEnd(queryStart), stop);
       // track：认引号包着的值；值的引号到 limit 都没配上时（n='abc)）不认值再扫一遍
       const scanParen = (track: boolean): number => {
+        // 认值的这一遍不越过下一个 dl.php：值里藏着的 ) 让深度回不到 0 时，很多这样的串连在一起也不至于每一段都扫到底
+        const until = track ? Math.min(limit, nextDlPhp(queryStart)) : limit;
         let inValue = ""; // 正在哪一种引号包着的值里（"、'）
         let values = 0; // 引号包着的值最多认 8 个：很多这样的串连在一起时不至于每一段都扫到底
-        for (let d = 0, j = queryStart; j < limit; j++) {
+        for (let d = 0, j = queryStart; j < until; j++) {
           const esc = text[j] === "\\" ? 1 : 0;
           const ent =
             text[j] === "&" ? (PAREN_QUOTE_ENTITY.exec(text.slice(j, j + 12))?.[0] ?? "") : "";
@@ -666,8 +668,8 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         let j = end;
         while (j < stop && /\s/.test(text[j])) j++;
         if (j >= stop || text[j] === "<" || text[j] === ">") break;
-        // 隔着空行的是另一段：隔着说明往后接的两种都不越过它
-        const blankBefore = /\n[^\S\n]*\n/.test(text.slice(end, j));
+        // 隔着空行的是另一段：这一段还没有 k 时，隔着说明往后接的几种都不越过它（已经有 k 时照旧往后清 d、u）
+        const blankBefore = /\n[^\S\n]*\n/.test(text.slice(end, j)) && !hasKeyNow();
         const raw = text.slice(j, wordEnd(j));
         if (!raw) break;
         const next = decodeForKey(raw);

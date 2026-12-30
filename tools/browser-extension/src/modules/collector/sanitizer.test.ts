@@ -2716,3 +2716,32 @@ describe("DirectLink：第二十三轮 Codex", () => {
     expect(sanitizeHtml(raw)).toBe(`<p>c_secure_pass=REMOVED; x</p>`);
   });
 });
+
+// 第二十三轮评审（Claude）：括号里单引号值藏着 ) 的串连在一起时两遍扫描是平方耗时；这一段已经有 k 时空行后面的 d 照样清
+describe("DirectLink：第二十三轮 Claude", () => {
+  it.each([
+    ["正文", () => sanitizeHtml("(/dl.php?n='a)'&amp;".repeat(10_000))],
+    [
+      "JSON 地址",
+      () =>
+        sanitizeJsonText(JSON.stringify({ u: `https://h/x?${"(/dl.php?n='a)'&".repeat(12_500)}` })),
+    ],
+    ["页面地址", () => sanitizeUrl(`https://h/x?${"(/dl.php?n='a)'&".repeat(12_500)}`)],
+  ])("括号里单引号值藏着 ) 的很多串不卡住：%s", (_name, run) => {
+    const t0 = performance.now();
+    run();
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+
+  it.each([["<pre>", `<pre>https://h/dl.php?k=KKK5501abcd\n\n说明 &amp;d=DDD5502</pre>`]])(
+    "已经有 k 时空行后面的 d 照样清：%s",
+    (_name, raw) => {
+      expect(sanitizeHtml(raw)).not.toMatch(/KKK55|DDD55/);
+    },
+  );
+
+  it("JSON 说明里已经有 k 时空行后面的 d 照样清", () => {
+    const note = "复制 https://h/dl.php?k=KKK5503abcd\n\n说明 &d=DDD5504";
+    expect(sanitizeJsonText(JSON.stringify({ note }))).not.toMatch(/KKK55|DDD55/);
+  });
+});
