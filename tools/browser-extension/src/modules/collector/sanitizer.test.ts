@@ -725,11 +725,21 @@ describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
     expect(sanitizeHtml(`<a href="xdl.php?k=KEEP0001">x</a>`)).toContain("xdl.php?k=KEEP0001");
   });
 
-  it("属性里 &quot; 包着的 JSON 不被吞掉", () => {
+  // 第八轮评审：属性值里的 &quot; 是值的一部分，不算结尾（不然 k 在 &quot; 后面时清不掉、检查也不报）。
+  // 属性里的 JSON 从 DirectLink 起到属性结束一起换掉，属性的引号和标签留着
+  it("属性里 &quot; 包着的 JSON：清到属性结尾，属性的引号留着", () => {
     const raw = `<div data-x="{&quot;u&quot;:&quot;/dl.php?k=KKK0008&amp;d=1&quot;,&quot;n&quot;:2}">x</div>`;
     const out = sanitizeHtml(raw);
     expect(out).not.toContain("KKK0008");
-    expect(out).toContain(`/dl.php?REMOVED&quot;,&quot;n&quot;:2}">x</div>`);
+    expect(out).toContain(`/dl.php?REMOVED">x</div>`);
+  });
+
+  it("属性里 k 在 &quot; 后面也清掉", () => {
+    const raw = `<a href="/dl.php?d=&quot;x&quot;&amp;k=KKK0009abcd&amp;u=UUU0010">x</a>`;
+    expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK0009|UUU0010/);
+    expect(out).toContain(`/dl.php?REMOVED">x</a>`);
   });
 });
 
@@ -975,4 +985,57 @@ describe("DirectLink：引号所在处与别的写法", () => {
     const raw = `<a href="/dl.php?id=42&amp;title=FAQ?k=public&amp;page=2">x</a>`;
     expect(sanitizeHtml(raw)).toContain("dl.php?id=42&amp;title=FAQ?k=public&amp;page=2");
   });
+});
+
+// 第八轮评审：JSON 导出（值已解出来）、HTML 属性里的反斜杠不是转义、嵌在 passkey= 的值里、\x6b 与文件名后的转义斜杠；
+// 别的站点 token 的值里写着 readme-dl.php 不算 DirectLink
+describe("DirectLink：JSON 导出与别的写法", () => {
+  it.each([
+    ["对象字段", { u: "https://h/dl.php?d=it's&k=KKK0901abcd&u=UUU0902" }],
+    ["数组元素", ["https://h/dl.php?d=it's&k=KKK0903abcd&u=UUU0904"]],
+    ["顶层字符串", "https://h/dl.php?d=it's&k=KKK0905abcd&u=UUU0906"],
+  ])("JSON：%s", (_name, value) => {
+    const out = sanitizeJsonText(JSON.stringify(value));
+    expect(out).not.toMatch(/KKK09|UUU09/);
+    expect(scanTextForLeaks("api.json", out)).toEqual([]);
+    expect(() => JSON.parse(out)).not.toThrow();
+  });
+
+  it.each([
+    [
+      "HTML 属性末尾的反斜杠",
+      String.raw`<a title="a\" href="/dl.php?k=KKK0907abcd&amp;u=UUU0908">x</a>`,
+    ],
+    [
+      "嵌在 passkey= 的值里",
+      String.raw`<a href="/go.php?passkey=https://h/dl.php?k=KKK0909abcd&amp;u=UUU0910">x</a>`,
+    ],
+    [
+      "k 写成 \\x6b",
+      String.raw`<script>var u = "https://h/dl.php?\x6b=KKK0911abcd&u=UUU0912";</script>`,
+    ],
+    [
+      "文件名后的 \\u002f",
+      String.raw`{"u":"https:\/\/h\/dl.php\u002f?k=KKK0913abcd\u0026u=UUU0914"}`,
+    ],
+  ])("%s", (_name, raw) => {
+    expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK09|UUU09/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("别的站点 token 的值里写着 readme-dl.php，不整串清掉", () => {
+    const raw = `<a href="/dl.php?id=42&amp;token=TOK0915abcdef&amp;help=readme-dl.php?k=x&amp;page=2">x</a>`;
+    const out = sanitizeHtml(raw);
+    expect(out).toContain("dl.php?id=42&amp;token=REMOVED");
+    expect(out).toContain("page=2");
+  });
+});
+
+// 第八轮评审（Claude）：查询串开头多一个 ?（dl.php??k=）也认
+it("DirectLink：dl.php??k= 也清掉", () => {
+  const out = sanitizeHtml(`<a href="/dl.php??k=KKK1001abcd&amp;u=UUU1002">x</a>`);
+  expect(out).not.toMatch(/KKK1001|UUU1002/);
+  expect(scanTextForLeaks("page.html", out)).toEqual([]);
 });
