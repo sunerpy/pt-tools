@@ -2286,3 +2286,96 @@ describe("DirectLink：第二十轮 Codex", () => {
     );
   });
 });
+
+// 第二十轮评审（Claude）：正文里等号后面引号包着的值（n="电影"、n="a?b"、&quot;电影&quot;、\"电影\"）；说明后面单独的分隔符再接
+// DirectLink 的参数（说明 &amp; k=…）；c_secure 的转义引号、行内标签、引号里的空格和字符串拼接；正文里隔着说明的 k 由导出前检查报出来
+describe("DirectLink：第二十轮 Claude", () => {
+  const H = "https://hctres.leniter.org";
+  it.each([
+    ["值是中文", `<p>${H}/dl.php?n="电影"&amp;k=KKK4901abcd&amp;d=DDD4902</p>`],
+    ["值里有问号", `<p>${H}/dl.php?n="a?b"&amp;k=KKK4903abcd&amp;d=DDD4904</p>`],
+    ["值里有括号", `<p>${H}/dl.php?n="(x)"&amp;k=KKK4905abcd&amp;d=DDD4906</p>`],
+    ["值里有撇号", `<p>${H}/dl.php?n="it's"&amp;k=KKK4907abcd&amp;d=DDD4908</p>`],
+    ["值里有分号", `<p>${H}/dl.php?n="a;b"&amp;k=KKK4909abcd&amp;d=DDD4910</p>`],
+    ["实体引号", `<p>${H}/dl.php?n=&quot;电影&quot;&amp;k=KKK4911abcd&amp;d=DDD4912</p>`],
+    ["k 在前面", `<p>${H}/dl.php?k=KKK4913abcd&amp;n="电影"&amp;d=DDD4914&amp;u=UUU4915</p>`],
+    ["表格", `<td>${H}/dl.php?k=KKK4916abcd&n="x(1)"&d=DDD4917&u=UUU4918</td>`],
+    ["textarea", `<textarea>${H}/dl.php?k=KKK4919abcd&amp;n="电影"&amp;d=DDD4920</textarea>`],
+    [
+      '脚本注释里的 \\"',
+      `<script>// ${H}/dl.php?k=KKK4921abcd&n=\\"电影\\"&d=DDD4922&u=UUU4923\nvar a=1;</script>`,
+    ],
+  ])("等号后面引号包着的值：%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK49|DDD49|UUU49/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 说明里等号后面转义引号包着的值", () => {
+    const raw = JSON.stringify({ note: `复制 ${H}/dl.php?k=KKK4924abcd&n="电影"&d=DDD4925 使用` });
+    const out = sanitizeJsonText(raw);
+    expect(out).not.toMatch(/KKK49|DDD49/);
+    expect(JSON.parse(out).note).toMatch(/ 使用$/);
+  });
+
+  it.each([
+    ["字符串收尾后面的脚本", `alert("Download /dl.php?id=");location.search+="&k=sort";`],
+    ["字符串收尾后面的方法调用", `x="Download /dl.php?id=".concat("&k=sort");`],
+    ["紧凑脚本里相邻对象的字符串", `const items=[{t:"Download /dl.php?id="},{s:"&k=sort"}];`],
+    ["说明里的 Q & A", `<p>/dl.php?id=1 说明 Q &amp; A</p>`],
+  ])("不带 k 的 dl.php 原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it.each([
+    ["title 里 d 在前", `<a title="${H}/dl.php?d=DDD4926 说明 &amp; k=KKK4927abcd">t</a>`],
+    ["title 里 k 在前", `<a title="${H}/dl.php?k=KKK4928abcd 说明 &amp; d=DDD4929">t</a>`],
+    ["正文里 d 在前", `<p>${H}/dl.php?d=DDD4930 说明 &amp; k=KKK4931abcd</p>`],
+    ["正文里 k 在前", `<p>${H}/dl.php?k=KKK4932abcd 说明 &amp; d=DDD4933</p>`],
+  ])("说明后面单独的分隔符再接 DirectLink 的参数：%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK49|DDD49/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 里说明后面单独的分隔符再接 k", () => {
+    const raw = JSON.stringify({ u: `${H}/dl.php?d=DDD4934 说明 & k=KKK4935abcd` });
+    expect(sanitizeJsonText(raw)).not.toMatch(/KKK49|DDD49/);
+  });
+
+  it.each([
+    [
+      "转义的双引号",
+      `document.cookie = "c_secure_pass=\\"CSP4936abcdef\\"; path=/";`,
+      `document.cookie = "c_secure_pass=REMOVED; path=/";`,
+    ],
+    [
+      "转义的单引号",
+      `document.cookie = 'c_secure_pass=\\'CSP4937abcdef\\'; path=/';`,
+      `document.cookie = 'c_secure_pass=REMOVED; path=/';`,
+    ],
+    [
+      "行内标签",
+      `<p>c_secure_pass=<b>CSP4938abcdef</b></p>`,
+      `<p>c_secure_pass=<b>REMOVED</b></p>`,
+    ],
+    ["引号里的空格", `c_secure_pass=" CSP4939abcdef"`, `c_secure_pass=REMOVED`],
+    ["实体引号里的空格", `c_secure_pass=&quot; CSP4940abcdef&quot;`, `c_secure_pass=REMOVED`],
+    ["模板字符串拼接", "x=`c_secure_pass=`+'CSP4941abcdef';", "x=`c_secure_pass=`+'REMOVED';"],
+    ["字符串拼接", `x="c_secure_uid="+"4942";`, `x="c_secure_uid="+"REMOVED";`],
+  ])("c_secure 的值：%s", (_name, raw, expected) => {
+    expect(sanitizeHtml(raw)).toBe(expected);
+  });
+
+  it("正文里隔着说明的 k：导出前检查报出来", () => {
+    expect(
+      scanTextForLeaks(
+        "page.html",
+        `<p>/dl.php?id=1 说明 &amp;sort=asc 搜索 &amp; k=abcdefgh4943</p>`,
+      ),
+    ).toHaveLength(1);
+    expect(
+      scanTextForLeaks("page.html", `<p>/dl.php?id=1</p><p>说明 &amp;k=abcdefgh4944</p>`),
+    ).toEqual([]);
+  });
+});

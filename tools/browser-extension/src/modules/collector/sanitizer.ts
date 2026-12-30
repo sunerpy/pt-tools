@@ -80,9 +80,12 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  * - 左括号（后面是地址开头、又没在路径里配对时，url(/dl.php…)、[x](https://…)）：清到配对的右括号为止，不越过空白和尖括号；
  * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止，紧挨着的收尾单引号留着。不带引号的属性值（href=/dl.php…、
  *   href = /dl.php…，前面是完整的标签和属性）到此为止；正文里后面接着的不是查询串的双引号（"、\"、&quot;）也是结尾
- *   （n="x"&k=… 的引号在地址里，");ui.add(… 的不在），空白后面接着清的只有三种：
+ *   （n="x"&k=… 的引号在地址里，");ui.add(… 的不在；等号后面紧跟的引号是值的开头，n="电影"&k=… 到下一个引号之前什么字符都可以），
+ *   空白后面接着清的有四种：
  *   前面是分隔符、后面是参数名加等号（&amp; k=…、&amp; kk=…）；前面是等号、后面是不带引号的值（k=\n值&d=…）；后面以分隔符开头、
- *   接着参数名加等号（\n&amp;u=…）。清到「&多个字母的名字=」为止时，名字留在段外交给按名字的规则。
+ *   接着参数名加等号（\n&amp;u=…）；隔着最多 8 串说明，以分隔符结尾的一串后面是 DirectLink 自己的参数（k=K 说明 &amp; d=…，
+ *   这一段已经有 k 或者接上的就是 k）。引号里一串一串看时，以分隔符结尾的说明后面的 DirectLink 参数也算。
+ *   清到「&多个字母的名字=」为止时，名字留在段外交给按名字的规则。
  *   解出来的值（wholeValue）按一对引号里的内容算；页面地址先去掉 \t \n \r（浏览器解析地址时也去掉）；
  * - 清到了引号收尾、收尾前面是「名字=」：收尾后面紧跟着只有地址字符的值（…&c_secure_pass='值'）、下一个同类收尾在截断处之前时
  *   值也清掉；值清不到（.concat(、-1、in(o)?、值里有空格）时，多个字母的名字留在段外，交给按名字的规则。
@@ -169,6 +172,17 @@ const QUOTE_CONTINUES = new RegExp(
     `(?:${RAW_PARAM.source})`,
   "i",
 );
+/**
+ * 等号后面紧跟的双引号是值的开头（n="电影"&k=…、n=&quot;a?b&quot;&amp;d=…）：到下一个双引号之前什么字符都可以（不越过空白、
+ * 尖括号和 {}[]`），那个引号后面紧跟「&名字=」就还在地址里。引号后面紧跟 ) ; , . 的是字符串的收尾（"…?id=");…、".concat(）
+ */
+const QUOTED_VALUE_CONTINUES = new RegExp(
+  String.raw`^(?![);,.])[^\s<>"{}[\]\x60]{0,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")(?:${RAW_PARAM.source})`,
+  "i",
+);
+/** 解开实体以后以 DirectLink 自己的参数名开头（k=、d=、u[]=） */
+const DL_LETTER_START =
+  /^(?:%20|\+)*[kduvct](?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])/i;
 /** 解开实体以后的 DirectLink 自己的参数（k、d、u、v、c、t，前面是分隔符） */
 const DL_LETTER_PARAM =
   /(?:&|%26|\\u0026|\\x26)(?:%20|\+|\s)*[kduvct](?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])/i;
@@ -465,9 +479,12 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         const scan = Math.min(plainStop, nextDlPhp(from));
         for (let q = nextQuoteIn(from, scan); q !== -1;) {
           const len = (PLAIN_QUOTE_ONE.exec(text.slice(q, q + 8)) ?? [""])[0].length || 1;
-          const cont = QUOTE_CONTINUES.exec(
-            text.slice(q + len, Math.min(plainStop, q + len + 2048)),
-          );
+          const rest = text.slice(q + len, Math.min(plainStop, q + len + 2048));
+          const cont =
+            QUOTE_CONTINUES.exec(rest) ??
+            (ENDS_WITH_EQ.test(text.slice(Math.max(0, q - 12), q))
+              ? QUOTED_VALUE_CONTINUES.exec(rest)
+              : null);
           if (!cont) return q;
           // 引号在地址里：一直到那个「&名字=」之前的引号也都在地址里，从它后面接着找
           q = nextQuoteIn(q + len + cont[0].length, scan);
@@ -531,6 +548,27 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
             n2 = Math.max(e2, n2 + 1);
           }
         }
+        // 说明后面单独的分隔符再接 DirectLink 自己的参数（k=K 说明 &amp; d=D，PHP 会去掉名字前面的空格）：这一段已经有 k、
+        // 或者接上的就是 k 时，隔着最多 8 串也接着清，清到那个分隔符为止，下一圈从参数接着看
+        if (!goOn && bridgeEnd === -1) {
+          let s2 = j;
+          for (let hop = 0; hop < 8; hop++) {
+            const e2 = hop === 0 ? j + raw.length : wordEnd(s2);
+            if (e2 <= s2) break;
+            const w2 = hop === 0 ? next : decodeForKey(text.slice(s2, e2));
+            let n3 = e2;
+            while (n3 < stop && /\s/.test(text[n3])) n3++;
+            if (n3 === e2 || n3 >= stop || text[n3] === "<" || text[n3] === ">") break;
+            if (ENDS_WITH_SEP.test(w2)) {
+              const w3 = decodeForKey(text.slice(n3, wordEnd(n3)));
+              if (DL_LETTER_START.test(w3) && (hasKeyNow() || /^(?:%20|\+)*k/i.test(w3))) {
+                bridgeEnd = e2;
+                break;
+              }
+            }
+            s2 = n3;
+          }
+        }
         if (!goOn && bridgeEnd === -1) break;
         if (bridgeEnd !== -1) {
           // 隔着的说明一起清，下一圈从以分隔符开头的那一串接着看
@@ -560,6 +598,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       let keep = space;
       let prevEnd = space; // 上一串的结尾（相对 queryStart）
       let prevIn = true; // 上一串算不算地址里的（第一个空白前面那串算）
+      let bareSepBefore = false; // 上一串不算地址里的、以分隔符结尾（说明 &amp;、说明&amp;）
       for (const run of region.slice(space).matchAll(QUOTED_WORD)) {
         const at = space + run.index;
         // 只隔着 \t \n \r、两边都是地址字符：浏览器解析地址时去掉它们，前后是同一串（k=AAAA\nBBBB）
@@ -597,13 +636,16 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           break;
         }
         // 算地址里的：等号后面的值、分隔符后面的「名字=」、换行接上的、自己带「&名字=」的（Terms & Conditions 的 & 不算）
+        // 说明后面单独的分隔符再接 DirectLink 自己的参数（说明 &amp; k=…，PHP 会去掉名字前面的空格）也算
         const isIn: boolean =
           afterEq ||
           (afterSep && PARAM_START.test(word)) ||
+          (bareSepBefore && DL_LETTER_START.test(word)) ||
           (joined && prevIn) ||
           DECODED_PARAM.test(word);
         if (isIn) keep = prevEnd;
         prevIn = isIn;
+        bareSepBefore = !isIn && ENDS_WITH_SEP.test(word);
         afterSep = isIn && ENDS_WITH_SEP.test(word);
         afterEq = isIn && ENDS_WITH_EQ.test(word);
       }

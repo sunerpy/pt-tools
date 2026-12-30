@@ -34,6 +34,14 @@ const PARAM =
 const DL_PHP_LOOSE =
   /(?:(?<=%(?:25)?(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\u00(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\x(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<![A-Za-z0-9_.-]))dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php(?:(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)(?:&#[xX]?0*(?:[1-9A-Fa-f][0-9A-Fa-f]{0,6})?;|[!$-&(-;=?-~])){0,400}?(?:^|[?&;]|&#0*(?:63|38);|&#[xX]0*(?:3[Ff]|26);|%(?:25)?(?:3[Ff]|26)|\\u00(?:3[Ff]|26)|\\x(?:3[Ff]|26))(?:k|%(?:25)?6[Bb]|\\u006[Bb])(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd])([A-Za-z0-9_\-]{8,})/gi;
 
+/**
+ * 正文、说明里的 DirectLink：dl.php? 后面隔着空格、中文说明再接「&amp; k=长值」（PHP 会去掉名字前面的空格）。脱敏按地址的
+ * 边界清，说明隔开的 k 可能认不出；这里不管边界，同一段文字（不越过尖括号、双引号、片段的 #，400 个字符以内）里 dl.php 后面的
+ * k 长值都报出来，让用户确认
+ */
+const DL_PHP_PROSE =
+  /(?:(?<=%(?:25)?(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\u00(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\x(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<![A-Za-z0-9_.-]))dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php(?:\/|\\\/|%(?:25)?2[Ff])?(?:\?|%(?:25)?3[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)(?:(?!&(?:quot|#0*34|#[xX]0*22);)(?:&#[xX]?0*(?:[1-9A-Fa-f][0-9A-Fa-f]{0,6})?;|[^<>#"])){0,400}?(?:&(?:amp;)?|&#0*38;|&#[xX]0*26;|%(?:25)?26|\\u0026|\\x26)(?:\s|%20|\+|&nbsp;)*(?:k|%(?:25)?6[Bb]|\\u006[Bb])(?:\[[^\]]{0,8}\])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd])([A-Za-z0-9_\-]{8,})/gi;
+
 /** 我们自己换上的占位值和测试夹具里的假值 */
 const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
 
@@ -58,6 +66,7 @@ export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
   // HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据，和脱敏用同一套匹配（见 sanitizer 的 dlPhpKeyValues）
   for (const value of dlPhpKeyValues(text)) if (value.length >= 8) add("param", value);
   for (const m of text.matchAll(DL_PHP_LOOSE)) add("param", m[1]);
+  for (const m of text.matchAll(DL_PHP_PROSE)) add("param", m[1]);
   return found.slice(0, MAX_PER_FILE);
 }
 

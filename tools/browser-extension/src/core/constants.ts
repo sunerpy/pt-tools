@@ -842,28 +842,51 @@ const IPV6_PATTERN: RegExp = (() => {
   return new RegExp(`(?<![\\w:])(?:${forms.join("|")})(?:%[0-9a-z]+)?(?![\\w:])`, "gi");
 })();
 
+/** NexusPHP 的登录 Cookie：值按名字清 */
+const C_SECURE_NAMES = ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl", "c_secure_login"];
+/** 实体写的引号 */
+const C_SECURE_QUOTE = String.raw`(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)`;
+/** 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止（Cookie 值里可以有 &） */
+const C_SECURE_VALUE = String.raw`[^;\s<>"'\x60\\]+`;
+
+/**
+ * c_secure_* 的值：引号（原样、实体、转义的 \" \'）包着的整个换掉，引号里前后可以有空格；没有收尾引号时换到值的结尾。
+ * 后面是「引号+引号」的字符串拼接时不在这里换（下面的拼接规则只换值，脚本还能解析）
+ */
+function cSecurePattern(name: string): RegExp {
+  const q = C_SECURE_QUOTE;
+  const v = C_SECURE_VALUE;
+  return new RegExp(
+    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*\+\s*\\?["'\x60])` +
+      String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|(?:(?:${q}|["']|\\["'])\s*)?${v})`,
+    "gi",
+  );
+}
+
 export const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   { pattern: /passkey=[a-f0-9]{16,}/gi, replacement: "passkey=REMOVED" },
   { pattern: /PHPSESSID=[a-f0-9]+/gi, replacement: "PHPSESSID=REMOVED" },
+  ...C_SECURE_NAMES.map((name) => ({
+    pattern: cSecurePattern(name),
+    replacement: `${name}=REMOVED`,
+  })),
+  // 字符串拼接（"c_secure_pass="+"值"、`c_secure_pass=`+'值'）：只换值，引号和加号留着，脚本还能解析
   {
-    pattern:
-      /c_secure_uid=\s*(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)[^;\s<>"']+(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|"[^;\s<>"']+"|'[^;\s<>"']+'|(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|["'])?[^;\s<>"']+)/gi,
-    replacement: "c_secure_uid=REMOVED",
+    pattern: new RegExp(
+      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=)((?:["'\x60]|\\["'])\s*\+\s*\\?["'\x60])` +
+        C_SECURE_VALUE,
+      "gi",
+    ),
+    replacement: "$1$2REMOVED",
   },
+  // 值包在行内标签里（c_secure_pass=<b>值</b>）：只换值，标签留着
   {
-    pattern:
-      /c_secure_pass=\s*(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)[^;\s<>"']+(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|"[^;\s<>"']+"|'[^;\s<>"']+'|(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|["'])?[^;\s<>"']+)/gi,
-    replacement: "c_secure_pass=REMOVED",
-  },
-  {
-    pattern:
-      /c_secure_tracker_ssl=\s*(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)[^;\s<>"']+(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|"[^;\s<>"']+"|'[^;\s<>"']+'|(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|["'])?[^;\s<>"']+)/gi,
-    replacement: "c_secure_tracker_ssl=REMOVED",
-  },
-  {
-    pattern:
-      /c_secure_login=\s*(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)[^;\s<>"']+(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|"[^;\s<>"']+"|'[^;\s<>"']+'|(?:(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)|["'])?[^;\s<>"']+)/gi,
-    replacement: "c_secure_login=REMOVED",
+    pattern: new RegExp(
+      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<[A-Za-z][\w-]{0,15}(?:\s[^<>]{0,100})?>\s*){1,3}(?:${C_SECURE_QUOTE}|["'])?\s*)` +
+        C_SECURE_VALUE,
+      "gi",
+    ),
+    replacement: "$1$2REMOVED",
   },
   { pattern: /[\w.-]+@[\w.-]+\.\w{2,}/g, replacement: "user@example.com" },
   // IPv6 放在 IPv4 前面：::ffff:192.0.2.1 这类整个换掉
