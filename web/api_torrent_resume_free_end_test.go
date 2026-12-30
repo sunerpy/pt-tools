@@ -337,7 +337,7 @@ func TestApiResumeTorrent_CancelledAfterLock(t *testing.T) {
 	fake := &fakeDownloader{onResume: func(string) { resumed++ }}
 	server, _ := setupServerWithFakeDownloader(t, fake)
 	require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
-	cancelled := 0
+	cancelled, succeeded := 0, false
 	for after := int32(0); after <= 10; after++ {
 		ti := models.TorrentInfo{
 			SiteName: "s", TorrentID: fmt.Sprintf("r8-%d", after), IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
@@ -350,6 +350,7 @@ func TestApiResumeTorrent_CancelledAfterLock(t *testing.T) {
 		server.apiResumeTorrent(w, req)
 		if w.Code == http.StatusOK {
 			assert.Equal(t, 1, resumed, "不取消时照常恢复")
+			succeeded = true
 			break
 		}
 		cancelled++
@@ -361,6 +362,7 @@ func TestApiResumeTorrent_CancelledAfterLock(t *testing.T) {
 		assert.True(t, got.IsPausedBySystem, "after=%d：记录不动", after)
 	}
 	assert.GreaterOrEqual(t, cancelled, 2, "拿锁之后的检查也走到了")
+	assert.True(t, succeeded, "问 Err 的次数有限：最后一次不取消时走完了恢复")
 	resumeLocks.mu.Lock()
 	assert.Empty(t, resumeLocks.m, "锁都放回去了")
 	resumeLocks.mu.Unlock()
