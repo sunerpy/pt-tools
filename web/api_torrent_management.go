@@ -405,7 +405,7 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 	// 后一个的「停回去」会盖掉前一个刚做完的恢复（库里已恢复、下载器却暂停）
 	unlock, lockErr := resumeLocks.lock(r.Context(), id)
 	if lockErr != nil {
-		http.Error(w, "请求已取消（这条记录的上一个恢复还没做完）", http.StatusServiceUnavailable)
+		http.Error(w, "请求已取消，没有恢复", http.StatusServiceUnavailable)
 		return
 	}
 	defer unlock()
@@ -442,6 +442,10 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 
 	dl, err := acquireDownloader(r.Context(), dlMgr, torrent.DownloaderName)
 	if err != nil {
+		if r.Context().Err() != nil {
+			http.Error(w, "请求已取消，没有恢复", http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, "获取下载器失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,4 +314,54 @@ func TestApiResumeTorrent_CancelledBeforeResume(t *testing.T) {
 	var got models.TorrentInfo
 	require.NoError(t, global.GlobalDB.DB.First(&got, ti.ID).Error)
 	assert.True(t, got.IsPausedBySystem, "记录不动")
+}
+
+// lateCancelCtx 前几次问 Err 都说没取消，之后说已取消：模拟拿到锁以后、发给下载器之前请求被取消
+type lateCancelCtx struct {
+	context.Context
+	calls atomic.Int32
+	after int32
+}
+
+func (c *lateCancelCtx) Err() error {
+	if c.calls.Add(1) > c.after {
+		return context.Canceled
+	}
+	return nil
+}
+
+// 拿到锁、取到下载器以后请求才取消：发给下载器之前再看一次，不恢复（第七轮评审：上一条测试到不了这一步）。
+// 依次让第 1、2、3……次问 Err 时才说已取消，每次一条新记录；直到不取消的那次走完为止，之前每次都不恢复、记录不动
+func TestApiResumeTorrent_CancelledAfterLock(t *testing.T) {
+	resumed := 0
+	fake := &fakeDownloader{onResume: func(string) { resumed++ }}
+	server, _ := setupServerWithFakeDownloader(t, fake)
+	require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
+	cancelled := 0
+	for after := int32(0); after <= 10; after++ {
+		ti := models.TorrentInfo{
+			SiteName: "s", TorrentID: fmt.Sprintf("r8-%d", after), IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
+			DownloaderTaskID: "task-r8", DownloaderName: "qb1",
+		}
+		require.NoError(t, global.GlobalDB.DB.Create(&ti).Error)
+		ctx := &lateCancelCtx{Context: context.Background(), after: after}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/torrents/%d/resume", ti.ID), nil).WithContext(ctx)
+		server.apiResumeTorrent(w, req)
+		if w.Code == http.StatusOK {
+			assert.Equal(t, 1, resumed, "不取消时照常恢复")
+			break
+		}
+		cancelled++
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code, "after=%d", after)
+		assert.Contains(t, w.Body.String(), "没有恢复", "after=%d", after)
+		assert.Zero(t, resumed, "after=%d：不恢复下载器", after)
+		var got models.TorrentInfo
+		require.NoError(t, global.GlobalDB.DB.First(&got, ti.ID).Error)
+		assert.True(t, got.IsPausedBySystem, "after=%d：记录不动", after)
+	}
+	assert.GreaterOrEqual(t, cancelled, 2, "拿锁之后的检查也走到了")
+	resumeLocks.mu.Lock()
+	assert.Empty(t, resumeLocks.m, "锁都放回去了")
+	resumeLocks.mu.Unlock()
 }
