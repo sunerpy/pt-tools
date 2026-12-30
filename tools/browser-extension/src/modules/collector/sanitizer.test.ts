@@ -930,3 +930,49 @@ describe("DirectLink：k 前面很长", () => {
     expect(scanTextForLeaks("page.html", out)).toEqual([]);
   });
 });
+
+// 第七轮评审：属性值、脚本与 JSON 字符串里另一种引号是值的一部分；JS 的 \x 转义；DirectLink 嵌在 token=、sign= 的值里；
+// 别的站点 dl.php 的值里写着 FAQ?k= 不算 DirectLink
+describe("DirectLink：引号所在处与别的写法", () => {
+  it.each([
+    ["双引号属性里 k 前面有撇号", `<a href="/dl.php?d=it's&amp;k=KKK0801abcd&amp;u=UUU0802">x</a>`],
+    [
+      "双引号属性里 k 前面有 &#039;",
+      `<a href="/dl.php?d=it&#039;s&amp;k=KKK0803abcd&amp;u=UUU0804">x</a>`,
+    ],
+    ["单引号属性里 k 前面有双引号", `<a href='/dl.php?d=a"b&k=KKK0805abcd&u=UUU0806'>x</a>`],
+    [
+      "JSON 字符串里 k 前面有撇号",
+      String.raw`{"u":"https:\/\/h\/dl.php?d=it's\u0026k=KKK0807abcd\u0026u=UUU0808"}`,
+    ],
+    [
+      "JS 的 \\x 转义",
+      String.raw`<script>var u = "https://h/dl.php\x3fk\x3dKKK0809abcd\x26u\x3dUUU0810";</script>`,
+    ],
+    [
+      "嵌在 token= 的值里",
+      String.raw`<a href="/go.php?token=dl.php\u003fk=KKK0811abcd&amp;u=UUU0812">x</a>`,
+    ],
+    [
+      "编码后嵌在 sign= 的值里",
+      "go.php?to=x%26sign%3Dhttps%3A%2F%2Fh%2Fdl.php%3Fk%3DKKK0813abcd%26u%3DUUU0814",
+    ],
+  ])("%s", (_name, raw) => {
+    expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK08|UUU08/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("属性的引号与后面的标签留着", () => {
+    const out = sanitizeHtml(
+      `<a href="/dl.php?d=it's&amp;k=KKK0815abcd" class="faqlink">DirectLink</a>`,
+    );
+    expect(out).toContain(`href="/dl.php?REMOVED" class="faqlink">DirectLink</a>`);
+  });
+
+  it("别的站点 dl.php 的值里写着 FAQ?k= 不算", () => {
+    const raw = `<a href="/dl.php?id=42&amp;title=FAQ?k=public&amp;page=2">x</a>`;
+    expect(sanitizeHtml(raw)).toContain("dl.php?id=42&amp;title=FAQ?k=public&amp;page=2");
+  });
+});

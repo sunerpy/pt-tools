@@ -58,38 +58,77 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  * 页面自己写着「种子和链接包含通行证数据」。带 k 参数的 dl.php 地址整个查询串换成 REMOVED（issue #1078 的附件里它没有打码）；
  * 别的站点的 dl.php?id= 不动，交给按参数名的规则。导出前的检查（leak-scan）用同一套匹配，另有一条宽松兜底。
  *
- * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、JSON 的 \u002f；后面可以带一个 /（或 JSON 的 \/、%2F）
- * - 问号：? 或 %3F、JSON 的 \u003f
- * - 先从 dl.php 一直认到真正的边界：原样的引号、空白、尖括号、#、&quot; 与 JSON 的 \" 这类转义的引号。%22、值里的 dl.php
- *   都不算结尾。整段只扫一遍，没有长度上限，很长的怪输入也是线性的
- * - 这一段里有 k 参数（k=、编码的 %6B=、%3D、\u003d，前面是 ?、&、&#38;、%26、%3F 这类分隔符）就整段换成 REMOVED：
- *   前一个不带 k 的地址里嵌着 DirectLink 时一起清掉。宁可多清：整段百分号编码的 JSON 里后面的字段会一起换掉
+ * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、JSON 的 \u002f、JS 的 \x2f；后面可以带一个 /
+ * - 问号：? 或 %3F、\u003f、\x3f
+ * - 先从 dl.php 一直认到真正的边界，只扫一遍：原样的空白、尖括号、#，加上这段文字所在处的引号。HTML 属性值里只有包着它的
+ *   那种引号（和它的实体写法）算结尾，另一种引号是值的一部分，脚本、JSON 里 = 或 : 后面的字符串也一样；别处（正文等）
+ *   两种引号与 &quot;、\" 都算结尾
+ * - 这一段里有 k 参数就整段换成 REMOVED。分隔符是 ^、&、&amp;、&#38;、%26、\u0026、\x26，或嵌在值里的另一个 dl.php?
+ *   （值里写着 FAQ?k= 这种不算）；k 写成 k、%6B、\u006b，等号写成 =、%3D、\u003d、\x3d
+ * - 宁可多清：前一个不带 k 的地址里嵌着 DirectLink、整段百分号编码的 JSON，后面的部分会一起换掉
  */
-const DL_PHP_PREFIX = String.raw`((?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<![\w.-]))dl\.php(?:\/|\\\/|%2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]))`;
-const DL_PHP_UNIT = String.raw`(?:&#0*38;|&#[xX]0*26;|\\u(?!00(?:22|27|3[CcEe]))[0-9A-Fa-f]{4}|\\\\|\\[^"'\s<>u\\]|(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)[^"'\s<>#\\])`;
-const DL_PHP_SEP = String.raw`(?:^|[?]|%3[Ff]|\\u003[Ff]|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|%26)`;
-const DL_PHP_KEY_EQ = String.raw`(?:k|%6[Bb])(?:=|%3[Dd]|\\u003[Dd])`;
+const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]|\\x3[Ff])`;
+const DL_PHP_PREFIX = String.raw`((?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<=\\x2[Ff])|(?<![\w.-]))${DL_PHP_NAME})`;
+const QUOTE_ENTITY = {
+  '"': String.raw`&(?:quot|#0*34|#[xX]0*22);`,
+  "'": String.raw`&(?:apos|#0*39|#[xX]0*27);`,
+};
+/** 查询串里的一个单元；inAttr 是这段文字所在的 HTML 属性的引号（null：属性以外） */
+function dlPhpUnit(inAttr: '"' | "'" | null): string {
+  const stopQuotes = inAttr ?? `"'`;
+  const stopEntities = inAttr ? QUOTE_ENTITY[inAttr] : `${QUOTE_ENTITY['"']}|${QUOTE_ENTITY["'"]}`;
+  // 属性里不会有 JSON 的 \" 转义：反斜杠照普通字符算；属性以外 \" \' 是转义的引号，算结尾
+  const backslash = inAttr ? String.raw`\\` : String.raw`\\(?!["'])`;
+  // 实体整个算一个单元（&#039; 里的 # 不是片段的开头），算结尾的引号实体除外
+  return String.raw`(?:(?!${stopEntities})&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});|${backslash}|(?!${stopEntities})[^${stopQuotes}\s<>#\\])`;
+}
+const DL_PHP_SEP = String.raw`(?:^|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|${DL_PHP_NAME})`;
+const DL_PHP_KEY_EQ = String.raw`(?:k|%6[Bb]|\\u006[Bb])(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
 const DL_PHP_KEY_VALUE = new RegExp(
   DL_PHP_SEP +
     DL_PHP_KEY_EQ +
-    String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|[^&?%\\])+)`,
+    String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|\\x(?!26|3[Ff])[0-9A-Fa-f]{2}|[^&?%\\])+)`,
   "gi",
 );
-/** dl.php 地址到边界为止的一整段（不管带不带 k）；带不带 k 另外看 */
-const DL_PHP_URL = new RegExp(DL_PHP_PREFIX + `(${DL_PHP_UNIT}+)`, "gi");
+const DL_PHP_URL = {
+  text: new RegExp(DL_PHP_PREFIX + `(${dlPhpUnit(null)}+)`, "gi"),
+  '"': new RegExp(DL_PHP_PREFIX + `(${dlPhpUnit('"')}+)`, "gi"),
+  "'": new RegExp(DL_PHP_PREFIX + `(${dlPhpUnit("'")}+)`, "gi"),
+};
+/**
+ * 带引号的一段值：HTML 属性（= 后面的 "…" 或 '…'），以及脚本、JSON 里 = 或 : 后面的字符串（认 \ 转义）。
+ * 在这里面只有包着它的那种引号算结尾，另一种引号是值的一部分
+ */
+const ATTR_VALUE = /([=:]\s*)(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/g;
 
-/** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有 */
-export function dlPhpKeyValues(text: string): string[] {
-  return [...text.matchAll(DL_PHP_URL)].flatMap((m) =>
+function redactDlPhpIn(text: string, re: RegExp): string {
+  return text.replace(re, (match, prefix: string, query: string) =>
+    DL_PHP_KEY_PARAM.test(query) ? `${prefix}REMOVED` : match,
+  );
+}
+
+function keyValuesIn(text: string, re: RegExp): string[] {
+  return [...text.matchAll(re)].flatMap((m) =>
     [...m[2].matchAll(DL_PHP_KEY_VALUE)].map((k) => k[1]),
   );
 }
 
-function redactDlPhpQuery(text: string): string {
-  return text.replace(DL_PHP_URL, (match, prefix: string, query: string) =>
-    DL_PHP_KEY_PARAM.test(query) ? `${prefix}REMOVED` : match,
+/** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有 */
+export function dlPhpKeyValues(text: string): string[] {
+  const inAttrs = [...text.matchAll(ATTR_VALUE)].flatMap((m) =>
+    m[2] !== undefined ? keyValuesIn(m[2], DL_PHP_URL['"']) : keyValuesIn(m[3], DL_PHP_URL["'"]),
   );
+  return [...inAttrs, ...keyValuesIn(text, DL_PHP_URL.text)];
+}
+
+function redactDlPhpQuery(text: string): string {
+  const attrs = text.replace(ATTR_VALUE, (_m, eq: string, dq?: string, sq?: string) =>
+    dq !== undefined
+      ? `${eq}"${redactDlPhpIn(dq, DL_PHP_URL['"'])}"`
+      : `${eq}'${redactDlPhpIn(sq ?? "", DL_PHP_URL["'"])}'`,
+  );
+  return redactDlPhpIn(attrs, DL_PHP_URL.text);
 }
 
 /** 名字像 passkey 的输入框：不管什么类型都清空值（有的站点把 passkey 放在只读文本框里给人复制） */
@@ -136,6 +175,10 @@ export function sanitizeHtml(html: string): string {
   );
   sanitized = sanitized.replace(/("token"\s*:\s*")([^"]+)(")/gi, "$1REMOVED$3");
 
+  // HDCiTY 的 DirectLink 先清：放在按参数名的规则后面的话，DirectLink 嵌在 token=、sign= 这类参数值里时，
+  // 那些规则先换掉了前缀，k 的值就留下了
+  sanitized = redactDlPhpQuery(sanitized);
+
   // 正文里出现的地址：按参数名清空凭证的值（RSS 的 link / enclosure、脚本里的字符串、JSON 里的地址）
   sanitized = sanitized.replace(BODY_PARAM, (match, sep: string, name: string, value: string) =>
     value && value !== "REMOVED" && isSensitiveName(safeDecode(name))
@@ -149,7 +192,6 @@ export function sanitizeHtml(html: string): string {
   sanitized = sanitized.replace(LABELLED_CELL, "$1REMOVED");
   sanitized = sanitized.replace(LABELLED_TEXT, "$1REMOVED");
   sanitized = sanitized.replace(DL_PATH_SECRET, "$1REMOVED");
-  sanitized = redactDlPhpQuery(sanitized);
 
   // 服务端回填进表单的秘密：密码框的值，以及名字像 CSRF / 令牌 / 会话的隐藏字段。
   // 普通隐藏字段（如种子 id）保留，适配站点时要用。
