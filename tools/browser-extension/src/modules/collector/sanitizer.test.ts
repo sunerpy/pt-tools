@@ -1376,3 +1376,93 @@ describe("DirectLink：片段、空白后面的名字与实体", () => {
     expect(sanitizeHtml(raw)).toBe(`<a href="/dl.php?REMOVED#k=public&amp;n=1">x</a>`);
   });
 });
+
+// 第十三轮评审（Codex）：引号里最后一个参数前面有空格；编码的里层地址在外层路径里；JSON 里查询值带空格的地址；
+// 紧凑脚本里 return"…"、+"…" 的引号；片段前面的空参数；CSS 的 url(…)；位数很多的实体问号
+describe("DirectLink：空格后的末参数、紧凑脚本与括号", () => {
+  it.each([
+    ["&amp; 后面隔着空格的 k 是最后一个参数", `<a href="/dl.php?d=1&amp; k=KKK2101abcd">x</a>`],
+    ["原样 & 后面隔着空格的 k", `<a title="/dl.php?d=1& k=KKK2102abcd">x</a>`],
+    ["& 后面是 + 再隔着空格", `<a title="/dl.php?d=1&+ k=KKK2103abcd">x</a>`],
+    ["问号后面直接是空格", `<a title="/dl.php? k=KKK2104abcd">x</a>`],
+    [
+      "编码的里层地址：%26 后面隔着空格",
+      `<a href="/go.php?u=https%3A%2F%2Fh%2Fdl.php%3Fd%3D1%26 k%3DKKK2105abcd">x</a>`,
+    ],
+    ["问号写成 &#63;", `<a href="/dl.php&#63;k=KKK2106abcd&amp;u=UUU2107">x</a>`],
+    ["问号写成 8 位数字的实体", `<a href="/dl.php&#00000063;k=KKK2108abcd">x</a>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK21|UUU21/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("编码的里层地址在外层的路径里：后面原样的 & 还是里层的参数", () => {
+    const out = sanitizeUrl(
+      "https://x.example/r/https%3A%2F%2Fh%2Fdl.php%3Fk%3DKKK2109abcd&d=DDD2110&u=UUU2111",
+    );
+    expect(out).not.toMatch(/KKK2109|DDD2110|UUU2111/);
+  });
+
+  it("JSON 里的地址查询值带几个空格：后面的参数照样清掉", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?k=KKK2112abcd&q=hello big world&u=UUU2113", n: 1 }),
+    );
+    expect(out).not.toMatch(/KKK2112|UUU2113/);
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED", n: 1 });
+  });
+
+  it("JSON 里以地址开头的说明：地址后面不带分隔符的说明文字留着", () => {
+    const out = sanitizeJsonText(JSON.stringify({ u: "https://h/dl.php?k=KKK2114abcd 下载说明" }));
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED 下载说明" });
+  });
+
+  it.each([
+    [
+      "两个 return 字符串",
+      `function a(){return"/dl.php?id=1"}function b(){return"/search.php?q=a&k=b"}`,
+    ],
+    ["拼接后面的字段", `var u=cfg.base+"/dl.php?id=1",p={};prefs.layout="grid";q="/s?a=1&k=2"`],
+  ])("紧凑脚本里不带 k 的 dl.php 原样留着：%s", (_name, js) => {
+    expect(sanitizeContent(js, "js")).toBe(js);
+  });
+
+  it("紧凑脚本里的 DirectLink 只清它自己的字符串", () => {
+    const js = `x=function(){return"/dl.php?k=KKK2115abcd&n=1"};prefs.layout="grid";y=1`;
+    expect(sanitizeContent(js, "js")).toBe(
+      `x=function(){return"/dl.php?REMOVED"};prefs.layout="grid";y=1`,
+    );
+  });
+
+  it("片段前面有空参数：片段里的 k 不算，页面地址留着", () => {
+    const page = "https://example.test/dl.php?id=1&#&k=public";
+    expect(sanitizeUrl(page)).toBe(page);
+  });
+
+  it.each([
+    [
+      "CSS 的 url(…)",
+      `<style>.a{background:url(/dl.php?k=KKK2116abcd);color:red}</style>`,
+      `url(/dl.php?REMOVED);color:red}`,
+    ],
+    [
+      "Markdown 链接",
+      `[下载](https://h/dl.php?k=KKK2117abcd&u=UUU2118) 说明`,
+      `(https://h/dl.php?REMOVED) 说明`,
+    ],
+    [
+      "查询值里有配对的括号",
+      `(https://h/dl.php?k=KKK2119abcd&n=a(1)&u=UUU2120) 后面`,
+      `dl.php?REMOVED) 后面`,
+    ],
+  ])("括号包着的地址清到配对的右括号：%s", (_name, raw, kept) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK21|UUU21/);
+    expect(out).toContain(kept);
+  });
+
+  it("路径里的括号不算包着地址的", () => {
+    const out = sanitizeHtml(`<a href="/a(b)/dl.php?k=KKK2121abcd&amp;u=UUU2122">x</a>`);
+    expect(out).toBe(`<a href="/a(b)/dl.php?REMOVED">x</a>`);
+  });
+});
