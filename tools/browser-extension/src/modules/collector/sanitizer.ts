@@ -107,6 +107,8 @@ const DL_PHP_ANY = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "i");
 const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526|${DL_PHP_LEFT}${DL_PHP_NAME})`;
 const DL_PHP_KEY_EQ = String.raw`(?:%20|%2520|%2[Bb]|%09|\+|\s|\\u0020|\\x20|&#0*32;|&nbsp;)*(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:(?:\[|%5[Bb]|%255[Bb])[^\]%&=]{0,8}(?:\]|%5[Dd]|%255[Dd]))?(?:=|%3[Dd]|%253[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
+/** 以 k 参数开头（k=、%6B=、 k[]=） */
+const DL_KEY_START = new RegExp(`^${DL_PHP_KEY_EQ}`, "i");
 const DL_PHP_KEY_VALUE = new RegExp(
   DL_PHP_SEP +
     DL_PHP_KEY_EQ +
@@ -168,11 +170,18 @@ const RAW_PARAM = new RegExp(
   "gi",
 );
 /**
- * 正文里双引号后面接着的还是查询串：值（地址里会有的字符，可以再有一个收尾引号）后面紧跟「&名字=」；");location… 不算。
- * 等号后面紧跟引号的（,sort="&k=…）是脚本里另一个变量，不算
+ * 「&名字=」前面紧挨着的是另一个字符串开头的引号：引号前面是 : , ; ( [ { ? +（{s:"&k=…、"a","&k=…、?a:"&k=…），或者是
+ * 「;名字=」「,名字=」（+b;c="&k=…）。值里 Base64 的「YWJj=="&k=…」不算
+ */
+const OPENING_QUOTE_BEFORE = String.raw`(?<![:,;([{?+](?:"|&quot;|&#0*34;|&#[xX]0*22;|\\"))(?<![;,]\s*[\w$]{1,40}=(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\"))`;
+/**
+ * 正文里双引号后面接着的还是查询串：值（地址里会有的字符、{}[]，可以再有一个收尾引号）后面紧跟「&名字=」；");location… 不算。
+ * 等号后面紧跟引号的（,sort="&k=…）是脚本里另一个变量，不算；「&名字=」前面紧挨着的引号前面是 : , ( 这类（{s:"&k=…、"a","&k=…）时
+ * 那个引号是另一个字符串的开头，也不算
  */
 const QUOTE_CONTINUES = new RegExp(
-  String.raw`^(?:[\w%~.!*+,:@/$-]|=(?!"|&quot;|&#0*34;|&#[xX]0*22;|\\")|"|&quot;|&#0*34;|&#[xX]0*22;|\\"){0,2048}[}\]]{0,4}` +
+  String.raw`^(?:[\w%~.!*+,:@/$[\]{}-]|=(?!"|&quot;|&#0*34;|&#[xX]0*22;|\\")|"|&quot;|&#0*34;|&#[xX]0*22;|\\"){0,2048}` +
+    OPENING_QUOTE_BEFORE +
     `(?:${RAW_PARAM.source})`,
   "i",
 );
@@ -182,17 +191,23 @@ const QUOTE_CONTINUES = new RegExp(
  * （"…?id=");…、".concat(、"},{…）
  */
 const QUOTED_VALUE_CONTINUES = new RegExp(
-  String.raw`^(?![);,.}\]])[^\s<>"\x60]{0,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")(?:${RAW_PARAM.source})`,
+  String.raw`^(?![);,.}\]])[^\s<>"\x60]{0,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")${OPENING_QUOTE_BEFORE}(?:${RAW_PARAM.source})`,
   "i",
 );
+/** DirectLink 自己的一个字母的参数名：k、d、u、v、c、t，也认 %64、%2564、\u0064、\x64 这类写法（PHP 会解开） */
+const DL_LETTER = String.raw`(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6])|\\u00(?:6[34Bb]|7[4-6])|\\x(?:6[34Bb]|7[4-6]))`;
 /** 实体写的双引号（只看开头） */
 const DQ_ENTITY = /^(?:&quot;|&#0*34;|&#[xX]0*22;)/;
 /** 解开实体以后以 DirectLink 自己的参数名开头（k=、d=、u[]=） */
-const DL_LETTER_START =
-  /^(?:%20|\+)*[kduvct](?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])/i;
+const DL_LETTER_START = new RegExp(
+  String.raw`^(?:%20|\+)*${DL_LETTER}(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`,
+  "i",
+);
 /** 解开实体以后的 DirectLink 自己的参数（k、d、u、v、c、t，前面是分隔符） */
-const DL_LETTER_PARAM =
-  /(?:&|%26|\\u0026|\\x26)(?:%20|\+|\s)*[kduvct](?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])/i;
+const DL_LETTER_PARAM = new RegExp(
+  String.raw`(?:&|%26|\\u0026|\\x26)(?:%20|\+|\s)*${DL_LETTER}(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`,
+  "i",
+);
 const DECODED_PARAM =
   /(?:&|%26|\\u0026|\\x26)(?:%20|\+|\s)*(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}){1,40}(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])/i;
 /** 地址里不会有的：尖括号、换行。紧挨在地址字符后面的引号，收尾之前出现了这些就不算包着地址的 */
@@ -596,10 +611,21 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           let w2 = next;
           const hops = hasKeyNow() ? 8 : 2;
           for (let hop = 0; hop < hops; hop++) {
+            const lastEnd = e2; // 上一串的结尾
             if (hop > 0) {
               e2 = probeEnd(s2);
               if (e2 === -1) break;
               w2 = decodeForKey(text.slice(s2, e2));
+            }
+            // 分隔符贴在参数上的（说明 &amp;d=D）：清到它前面为止
+            if (
+              hop > 0 &&
+              SEP_THEN_PARAM.test(w2) &&
+              DL_LETTER_PARAM.test(w2) &&
+              (hasKeyNow() || DL_PHP_KEY_PARAM.test(`\u0000${w2}`))
+            ) {
+              bridgeEnd = lastEnd;
+              break;
             }
             if (OTHER_LINK.test(w2) && w2.includes("?")) break;
             const n3 = skipGap(e2);
@@ -607,7 +633,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
             if (ENDS_WITH_SEP.test(w2)) {
               const e3 = probeEnd(n3);
               const w3 = decodeForKey(text.slice(n3, e3 === -1 ? n3 + 64 : e3));
-              if (DL_LETTER_START.test(w3) && (hasKeyNow() || /^(?:%20|\+)*k/i.test(w3))) {
+              if (DL_LETTER_START.test(w3) && (hasKeyNow() || DL_KEY_START.test(w3))) {
                 bridgeEnd = e2;
                 break;
               }

@@ -2122,8 +2122,8 @@ describe("DirectLink：再脱敏一次、两行链接与超长括号（第十九
 
   it("c_secure 的引号值不越过别的元素", () => {
     const raw = `<p>c_secure_pass=&quot;</p><h2>T</h2><p>&quot;</p>`;
-    // 第二十轮起值里可以有 &（合法 Cookie 值），&quot 会被当成值换掉；后面的标签和文字照样留着
-    expect(sanitizeHtml(raw)).toBe(`<p>c_secure_pass=REMOVED;</p><h2>T</h2><p>&quot;</p>`);
+    // 值里可以有 &（合法 Cookie 值），但 &quot; 这类引号实体是收尾，不当成值
+    expect(sanitizeHtml(raw)).toBe(raw);
   });
 
   it.each([["两行里的公开链接", "/dl.php?id=1\n/browse?q=recent&k=title"]])(
@@ -2467,5 +2467,68 @@ describe("DirectLink：第二十一轮 Codex", () => {
     expect(
       scanTextForLeaks("faq.html", `<p>/dl.php?id=1 搜索 /search?q=books &amp; k=published</p>`),
     ).toEqual([]);
+  });
+});
+
+// 第二十一轮评审（Claude）：引号值里的 []{}、嵌套 JSON 值；c_secure 值后面的 &amp;名字=、\u0022 \x22 和反引号引号、JSON 的 \/；
+// %64、\u0064 写的 d；实体写的 k；分隔符贴在参数上；三元运算符和另一句里的字符串
+describe("DirectLink：第二十一轮 Claude", () => {
+  const H = "https://hctres.leniter.org";
+  it.each([
+    ["引号值里的方括号", `<p>${H}/dl.php?n="[x]"&amp;k=KKK5101abcd&amp;d=DDD5102</p>`],
+    ["引号值里的花括号", `<p>${H}/dl.php?n="{x}"&amp;k=KKK5103abcd&amp;d=DDD5104</p>`],
+    ["嵌套 JSON 值", `<p>${H}/dl.php?n={"a":{"b":1}}&amp;k=KKK5105abcd&amp;d=DDD5106</p>`],
+    ["数组 JSON 值", `<p>${H}/dl.php?n=[{"a":1},{"b":2}]&amp;k=KKK5107abcd&amp;d=DDD5108</p>`],
+    [
+      "k 在前、值里有方括号",
+      `<p>${H}/dl.php?k=KKK5109abcd&amp;n="[x]"&amp;d=DDD5110&amp;u=UUU5111</p>`,
+    ],
+    ["说明后面 %64 写的 d", `<p>${H}/dl.php?k=KKK5112abcd&amp; 说明 &amp;%64=DDD5113</p>`],
+    [
+      "帮助链接后面 %64 写的 d",
+      `<p>${H}/dl.php?k=KKK5114abcd&amp; https://help.example/x?a=1&amp;%64=DDD5115</p>`,
+    ],
+    [
+      "单独的分隔符后面 \\u0064 写的 d",
+      `<p>${H}/dl.php?k=KKK5116abcd 说明 &amp; \\u0064=DDD5117</p>`,
+    ],
+    ["说明后面实体写的 k", `<p>${H}/dl.php?d=DDD5118 说明 &amp;&#107;=KKK5119abcd</p>`],
+    ["分隔符贴在参数上", `<p>${H}/dl.php?k=KKK5120abcd 说明 &amp;d=DDD5121</p>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK51|DDD51|UUU51/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "值后面的 &amp;torrent_pass=",
+      `<p>c_secure_pass=V&amp;torrent_pass=TTT5122abcdefgh</p>`,
+      `<p>c_secure_pass=REMOVED&amp;torrent_pass=REMOVED</p>`,
+    ],
+    [
+      "\\u0022 引号",
+      `"c_secure_pass=\\u0022CSP5123abcd\\u0022; path=/"`,
+      `"c_secure_pass=REMOVED; path=/"`,
+    ],
+    ["\\x22 引号", `x='c_secure_pass=\\x22CSP5124abcd\\x22';`, `x='c_secure_pass=REMOVED';`],
+    ["反引号", "说明 c_secure_pass=`CSP5125abcd` 结束", "说明 c_secure_pass=REMOVED 结束"],
+    ["JSON 的 \\/", `"c_secure_uid=MTIz\\/CSP5126; x"`, `"c_secure_uid=REMOVED; x"`],
+    [
+      "行内标签里的实体引号",
+      `<p>c_secure_pass=<b>&quot;CSP5127abcd&quot;</b></p>`,
+      `<p>c_secure_pass=<b>&quot;REMOVED&quot;</b></p>`,
+    ],
+  ])("c_secure 的值：%s", (_name, raw, expected) => {
+    expect(sanitizeHtml(raw)).toBe(expected);
+  });
+
+  it.each([
+    ["三元运算符", `x="Download /dl.php?id="?a:"&amp;k=sort";`],
+    ["另一句里的字符串", `a="Download /dl.php?id="+b;c="&amp;k=sort";`],
+    ["数组里相邻的字符串", `f(["Download /dl.php?id=1","&k=sort"]);`],
+    ["Cookie 拼接变量", `document.cookie = "c_secure_pass=" + pass + "; path=/";`],
+  ])("不带 k 的内容原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
   });
 });

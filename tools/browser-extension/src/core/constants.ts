@@ -847,13 +847,14 @@ const C_SECURE_NAMES = ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl",
 /** 实体写的引号 */
 const C_SECURE_QUOTE = String.raw`(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)`;
 /**
- * 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止。Cookie 值里可以有 &（ab&cd、页面里写成 ab&amp;cd），后面接着
- * 「名字=」或 &#… 时是地址里的分隔符（c_secure_uid=42&sort=title、42&amp;sort=），值到此为止
+ * 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止（JSON 里转义的 \/ 算值里的）。Cookie 值里可以有 &（ab&cd、页面里写成
+ * ab&amp;cd），后面接着「名字=」、&#…、引号实体时是地址里的分隔符或收尾（c_secure_uid=42&sort=title、42&amp;sort=、V&quot;），
+ * 值到此为止
  */
-const C_SECURE_VALUE = String.raw`(?:[^;\s<>"'\x60\\&]|&amp;(?![\w.%[\]-]{1,40}=)|&(?!amp;|#|[\w.%[\]-]{1,40}=))+`;
+const C_SECURE_VALUE = String.raw`(?:[^;\s<>"'\x60\\&]|\\\/|&amp;(?!quot;|apos;|#|[\w.%[\]-]{1,40}=)|&(?!amp;|quot;|apos;|lt;|gt;|#|[\w.%[\]-]{1,40}=))+`;
 
 /**
- * c_secure_* 的值：引号（原样、实体、转义的 \" \'）包着的整个换掉，引号里前后可以有空格；没有收尾引号时换到值的结尾。
+ * c_secure_* 的值：引号（原样、实体、转义的 \" \'、\u0022、\x22，反引号）包着的整个换掉，引号里前后可以有空格；没有收尾引号时换到值的结尾。
  * 后面是「引号 + …」的字符串拼接时不在这里换（"c_secure_pass=" + encodeURIComponent(v) 原样留着；拼的是字面值时下面的规则
  * 只换值，脚本还能解析）
  */
@@ -862,7 +863,8 @@ function cSecurePattern(name: string): RegExp {
   const v = C_SECURE_VALUE;
   return new RegExp(
     String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*\+)` +
-      String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|(?:${q}|["']|\\["'])?${v})`,
+      String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|` +
+      String.raw`(\\u00(?:22|27)|\\x(?:22|27))\s*${v}\s*\1|\x60\s*${v}\s*\x60|(?:${q}|["']|\\["']|\\u00(?:22|27)|\\x(?:22|27))?${v})`,
     "gi",
   );
 }
