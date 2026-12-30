@@ -78,6 +78,14 @@ type hdcityFake struct {
 	mu      sync.Mutex
 	byID    []string
 	byIDErr error
+	seen    []gofeed.Item // 取详情时收到的条目（看 <link>、附件是不是已经换掉）
+}
+
+func (f *hdcityFake) GetTorrentDetailsContext(_ context.Context, item *gofeed.Item) (*v2.TorrentItem, error) {
+	f.mu.Lock()
+	f.seen = append(f.seen, *item)
+	f.mu.Unlock()
+	return f.GetTorrentDetails(item)
 }
 
 func (*hdcityFake) SiteGroup() models.SiteGroup { return models.SiteGroup("hdcity") }
@@ -205,4 +213,33 @@ func TestUnifiedSite_DownloadTorrentByID_Errors(t *testing.T) {
 	}))
 	_, err = live.DownloadTorrentByID(context.Background(), "300357", "hdcity-300357", dir)
 	require.Error(t, err, "站点没启用")
+}
+
+// 改过路由的站点入队前：<link> 换成站点自己的种子页、去掉附件（RSS 给的地址可能带 cuhash、passkey，不进通知、日志和库）；
+// 只有 guid（完整的种子页地址）的条目也认（第七轮评审）
+func TestFetchUnified_RoutedSiteCanonicalLink(t *testing.T) {
+	db := setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	free := &v2.TorrentItem{ID: "300357", Title: "Demo", DiscountLevel: v2.DiscountFree, SizeBytes: 1024}
+	items := `<item><title>A</title><link>https://hdcity.city/download?id=300357&amp;cuhash=SECRETCU0700</link>` +
+		`<guid isPermaLink="false"> 300357 </guid>` +
+		`<enclosure url="https://hdcity.city/download?id=300357&amp;passkey=SECRETPK0701" type="application/x-bittorrent" /></item>` +
+		`<item><title>B</title><guid isPermaLink="true">https://hdcity.city/t-300358</guid></item>`
+	site := &hdcityFake{unifiedFake: &unifiedFake{enabled: true, writeFile: true, detail: free}}
+	require.NoError(t, FetchAndDownloadFreeRSSUnified(context.Background(), site,
+		models.RSSConfig{Name: "r", URL: feedServerUnified(t, rssBody(items)).URL, Tag: "tv"}))
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	require.Len(t, site.seen, 2)
+	links := map[string]string{}
+	for _, it := range site.seen {
+		links[it.GUID] = it.Link
+		assert.Empty(t, it.Enclosures, it.GUID)
+		assert.NotContains(t, it.Link, "SECRET", it.GUID)
+	}
+	assert.Equal(t, "https://hdcity.city/t-300357", links["300357"], "guid 两头的空白去掉，<link> 换成种子页")
+	assert.Equal(t, "https://hdcity.city/t-300358", links["300358"], "只有 guid 的条目也认")
+	ti, err := db.GetTorrentBySiteAndID("hdcity", "300357")
+	require.NoError(t, err)
+	require.NotNil(t, ti)
 }

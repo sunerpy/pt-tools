@@ -1106,15 +1106,23 @@ func FetchAndDownloadFreeRSSUnified(ctx context.Context, m UnifiedPTSite, rssCfg
 	siteDef := v2.GetDefinitionRegistry().GetOrDefault(string(siteName))
 	var discarded int
 	for _, item := range feed.Items {
-		if len(item.Enclosures) == 0 && strings.TrimSpace(item.Link) == "" {
-			discarded++
-			continue
-		}
-		item.GUID = rssItemGUID(siteDef, item)
-		if siteDef != nil && siteDef.NexusRoutes != nil && !rssNumericGUID.MatchString(strings.TrimSpace(item.GUID)) {
-			// 改过路由的站点只认站点的种子编号：认不出时（guid 可能是别的主机上带凭据的地址）不入库、不通知、不进日志
-			discarded++
-			continue
+		if siteDef != nil && siteDef.NexusRoutes != nil {
+			// 改过路由的站点只认站点的种子编号（guid、种子页、附件里认得出就行）：认不出时（guid 可能是别的主机上带凭据的
+			// 地址）不入库、不通知、不进日志；认得出就把 <link> 换成站点自己的种子页、去掉附件。下载按编号经站点取，
+			// RSS 给的地址（可能带 cuhash、passkey）不进通知、日志和库
+			item.GUID = strings.TrimSpace(rssItemGUID(siteDef, item))
+			if !rssNumericGUID.MatchString(item.GUID) {
+				discarded++
+				continue
+			}
+			item.Link = routedDetailURL(siteDef, item.GUID)
+			item.Enclosures = nil
+		} else {
+			if len(item.Enclosures) == 0 && strings.TrimSpace(item.Link) == "" {
+				discarded++
+				continue
+			}
+			item.GUID = rssItemGUID(siteDef, item)
 		}
 		select {
 		case <-ctxWithTimeout.Done():
@@ -1519,6 +1527,19 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 		}
 	}
 	return item.GUID
+}
+
+// routedDetailURL 是改过路由的站点上种子 id 的种子页地址（站点定义的第一个地址 + DetailPath）。
+func routedDetailURL(def *v2.SiteDefinition, id string) string {
+	base := ""
+	if len(def.URLs) > 0 {
+		base = strings.TrimRight(def.URLs[0], "/")
+	}
+	path, params := def.NexusRoutes.DetailURLPath(id)
+	if len(params) > 0 {
+		return base + path + "?" + params.Encode()
+	}
+	return base + path
 }
 
 // rssNumericGUID 认纯数字的 guid（已经是站点的种子编号）。
