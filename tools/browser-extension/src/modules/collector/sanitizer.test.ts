@@ -1320,3 +1320,59 @@ describe("DirectLink：包着地址的东西与边界", () => {
     expect(scanTextForLeaks("page.html", raw)).toEqual([]);
   });
 });
+
+// 第十二轮评审（Claude）：位数很多的实体、实体收尾前的反斜杠、片段后面的另一个 DirectLink、引号里空白后面的凭据名、
+// 标签值连着参数名、编码的里层地址不越过空白
+describe("DirectLink：片段、空白后面的名字与实体", () => {
+  it.each([
+    ["8 位数字的 &#38;", `<a href="/dl.php?d=1&#00000038;k=KKK1901abcd&amp;u=UUU1902">x</a>`],
+    ["8 位数字的 &#61;", `<a href="/dl.php?k&#00000061;KKK1903abcd&amp;u=UUU1904">x</a>`],
+    [
+      "&quot; 收尾前有反斜杠",
+      `<div data-x="&quot;https://h/dl.php?k=KKK1905abcd&n=\\&quot;&u=UUU1906&quot;">x</div>`,
+    ],
+    [
+      "同一对引号里前一个 dl.php 带片段",
+      `<a title="/dl.php?id=1#a and https://h/dl.php?k=KKK1907abcd+/=&u=UUU1908">x</a>`,
+    ],
+    [
+      "前一个 DirectLink 的片段后面还有一个",
+      `<a title="https://h/dl.php?k=KKK1909abcd#x https://h/dl.php?k=KKK1910abcd&u=UUU1911">x</a>`,
+    ],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK19|UUU19/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("引号里空白后面的 c_secure_pass 名字留着，值照常清掉", () => {
+    const raw = `<p>说明'https://h/dl.php?k=KKK1912abcd 另 c_secure_pass='CSP1913abcdef; path=/'</p>`;
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK1912|CSP1913/);
+    expect(out).toContain("dl.php?REMOVED 另 c_secure_pass=REMOVED; path=/'</p>");
+  });
+
+  it("引号里空白后面还有参数时清到最后一个参数，后面的说明留着", () => {
+    const raw = `<a title="/dl.php?k=KKK1914abcd x&amp;u=UUU1915 说明文字">y</a>`;
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK1914|UUU1915/);
+    expect(out).toContain(`dl.php?REMOVED 说明文字">y</a>`);
+  });
+
+  it("标签值连着别的参数名：两个值都清掉", () => {
+    const out = sanitizeHtml(`<p>密钥：abcdefghijklmnop1234api_key=APK1916abcdef</p>`);
+    expect(out).not.toMatch(/abcdefghijklmnop1234|APK1916/);
+  });
+
+  it("没有引号包着的编码里层地址：不越过空白去找外层的 &", () => {
+    const inner = encodeURIComponent("https://h/dl.php?k=KKK1917abcd");
+    const out = sanitizeHtml(`go.php?u=${inner} 后面的说明 c_secure_pass=CSP1918abcdef & 别的`);
+    expect(out).not.toMatch(/KKK1917|CSP1918/);
+    expect(out).toContain("dl.php%3FREMOVED 后面的说明 c_secure_pass=REMOVED");
+  });
+
+  it("片段里的 k 与片段后面不带 k 的内容都留着", () => {
+    const raw = `<a href="/dl.php?k=KKK1919abcd#k=public&amp;n=1">x</a>`;
+    expect(sanitizeHtml(raw)).toBe(`<a href="/dl.php?REMOVED#k=public&amp;n=1">x</a>`);
+  });
+});

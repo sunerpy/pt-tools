@@ -50,6 +50,15 @@ const LABELLED_TEXT = new RegExp(
   "gi",
 );
 
+/**
+ * 预处理用的 LABELLED_TEXT：值后面紧跟着 = 或 : 的不算（「密钥：…api_key=值」里值连着别的参数名），留给后面按原来的
+ * 顺序清（先按参数名清掉 api_key 的值）
+ */
+const LABELLED_TEXT_FIRST = new RegExp(
+  String.raw`(${CREDENTIAL_LABEL}\s*[:：]\s*)([A-Za-z0-9_-]{16,128})(?![A-Za-z0-9_=:-])`,
+  "gi",
+);
+
 /** 下载地址把 passkey 放在路径里：TTG 的 /dl/{种子编号}/{passkey}。种子编号留着，后面那段换掉 */
 const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 
@@ -57,10 +66,12 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  * HDCiTY 详情页的 DirectLink（hctres.leniter.org/dl.php?k=…&d=…&u=…&v=…&c=…&t=…）：参数名都是单个字母，按名字认不出，
  * 页面自己写着「种子和链接包含通行证数据」（issue #1078 的附件里它没有打码）。带 k 参数的 dl.php 地址，查询串整个换成 REMOVED。
  *
- * 地址清到哪里：从 dl.php 往左找（最多 4096 个字符，不越过空白、尖括号和上一个地址），看包着它的是什么——
- * - 引号（"、'、转义的 \" \'、&quot; 这类实体、JSON 的 \u0022）或左括号：清到同一种收尾为止（2048 个字符以内；
- *   引号包着时 \" 是值的一部分，空白也算在里面），收尾本身留着；
- * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止，紧挨着的收尾引号留着。
+ * 地址清到哪里：从 dl.php 往左找（不越过空白、尖括号和上一个地址），看包着它的是什么——
+ * - 引号（"、'、转义的 \" \'、&quot; 这类实体、JSON 的 \u0022）：清到同一种收尾为止，收尾本身留着；前面连着奇数个反斜杠的
+ *   引号是转义的，不算收尾。引号里有原样的空白时，空白后面只清到最后一个分隔符（&、&amp;、%26 这类）所在的那一串为止，
+ *   再后面的说明文字和别的「名字=值」留着，按各自的规则清；
+ * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止，紧挨着的收尾引号留着；
+ * - 不管哪种，都到片段的 # 为止（&#38; 这类实体里的 # 不算），# 后面不发给站点，接着往后找别的 dl.php。
  * 这样同一行里 DirectLink 后面的别的字段、别的链接都留着；按包着它的东西判断，也就不用分辨它在 HTML 属性、脚本还是 JSON 里。
  *
  * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、\u002f、\x2f；后面可以带一个斜杠；
@@ -82,6 +93,13 @@ const DL_PHP_KEY_VALUE = new RegExp(
     String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|\\x(?!26|3[Ff])[0-9A-Fa-f]{2}|[^&?%\\"'\s<>#])+)`,
   "gi",
 );
+/** 查询串里的分隔符（不含开头）：引号里有原样空白时，空白后面清到最后一个分隔符所在的那一串为止 */
+const DL_PHP_INNER_SEP = new RegExp(
+  String.raw`(?:&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526|${DL_PHP_LEFT}${DL_PHP_NAME})`,
+  "gi",
+);
+/** 片段的 #：&#38;、&#X26;、&#00000061; 这类实体里的 # 不算 */
+const FRAGMENT = /(?<!&)#(?![xX]?[0-9A-Fa-f]+;)/g;
 /** 往左找地址开头时遇到这些就停：它们（或它们前面的）就是包着地址的东西 */
 const OPENERS: readonly { open: string; close: string }[] = [
   { open: "&quot;", close: "&quot;" },
@@ -117,21 +135,15 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     const cached = nextClose.get(close);
     if (cached !== undefined && (cached === -1 || cached >= from)) return cached;
     let at = text.indexOf(close, from);
-    // 引号前面连着的反斜杠个数决定它是不是真的收尾：原样的 " 要偶数个（\\" 是转义的反斜杠加收尾）；转义的 \" 是
-    // 再里一层的字符串的收尾，反斜杠（连同它自己的那个）要 1、5、9……个，3、7……个是那一层里转义的引号
+    // 引号前面连着的反斜杠个数决定它是不是真的收尾：原样的 "、&quot; 这类实体、\u0022 要偶数个（\\" 是转义的反斜杠加
+    // 收尾，\&quot; 解出来是转义的引号）；转义的 \" 是再里一层的字符串的收尾，反斜杠（连同它自己的那个）要 1、5、9……个，
+    // 3、7……个是那一层里转义的引号
     const isReal = (pos: number): boolean => {
-      if (close.length === 1) {
-        let n = 0;
-        while (pos - 1 - n >= 0 && text[pos - 1 - n] === "\\") n++;
-        return n % 2 === 0;
-      }
-      if (close === '\\"' || close === "\\'") {
-        const q = pos + 1;
-        let n = 0;
-        while (q - 1 - n >= 0 && text[q - 1 - n] === "\\") n++;
-        return n % 4 === 1;
-      }
-      return true;
+      const escaped = close === '\\"' || close === "\\'";
+      const q = escaped ? pos + 1 : pos;
+      let n = 0;
+      while (q - 1 - n >= 0 && text[q - 1 - n] === "\\") n++;
+      return escaped ? n % 4 === 1 : n % 2 === 0;
     };
     while (at > 0 && !isReal(at)) at = text.indexOf(close, at + 1);
     nextClose.set(close, at);
@@ -144,6 +156,15 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     const m = PLAIN_END.exec(text);
     plainCache = m ? m.index : -1;
     return plainCache;
+  };
+  let fragmentCache = -2;
+  const findFragment = (from: number): number => {
+    if (fragmentCache !== -2 && (fragmentCache === -1 || fragmentCache >= from))
+      return fragmentCache;
+    FRAGMENT.lastIndex = from;
+    const m = FRAGMENT.exec(text);
+    fragmentCache = m ? m.index : -1;
+    return fragmentCache;
   };
   let floor = 0; // 往左找不越过上一段的结尾
   const re = new RegExp(DL_PHP_START.source, "gi");
@@ -166,22 +187,35 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       }
       i--;
     }
-    let end = -1;
-    if (opener) {
-      const close = findClose(opener.close, queryStart);
-      if (close !== -1) end = close;
-    }
-    if (ENCODED_QUERY.test(m[0].slice(m[0].search(/%(?:25)?3[Ff]$/)))) {
-      // 编码的里层地址：到外层的原样 & 或 # 为止（再晚于引号收尾就按引号收尾）
-      const outer = text.slice(queryStart, end === -1 ? undefined : end).search(/[&#]/);
-      if (outer !== -1) end = queryStart + outer;
-    }
-    if (end === -1) {
+    let end = opener ? findClose(opener.close, queryStart) : -1;
+    const quoted = end !== -1;
+    if (!quoted) {
       const plain = wholeValue ? -1 : findPlainEnd(queryStart);
       end = plain === -1 ? text.length : plain;
       // 清到空白、尖括号为止时，紧挨着的收尾引号留着（属性、字符串不至于没了结尾）；解出来的值里没有外面的引号
       if (!wholeValue)
         while (end > queryStart && (text[end - 1] === '"' || text[end - 1] === "'")) end--;
+    }
+    // 片段的 # 后面不发给站点：到这里为止，后面接着找别的 dl.php
+    const fragment = findFragment(queryStart);
+    if (fragment !== -1 && fragment < end) end = fragment;
+    if (ENCODED_QUERY.test(m[0].slice(m[0].search(/%(?:25)?3[Ff]$/)))) {
+      // 编码的里层地址：到外层的原样 & 或 # 为止
+      const outer = text.slice(queryStart, end).search(/[&#]/);
+      if (outer !== -1) end = queryStart + outer;
+    }
+    // 引号里有原样的空白：空白后面清到最后一个分隔符所在的那一串为止（c_secure_pass='…' 这类名字留着）。
+    // 上面先截短，这里只扫这一段：尾段里的 dl.php 也算分隔符，清到的地方总在它们后面，后面的段不会再扫回来
+    const ws = quoted ? text.slice(queryStart, end).search(/\s/) : -1;
+    if (ws !== -1) {
+      const tail = text.slice(queryStart + ws, end);
+      let keep = 0;
+      for (const sep of tail.matchAll(DL_PHP_INNER_SEP)) keep = sep.index + sep[0].length;
+      if (keep > 0) {
+        const run = tail.slice(keep).search(/\s/);
+        keep = run === -1 ? tail.length : keep + run;
+      }
+      end = queryStart + ws + keep;
     }
     segments.push({ start: m.index, queryStart, end });
     floor = end;
@@ -190,16 +224,10 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
   return segments;
 }
 
-/** k 只看 # 前面的部分（# 后面是片段，不发给站点）；&#38; 这类实体里的 # 不算 */
-function queryPart(rest: string): string {
-  const hash = rest.search(/#(?![xX]?[0-9A-Fa-f]{1,7};)/);
-  return hash === -1 ? rest : rest.slice(0, hash);
-}
-
 /** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有 */
 export function dlPhpKeyValues(text: string, wholeValue = false): string[] {
   return dlPhpSegments(text, wholeValue).flatMap(({ queryStart, end }) =>
-    [...queryPart(text.slice(queryStart, end)).matchAll(DL_PHP_KEY_VALUE)].map((k) => k[1]),
+    [...text.slice(queryStart, end).matchAll(DL_PHP_KEY_VALUE)].map((k) => k[1]),
   );
 }
 
@@ -207,11 +235,8 @@ function redactDlPhpQuery(text: string, wholeValue = false): string {
   let out = "";
   let last = 0;
   for (const { queryStart, end } of dlPhpSegments(text, wholeValue)) {
-    const segment = text.slice(queryStart, end);
-    const query = queryPart(segment);
-    if (!DL_PHP_KEY_PARAM.test(query)) continue;
-    // # 后面是片段（不发给站点）：留着
-    out += text.slice(last, queryStart) + "REMOVED" + segment.slice(query.length);
+    if (!DL_PHP_KEY_PARAM.test(text.slice(queryStart, end))) continue;
+    out += text.slice(last, queryStart) + "REMOVED";
     last = end;
   }
   return out + text.slice(last);
@@ -249,7 +274,7 @@ export function sanitizeHtml(html: string): string {
   // 值也不会留下（后面照常再清一遍）
   let sanitized = html
     .replace(SCRIPT_SECRET, "$1$2$3REMOVED$3")
-    .replace(LABELLED_TEXT, "$1REMOVED");
+    .replace(LABELLED_TEXT_FIRST, "$1REMOVED");
   // HDCiTY 的 DirectLink 接着清：DirectLink 嵌在 passkey=、token=、sign= 这类参数值里时，按参数名的规则先换掉了
   // dl.php 前缀，k 的值就留下了
   sanitized = redactDlPhpQuery(sanitized);
