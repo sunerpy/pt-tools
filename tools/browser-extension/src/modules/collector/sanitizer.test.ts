@@ -1520,3 +1520,175 @@ describe("DirectLink：换行、正文空格、嵌套与引号外的值", () => 
     expect(JSON.parse(out)).toEqual({ u: "复制 https://h/dl.php?REMOVED 使用" });
   });
 });
+
+// 第十四轮评审（Codex）：路径里的撇号；值开头的换行；不带引号的地址后面紧跟别的属性；外层查询里的实体；
+// 路径里已经配对的括号；值在引号外面但清不到；相对路径；编码的普通文件名
+describe("DirectLink：撇号、换行、括号配对与实体", () => {
+  it.each([
+    [
+      "路径里的撇号和查询值里的撇号不是一对",
+      `<a href="https://h/users'/dl.php?n=it's&amp;k=KKK2501abcd&amp;u=UUU2502">x</a>`,
+    ],
+    ["值开头的换行", `<a href="https://h/dl.php?k=\nKKK2503abcd">x</a>`],
+    [
+      "外层查询里的 &#37;26",
+      `<a href="/go.php?u=https%3A%2F%2Fh%2Fdl.php%3Fd%3DDDD2504&#37;26k%3DKKK2505abcd%26u%3DUUU2506">x</a>`,
+    ],
+    ["k 写成 &#107;", `<a href="/dl.php?d=1&amp;&#107;=KKK2507abcd">x</a>`],
+    ["路径里已经配对的括号", `[a](/p)/dl.php?k=KKK2508abcd&amp;n=x)y&amp;u=UUU2509 后`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK25|UUU25|DDD25/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("页面地址与 JSON 里值开头的换行", () => {
+    expect(sanitizeUrl("https://h/dl.php?k=\nKKK2510abcd")).toBe("https://h/dl.php?REMOVED");
+    const out = sanitizeJsonText(JSON.stringify({ u: "https://h/dl.php?k=\nKKK2511abcd" }));
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED" });
+  });
+
+  it("不带引号的地址后面紧跟别的属性：名字留着，值按名字清掉", () => {
+    const out = sanitizeHtml(
+      `<a href=https://h/dl.php?k=KKK2512abcd&amp; c_secure_pass= "CSP2513abcdef">x</a>`,
+    );
+    expect(out).not.toMatch(/KKK2512|CSP2513/);
+    expect(out).toContain("c_secure_pass=");
+  });
+
+  it("「名字=」后面的值带空格：名字留着，值按名字清掉", () => {
+    const out = sanitizeHtml(`'https://h/dl.php?k=KKK2514abcd&amp;c_secure_pass='CSP2515 abcdef'`);
+    expect(out).not.toMatch(/KKK2514|CSP2515/);
+  });
+
+  it("以等号结尾的地址后面是方法调用：脚本结构留着", () => {
+    const js = `u="/dl.php?k=KKK2516abcd&lang=".concat("zh");`;
+    expect(sanitizeContent(js, "js")).toBe(`u="/dl.php?REMOVED&lang=".concat("zh");`);
+  });
+
+  it("不带 k 的 dl.php：后面紧跟的别的属性里的 k 不动", () => {
+    const raw = `<a href=/dl.php?id=1&amp; data-u="/s?q=1&amp;k=publicvalue">x</a>`;
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("JSON 说明文字以不带 k 的 dl.php 开头：后面的别的链接留着", () => {
+    const note = "/dl.php?id=1 说明 https://h/s?q=a&k=b";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ u: note })))).toEqual({ u: note });
+  });
+
+  it.each([
+    [
+      "CSS",
+      `<style>.a{background:url(assets/dl.php?k=KKK2517abcd);color:red}.b{x:1}</style>`,
+      "url(assets/dl.php?REMOVED);color:red}.b{x:1}",
+    ],
+    [
+      "紧凑脚本",
+      `function a(){return"assets/dl.php?k=KKK2518abcd"}function b(){return"/s?q=a&k=b"}`,
+      `return"assets/dl.php?REMOVED"}function b(){return"/s?q=a&k=b"}`,
+    ],
+  ])("相对路径的 dl.php：%s 的结构留着", (_name, raw, kept) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toContain("KKK25");
+    expect(out).toContain(kept);
+  });
+
+  it("编码的普通文件名（%78dl.php）不当成 DirectLink，也不报", () => {
+    const raw = `<a href="/files/%78dl.php?id=1&amp;k=publicvalue">x</a>`;
+    expect(sanitizeHtml(raw)).toBe(raw);
+    expect(scanTextForLeaks("page.html", raw)).toEqual([]);
+  });
+
+  it("兜底检查遇到 dl.php 后面一串带前导零的实体不卡住（上一版 12 个就要 30 秒）", () => {
+    const raw = `dl.php${"&#00000065;".repeat(40)} `.repeat(200);
+    const t0 = performance.now();
+    scanTextForLeaks("page.html", raw);
+    expect(performance.now() - t0).toBeLessThan(500);
+  });
+});
+
+// 第十四轮评审（Claude）：路径里的撇号、查询值里又有撇号；以等号结尾的字符串后面是方法调用、减号、属性；
+// 嵌套的 dl.php 问号写成实体、前面是 %2F；截短后丢了外层引号；实体写的换行与 k；正文换行后的参数；长输入不平方
+describe("DirectLink：撇号、等号结尾、嵌套与实体（第十四轮 Claude）", () => {
+  it.each([
+    ["属性", `<a href="/it'/dl.php?d=O'Brien&amp;k=KKK2701abcd&amp;u=UUU2702">x</a>`],
+    ["脚本里转义的撇号", `var a='/it\\'/dl.php?d=O\\'B&k=KKK2703abcd';`],
+    [
+      "嵌套的 dl.php 问号写成 &#63;",
+      `go.php?u=https%3A%2F%2Fh%2Fdl.php%3Fr%3Dhttps://h/dl.php&#63;d=D&amp;k[]=KKK2704abcd`,
+    ],
+    [
+      "嵌套的 dl.php 前面是 %2F",
+      `go.php?u=https%3A%2F%2Fh%2Fdl.php%3Fr%3D%2Fdl.php?d=D&amp;%20k=KKK2705abcd`,
+    ],
+    ["截短后还在外层引号里", `"(/dl.php?id=1)/dl.php?d=D &amp;k=KKK2706abcd"`],
+    ["&#10; 夹在分隔符和 k 之间", `<a href="/dl.php?d=1&amp;&#10;k=KKK2707abcd">x</a>`],
+    [
+      "脚本里转义的 \\n 在 k 前面",
+      `<script>var j="{\\"u\\":\\"/dl.php?d=1&\\nk=KKK2708abcd\\"}"</script>`,
+    ],
+    ["k= 后面换行再缩进", `<p>/dl.php?k=\n    KKK2709abcd</p>`],
+    ["正文里换行后接 &amp;u=", `<p>/dl.php?k=KKK2710abcd\n&amp;u=UUU2711</p>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK27|UUU27/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 里路径和查询值都有撇号", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "/users'/dl.php?d=O'B&k=KKK2712abcd&u=UUU2713" }),
+    );
+    expect(out).not.toMatch(/KKK2712|UUU2713/);
+  });
+
+  it.each([
+    [
+      ".concat(…)",
+      `u="/dl.php?k=KKK2714abcd&n=".concat(a,"b")`,
+      `u="/dl.php?REMOVED".concat(a,"b")`,
+    ],
+    [
+      ".replace(…)",
+      `u='/dl.php?k=KKK2715abcd&n='.replace(/a/,'b')`,
+      `u='/dl.php?REMOVED'.replace(/a/,'b')`,
+    ],
+    ["减号", `u="/dl.php?k=KKK2716abcd&n="-1;b="c d"`, `u="/dl.php?REMOVED"-1;b="c d"`],
+    [
+      "紧跟的属性",
+      `<a href="/dl.php?k=KKK2717abcd&n="title="x">y</a>`,
+      `<a href="/dl.php?REMOVED"title="x">y</a>`,
+    ],
+  ])("以等号结尾的字符串后面是%s：结构留着", (_name, raw, expected) => {
+    expect(sanitizeHtml(raw)).toBe(expected);
+  });
+
+  it("以等号结尾的字符串后面是 .length 再接 c_secure_pass：值照样清掉", () => {
+    const out = sanitizeHtml(`x="/dl.php?k=KKK2718abcd&n=".length;c_secure_pass="CSP2719abcdef"`);
+    expect(out).not.toMatch(/KKK2718|CSP2719/);
+    expect(out).toContain(`x="/dl.php?REMOVED".length;c_secure_pass=`);
+  });
+
+  it("JSON 里以地址开头的说明：后面别的链接留着", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({
+        u: "https://h/dl.php?k=KKK2720abcd 请复制 另见 https://o.example/x?a=1&b=2 结束",
+      }),
+    );
+    expect(JSON.parse(out)).toEqual({
+      u: "https://h/dl.php?REMOVED 请复制 另见 https://o.example/x?a=1&b=2 结束",
+    });
+  });
+
+  it.each([
+    ["(/dl.php?# 重复", "(/dl.php?#"],
+    ["/dl.php?#&amp; 重复", "/dl.php?#&amp; "],
+  ])("很长的怪输入不按平方增长：%s", (_name, unit) => {
+    const raw = unit.repeat(Math.ceil(200_000 / unit.length));
+    const t0 = performance.now();
+    sanitizeHtml(raw);
+    scanTextForLeaks("page.html", raw);
+    sanitizeJsonText(JSON.stringify({ u: `https://h/${raw}` }));
+    expect(performance.now() - t0).toBeLessThan(1500);
+  });
+});
