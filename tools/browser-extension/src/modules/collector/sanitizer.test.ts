@@ -1845,3 +1845,58 @@ describe("DirectLink：页面地址换行、地址属性、空数组与片段（
     );
   });
 });
+
+// 第十六轮评审（Claude）：引号里值被换行隔开；正文引号后面的实体参数与 \u0026；正文里 url= 开头；
+// 紧凑脚本的 &&t==；值里的 www.；中文的「说明=」；引号里解码以后才不是 dl.php 的串、正文里很多引号不按平方增长
+describe("DirectLink：换行隔开的值、正文引号后的参数与平方耗时（第十六轮 Claude）", () => {
+  it.each([
+    [
+      "title 里值被换行隔开",
+      `<a title="https://h/dl.php?d=D&amp;u=U&amp;k=AAAA3501\nBBBB3502">x</a>`,
+    ],
+    ["正文引号后面是实体写的 k", `<p>https://h/dl.php?n=&quot;x&quot;&amp;&#107;=KKK3503abcd</p>`],
+    [
+      "正文引号后面是 \\u0026k=",
+      `<script>var a="复制 https://h/dl.php?n=\\"x\\"\\u0026k=KKK3504abcd\\u0026u=UUU3505";</script>`,
+    ],
+    ["正文里 url= 开头", `<p>url=https://h/dl.php?d=1&amp; k=KKK3506abcd</p>`],
+    ["紧凑脚本的 &&t==", `return'/dl.php?k=KKK3507abcd&n=a b&d=DDD3508'+e+(e&&t==1)`],
+    ["值里的 www.", `<a title="/dl.php?k=KKK3509abcd&n=a www.x.example&d=DDD3510">x</a>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK35|UUU35|DDD35|BBBB3502/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 地址里值被换行隔开", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?d=D&u=U&k=AAAA3511\nBBBB3512" }),
+    );
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED" });
+  });
+
+  it("不带 k 的 dl.php 后面是 &&k==：原样留着", () => {
+    const js = `return'/dl.php?id='+e+(t&&k==1?1:0)}var z=1`;
+    expect(sanitizeContent(js, "js")).toBe(js);
+  });
+
+  it("正文里分隔符后面的中文「说明=」不当成参数", () => {
+    expect(sanitizeHtml(`<p>https://h/dl.php?k=KKK3513abcd&amp; 说明=公开文字 后面</p>`)).toBe(
+      `<p>https://h/dl.php?REMOVED 说明=公开文字 后面</p>`,
+    );
+  });
+
+  it.each([
+    [
+      "引号里解码以后才不是 dl.php 的串",
+      (n: number) => `<a title="${"dl.php?a=1 &#120;".repeat(n / 17)}">x</a>`,
+    ],
+    ["正文里很多引号", (n: number) => `'dl.php?a=1"'`.repeat(n / 13)],
+  ])("很长的怪输入不按平方增长：%s", (_name, build) => {
+    const raw = build(200_000);
+    const t0 = performance.now();
+    sanitizeHtml(raw);
+    scanTextForLeaks("page.html", raw);
+    expect(performance.now() - t0).toBeLessThan(1500);
+  });
+});
