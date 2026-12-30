@@ -715,7 +715,8 @@ describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
       `{"u":"https:\\/\\/hctres.example\\/dl.php?k=KKK0006\\u0026d=DDD0007","n":1}`,
     );
     for (const v of ["KKK0006", "DDD0007"]) expect(json).not.toContain(v);
-    expect(json).toContain(`dl.php?REMOVED","n":1}`);
+    // 第十轮：从 dl.php 清到空白或尖括号为止，同一行里后面的字段一起换掉，收尾的 } 留着
+    expect(json).toContain(String.raw`{"u":"https:\/\/hctres.example\/dl.php?REMOVED}`);
   });
 
   it("别的站点的 dl.php?id= 不整串清掉，只按参数名清凭证", () => {
@@ -732,7 +733,7 @@ describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
     const raw = `<div data-x="{&quot;u&quot;:&quot;/dl.php?k=KKK0008&amp;d=1&quot;,&quot;n&quot;:2}">x</div>`;
     const out = sanitizeHtml(raw);
     expect(out).not.toContain("KKK0008");
-    expect(out).toContain(`/dl.php?REMOVED">x</div>`);
+    expect(out).toContain(`/dl.php?REMOVED}">x</div>`);
   });
 
   it("属性里 k 在 &quot; 后面也清掉", () => {
@@ -1094,4 +1095,52 @@ it.each([
   const out = sanitizeHtml(raw);
   expect(out).not.toMatch(/KKK12|UUU12/);
   expect(scanTextForLeaks("page.html", out)).toEqual([]);
+});
+
+// 第十轮评审：不再分辨引号所在处，从 dl.php 清到空白或尖括号为止。下面这些是上一版分错引号边界、留下参数的写法
+describe("DirectLink：清到空白或尖括号为止", () => {
+  it.each([
+    [
+      "JSON 里普通的地址字段",
+      "json",
+      JSON.stringify({ u: "https://h/dl.php?d=it's&k=KKK1301abcd&u=UUU1302", n: 1 }),
+    ],
+    [
+      "<script src> 起始标签",
+      "html",
+      `<script src="https://h/dl.php?d='x'&amp;k=KKK1303abcd&amp;u=UUU1304"></script>`,
+    ],
+    [
+      "属性值里写着 <script",
+      "html",
+      `<a title="<script" href="/dl.php?d='x'&amp;k=KKK1305abcd&amp;u=UUU1306">x</a>`,
+    ],
+    [
+      "正则字面量后面的字符串",
+      "html",
+      String.raw`<script>var r = /"/; var u = "https://h/dl.php?d=1&k=KKK1307abcd&u=UUU1308";</script>`,
+    ],
+    ["值里的引号实体", "html", `<p>/dl.php?d=&quot;x&quot;&amp;k=KKK1309abcd&amp;u=UUU1310</p>`],
+    ["点开头的属性名", "html", `<a .href="/dl.php?d='x'&amp;k=KKK1311abcd&amp;u=UUU1312">x</a>`],
+    [
+      "模板字符串",
+      "html",
+      "<script>var u = `https://h/dl.php?d=it's&k=KKK1313abcd&u=UUU1314`;</script>",
+    ],
+  ])("%s", (_name, format, raw) => {
+    const out = format === "json" ? sanitizeJsonText(raw) : sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK13|UUU13/);
+    expect(scanTextForLeaks(format === "json" ? "api.json" : "page.html", out)).toEqual([]);
+  });
+
+  it("JSON 地址字段清掉以后还是合法的 JSON", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?k=KKK1315abcd&u=UUU1316", n: 1 }),
+    );
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED", n: 1 });
+  });
+
+  it("页面地址：只有第一个参数名是 ?k 才算（id 之后的 %3Fk 是公开参数）", () => {
+    expect(sanitizeUrl("https://h.example/dl.php?id=1&%3Fk=public")).toContain("id=1");
+  });
 });

@@ -55,191 +55,75 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 
 /**
  * HDCiTY 详情页的 DirectLink（hctres.leniter.org/dl.php?k=…&d=…&u=…&v=…&c=…&t=…）：参数名都是单个字母，按名字认不出，
- * 页面自己写着「种子和链接包含通行证数据」。带 k 参数的 dl.php 地址整个查询串换成 REMOVED（issue #1078 的附件里它没有打码）；
- * 别的站点的 dl.php?id= 不动，交给按参数名的规则。导出前的检查（leak-scan）用同一套匹配，另有一条宽松兜底。
+ * 页面自己写着「种子和链接包含通行证数据」（issue #1078 的附件里它没有打码）。
  *
- * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、\u002f、\x2f；后面可以带一个斜杠（/、\/、%2F、
- *   \u002f、\x2f）；问号：?、%3F、\u003f、\x3f
- * - 从 dl.php 一直认到真正的边界，只扫一遍：原样的空白、尖括号、#，加上这段文字所在处的引号：
- *   - HTML 属性值（空白 + 名字 + = 后面的 "…" 或 '…'，没有反斜杠转义）：只有包着它的那种原样引号算结尾，另一种引号、
- *     引号的实体（&quot;、&#039;）都是值的一部分
- *   - 脚本、JSON 里 : , [ ( 后面的字符串（认反斜杠转义）：只有包着它的那种引号算结尾
- *   - 已经解出来的字符串（JSON 里的值，见 sanitizeJsonValue）：两种引号都是值的一部分
- *   - 别处（正文等）：两种引号、&quot; 这类实体与 \" 都算结尾
- * - 这一段里有 k 参数就整段换成 REMOVED。分隔符是 ^、&、&amp;、&#38;、%26、\u0026、\x26，或嵌在值里的另一个 dl.php?
- *   （名字的边界和外面一样：xdl.php、readme-dl.php 不算；值里写着 FAQ?k= 也不算）；k 写成 k、%6B、\u006b、\x6b，
- *   等号写成 =、%3D、\u003d、\x3d
- * - 宁可多清：前一个不带 k 的地址里嵌着 DirectLink、整段编码的 JSON、属性里的 JSON，后面的部分会一起换掉
+ * 做法：从 dl.php 起往后认一段，只在原样的空白与尖括号处停（不管引号、实体、反斜杠，也不管这段文字在 HTML 属性、
+ * 脚本、JSON 还是正文里）；这一段里有 k 参数就把整段换成 REMOVED。宁可多清：同一个属性、同一行脚本里 dl.php 后面
+ * 的内容会一起换掉（样本的结构坏一点），换来的是不用分辨引号所在处，也就没有认错引号边界、留下 k 的写法。
+ * 换掉以后，这一段末尾收尾用的引号与标点（" ' \" &quot; ; , ) ] }）留着，属性、字符串的结构不至于全坏。
+ * 只扫一遍，长串也是线性的。
+ *
+ * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、\u002f、\x2f；后面可以带一个斜杠（/、\/、
+ *   %2F、\u002f、\x2f）；问号：?、%3F、\u003f、\x3f
+ * - k 参数：分隔符是这一段的开头（可以多一个 ?）、&、&amp;、&#38;、&#x26;、%26、\u0026、\x26，或嵌在值里的另一个
+ *   dl.php?；k 写成 k、%6B、\u006b、\x6b；等号写成 =、%3D、\u003d、\x3d
  */
 const DL_PHP_LEFT = String.raw`(?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<=\\x2[Ff])|(?<![\w.-]))`;
 const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff]|\\u002[Ff]|\\x2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]|\\x3[Ff])`;
-const DL_PHP_PREFIX = `(${DL_PHP_LEFT}${DL_PHP_NAME})`;
-const QUOTE_ENTITIES = String.raw`&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);`;
-const ENTITY_UNIT = String.raw`&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});`;
-type DlPhpContext = "text" | "attr-dq" | "attr-sq" | "str-dq" | "str-sq" | "value";
-/** 查询串里的一个单元：按这段文字所在处决定哪些引号算结尾（见上面的说明） */
-function dlPhpUnit(ctx: DlPhpContext): string {
-  const stopQuotes = {
-    text: `"'`,
-    "attr-dq": '"',
-    "attr-sq": "'",
-    "str-dq": '"',
-    "str-sq": "'",
-    value: "",
-  }[ctx];
-  const entity = ctx === "text" ? String.raw`(?!${QUOTE_ENTITIES})${ENTITY_UNIT}` : ENTITY_UNIT;
-  // 反斜杠：HTML 属性与解出来的值里是普通字符；脚本字符串里 \" \' 是转义（包着它的引号的转义不算结尾）；正文里 \" \' 算结尾
-  const backslash =
-    ctx === "text"
-      ? String.raw`\\(?!["'])`
-      : ctx === "str-dq" || ctx === "str-sq"
-        ? String.raw`\\[\s\S]`
-        : String.raw`\\`;
-  // 正文里 &quot; 这类引号实体算结尾：普通字符那一支也不能从它的 & 开始吃
-  const plain =
-    ctx === "text"
-      ? String.raw`(?!${QUOTE_ENTITIES})[^${stopQuotes}\s<>#\\]`
-      : String.raw`[^${stopQuotes}\s<>#\\]`;
-  return String.raw`(?:${entity}|${backslash}|${plain})`;
-}
+const DL_PHP_URL = new RegExp(`(${DL_PHP_LEFT}${DL_PHP_NAME})([^\\s<>]+)`, "gi");
 const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|${DL_PHP_LEFT}${DL_PHP_NAME})`;
 const DL_PHP_KEY_EQ = String.raw`(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
 const DL_PHP_KEY_VALUE = new RegExp(
   DL_PHP_SEP +
     DL_PHP_KEY_EQ +
-    String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|\\x(?!26|3[Ff])[0-9A-Fa-f]{2}|[^&?%\\])+)`,
+    String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|\\x(?!26|3[Ff])[0-9A-Fa-f]{2}|[^&?%\\"'])+)`,
   "gi",
 );
-const DL_PHP_URL = Object.fromEntries(
-  (["text", "attr-dq", "attr-sq", "str-dq", "str-sq", "value"] as const).map((ctx) => [
-    ctx,
-    new RegExp(DL_PHP_PREFIX + `(${dlPhpUnit(ctx)}+)`, "gi"),
-  ]),
-) as Record<DlPhpContext, RegExp>;
-/**
- * HTML 属性值：名字 + = 后面的 "…" 或 '…'（HTML 里没有反斜杠转义）。名字前面不要求空白（class="x"href=、<a/href=、
- * @href=、[href]= 也认），只要不是接在另一个名字字符后面
- */
-const ATTR_VALUE = /((?<![\w:.@[\]-])[A-Za-z_:@[][\w:.@[\]-]*\s*=\s*)(?:"([^"]*)"|'([^']*)')/g;
-/** HTML 里（脚本以外）JSON 一类的字符串：: , [ ( 后面的 "…" 或 '…'（认反斜杠转义，不跨行） */
-const STRING_VALUE = /([:,[(]\s*)(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')/g;
-/**
- * 脚本里的字符串（"…" 或 '…'，认反斜杠转义，不跨行）：从左往右只扫一遍，没收尾的从它后面接着找，不回头重扫
- * （用正则的话，一长串 \" 会让每个引号都重扫到行尾）。HTML 属性的规则不用在脚本里（JS 的 = "…" 不是属性）
- */
-function jsStringPass(text: string, onString: (body: string, quote: '"' | "'") => string): string {
-  let out = "";
-  let last = 0;
-  let i = 0;
-  while (i < text.length) {
-    const quote = text[i];
-    if (quote !== '"' && quote !== "'") {
-      i++;
-      continue;
-    }
-    let j = i + 1;
-    while (j < text.length && text[j] !== quote && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
-    if (j < text.length && text[j] === quote) {
-      out += text.slice(last, i + 1) + onString(text.slice(i + 1, j), quote) + quote;
-      last = j + 1;
-    }
-    i = Math.max(j, i + 1) + (j < text.length && text[j] === quote ? 1 : 0);
-  }
-  return out + text.slice(last);
-}
-/** HTML 里的 <script …>（属性最多认 1000 个字符）与 </script>：中间按脚本处理 */
-const SCRIPT_OPEN = /<script\b[^>]{0,1000}>/gi;
-const SCRIPT_CLOSE = /<\/script\s*>/gi;
 
-function redactDlPhpIn(text: string, ctx: DlPhpContext): string {
-  return text.replace(DL_PHP_URL[ctx], (match, prefix: string, query: string) =>
-    DL_PHP_KEY_PARAM.test(query) ? `${prefix}REMOVED` : match,
-  );
-}
-
-function keyValuesIn(text: string, ctx: DlPhpContext): string[] {
-  return [...text.matchAll(DL_PHP_URL[ctx])].flatMap((m) =>
+/** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有 */
+export function dlPhpKeyValues(text: string): string[] {
+  return [...text.matchAll(DL_PHP_URL)].flatMap((m) =>
     [...m[2].matchAll(DL_PHP_KEY_VALUE)].map((k) => k[1]),
   );
 }
 
-function quotedPass(text: string, re: RegExp, dq: DlPhpContext, sq: DlPhpContext): string {
-  return text.replace(re, (_m, lead: string, d?: string, s?: string) =>
-    d !== undefined ? `${lead}"${redactDlPhpIn(d, dq)}"` : `${lead}'${redactDlPhpIn(s ?? "", sq)}'`,
-  );
-}
+const QUOTE_ENTITY_TAILS = [
+  "&quot;",
+  "&apos;",
+  "&#34;",
+  "&#39;",
+  "&#034;",
+  "&#039;",
+  "&#x22;",
+  "&#x27;",
+  "&#X22;",
+  "&#X27;",
+];
 
-function quotedValues(text: string, re: RegExp, dq: DlPhpContext, sq: DlPhpContext): string[] {
-  return [...text.matchAll(re)].flatMap((m) =>
-    m[2] !== undefined ? keyValuesIn(m[2], dq) : keyValuesIn(m[3], sq),
-  );
-}
-
-/**
- * 把 HTML 分成脚本里与脚本外两种片段（脚本里的不含 <script> 标签本身），按顺序交给 fn。从左往右只扫一遍：
- * 没有 </script> 的话，后面整段都算脚本（截断的页面）
- */
-function splitScripts(text: string, fn: (part: string, inScript: boolean) => string): string {
-  let out = "";
-  let last = 0;
-  const open = new RegExp(SCRIPT_OPEN.source, "gi");
-  const close = new RegExp(SCRIPT_CLOSE.source, "gi");
-  for (let m = open.exec(text); m; m = open.exec(text)) {
-    const start = m.index + m[0].length;
-    close.lastIndex = start;
-    const c = close.exec(text);
-    const end = c ? c.index : text.length;
-    out += fn(text.slice(last, m.index), false) + m[0] + fn(text.slice(start, end), true);
-    if (!c) return out;
-    out += c[0];
-    last = c.index + c[0].length;
-    open.lastIndex = last;
-  }
-  return out + fn(text.slice(last), false);
-}
-
-/** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有。js：整段是脚本 */
-export function dlPhpKeyValues(text: string, mode: "html" | "js" = "html"): string[] {
-  const values: string[] = [];
-  const collect = (part: string, inScript: boolean): string => {
-    if (inScript) {
-      jsStringPass(part, (body, quote) => {
-        values.push(...keyValuesIn(body, quote === '"' ? "str-dq" : "str-sq"));
-        return body;
-      });
-    } else {
-      values.push(...quotedValues(part, ATTR_VALUE, "attr-dq", "attr-sq"));
-      values.push(...quotedValues(part, STRING_VALUE, "str-dq", "str-sq"));
+/** 这一段末尾收尾用的引号与标点（最多 64 个字符）：换成 REMOVED 时留着它们 */
+function closingTail(rest: string): string {
+  let i = rest.length;
+  const stop = Math.max(0, rest.length - 64);
+  while (i > stop) {
+    // 引号的实体先认（&quot; 的 ; 不能单独当成标点留着）
+    const entity = QUOTE_ENTITY_TAILS.find((e) => rest.slice(0, i).endsWith(e));
+    if (entity) {
+      i -= entity.length;
+      continue;
     }
-    values.push(...keyValuesIn(part, "text"));
-    return part;
-  };
-  if (mode === "js") collect(text, true);
-  else splitScripts(text, collect);
-  return values;
+    const ch = rest[i - 1];
+    if (!`"';,)]}`.includes(ch)) break;
+    // JSON、脚本里转义的引号（\" \'）连同反斜杠一起留着
+    i -= i >= 2 && rest[i - 2] === "\\" && (ch === '"' || ch === "'") ? 2 : 1;
+  }
+  return rest.slice(i);
 }
 
-function redactDlPhpQuery(text: string, mode: "html" | "js" = "html"): string {
-  const redact = (part: string, inScript: boolean): string => {
-    const quoted = inScript
-      ? jsStringPass(part, (body, quote) =>
-          redactDlPhpIn(body, quote === '"' ? "str-dq" : "str-sq"),
-        )
-      : quotedPass(
-          quotedPass(part, ATTR_VALUE, "attr-dq", "attr-sq"),
-          STRING_VALUE,
-          "str-dq",
-          "str-sq",
-        );
-    return redactDlPhpIn(quoted, "text");
-  };
-  return mode === "js" ? redact(text, true) : splitScripts(text, redact);
-}
-
-/** 已经解出来的字符串（JSON 里的值）：两种引号都是值的一部分 */
-export function redactDlPhpValue(value: string): string {
-  return redactDlPhpIn(value, "value");
+function redactDlPhpQuery(text: string): string {
+  return text.replace(DL_PHP_URL, (match, prefix: string, rest: string) =>
+    DL_PHP_KEY_PARAM.test(rest) ? `${prefix}REMOVED${closingTail(rest)}` : match,
+  );
 }
 
 /** 名字像 passkey 的输入框：不管什么类型都清空值（有的站点把 passkey 放在只读文本框里给人复制） */
@@ -269,10 +153,10 @@ function attrValue(tag: string, attr: string): string {
   return (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
 }
 
-export function sanitizeHtml(html: string, mode: "html" | "js" = "html"): string {
+export function sanitizeHtml(html: string): string {
   // HDCiTY 的 DirectLink 最先清：DirectLink 嵌在 passkey=、token=、sign= 这类参数值里时，按参数名的规则先换掉了
   // dl.php 前缀，k 的值就留下了
-  let sanitized = redactDlPhpQuery(html, mode);
+  let sanitized = redactDlPhpQuery(html);
 
   for (const { pattern, replacement } of SENSITIVE_PATTERNS) {
     sanitized = sanitized.replace(pattern, replacement);
@@ -354,7 +238,9 @@ export function sanitizeUrl(raw: string): string {
   const path = url.pathname.replace(DL_PATH_SECRET, "$1REMOVED");
   if (
     /(?:^|\/)dl\.php\/?$/i.test(url.pathname) &&
-    [...url.searchParams.keys()].some((name) => name.replace(/^\?+/, "").toLowerCase() === "k")
+    [...url.searchParams.keys()].some(
+      (name, index) => name.toLowerCase() === "k" || (index === 0 && name.toLowerCase() === "?k"),
+    )
   ) {
     return `${url.origin}${path}?REMOVED${sanitizeHtml(url.hash)}`;
   }
@@ -376,9 +262,7 @@ function sanitizeJsonValue(value: unknown): unknown {
     return out;
   }
   if (typeof value === "string") {
-    // 解出来的字符串可能是 HTML 片段，也可能就是一个地址：先按 HTML 清（属性的引号留着），剩下的再按值清
-    // （值里两种引号都是值的一部分，按正文清的话会被当成结尾）
-    return sanitizeHtml(redactDlPhpValue(redactDlPhpQuery(value)));
+    return sanitizeHtml(value);
   }
   return value;
 }
@@ -459,8 +343,7 @@ export function sanitizeFacts(
 
 /** 按格式脱敏：JSON 走 sanitizeJsonText，HTML、脚本、RSS 走 sanitizeHtml */
 export function sanitizeContent(text: string, format: PageFormat = "html"): string {
-  if (format === "json") return sanitizeJsonText(text);
-  return sanitizeHtml(text, format === "js" ? "js" : "html");
+  return format === "json" ? sanitizeJsonText(text) : sanitizeHtml(text);
 }
 
 /** 导出页面里代替登录用户的用户名与用户 ID 的示例值 */
