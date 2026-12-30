@@ -1982,3 +1982,60 @@ describe("DirectLink：第十七轮（两路）", () => {
     expect(performance.now() - t0).toBeLessThan(1500);
   });
 });
+
+// 第十八轮评审（Codex）：不带 k 的 dl.php 删坏公开内容——三元运算符、提示字符串后面的脚本、CSS 与 Markdown 里嵌套的
+// dl.php、title 里有自己查询串的第二个链接、正文里空格后的另一个站点链接、脚本里叫 data 的变量、前一个属性里的撇号、
+// JSON 说明里空行后的标题
+describe("DirectLink：不带 k 的 dl.php 不删公开内容（第十八轮 Codex）", () => {
+  it.each([
+    ["三元运算符", `go=url===base+"/dl.php?id=1"?"/browse?q=1&k=sort":"/home";var z=1;`],
+    [
+      "提示字符串后面的脚本",
+      `alert("Download /dl.php?id=1");ui.add(1);ui.add(2);b.href="/s?q=1&k=title";`,
+    ],
+    [
+      "CSS 里嵌套的 dl.php",
+      `.card{background:url(/dl.php?id=1&return=/dl.php?id=2)}.y{background:url(/s?q=1&k=sort)}`,
+    ],
+    [
+      "Markdown 里嵌套的 dl.php",
+      `[下载](/dl.php?id=1&return=/dl.php?id=2) [帮助](/help?q=1&k=sort)`,
+    ],
+    [
+      "title 里有自己查询串的第二个链接",
+      `<a title="/dl.php?id=1 帮助 /browse?sort=1&k=x&return=/dl.php?id=2">t</a>`,
+    ],
+    [
+      "正文里空格后的另一个站点链接",
+      `<p>/dl.php?id=1&amp; https://help.example/x?sort=1&amp;k=y</p>`,
+    ],
+    [
+      "脚本里叫 data 的变量",
+      `<script>if(a<b){var data="/dl.php?id=1 帮助 /browse?q=1&k=sort";}</script>`,
+    ],
+    [
+      "onclick 里叫 data 的变量",
+      `<button onclick='var data="/dl.php?id=1 帮助 /browse?q=1&k=sort";go(data)'>b</button>`,
+    ],
+  ])("%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("前一个属性里有撇号：后面的布尔属性留着", () => {
+    expect(sanitizeHtml(`<a title="What's new" href=/dl.php?k= download>x</a>`)).toBe(
+      `<a title="What's new" href=/dl.php?REMOVED download>x</a>`,
+    );
+  });
+
+  it("JSON 说明里空行后的标题留着", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?k=KKK3901abcd\n\n*FAQ* See help" }),
+    );
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED\n\n*FAQ* See help" });
+  });
+
+  it("JSON 说明里有自己查询串的第二个链接留着", () => {
+    const note = "/dl.php?id=1 帮助 /browse?sort=1&k=x&return=/dl.php?id=2";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ u: note })))).toEqual({ u: note });
+  });
+});
