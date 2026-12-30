@@ -235,6 +235,7 @@ func TestFetchUnified_RoutedSiteCanonicalLink(t *testing.T) {
 	for _, it := range site.seen {
 		links[it.GUID] = it.Link
 		assert.Empty(t, it.Enclosures, it.GUID)
+		assert.Empty(t, it.Links, it.GUID)
 		assert.NotContains(t, it.Link, "SECRET", it.GUID)
 	}
 	assert.Equal(t, "https://hdcity.city/t-300357", links["300357"], "guid 两头的空白去掉，<link> 换成种子页")

@@ -1116,6 +1116,7 @@ func FetchAndDownloadFreeRSSUnified(ctx context.Context, m UnifiedPTSite, rssCfg
 				continue
 			}
 			item.Link = routedDetailURL(siteDef, item.GUID)
+			item.Links = nil // gofeed 把原始的 <link> 也放在这里
 			item.Enclosures = nil
 		} else {
 			if len(item.Enclosures) == 0 && strings.TrimSpace(item.Link) == "" {

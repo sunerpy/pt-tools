@@ -398,6 +398,7 @@ func TestNexusPHPRoutes_GetTorrentDetailIDs(t *testing.T) {
 	item, err := d.GetTorrentDetail(context.Background(), "7", srv.URL+"/t-3", "")
 	require.NoError(t, err)
 	assert.Equal(t, "7", item.ID, "纯数字 guid 优先")
+	assert.Equal(t, srv.URL+"/t-7", item.URL, "详情页地址按核对过的编号拼")
 	item, err = d.GetTorrentDetail(context.Background(), "0123456789abcdef0123456789abcdef01234567", srv.URL+"/t-3?id=4", "")
 	require.NoError(t, err)
 	assert.Equal(t, "3", item.ID, "站点主机上的种子页")

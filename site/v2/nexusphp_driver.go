@@ -2896,6 +2896,14 @@ func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ str
 		DoubanID:        detailInfo.DoubanID,
 		FetchedAt:       fetchedAt,
 	}
+	if routed {
+		// 改过路由的站点：详情页地址按核对过的编号拼（过滤通知等用它，不用 RSS 给的地址）
+		path, params := d.routes().DetailURLPath(torrentID)
+		item.URL = strings.TrimRight(d.BaseURL, "/") + path
+		if len(params) > 0 {
+			item.URL += "?" + params.Encode()
+		}
+	}
 	// 结束时间元素在、值解析不了：免费的有效性是 unknown（元素不在时不写，由 Promotion 按零结束时间推出 unknown）
 	markDiscountUnreliable(item, detailInfo.DiscountErr)
 	// 详情页不写免费结束时间的站点：到免费列表第一页按 ID 补（见 free_end_list.go），补不到仍是未知
