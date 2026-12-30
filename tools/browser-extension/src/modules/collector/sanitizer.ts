@@ -74,7 +74,7 @@ const DL_PHP_LEFT = String.raw`(?:(?<=%2[Ff])|(?<=%252[Ff])|(?<=\\u002[Ff])|(?<=
 const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff]|%252[Ff]|\\u002[Ff]|\\x2[Ff])?(?:\?|%3[Ff]|%253[Ff]|\\u003[Ff]|\\x3[Ff])`;
 const DL_PHP_START = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "gi");
 const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526|${DL_PHP_LEFT}${DL_PHP_NAME})`;
-const DL_PHP_KEY_EQ = String.raw`(?:%20|%2520|%2[Bb]|\+)*(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:(?:\[|%5[Bb]|%255[Bb])(?:\]|%5[Dd]|%255[Dd]))?(?:=|%3[Dd]|%253[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)`;
+const DL_PHP_KEY_EQ = String.raw`(?:%20|%2520|%2[Bb]|%09|\+|\s|\\u0020|\\x20|&#0*32;|&nbsp;)*(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:(?:\[|%5[Bb]|%255[Bb])[^\]%&=]{0,8}(?:\]|%5[Dd]|%255[Dd]))?(?:=|%3[Dd]|%253[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
 const DL_PHP_KEY_VALUE = new RegExp(
   DL_PHP_SEP +
@@ -180,8 +180,11 @@ function redactDlPhpQuery(text: string, wholeValue = false): string {
   let out = "";
   let last = 0;
   for (const { queryStart, end } of dlPhpSegments(text, wholeValue)) {
-    if (!DL_PHP_KEY_PARAM.test(queryPart(text.slice(queryStart, end)))) continue;
-    out += text.slice(last, queryStart) + "REMOVED";
+    const segment = text.slice(queryStart, end);
+    const query = queryPart(segment);
+    if (!DL_PHP_KEY_PARAM.test(query)) continue;
+    // # 后面是片段（不发给站点）：留着
+    out += text.slice(last, queryStart) + "REMOVED" + segment.slice(query.length);
     last = end;
   }
   return out + text.slice(last);
@@ -215,9 +218,14 @@ function attrValue(tag: string, attr: string): string {
 }
 
 export function sanitizeHtml(html: string): string {
-  // HDCiTY 的 DirectLink 最先清：DirectLink 嵌在 passkey=、token=、sign= 这类参数值里时，按参数名的规则先换掉了
+  // 带引号的凭据值（var passkey = "…"、{"token": "…"}、Passkey: 值）先按名字清：DirectLink 那一遍万一把名字吞掉，
+  // 值也不会留下（后面照常再清一遍）
+  let sanitized = html
+    .replace(SCRIPT_SECRET, "$1$2$3REMOVED$3")
+    .replace(LABELLED_TEXT, "$1REMOVED");
+  // HDCiTY 的 DirectLink 接着清：DirectLink 嵌在 passkey=、token=、sign= 这类参数值里时，按参数名的规则先换掉了
   // dl.php 前缀，k 的值就留下了
-  let sanitized = redactDlPhpQuery(html);
+  sanitized = redactDlPhpQuery(sanitized);
 
   for (const { pattern, replacement } of SENSITIVE_PATTERNS) {
     sanitized = sanitized.replace(pattern, replacement);
@@ -273,6 +281,11 @@ export function sanitizeHtml(html: string): string {
  * 解析不了的地址退回字符串脱敏。
  */
 export function sanitizeUrl(raw: string): string {
+  // 地址里嵌着没编码的 DirectLink（go.php?url=https://h/dl.php?k=…&d=…）：先整串清，不然 d、u 会被当成外层地址的参数留下
+  const directLinkFree = redactDlPhpQuery(raw, true);
+  if (directLinkFree !== raw) {
+    return sanitizeHtml(directLinkFree);
+  }
   let url: URL;
   try {
     url = new URL(raw);

@@ -1223,3 +1223,41 @@ it("DirectLink：跳转参数里嵌着编码的 DirectLink，属性结构留着"
   expect(out).not.toMatch(/KKK1601|UUU1602/);
   expect(out).toMatch(/dl\.php%3FREMOVED" class="x">y<\/a>$/);
 });
+
+// 第十一轮评审（Claude）：凭据名紧跟在 DirectLink 后面也清掉；参数名前的原样空白、k[0]；页面地址里嵌着没编码的 DirectLink
+describe("DirectLink：凭据名紧跟在后面、空白与下标、嵌套的页面地址", () => {
+  it.each([
+    [
+      "JSON 风格的脚本对象",
+      `<script>var c = {"url":"/dl.php?k=KKK1701abcd","passkey": "PK1702abcdefghijklmnop"};</script>`,
+    ],
+    [
+      "属性后面紧跟 title",
+      `<a href="/dl.php?k=KKK1703abcd"title="Passkey: PK1704abcdefghijklmnop">x</a>`,
+    ],
+    [
+      "分号后的赋值",
+      `<script>var u="/dl.php?k=KKK1705abcd";passkey = "PK1706abcdefghijklmnop"</script>`,
+    ],
+    ["截断的 JSON", `{"url":"/dl.php?k=KKK1707abcd","passkey": "PK1708abcdefghijklmnop"`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK17|PK17/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it.each([
+    ["&amp; 后面有空格", `<a href="/dl.php?d=1&amp; k=KKK1709abcd&amp;u=UUU1710">x</a>`],
+    ["k[0]=", `<a href="/dl.php?k[0]=KKK1711abcd&amp;u=UUU1712">x</a>`],
+  ])("%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).not.toMatch(/KKK17|UUU17/);
+  });
+
+  it("页面地址里嵌着没编码的 DirectLink", () => {
+    const out = sanitizeUrl(
+      "https://h.example/go.php?url=https://h/dl.php?k=KKK1713abcd&d=DDD1714&u=UUU1715",
+    );
+    expect(out).not.toMatch(/KKK17|DDD17|UUU17/);
+    expect(out).toContain("go.php?url=https://h/dl.php?REMOVED");
+  });
+});
