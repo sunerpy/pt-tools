@@ -260,18 +260,37 @@ func TestFreeEndMonitor_RerunAfterBusy(t *testing.T) {
 	assert.Empty(t, m.pendingTaskIDs(), "停止以后不补跑")
 }
 
-// 表里留着的是已经到点（触发过）的预约：不当成还没到点的留着，按要登记的时刻重新登记（第七轮评审）
-func TestFreeEndMonitor_RescheduleReplacesFiredTimer(t *testing.T) {
+// 表里留着的是已经到点的预约：留着它（第八轮评审）。它的回调要么还在等锁、马上就跑，要么已经跑过、因为正在处理记下了
+// 补跑；停掉它的话，还在等锁的回调看到已取消就直接返回，这次到点就丢了
+func TestFreeEndMonitor_RescheduleKeepsDueTimer(t *testing.T) {
 	m, _ := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
-	tor := models.TorrentInfo{ID: 61, Title: "fired"}
+	tor := models.TorrentInfo{ID: 61, Title: "due"}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	require.True(t, m.scheduleAtLocked(tor, time.Now().Add(time.Hour)))
-	fired := m.pendingTasks[tor.ID]
-	fired.deadline = time.Now().Add(-time.Minute) // 模拟已经触发过、处理被跳过的那个
-	retryAt := time.Now().Add(30 * time.Second)
-	at, ok := m.rescheduleLocked(tor, retryAt)
+	due := m.pendingTasks[tor.ID]
+	due.deadline = time.Now().Add(-time.Minute)
+	at, ok := m.rescheduleLocked(tor, time.Now().Add(30*time.Second))
 	require.True(t, ok)
-	assert.True(t, at.Equal(retryAt), "按重试的时刻登记")
-	assert.NotSame(t, fired, m.pendingTasks[tor.ID])
+	assert.True(t, at.Equal(due.deadline))
+	assert.Same(t, due, m.pendingTasks[tor.ID], "到点的预约不停")
+}
+
+// 判断正在处理与记下补跑在同一次加锁里：处理结束和新到点交错时，补跑不会落空（第八轮评审）
+func TestFreeEndMonitor_RerunRecordedAtomically(t *testing.T) {
+	m, _ := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	rec := models.TorrentInfo{ID: 62, Title: "atomic"}
+	require.True(t, m.beginProcessingOrRerun(rec))
+	assert.False(t, m.beginProcessingOrRerun(rec), "正在处理")
+	m.mu.Lock()
+	_, recorded := m.rerun[rec.ID]
+	m.mu.Unlock()
+	assert.True(t, recorded, "返回 false 时补跑已经记下")
+	m.stopTimers() // 不让补跑真的跑起来（这里只看登记）
+	m.endProcessing(rec.ID)
+	m.wg.Wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	assert.Empty(t, m.rerun)
+	assert.Empty(t, m.inFlight)
 }

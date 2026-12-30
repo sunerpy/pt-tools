@@ -214,16 +214,26 @@ func NewFreeEndMonitor(db *gorm.DB, downloaderMgr *downloader.DownloaderManager)
 
 // beginProcessing 占用种子的处理权；已有协程在处理时返回 false。
 func (m *FreeEndMonitor) beginProcessing(id uint) bool {
+	return m.beginProcessingOrRerun(models.TorrentInfo{ID: id})
+}
+
+// beginProcessingOrRerun 取得这条记录的处理权；正在处理时在同一次加锁里记下补跑（rec 是到点时手里的记录），
+// 由那次处理结束时的 endProcessing 接着做。判断与记下补跑分两次加锁的话，中间那次处理可能已经结束、没看到补跑
+func (m *FreeEndMonitor) beginProcessingOrRerun(rec models.TorrentInfo) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.inFlight == nil {
 		m.inFlight = make(map[uint]struct{})
 	}
-	if _, busy := m.inFlight[id]; busy {
+	if _, busy := m.inFlight[rec.ID]; busy {
+		if m.rerun == nil {
+			m.rerun = make(map[uint]models.TorrentInfo)
+		}
+		m.rerun[rec.ID] = rec
 		return false
 	}
-	delete(m.rerun, id) // 这次处理会读最新的记录，之前记下的补跑不用了
-	m.inFlight[id] = struct{}{}
+	delete(m.rerun, rec.ID) // 这次处理会读最新的记录，之前记下的补跑不用了
+	m.inFlight[rec.ID] = struct{}{}
 	return true
 }
 
@@ -415,8 +425,9 @@ func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInf
 // 否则停掉它再按 deadline 登记。返回实际生效的处理时刻；监控已停止时第二个返回值为 false。
 func (m *FreeEndMonitor) rescheduleLocked(torrent models.TorrentInfo, deadline time.Time) (time.Time, bool) {
 	if old, exists := m.pendingTasks[torrent.ID]; exists {
-		// 只留还没到点的：到点了的那个计时器已经触发过（处理期间触发会被跳过、由 endProcessing 补跑），不会再响
-		if old.deadline.After(time.Now()) && !old.deadline.After(deadline) {
+		// 不晚于 deadline 的留着，到点了的也留着：它的回调要么还在等锁、马上就跑，要么已经跑过、因为这次处理正在进行
+		// 记下了补跑（beginProcessingOrRerun），这次处理结束时接着做。停掉它的话，还在等锁的回调看到已取消就直接返回了
+		if !old.deadline.After(deadline) {
 			return old.deadline, m.ctx.Err() == nil
 		}
 		stopTask(old)
@@ -712,14 +723,8 @@ func (m *FreeEndMonitor) pendingTaskIDs() []uint {
 // handleFreeEndedTorrent 处理到了暂停时间的种子。登记时的结构体只用来找记录：处理前重读，
 // 不再归监控管（关了到期暂停、已暂停、已完成）就不动，免费延长了就按新的结束时间重新预约。
 func (m *FreeEndMonitor) handleFreeEndedTorrent(scheduled models.TorrentInfo) {
-	if !m.beginProcessing(scheduled.ID) {
-		// 正在处理：记下来，那次处理结束时按最新的记录再处理一次（见 endProcessing）
-		m.mu.Lock()
-		if m.rerun == nil {
-			m.rerun = make(map[uint]models.TorrentInfo)
-		}
-		m.rerun[scheduled.ID] = scheduled
-		m.mu.Unlock()
+	if !m.beginProcessingOrRerun(scheduled) {
+		// 正在处理：已经记下补跑，那次处理结束时按最新的记录再处理一次（见 endProcessing）
 		global.GetSlogger().Debugf("[FreeEndMonitor] 种子正在处理中，处理完再看一次 (种子:%s, ID:%d)", scheduled.Title, scheduled.ID)
 		return
 	}
@@ -1095,7 +1100,7 @@ func (m *FreeEndMonitor) markRetry(torrent models.TorrentInfo, errMsg string) {
 		return
 	}
 	global.GetSlogger().Warnf("[FreeEndMonitor] 种子 %s 到期处理失败（第 %d 次），%v 后重试: %s",
-		torrent.Title, failures, time.Until(at).Round(time.Second), errMsg)
+		torrent.Title, failures, max(time.Until(at), 0).Round(time.Second), errMsg)
 }
 
 // alertPauseFailing 发一次「到期暂停一直没成功」的告警，同一个免费期只发一次。
