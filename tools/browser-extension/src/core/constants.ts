@@ -847,12 +847,12 @@ const C_SECURE_NAMES = ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl",
 /** 实体写的引号 */
 const C_SECURE_QUOTE = String.raw`(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)`;
 /**
- * 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止（JSON 里转义的 \/ 算值里的），不以 , ) } ] : + | 开头
+ * 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止（JSON 里转义的 \/ 算值里的），不以 , ) } ] 开头
  * （"c_secure_pass=",b="x" 的引号是字符串的收尾）。Cookie 值里可以有 &（ab&cd、页面里写成
  * ab&amp;cd），后面接着「名字=」、&#…、引号实体时是地址里的分隔符或收尾（c_secure_uid=42&sort=title、42&amp;sort=、V&quot;），
  * 值到此为止
  */
-const C_SECURE_VALUE = String.raw`(?![,)}\]:+|])(?:[^;\s<>"'\x60\\&]|\\\/|&amp;(?!quot;|apos;|#|[\w.%[\]-]{1,40}=)|&(?!amp;|quot;|apos;|lt;|gt;|#|[\w.%[\]-]{1,40}=))+`;
+const C_SECURE_VALUE = String.raw`(?![,)}\]])(?:[^;\s<>"'\x60\\&]|\\\/|&amp;(?!quot;|apos;|#|[\w.%[\]-]{1,40}=)|&(?!amp;|quot;|apos;|lt;|gt;|#|[\w.%[\]-]{1,40}=))+`;
 
 /**
  * c_secure_* 的值：引号（原样、实体、转义的 \" \'、\u0022、\x22，反引号）包着的整个换掉，引号里前后可以有空格；没有收尾引号时换到值的结尾。
@@ -887,10 +887,10 @@ export const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }>
     replacement: "$1$2REMOVED",
   },
   // 值包在标签里（c_secure_pass=<b>值</b>、<code>值; path=/</code>、<a href="#">值</a>、<td>值</td>）：只换值，标签留着。
-  // <br>、<hr>、<img> 这类空元素后面是下一行文字，不是值
+  // <br>、<hr>、<img> 这类空元素后面是下一行文字，<button>、<select> 里是控件的文字，都不是值
   {
     pattern: new RegExp(
-      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<(?!(?:br|hr|img|input|wbr|meta|link|area|base|col|embed|source|track|param)\b)[A-Za-z][\w-]{0,15}(?:\s[^<>]{0,100})?>\s*){1,3}(?:(?:${C_SECURE_QUOTE}|["'])\s*)?)` +
+      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<(?!(?:br|hr|img|input|wbr|meta|link|area|base|col|embed|source|track|param|button|select|option|textarea|svg)\b)[A-Za-z][\w-]{0,15}(?:\s[^<>]{0,100})?>\s*){1,3}(?:(?:${C_SECURE_QUOTE}|["'])\s*)?)` +
         C_SECURE_VALUE,
       "gi",
     ),

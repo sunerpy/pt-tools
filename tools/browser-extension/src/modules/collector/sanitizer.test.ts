@@ -2655,3 +2655,64 @@ describe("DirectLink：第二十二轮 Claude", () => {
     expect(sanitizeHtml(raw)).toBe(raw);
   });
 });
+
+// 第二十三轮评审（Codex）：字符串收尾后面的 === !== in；跨行模板、跨行属性、André's 这类外围文字；Markdown 里 '90s 和 O'Brien；
+// 紧贴分隔符前面有自己 ? 的相对链接；单引号的紧凑脚本和 CSS content；c_secure 值以 + : 开头、空 Cookie 后面的按钮
+describe("DirectLink：第二十三轮 Codex", () => {
+  const menu = `const menu=["Download /dl.php?id=1",{query:"&k=sort"}];`;
+  it.each([
+    ["===", `const selected="Download /dl.php?id=1"===labels["&k=sort"];`],
+    ["!== 和三元运算符", `const mode="Download /dl.php?id="!== label ? "&k=sort" : "";`],
+    ["in 和三元运算符", `const q="Download /dl.php?id="in config ? "&k=sort" : "";`],
+    [
+      "跨行模板里的 ${}",
+      'const menu=`items:\n${render(["Download /dl.php?id=1",{query:"&k=sort"}])}`;',
+    ],
+    ["前面有跨行的属性", `<div title="one\ntwo"></div><script>${menu}</script>`],
+    ["前面有 André's", `<p>André's picks</p><script>${menu}</script>`],
+    [
+      "Markdown 里的 '90s 和 O'Brien",
+      "[下载](/dl.php?id=1&era='90s)[作者](/search?name=O'Brien&k=title)",
+    ],
+    ["单引号的紧凑脚本", `const menu=['Download /dl.php?id=1',{query:'view=list&k=sort'}];`],
+    [
+      "CSS content",
+      `.a:before{content:'Download /dl.php?id=1'}.b:before{content:'view=list&k=sort'}`,
+    ],
+    [
+      "空 Cookie 后面的按钮",
+      `<p>可选 Cookie：c_secure_pass=<button type="button">复制</button></p>`,
+    ],
+  ])("原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("JSON 说明里的 '90s 和 O'Brien", () => {
+    const note = "Links: [下载](/dl.php?id=1&era='90s)\n\n[作者](/search?name=O'Brien&k=title)";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ note }))).note).toBe(note);
+  });
+
+  it.each([
+    [
+      "相对链接",
+      "<p>下载 /dl.php?k=KKK5401abcd search?view=list&d=desc</p>",
+      "search?view=list&d=desc</p>",
+    ],
+    [
+      "Markdown 链接",
+      "<p>下载 /dl.php?k=KKK5402abcd [文档](search?view=list&d=desc)</p>",
+      "[文档](search?view=list&d=desc)</p>",
+    ],
+  ])("DirectLink 后面有自己 ? 的%s留着", (_name, raw, kept) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK54/);
+    expect(out).toContain(kept);
+  });
+
+  it.each([
+    ["+", `<p>c_secure_pass=+abcDEF5403=; x</p>`],
+    [":", `<p>c_secure_pass=:abcDEF5404; x</p>`],
+  ])("c_secure 的值以 %s 开头也清掉", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(`<p>c_secure_pass=REMOVED; x</p>`);
+  });
+});
