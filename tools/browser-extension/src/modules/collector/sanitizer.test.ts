@@ -1692,3 +1692,57 @@ describe("DirectLink：撇号、等号结尾、嵌套与实体（第十四轮 Cl
     expect(performance.now() - t0).toBeLessThan(1500);
   });
 });
+
+// 第十五轮评审（Codex）：查询值里有 ?；正文里实体写的 k；等号后的值里还有参数；紧凑脚本的 in、CSS 的 @import；
+// 引号外的值越过截断处；不带引号的属性后面的布尔属性；&AMP;；JSON 说明的下一行；片段后面同一对引号里的下一个
+describe("DirectLink：查询值里的 ?、实体、in 与布尔属性（第十五轮 Codex）", () => {
+  it.each([
+    [
+      "查询值里有 ? 和空格",
+      `<a href="https://h/dl.php?k=KKK2901abcd&n=a b?c&d=DDD2902&u=UUU2903">x</a>`,
+    ],
+    ["正文里 &amp; 后面是实体写的 k", `<p>https://h/dl.php?d=1&amp; &#107;=KKK2904abcd</p>`],
+    ["正文里等号后换行、值里还有参数", `<p>https://h/dl.php?k=\nKKK2905abcd&d=DDD2906</p>`],
+    [
+      "片段后面同一对引号里的下一个",
+      `<a title="https://h/dl.php?id=1#x https://h/dl.php?d=DDD2907 x&k=KKK2908abcd">y</a>`,
+    ],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK29|UUU29|DDD29/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it.each([
+    ["紧凑脚本的 in", `function ok(m){return"/dl.php?id=1"in m||"/s?q=1&k=sort"in m}`],
+    ["CSS 的 @import 后紧跟媒体类型", `@import'/dl.php?id=1'screen;.a{x:1}.b{y:"/s?q=1&k=sort"}`],
+    ["外层的 &AMP;", `<a href="/go.php?u=%2Fdl.php%3Fid%3D7&AMP;k=sort">x</a>`],
+  ])("不带 k 的 dl.php 原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("引号外的值越过片段时不往外清", () => {
+    expect(sanitizeHtml(`x="/dl.php?k="in(o)?this.#x:"y"`)).toBe(
+      `x="/dl.php?REMOVED"in(o)?this.#x:"y"`,
+    );
+  });
+
+  it("不带引号的属性值后面的布尔属性留着", () => {
+    expect(sanitizeHtml(`<a href=/dl.php?k= download>x</a><button disabled>b</button>`)).toBe(
+      `<a href=/dl.php?REMOVED download>x</a><button disabled>b</button>`,
+    );
+  });
+
+  it("双引号前面连着的地址字符里有 / 时照样算包着地址的（路径里不会有双引号）", () => {
+    expect(sanitizeHtml(`x/return"https://h/dl.php?k=KKK2910abcd"}y`)).toBe(
+      `x/return"https://h/dl.php?REMOVED"}y`,
+    );
+  });
+
+  it("JSON 里地址后面另起一行的说明留着", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?k=KKK2909abcd\n下载说明：保留本段" }),
+    );
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED\n下载说明：保留本段" });
+  });
+});

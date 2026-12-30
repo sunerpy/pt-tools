@@ -71,15 +71,16 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  * （不越过空白、尖括号和上一个地址），看包着它的是什么：
  * - 引号（"、'、转义的 \" \'、&quot; 这类实体、JSON 的 \u0022）：清到同一种收尾为止，收尾本身留着；前面连着奇数个反斜杠的
  *   收尾是转义的，不算。紧挨在字母、/ 这类地址字符后面的引号（return"…"、/users'/）只在后面是地址开头（协议、/、相对路径直到
- *   dl.php）、收尾在同一行里、收尾后面不紧跟着字母数字和 / 时才算，不然接着往左找。上一段截短在这对引号里时，这一段也算在里面。
- *   引号里有原样的空格（\t \n \r 不算，浏览器会去掉）时一串一串看：带分隔符的串、紧跟在分隔符或等号后面的串算地址里的，
- *   遇到另一个地址（a?b、https://）就停，清到最后一个算地址里的串为止，后面的说明文字和别的「名字=值」留着；
+ *   dl.php）、单引号一类前面连着的地址字符里没有 /、收尾在同一行里、收尾后面接着的不是查询串（it's&k=…）时才算，不然接着往左找。
+ *   上一段截短在这对引号里时，这一段也算在里面。引号里有空白时一串一串看（认之前先解开实体）：带分隔符的串、紧跟在分隔符或
+ *   等号后面的串算地址里的，遇到另一个地址（https://、//、www.、/路径?）就停，清到最后一个算地址里的串为止，后面的说明文字和
+ *   别的「名字=值」留着；
  * - 左括号（后面是地址开头、又没在路径里配对时，url(/dl.php…)、[x](https://…)）：清到配对的右括号为止，不越过空白和尖括号；
- * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止，紧挨着的收尾引号留着。空白后面接着清的只有三种：前面是分隔符、
- *   后面是一个字母的参数名（&amp; k=…）；前面是等号、后面是值（k=\n值）；后面以分隔符开头、接着一个字母的参数名（\n&amp;u=…）。
- *   解出来的值（wholeValue）按一对引号里的内容算；
- * - 清到了引号收尾、收尾前面是「名字=」：收尾后面紧跟着字母数字开头的值（…&c_secure_pass='值'）时值也清掉，到同一种收尾的下一次
- *   出现为止；值清不到（.concat(、-1、值里有空格）时，多个字母的名字留在段外，交给按名字的规则。
+ * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止，紧挨着的收尾引号留着。不带引号的属性值（href=/dl.php…）到此
+ *   为止；正文里空白后面接着清的只有三种：前面是分隔符、后面是一个字母的参数名（&amp; k=…）；前面是等号、后面是不带引号的值
+ *   （k=\n值&d=…）；后面以分隔符开头、接着一个字母的参数名（\n&amp;u=…）。解出来的值（wholeValue）按一对引号里的内容算；
+ * - 清到了引号收尾、收尾前面是「名字=」：收尾后面紧跟着只有地址字符的值（…&c_secure_pass='值'）、下一个同类收尾在截断处之前时
+ *   值也清掉；值清不到（.concat(、-1、in(o)?、值里有空格）时，多个字母的名字留在段外，交给按名字的规则。
  * 这样同一行里 DirectLink 后面的别的字段、别的链接都留着；按包着它的东西判断，也就不用分辨它在 HTML 属性、脚本还是 JSON 里。
  *
  * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的非字母数字字符（%2F、%3D、\u0022、\x2f 这类；%78 不算）；
@@ -148,7 +149,10 @@ const QUOTE_BREAK = /[<>\n]/g;
  * 不是的话接着往左找（/it's/dl.php?n=it's… 的两个撇号不是一对）
  */
 const URL_INNER = /[\w/.%~+-]/;
-const CLOSE_INSIDE = /[\w%~/]/;
+/** 单引号一类：路径里的撇号（/users'/、/it'/）常见，前面连着的地址字符里有 / 时不算包着地址的；双引号一类不会出现在路径里 */
+const APOSTROPHES = new Set(["'", "\\'", "&apos;", "&#39;", "&#039;", "&#x27;"]);
+/** 收尾后面紧跟着的还是查询串（it's&k=…、O'Brien&u=…、'/dl.php?）：这个收尾在地址里；'screen;、"in m 不算 */
+const CLOSE_CONTINUES = /^[\w%~.\/-]*(?:&|=|\?|#|%26|%3[Dd]|%3[Ff])/;
 /** 地址开头：协议、/、\/、./、../、dl.php，或者从这里到 dl.php 都是路径字符（assets/dl.php） */
 const ADDRESS_START = /(?:[a-z][a-z0-9+.-]{0,31}:|\/|\\\/|\.{1,2}\/|dl\.php)/iy;
 const RELATIVE_PATH = /^[\w.~%/-]*$/;
@@ -158,7 +162,7 @@ const RAW_DL_PHP = new RegExp(
   "gi",
 );
 /** 编码的里层地址外面的原样分隔符：&、&amp;、&#38;、&#x26;；别的实体（&#37;、&lt;）不算 */
-const OUTER_AMP = /&(?:amp;|#0*38;|#[xX]0*26;|(?!#|[A-Za-z][A-Za-z0-9]{0,31};))/g;
+const OUTER_AMP = /&(?:amp;|#0*38;|#x0*26;|(?!#|[a-z][a-z0-9]{0,31};))/gi;
 /** 正文里空白后面的一串以分隔符开头、接着一个字母的参数名（d=1 &amp;k=…）：也接着清 */
 const SEP_THEN_LETTER = new RegExp(
   String.raw`^(?:&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526)` +
@@ -166,12 +170,15 @@ const SEP_THEN_LETTER = new RegExp(
 );
 /** 前缀的问号是编码的（%3F、%253F）：里面的地址的分隔符也是编码的，在外层的查询串里时原样的 & 是外层地址的，查询串到这里为止 */
 const ENCODED_QUERY = /^(?:%3[Ff]|%253[Ff])$/;
-/** 引号里的空白（不算 \t \n \r：浏览器解析地址时去掉这三个，它们不是地址的结尾）与空白之间的一串 */
-const QUOTED_SPACE = /[^\S\t\n\r]/;
-const QUOTED_WORD = /[\S\t\n\r]+/g;
-const TNR = /[\t\n\r]/g;
-/** 一串里第一个分隔符前面有 ?、:// 的是另一个地址（说明文字后面的别的链接），清到它前面为止 */
-const OTHER_LINK = /\?|:\/\//;
+/** 引号里的空白与空白之间的一串 */
+const QUOTED_SPACE = /\s/;
+const QUOTED_WORD = /\S+/g;
+/** 不在分隔符、等号后面，又以协议、//、www.、/路径?开头的一串是另一个地址（说明文字后面的别的链接），清到它前面为止 */
+const OTHER_LINK = /^(?:[a-z][a-z0-9+.-]{0,31}:\/\/|\/\/|www\.|\/[^\s?]*\?)/i;
+/** 不带引号的属性值（href=/dl.php…）：原样的空白就是属性的结尾，后面不接着清 */
+const UNQUOTED_ATTR = /^[A-Za-z_:][-\w:.]*=/;
+/** 「名字=」后面引号外面的值：只认地址里会有的字符 */
+const OUTSIDE_VALUE = /^[\w%~.+/-]{1,512}$/;
 /** 「名字=」后面的值留在引号外面时，名字是 DirectLink 自己的一个字母的参数名就不往外清 */
 const TRAILING_NAME = new RegExp(
   String.raw`(?:${DL_PHP_INNER_SEP_SRC})([^&=%\\]{2,64})(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)$`,
@@ -256,13 +263,19 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           opener = found;
           break;
         } else if (startsAddress || RELATIVE_PATH.test(text.slice(i, m.index))) {
-          // 紧挨在地址字符后面：收尾要在同一行里、尖括号之前，后面不能紧跟着地址字符
+          // 紧挨在地址字符后面：单引号一类前面连着的地址字符里没有 /（/users'/、/it'/ 是路径里的）、收尾在同一行里、尖括号之前，
+          // 收尾后面紧跟着的不是查询串的接续（it's&k=…）
+          let run = i - found.open.length;
+          while (run > floor && URL_INNER.test(text[run - 1]) && text[run - 1] !== "/") run--;
           const close = findClose(found.close, queryStart);
           const brk = findQuoteBreak(queryStart);
           if (
+            !(APOSTROPHES.has(found.open) && text[run - 1] === "/") &&
             close !== -1 &&
             (brk === -1 || close < brk) &&
-            !CLOSE_INSIDE.test(text[close + found.close.length] ?? "")
+            !CLOSE_CONTINUES.test(
+              text.slice(close + found.close.length, close + found.close.length + 64),
+            )
           ) {
             opener = found;
             break;
@@ -271,8 +284,8 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       }
       i--;
     }
-    if (!opener && i === floor && enclosing && enclosing.close >= queryStart)
-      opener = enclosing.opener;
+    // 没找到开头、上一段那对引号的收尾还在后面：还在那对引号里（上一段在片段的 #、嵌套的 dl.php 处截短了）
+    if (!opener && enclosing && enclosing.close >= queryStart) opener = enclosing.opener;
     const addressStart = i;
     // 先找出不能越过的地方：片段的 #（后面不发给站点）；编码的里层地址在外层的查询串里（前面有原样的 ?，或者紧接着
     // 上一个地址）时外层的原样 &，以及 & 前面原样嵌着的另一个 dl.php?（它自己另算一段）。在外层的路径里
@@ -319,26 +332,30 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       quoted = true;
     } else if (end === -1) {
       end = Math.min(plainEnd(queryStart), stop);
-      // 正文里空白后面接着清的三种：空白前面是分隔符（&amp; k=…、dl.php? k=…），后面那一串是一个字母的参数名
+      const inAttr = UNQUOTED_ATTR.test(text.slice(addressStart, m.index));
+      // 不带引号的属性值到空白为止；正文里空白后面接着清的三种：空白前面是分隔符（&amp; k=…、dl.php? k=…），后面那一串是一个字母的参数名
       // （PHP 会去掉参数名前面的空格）；空白前面是等号（k=\n值），后面那一串是值；后面那一串以分隔符开头、接着一个字母的
       // 参数名（d=1 &amp;k=…）。不带引号的属性后面紧跟的别的属性（c_secure_pass=、data-u=）不算
       let word = queryStart;
-      while (end < stop && /\s/.test(text[end])) {
-        const prev = text.slice(word, end);
+      while (!inAttr && end < stop && /\s/.test(text[end])) {
+        const prev = decodeForKey(text.slice(word, end));
         const afterSep = /^\??$/.test(prev) || ENDS_WITH_SEP.test(prev);
         const afterEq = !afterSep && ENDS_WITH_EQ.test(prev);
         let j = end;
         while (j < stop && /\s/.test(text[j])) j++;
         if (j >= stop || text[j] === "<" || text[j] === ">") break;
-        const next = text.slice(j, Math.min(plainEnd(j), stop));
+        const raw = text.slice(j, Math.min(plainEnd(j), stop));
+        const next = decodeForKey(raw);
+        // 等号后面的值：不带引号；里面再有等号时，等号前面要有分隔符（值&d=1）
+        const eq = next.search(/=[^=]/);
         const goOn = afterSep
           ? LETTER_PARAM.test(next)
           : afterEq
-            ? !/["']|=[^=]/.test(next)
+            ? !/["']/.test(next) && (eq === -1 || DL_PHP_INNER_SEP.test(next.slice(0, eq)))
             : SEP_THEN_LETTER.test(next);
         if (!goOn) break;
         word = j;
-        end = j + next.length;
+        end = j + raw.length;
       }
       // 清到空白、尖括号为止时，紧挨着的收尾引号留着（属性、字符串不至于没了结尾）
       while (end > queryStart && (text[end - 1] === '"' || text[end - 1] === "'")) end--;
@@ -349,15 +366,13 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     const region = quoted ? text.slice(queryStart, end) : "";
     const space = quoted ? region.search(QUOTED_SPACE) : -1;
     if (space !== -1) {
-      const first = region.slice(0, space).replace(TNR, "");
+      const first = decodeForKey(region.slice(0, space));
       let after = /^\??$/.test(first) || ENDS_WITH_SEP.test(first) || ENDS_WITH_EQ.test(first);
       let keep = space;
       for (const run of region.slice(space).matchAll(QUOTED_WORD)) {
-        const word = run[0].replace(TNR, "");
-        if (!word) continue;
-        const sep = word.search(DL_PHP_INNER_SEP);
-        if (!after && OTHER_LINK.test(sep === -1 ? word : word.slice(0, sep))) break;
-        if (after || sep !== -1) keep = space + run.index + run[0].length;
+        const word = decodeForKey(run[0]);
+        if (!after && OTHER_LINK.test(word)) break;
+        if (after || DL_PHP_INNER_SEP.test(word)) keep = space + run.index + run[0].length;
         after = ENDS_WITH_SEP.test(word) || ENDS_WITH_EQ.test(word);
       }
       end = queryStart + keep;
@@ -370,10 +385,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       const next = findClose(opener.close, after);
       const limit = findPlainEnd(after);
       if (
-        /[\w%~]/.test(text[after] ?? "") &&
         next > after &&
+        next <= stop &&
         (limit === -1 || next < limit) &&
-        !/[=&"']/.test(text.slice(after, next))
+        /^[\w%~]/.test(text[after] ?? "") &&
+        OUTSIDE_VALUE.test(text.slice(after, next))
       ) {
         end = next;
       } else {
