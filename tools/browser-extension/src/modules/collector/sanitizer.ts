@@ -72,19 +72,21 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  *   引号里有原样的空白时，空白后面一串一串看：带分隔符（&、&amp;、%26 这类）的串、紧跟在分隔符后面的串（&amp; k=…）算地址里的，
  *   清到最后一个这样的串为止，再后面的说明文字和别的「名字=值」留着，按各自的规则清；
  * - 左括号（后面紧跟着地址开头时，url(/dl.php…)、[x](https://…)）：清到配对的右括号为止，不越过空白和尖括号；
- * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止，紧挨着的收尾引号留着；解出来的值（wholeValue）按一对引号
- *   里的内容算；
+ * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止（空白前面是分隔符时，后面那一串是参数名，接着清），紧挨着的
+ *   收尾引号留着；解出来的值（wholeValue）按一对引号里的内容算；
+ * - 清到了引号收尾、收尾前面是「名字=」、后面紧跟着值（…&c_secure_pass='值'）时，值也清掉，到同一种收尾的下一次出现为止；
+ * - 编码的里层地址（%3F 开头）在外层的查询串里时到外层原样的 & 为止，里面原样嵌着的 dl.php? 另算一段；
  * - 不管哪种，都到片段的 # 为止（&#38; 这类实体里的 # 不算），# 后面不发给站点，接着往后找别的 dl.php。
  * 这样同一行里 DirectLink 后面的别的字段、别的链接都留着；按包着它的东西判断，也就不用分辨它在 HTML 属性、脚本还是 JSON 里。
  *
- * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、\u002f、\x2f；后面可以带一个斜杠；
+ * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的字符（%2F、%3D、\u0022、\x2f 这类）；后面可以带一个斜杠；
  *   问号：?、%3F、%253F、\u003f、\x3f、&#63;、&#x3f;
  * - k 参数（只看 # 前面的部分）：分隔符是查询串开头（可以多一个 ?）、&、&amp;、&#38;、&#x26;、%26、%2526、\u0026、\x26，
  *   或嵌在值里的另一个 dl.php?；k 写成 k、%6B、\u006b、\x6b，前面可以有空格（%20、+、%2B、%2520，PHP 会去掉），
  *   后面可以跟 []（%5B%5D、%255B%255D）；等号写成 =、%3D、%253D、\u003d、\x3d、&#61;、&#x3d;、&equals;
  * - 只扫一遍：每种收尾下一次出现的位置记下来重复用，很长的怪输入也是线性的
  */
-const DL_PHP_LEFT = String.raw`(?:(?<=%2[Ff])|(?<=%252[Ff])|(?<=\\u002[Ff])|(?<=\\x2[Ff])|(?<![\w.-]))`;
+const DL_PHP_LEFT = String.raw`(?:(?<=%(?:25)?[0-9A-Fa-f]{2})|(?<=\\u00[0-9A-Fa-f]{2})|(?<=\\x[0-9A-Fa-f]{2})|(?<![\w.-]))`;
 const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff]|%252[Ff]|\\u002[Ff]|\\x2[Ff])?(?:\?|%3[Ff]|%253[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)`;
 const DL_PHP_START = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "gi");
 const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526|${DL_PHP_LEFT}${DL_PHP_NAME})`;
@@ -132,6 +134,10 @@ const PLAIN_END = /[\s<>]/g;
 const URL_INNER = /[\w/.%~+-]/;
 /** 地址开头：协议、/、\/、./、../、dl.php */
 const ADDRESS_START = /(?:[a-z][a-z0-9+.-]{0,31}:|\/|\\\/|\.{1,2}\/|dl\.php)/iy;
+/** 原样的 dl.php?：编码的里层地址里又原样嵌着一个时，到它为止，它自己另算一段 */
+const RAW_DL_PHP = /(?<![\w.-])dl\.php\/?\?/;
+/** 以等号结尾（参数名后面紧跟着收尾的引号，值在引号外面：…&c_secure_pass='值'） */
+const ENDS_WITH_EQ = /(?:=|%3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)$/;
 /** 前缀的问号是编码的（%3F、%253F）：里面的地址的分隔符也是编码的，在外层的查询串里时原样的 & 是外层地址的，查询串到这里为止 */
 const ENCODED_QUERY = /^(?:%3[Ff]|%253[Ff])$/;
 
@@ -221,6 +227,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       end = findClose(opener.close, queryStart);
       quoted = end !== -1;
     }
+    const closeAt = quoted ? end : -1;
     if (end === -1 && wholeValue) {
       // 解出来的值（JSON 里的地址、页面地址）就是一对引号里的内容
       end = text.length;
@@ -228,6 +235,20 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     } else if (end === -1) {
       const plain = findPlainEnd(queryStart);
       end = plain === -1 ? text.length : plain;
+      // 空白前面是分隔符（&amp; k=…、dl.php? k=…）：后面那一串是参数名（PHP 会去掉参数名前面的空格），接着清
+      let word = queryStart;
+      while (
+        end < text.length &&
+        /\s/.test(text[end]) &&
+        (/^\??$/.test(text.slice(word, end)) || ENDS_WITH_SEP.test(text.slice(word, end)))
+      ) {
+        let j = end;
+        while (j < text.length && /\s/.test(text[j])) j++;
+        if (j === text.length || text[j] === "<" || text[j] === ">") break;
+        const next = findPlainEnd(j);
+        word = j;
+        end = next === -1 ? text.length : next;
+      }
       // 清到空白、尖括号为止时，紧挨着的收尾引号留着（属性、字符串不至于没了结尾）
       while (end > queryStart && (text[end - 1] === '"' || text[end - 1] === "'")) end--;
     }
@@ -240,8 +261,12 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       ENCODED_QUERY.test(m[0].slice(m[0].search(/%(?:25)?3[Ff]$/))) &&
       ((addressStart === floor && floor > 0) || text.slice(addressStart, m.index).includes("?"))
     ) {
-      const outer = text.slice(queryStart, end).indexOf("&");
-      if (outer !== -1) end = queryStart + outer;
+      const query = text.slice(queryStart, end);
+      const outer = query.indexOf("&");
+      // 外层的 & 前面原样嵌着另一个 dl.php?：到它为止，它自己另算一段（它的参数是原样的）
+      const nested = query.search(RAW_DL_PHP);
+      if (nested !== -1 && (outer === -1 || nested < outer)) end = queryStart + nested;
+      else if (outer !== -1) end = queryStart + outer;
     }
     // 引号里有原样的空白：空白后面一串一串往后看，带分隔符的串、紧跟在分隔符后面的串（参数名）算地址里的，
     // 清到最后一个这样的串为止；再后面的说明文字和 c_secure_pass='…' 这类名字留着。上面先截短，这里只扫这一段
@@ -256,6 +281,19 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         afterSep = ENDS_WITH_SEP.test(run[1]);
       }
       end = keep;
+    }
+    // 清到了收尾，收尾前面是「名字=」、收尾后面紧跟着一串引号包着的值（…&c_secure_pass='值'、…&token=&quot;值&quot;）：
+    // 值也清掉，到同一种收尾的下一次出现为止（不越过空白和尖括号）。收尾后面是 +、, 这类运算符时是字符串拼接，不动
+    if (
+      end === closeAt &&
+      opener &&
+      ENDS_WITH_EQ.test(text.slice(queryStart, end)) &&
+      /[\w%~.-]/.test(text[end + opener.close.length] ?? "")
+    ) {
+      const after = end + opener.close.length;
+      const next = findClose(opener.close, after);
+      const limit = findPlainEnd(after);
+      if (next > after && (limit === -1 || next < limit)) end = next;
     }
     segments.push({ start: m.index, queryStart, end });
     floor = end;

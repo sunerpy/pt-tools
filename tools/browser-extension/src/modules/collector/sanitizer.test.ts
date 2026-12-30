@@ -1466,3 +1466,57 @@ describe("DirectLink：空格后的末参数、紧凑脚本与括号", () => {
     expect(out).toBe(`<a href="/a(b)/dl.php?REMOVED">x</a>`);
   });
 });
+
+// 第十三轮评审（Claude）：分隔符后面紧跟换行；正文里 &amp; 后面隔着空格；编码的里层地址里原样嵌着 dl.php；
+// 收尾前面是「名字=」、值在引号外面；编码字符后面的相对 dl.php
+describe("DirectLink：换行、正文空格、嵌套与引号外的值", () => {
+  it.each([
+    [
+      "属性里 &amp; 后面换行缩进",
+      `<a href="https://h/dl.php?d=DDD2301&amp;u=UUU2302&amp;\n    k=KKK2303abcd">x</a>`,
+    ],
+    [
+      "脚本字符串里 &amp; 后面隔着空格",
+      `<script>var u="https://h/dl.php?d=DDD2304&amp; k=KKK2305abcd"</script>`,
+    ],
+    ["正文里 &amp; 后面隔着空格", `<p>复制 https://h/dl.php?d=DDD2306&amp; k=KKK2307abcd 使用</p>`],
+    [
+      "编码的里层地址里原样嵌着 dl.php",
+      `go.php?u=https%3A%2F%2Fh%2Fdl.php%3Fr%3Dhttps://h/dl.php?d=DDD2308&amp;k=KKK2309abcd`,
+    ],
+    ["\\u0022 后面的相对 dl.php", `{"a":"\\u0022dl.php?k=KKK2310abcd&d=DDD2311\\u0022"}`],
+    ["%3D 后面的相对 dl.php", `go.php?u%3Ddl.php%3Fk%3DKKK2312abcd%26d%3DDDD2313`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK23|DDD23|UUU23/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it.each([
+    ["c_secure_pass='值'", `'https://h/dl.php?k=KKK2314abcd&amp;c_secure_pass='CSP2315abcdef'`],
+    [
+      "空白后面的 &c_secure_pass='值'",
+      `'https://h/dl.php?k=KKK2316abcd 另 &amp;c_secure_pass='CSP2317abcdef'`,
+    ],
+    [
+      "token=&quot;值&quot;",
+      `<div data-x="&quot;https://h/dl.php?k=KKK2318abcd&amp;token=&quot;TOK2319abcdef&quot;">x</div>`,
+    ],
+  ])("收尾前面是「名字=」，引号外面的值也清掉：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).not.toMatch(/KKK23|CSP23|TOK23/);
+  });
+
+  it("字符串拼接与属性收尾不受影响", () => {
+    expect(sanitizeHtml(`u="/dl.php?k="+k+"&d=1";`)).toBe(`u="/dl.php?REMOVED"+k+"&d=1";`);
+    expect(sanitizeHtml(`<a href="/dl.php?k=KKK2320abcd&n=">x</a><b title="y">z</b>`)).toBe(
+      `<a href="/dl.php?REMOVED">x</a><b title="y">z</b>`,
+    );
+  });
+
+  it("JSON 里说明文字中的地址：&amp; 后面隔着空格的 k 照样清掉，后面的说明留着", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "复制 https://h/dl.php?d=DDD2321&amp; k=KKK2322abcd 使用" }),
+    );
+    expect(JSON.parse(out)).toEqual({ u: "复制 https://h/dl.php?REMOVED 使用" });
+  });
+});
