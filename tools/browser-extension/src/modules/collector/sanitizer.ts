@@ -97,11 +97,12 @@ const OPENERS: readonly { open: string; close: string }[] = [
   { open: "\\'", close: "\\'" },
   { open: '"', close: '"' },
   { open: "'", close: "'" },
-  { open: "(", close: ")" },
 ];
-const LEFT_LIMIT = 4096;
-const RIGHT_LIMIT = 2048;
 const PLAIN_END = /[\s<>]/g;
+/** 地址里面会出现的字符：紧挨在这些字符后面的引号是地址里的（/it's/、a'b），不是包着地址的 */
+const URL_INNER = /[\w/.%~+-]/;
+/** 前缀的问号是编码的（%3F、%253F）：里面的地址的分隔符也是编码的，原样的 & # 是外层地址的，查询串到这里为止 */
+const ENCODED_QUERY = /^(?:%3[Ff]|%253[Ff])$/;
 
 type Segment = { start: number; queryStart: number; end: number };
 
@@ -116,9 +117,23 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     const cached = nextClose.get(close);
     if (cached !== undefined && (cached === -1 || cached >= from)) return cached;
     let at = text.indexOf(close, from);
-    // 引号包着时 \" \' 是值里转义的引号，不是收尾
-    while (at > 0 && close.length === 1 && close !== ")" && text[at - 1] === "\\")
-      at = text.indexOf(close, at + 1);
+    // 引号前面连着的反斜杠个数决定它是不是真的收尾：原样的 " 要偶数个（\\" 是转义的反斜杠加收尾）；转义的 \" 是
+    // 再里一层的字符串的收尾，反斜杠（连同它自己的那个）要 1、5、9……个，3、7……个是那一层里转义的引号
+    const isReal = (pos: number): boolean => {
+      if (close.length === 1) {
+        let n = 0;
+        while (pos - 1 - n >= 0 && text[pos - 1 - n] === "\\") n++;
+        return n % 2 === 0;
+      }
+      if (close === '\\"' || close === "\\'") {
+        const q = pos + 1;
+        let n = 0;
+        while (q - 1 - n >= 0 && text[q - 1 - n] === "\\") n++;
+        return n % 4 === 1;
+      }
+      return true;
+    };
+    while (at > 0 && !isReal(at)) at = text.indexOf(close, at + 1);
     nextClose.set(close, at);
     return at;
   };
@@ -137,24 +152,36 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     // 往左找地址的开头
     let i = m.index;
     let opener: { open: string; close: string } | undefined;
-    const leftStop = Math.max(floor, m.index - LEFT_LIMIT);
-    while (i > leftStop) {
+    while (i > floor) {
       const ch = text[i - 1];
       if (/[\s<>]/.test(ch)) break;
-      opener = OPENERS.find((o) => text.endsWith(o.open, i));
-      if (opener) break;
+      const found = OPENERS.find((o) => text.endsWith(o.open, i));
+      // 紧挨在地址字符后面的引号是地址里的（/it's/dl.php），接着往左找
+      if (
+        found &&
+        !(i - found.open.length > 0 && URL_INNER.test(text[i - found.open.length - 1]))
+      ) {
+        opener = found;
+        break;
+      }
       i--;
     }
     let end = -1;
     if (opener) {
       const close = findClose(opener.close, queryStart);
-      if (close !== -1 && close - queryStart <= RIGHT_LIMIT) end = close;
+      if (close !== -1) end = close;
+    }
+    if (ENCODED_QUERY.test(m[0].slice(m[0].search(/%(?:25)?3[Ff]$/)))) {
+      // 编码的里层地址：到外层的原样 & 或 # 为止（再晚于引号收尾就按引号收尾）
+      const outer = text.slice(queryStart, end === -1 ? undefined : end).search(/[&#]/);
+      if (outer !== -1) end = queryStart + outer;
     }
     if (end === -1) {
       const plain = wholeValue ? -1 : findPlainEnd(queryStart);
       end = plain === -1 ? text.length : plain;
-      // 清到空白、尖括号为止时，紧挨着的收尾引号留着（属性、字符串不至于没了结尾）
-      while (end > queryStart && (text[end - 1] === '"' || text[end - 1] === "'")) end--;
+      // 清到空白、尖括号为止时，紧挨着的收尾引号留着（属性、字符串不至于没了结尾）；解出来的值里没有外面的引号
+      if (!wholeValue)
+        while (end > queryStart && (text[end - 1] === '"' || text[end - 1] === "'")) end--;
     }
     segments.push({ start: m.index, queryStart, end });
     floor = end;
@@ -165,7 +192,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
 
 /** k 只看 # 前面的部分（# 后面是片段，不发给站点）；&#38; 这类实体里的 # 不算 */
 function queryPart(rest: string): string {
-  const hash = rest.search(/#(?!x?[0-9A-Fa-f]{1,7};)/);
+  const hash = rest.search(/#(?![xX]?[0-9A-Fa-f]{1,7};)/);
   return hash === -1 ? rest : rest.slice(0, hash);
 }
 
@@ -281,16 +308,14 @@ export function sanitizeHtml(html: string): string {
  * 解析不了的地址退回字符串脱敏。
  */
 export function sanitizeUrl(raw: string): string {
-  // 地址里嵌着没编码的 DirectLink（go.php?url=https://h/dl.php?k=…&d=…）：先整串清，不然 d、u 会被当成外层地址的参数留下
-  const directLinkFree = redactDlPhpQuery(raw, true);
-  if (directLinkFree !== raw) {
-    return sanitizeHtml(directLinkFree);
-  }
+  // 地址里嵌着没编码的 DirectLink（go.php?url=https://h/dl.php?k=…&d=…）：先整串清，不然 d、u 会被当成外层地址的参数留下。
+  // 清完照常走下面的步骤（用户名、密码、外层参数照样清）
+  const input = redactDlPhpQuery(raw, true);
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(input);
   } catch {
-    return sanitizeHtml(raw);
+    return sanitizeHtml(input);
   }
   url.username = "";
   url.password = "";
@@ -338,8 +363,11 @@ function sanitizeJsonValue(value: unknown): unknown {
     return out;
   }
   if (typeof value === "string") {
-    // 解出来的字符串整个是一个值：DirectLink 前面没有包着它的引号时清到值的结尾（值里的空格不是地址的结尾）
-    return sanitizeHtml(redactDlPhpQuery(value, true));
+    // 解出来的字符串整个就是一个地址时，DirectLink 清到值的结尾（值里的空格不是地址的结尾）；是一段说明文字时
+    // 照正文清（空白处停，后面别的链接、文字留着）
+    const isAddress =
+      /^(?:[a-z][a-z0-9+.-]*:|\/|\.{1,2}\/|dl\.php)/i.test(value) && !/\s\S+\s/.test(value.trim());
+    return sanitizeHtml(redactDlPhpQuery(value, isAddress));
   }
   return value;
 }

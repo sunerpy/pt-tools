@@ -1261,3 +1261,62 @@ describe("DirectLink：凭据名紧跟在后面、空白与下标、嵌套的页
     expect(out).toContain("go.php?url=https://h/dl.php?REMOVED");
   });
 });
+
+// 第十二轮评审（Codex）：认错包着地址的引号、括号；实体大小写；页面地址照常清用户名、密码与外层参数；说明文字里的链接；
+// 转义的反斜杠；解出来的值末尾的引号；片段里的 k
+describe("DirectLink：包着地址的东西与边界", () => {
+  it.each([
+    ["路径里有括号", `<a href="/a(b)/dl.php?k=KKK1801abcd&amp;d=DDD1802&amp;u=UUU1803">x</a>`],
+    ["路径里有撇号", `<a href="/it's/dl.php?k=KKK1804abcd&amp;d=DDD1805&amp;u=UUU1806">x</a>`],
+    [
+      "两层序列化",
+      JSON.stringify(JSON.stringify({ u: 'https://h/dl.php?n="q"&k=KKK1807abcd&d=DDD1808' })),
+    ],
+    [
+      "引号离得很远",
+      `<a href="${"/p".repeat(2100)}/dl.php?k=KKK1809abcd&amp;${"x=1&amp;".repeat(300)}d=DDD1810">x</a>`,
+    ],
+    ["大写的 &#X26;", `<a href="/dl.php?d=1&#X26;k=KKK1811abcd&#X26;u=UUU1812">x</a>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK18|DDD18|UUU18/);
+  });
+
+  it("页面地址：命中 DirectLink 也照常清用户名、密码，主机不动", () => {
+    const out = sanitizeUrl(
+      "https://user:secretpw@192.0.2.34/go.php?url=https://h/dl.php?k=KKK1813abcd&d=DDD1814",
+    );
+    expect(out).not.toMatch(/user|secretpw|KKK1813|DDD1814/);
+    expect(out.startsWith("https://192.0.2.34/go.php?")).toBe(true);
+  });
+
+  it("编码的里层地址：外层的参数留着", () => {
+    const inner = encodeURIComponent("https://h/dl.php?k=KKK1815abcd&u=UUU1816");
+    const out = sanitizeHtml(`<a href="/go.php?to=${inner}&amp;lang=zh&amp;page=2">x</a>`);
+    expect(out).not.toMatch(/KKK1815|UUU1816/);
+    expect(out).toContain("&amp;lang=zh&amp;page=2");
+  });
+
+  it("JSON 说明文字里的链接：不带 k 的 dl.php 与后面的链接、文字都留着", () => {
+    const text = "下载 /dl.php?id=7 搜索 https://h/search.php?q=a 说明";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ note: text })))).toEqual({ note: text });
+  });
+
+  it("JS 字符串以转义的反斜杠结尾：收尾认得对，后面的脚本留着", () => {
+    const js = String.raw`var a = "https://h/dl.php?k=KKK1817abcd\\"; var b = "keep";`;
+    const out = sanitizeContent(js, "js");
+    expect(out).not.toContain("KKK1817");
+    expect(out).toContain(String.raw`var a = "https://h/dl.php?REMOVED"; var b = "keep";`);
+  });
+
+  it("解出来的值末尾的引号也是值的一部分", () => {
+    const out = sanitizeJsonText(JSON.stringify({ u: `https://h/dl.php?k=QQQ1818'"` }));
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED" });
+  });
+
+  it("不带 k 的 dl.php 片段里的参数不报", () => {
+    const raw = `<a href="/dl.php?id=42#view&amp;k=keyboardview">x</a>`;
+    expect(sanitizeHtml(raw)).toBe(raw);
+    expect(scanTextForLeaks("page.html", raw)).toEqual([]);
+  });
+});
