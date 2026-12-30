@@ -72,7 +72,8 @@ const DL_PHP_LEFT = String.raw`(?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<=\\x2[Ff])|(?<!
 const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff]|\\u002[Ff]|\\x2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]|\\x3[Ff])`;
 const DL_PHP_URL = new RegExp(`(${DL_PHP_LEFT}${DL_PHP_NAME})([^\\s<>]+)`, "gi");
 const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|${DL_PHP_LEFT}${DL_PHP_NAME})`;
-const DL_PHP_KEY_EQ = String.raw`(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`;
+// 参数名前面的空格（%20、+）PHP 会去掉，k[] 也读成 k
+const DL_PHP_KEY_EQ = String.raw`(?:%20|\+)*(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:\[\]|%5[Bb]%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
 const DL_PHP_KEY_VALUE = new RegExp(
   DL_PHP_SEP +
@@ -238,9 +239,11 @@ export function sanitizeUrl(raw: string): string {
   const path = url.pathname.replace(DL_PATH_SECRET, "$1REMOVED");
   if (
     /(?:^|\/)dl\.php\/?$/i.test(url.pathname) &&
-    [...url.searchParams.keys()].some(
-      (name, index) => name.toLowerCase() === "k" || (index === 0 && name.toLowerCase() === "?k"),
-    )
+    [...url.searchParams.keys()].some((name, index) => {
+      // PHP 会去掉参数名前面的空格、把 k[] 读成 k；第一个参数名可以多一个 ?（dl.php??k=）
+      const bare = name.replace(/^\s+/, "").replace(/\[\]$/, "").toLowerCase();
+      return bare === "k" || (index === 0 && bare === "?k");
+    })
   ) {
     return `${url.origin}${path}?REMOVED${sanitizeHtml(url.hash)}`;
   }

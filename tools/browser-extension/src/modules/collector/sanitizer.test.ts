@@ -1144,3 +1144,14 @@ describe("DirectLink：清到空白或尖括号为止", () => {
     expect(sanitizeUrl("https://h.example/dl.php?id=1&%3Fk=public")).toContain("id=1");
   });
 });
+
+// 第十轮评审（Claude）：PHP 会去掉参数名前面的空格、把 k[] 读成 k
+it.each([
+  ["%20k=", "/dl.php?%20k=KKK1401abcd&u=UUU1402"],
+  ["+k=", "/dl.php?d=1&+k=KKK1403abcd&u=UUU1404"],
+  ["k[]=", "/dl.php?k[]=KKK1405abcd&u=UUU1406"],
+])("DirectLink：%s 也算 k", (_name, path) => {
+  const out = sanitizeHtml(`<a href="${path}">x</a>`);
+  expect(out).not.toMatch(/KKK14|UUU14/);
+  expect(sanitizeUrl(`https://h.example${path}`)).not.toMatch(/KKK14|UUU14/);
+});
