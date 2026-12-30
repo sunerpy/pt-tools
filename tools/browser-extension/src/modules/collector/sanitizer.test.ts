@@ -1791,3 +1791,57 @@ describe("DirectLink：撇号、编码括号、正文引号与无分号实体（
     expect(out).toContain("dl.php?REMOVED&amp;c_secure_pass=");
   });
 });
+
+// 第十六轮评审（Codex）：页面地址里的换行；href 引号里的网址样式文字；正文里的 k[]= 与 \u006b=；
+// 比较表达式、@import 后的 url()、正文接着清的串里的双引号；相对的帮助链接；&#chapter；等号两边有空格的属性
+describe("DirectLink：页面地址换行、地址属性、空数组与片段（第十六轮 Codex）", () => {
+  it("页面地址里换行后面的文字是同一个参数：一起清掉", () => {
+    expect(sanitizeUrl("https://h/dl.php?k=KKK3301abcd\n下载说明：保留本段")).toBe(
+      "https://h/dl.php?REMOVED",
+    );
+  });
+
+  it.each([
+    [
+      "href 引号里的网址样式文字",
+      `<a href="/dl.php?k=KKK3302abcd&n=see https://x&d=DDD3303">x</a>`,
+    ],
+    ["不带引号的 href 里的 &quot;", `<a href=/dl.php?k=KKK3304abcd&d=&quot;DDD3305&quot;>x</a>`],
+    ["正文里的 \\u006b=", `<p>/dl.php?d=1&amp; \\u006b=KKK3306abcd</p>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK33|DDD33/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("正文里空数组的 k[]=：查询串照样换掉", () => {
+    expect(sanitizeHtml(`<p>/dl.php?d=DDD3308&amp;k[]=</p>`)).toBe(`<p>/dl.php?REMOVED</p>`);
+  });
+
+  it.each([
+    ["比较表达式", `x=function(){return"/dl.php?id=1"===x?"/s?q=1&k=sort":b};var c=1;`],
+    ["@import 后面的 url()", `@import'/dl.php?id=1'screen;.badge{background:url(x?a=1&k=sort)}`],
+    ["title 里相对的帮助链接", `<a title="/dl.php?id=1 说明 help.php?x=1&k=sort">t</a>`],
+    ["&#chapter 是片段", `<a href="/dl.php?id=1&#chapter&k=public">x</a>`],
+  ])("不带 k 的 dl.php 原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("JSON 说明里相对的帮助链接留着", () => {
+    const note = "/dl.php?id=1 说明 help.php?x=1&k=sort";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ u: note })))).toEqual({ u: note });
+  });
+
+  it("正文接着清的串里的双引号是结尾：后面的脚本留着", () => {
+    const js = `复制 /dl.php?k=KKK3309abcd&amp; kk=1";var z="/s?q=1&k=sort";`;
+    const out = sanitizeContent(js, "js");
+    expect(out).not.toContain("KKK3309");
+    expect(out).toContain(`";var z="/s?q=1&k=sort";`);
+  });
+
+  it("等号两边有空格的不带引号的属性：后面的布尔属性留着", () => {
+    expect(sanitizeHtml(`<a href = /dl.php?k= download>x</a>`)).toBe(
+      `<a href = /dl.php?REMOVED download>x</a>`,
+    );
+  });
+});
