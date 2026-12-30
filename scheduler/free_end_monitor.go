@@ -48,8 +48,10 @@ type FreeEndMonitor struct {
 	// inFlight 记录正在处理的种子：独立定时器与周期巡检可能同时拿到同一个到期种子，
 	// 只让先到的那个处理，避免重复暂停、删除和改写状态。
 	inFlight map[uint]struct{}
-	wg       sync.WaitGroup
-	running  bool
+	// rerun 是处理期间又到点、被跳过的记录：那次处理结束时再处理一次
+	rerun   map[uint]models.TorrentInfo
+	wg      sync.WaitGroup
+	running bool
 	// 每小时最多记录一条缺少时区的示例，避免启动加载和周期巡检重复提醒。
 	zoneWarnedAt time.Time
 	// pauseConfirmWait 是暂停以后回读状态的间隔（测试里改短）
@@ -220,14 +222,30 @@ func (m *FreeEndMonitor) beginProcessing(id uint) bool {
 	if _, busy := m.inFlight[id]; busy {
 		return false
 	}
+	delete(m.rerun, id) // 这次处理会读最新的记录，之前记下的补跑不用了
 	m.inFlight[id] = struct{}{}
 	return true
 }
 
+// endProcessing 结束一条记录的处理。处理期间这条记录又到点了（RSS 把免费期改短、计时器立刻触发，那次因为正在处理
+// 直接返回）：这里马上再处理一次，按库里最新的记录办；不然那个已经触发过的计时器不会再响，要等周期巡检。
 func (m *FreeEndMonitor) endProcessing(id uint) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.inFlight, id)
+	again, ok := m.rerun[id]
+	if !ok {
+		return
+	}
+	delete(m.rerun, id)
+	if m.ctx.Err() != nil {
+		return // 已经停止：下次启动时按记录重新预约
+	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.handleFreeEndedTorrent(again)
+	}()
 }
 
 func (m *FreeEndMonitor) advanceDuration() time.Duration {
@@ -397,7 +415,8 @@ func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInf
 // 否则停掉它再按 deadline 登记。返回实际生效的处理时刻；监控已停止时第二个返回值为 false。
 func (m *FreeEndMonitor) rescheduleLocked(torrent models.TorrentInfo, deadline time.Time) (time.Time, bool) {
 	if old, exists := m.pendingTasks[torrent.ID]; exists {
-		if !old.deadline.After(deadline) {
+		// 只留还没到点的：到点了的那个计时器已经触发过（处理期间触发会被跳过、由 endProcessing 补跑），不会再响
+		if old.deadline.After(time.Now()) && !old.deadline.After(deadline) {
 			return old.deadline, m.ctx.Err() == nil
 		}
 		stopTask(old)
@@ -694,7 +713,14 @@ func (m *FreeEndMonitor) pendingTaskIDs() []uint {
 // 不再归监控管（关了到期暂停、已暂停、已完成）就不动，免费延长了就按新的结束时间重新预约。
 func (m *FreeEndMonitor) handleFreeEndedTorrent(scheduled models.TorrentInfo) {
 	if !m.beginProcessing(scheduled.ID) {
-		global.GetSlogger().Debugf("[FreeEndMonitor] 种子正在处理中，跳过 (种子:%s, ID:%d)", scheduled.Title, scheduled.ID)
+		// 正在处理：记下来，那次处理结束时按最新的记录再处理一次（见 endProcessing）
+		m.mu.Lock()
+		if m.rerun == nil {
+			m.rerun = make(map[uint]models.TorrentInfo)
+		}
+		m.rerun[scheduled.ID] = scheduled
+		m.mu.Unlock()
+		global.GetSlogger().Debugf("[FreeEndMonitor] 种子正在处理中，处理完再看一次 (种子:%s, ID:%d)", scheduled.Title, scheduled.ID)
 		return
 	}
 	defer m.endProcessing(scheduled.ID)

@@ -229,3 +229,49 @@ func TestFreeEndMonitor_HandleStopsPendingTimer(t *testing.T) {
 	assert.False(t, pending.timer.Stop(), "原来挂着的计时器已经停了")
 	assert.Contains(t, m.pendingTaskIDs(), tor.ID, "处理完按记录改期")
 }
+
+// 处理期间这条记录又到点（RSS 把免费期改短、计时器立刻触发）：那次因为正在处理被跳过，处理结束时按最新的记录
+// 再处理一次，不等周期巡检（第七轮评审）；停止以后不补跑
+func TestFreeEndMonitor_RerunAfterBusy(t *testing.T) {
+	m, db := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	end := time.Now().Add(3 * time.Hour)
+	pushed := true
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "busy", Title: "busy", IsFree: true, FreeEndTime: &end, PauseOnFreeEnd: true,
+		DownloaderName: "qb1", DownloaderTaskID: "h-busy", IsPushed: &pushed,
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+
+	require.True(t, m.beginProcessing(tor.ID), "模拟正在处理")
+	m.handleFreeEndedTorrent(tor) // 又到点：正在处理，跳过并记下
+	assert.Empty(t, m.pendingTaskIDs())
+	m.endProcessing(tor.ID) // 处理结束：补跑一次
+	m.wg.Wait()
+	assert.Contains(t, m.pendingTaskIDs(), tor.ID, "补跑读了最新的记录并按它预约")
+
+	m.mu.Lock()
+	delete(m.pendingTasks, tor.ID)
+	m.mu.Unlock()
+	require.True(t, m.beginProcessing(tor.ID))
+	m.handleFreeEndedTorrent(tor)
+	m.stopTimers()
+	m.endProcessing(tor.ID)
+	m.wg.Wait()
+	assert.Empty(t, m.pendingTaskIDs(), "停止以后不补跑")
+}
+
+// 表里留着的是已经到点（触发过）的预约：不当成还没到点的留着，按要登记的时刻重新登记（第七轮评审）
+func TestFreeEndMonitor_RescheduleReplacesFiredTimer(t *testing.T) {
+	m, _ := newFreeEndMonitorWithFake(t, newSchedFakeDownloader("qb1"))
+	tor := models.TorrentInfo{ID: 61, Title: "fired"}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	require.True(t, m.scheduleAtLocked(tor, time.Now().Add(time.Hour)))
+	fired := m.pendingTasks[tor.ID]
+	fired.deadline = time.Now().Add(-time.Minute) // 模拟已经触发过、处理被跳过的那个
+	retryAt := time.Now().Add(30 * time.Second)
+	at, ok := m.rescheduleLocked(tor, retryAt)
+	require.True(t, ok)
+	assert.True(t, at.Equal(retryAt), "按重试的时刻登记")
+	assert.NotSame(t, fired, m.pendingTasks[tor.ID])
+}

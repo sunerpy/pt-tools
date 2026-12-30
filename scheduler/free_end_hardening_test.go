@@ -60,7 +60,9 @@ func TestFreeEndMonitor_ConcurrentHandlingProcessesOnce(t *testing.T) {
 		wg.Go(func() { m.handleFreeEndedTorrent(tor) })
 	}
 	wg.Wait()
-	assert.Len(t, fake.pausedIDs, 1, "并发到达也只暂停一次")
+	// 正在处理时到达的那次会在处理结束后补跑（endProcessing），补跑在监控自己的 wg 里：等它们都做完再看
+	m.wg.Wait()
+	assert.Len(t, fake.pausedIDs, 1, "并发到达、加上补跑，也只暂停一次")
 }
 
 // 进度更新按上次检查时间轮转：任务多于一批时，第二轮处理的是第一轮没轮到的。
