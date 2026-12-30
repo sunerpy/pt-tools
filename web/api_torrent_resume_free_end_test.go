@@ -275,3 +275,42 @@ func TestApiResumeTorrent_CancelledWhileWaiting(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Zero(t, resumed)
 }
+
+// 锁是空的、请求已经取消：select 可能挑到拿锁，拿到了也要放回去并返回取消（第六轮评审）；handler 不恢复下载器
+func TestResumeKeyedLock_CancelledButFree(t *testing.T) {
+	k := &keyedLock{m: map[uint64]*keyedEntry{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 { // select 在两边都就绪时随机挑，多试几次两条路都会走到
+		_, err := k.lock(ctx, 9)
+		require.ErrorIs(t, err, context.Canceled)
+	}
+	k.mu.Lock()
+	assert.Empty(t, k.m, "没有留下锁")
+	k.mu.Unlock()
+	unlock, err := k.lock(context.Background(), 9)
+	require.NoError(t, err, "锁没有被漏掉")
+	unlock()
+}
+
+func TestApiResumeTorrent_CancelledBeforeResume(t *testing.T) {
+	resumed := 0
+	fake := &fakeDownloader{onResume: func(string) { resumed++ }}
+	server, _ := setupServerWithFakeDownloader(t, fake)
+	require.NoError(t, global.GlobalDB.DB.AutoMigrate(&models.TorrentInfo{}))
+	ti := models.TorrentInfo{
+		SiteName: "s", TorrentID: "r7", IsPausedBySystem: true, PauseReason: "免费期结束，下载未完成",
+		DownloaderTaskID: "task-r7", DownloaderName: "qb1",
+	}
+	require.NoError(t, global.GlobalDB.DB.Create(&ti).Error)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/torrents/%d/resume", ti.ID), nil).WithContext(ctx)
+	server.apiResumeTorrent(w, req)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Zero(t, resumed, "请求已经取消：不恢复下载器")
+	var got models.TorrentInfo
+	require.NoError(t, global.GlobalDB.DB.First(&got, ti.ID).Error)
+	assert.True(t, got.IsPausedBySystem, "记录不动")
+}

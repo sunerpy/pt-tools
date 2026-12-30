@@ -446,7 +446,11 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 恢复下载
+	// 恢复下载：请求已经取消（用户放弃了）就不再发给下载器
+	if err := r.Context().Err(); err != nil {
+		http.Error(w, "请求已取消，没有恢复", http.StatusServiceUnavailable)
+		return
+	}
 	if err := dl.ResumeTorrent(torrent.DownloaderTaskID); err != nil {
 		http.Error(w, "恢复下载失败: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -543,12 +547,18 @@ func (k *keyedLock) lock(ctx context.Context, key uint64) (func(), error) {
 	select {
 	case e.ch <- struct{}{}:
 		var once sync.Once
-		return func() {
+		unlock := func() {
 			once.Do(func() {
 				<-e.ch
 				k.release(key, e)
 			})
-		}, nil
+		}
+		// 取消与放锁同时发生时 select 随便挑一个：拿到了也再看一眼，已经取消就放回去
+		if err := ctx.Err(); err != nil {
+			unlock()
+			return nil, err
+		}
+		return unlock, nil
 	case <-ctx.Done():
 		k.release(key, e)
 		return nil, ctx.Err()
