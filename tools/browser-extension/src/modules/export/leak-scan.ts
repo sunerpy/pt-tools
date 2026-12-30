@@ -55,7 +55,10 @@ export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
   for (const m of text.matchAll(DL_PATH)) add("dl_path", m[1]);
   for (const m of text.matchAll(PARAM)) add("param", m[1]);
   // HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据，和脱敏用同一套匹配（见 sanitizer 的 dlPhpKeyValues）
-  for (const value of dlPhpKeyValues(text)) if (value.length >= 8) add("param", value);
+  // 独立的脚本文件整段按脚本认（JS 的 = "…" 不是 HTML 属性）
+  for (const value of dlPhpKeyValues(text, /\.js$/i.test(file) ? "js" : "html")) {
+    if (value.length >= 8) add("param", value);
+  }
   for (const m of text.matchAll(DL_PHP_LOOSE)) add("param", m[1]);
   return found.slice(0, MAX_PER_FILE);
 }

@@ -8,6 +8,7 @@ import {
   isCommonUsername,
   planIdentity,
   redactIdentity,
+  sanitizeContent,
   sanitizeHtml,
   sanitizeJsonText,
   sanitizeParams,
@@ -1037,5 +1038,60 @@ describe("DirectLink：JSON 导出与别的写法", () => {
 it("DirectLink：dl.php??k= 也清掉", () => {
   const out = sanitizeHtml(`<a href="/dl.php??k=KKK1001abcd&amp;u=UUU1002">x</a>`);
   expect(out).not.toMatch(/KKK1001|UUU1002/);
+  expect(scanTextForLeaks("page.html", out)).toEqual([]);
+});
+
+// 第九轮评审：脚本（独立的 .js 与 HTML 里的 <script>）按 JS 字符串认，不套 HTML 属性的规则；正文里的 &quot; 是结尾；
+// JSON 字段里存的 HTML 片段，属性的引号留着；页面地址 dl.php??k= 也清掉
+describe("DirectLink：脚本、正文实体、JSON 里的 HTML、页面地址", () => {
+  const js = String.raw`var a = "x"; var u = 'https://h/dl.php?k=KKK1101abcd&n=it\'s&u=UUU1102';`;
+  it("独立的 .js 文件", () => {
+    expect(scanTextForLeaks("app.js", js).length).toBeGreaterThan(0);
+    const out = sanitizeContent(js, "js");
+    expect(out).not.toMatch(/KKK1101|UUU1102/);
+    expect(out).toContain(String.raw`var a = "x"; var u = 'https://h/dl.php?REMOVED';`);
+    expect(scanTextForLeaks("app.js", out)).toEqual([]);
+  });
+
+  it("HTML 里的 <script>", () => {
+    const raw = `<p>x</p><script>${js}</script><a href="/a">y</a>`;
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK1101|UUU1102/);
+    expect(out).toContain(`</script><a href="/a">y</a>`);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("正文里的 &quot; 是结尾，后面的说明留着", () => {
+    const out = sanitizeHtml(`<p>dl.php?k=KKK1103abcd&quot; 公开说明</p>`);
+    expect(out).not.toContain("KKK1103");
+    expect(out).toContain("dl.php?REMOVED&quot; 公开说明</p>");
+  });
+
+  it("JSON 字段里的 HTML 片段：属性的引号留着", () => {
+    const html = `<a href="https://h/dl.php?k=KKK1104abcd&amp;u=UUU1105">x</a>`;
+    const out = sanitizeJsonText(JSON.stringify({ html, other: "keep" }));
+    const parsed = JSON.parse(out) as { html: string; other: string };
+    expect(parsed.html).not.toMatch(/KKK1104|UUU1105/);
+    expect(parsed.html).toBe(`<a href="https://h/dl.php?REMOVED">x</a>`);
+    expect(parsed.other).toBe("keep");
+  });
+
+  it("页面地址 dl.php??k=", () => {
+    expect(sanitizeUrl("https://h.example/dl.php??k=KKK1106&u=UUU1107")).toBe(
+      "https://h.example/dl.php?REMOVED",
+    );
+  });
+});
+
+// 第九轮评审（Claude）：属性名前面没有空白也认（写法不规范的 HTML）
+it.each([
+  ["紧挨着上一个属性", `<a class="x"href="/dl.php?d='x'&amp;k=KKK1201abcd&amp;u=UUU1202">x</a>`],
+  ["斜杠后面", `<a/href="/dl.php?d='x'&amp;k=KKK1203abcd&amp;u=UUU1204">x</a>`],
+  ["@ 开头的名字", `<a @href="/dl.php?d='x'&amp;k=KKK1205abcd&amp;u=UUU1206">x</a>`],
+  ["单引号版本", `<a class='x'href='/dl.php?d="x"&k=KKK1207abcd&u=UUU1208'>x</a>`],
+])("DirectLink：属性名前面没有空白（%s）", (_name, raw) => {
+  expect(scanTextForLeaks("page.html", raw).length).toBeGreaterThan(0);
+  const out = sanitizeHtml(raw);
+  expect(out).not.toMatch(/KKK12|UUU12/);
   expect(scanTextForLeaks("page.html", out)).toEqual([]);
 });
