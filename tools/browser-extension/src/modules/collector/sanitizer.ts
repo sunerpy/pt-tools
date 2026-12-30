@@ -55,76 +55,136 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
 
 /**
  * HDCiTY 详情页的 DirectLink（hctres.leniter.org/dl.php?k=…&d=…&u=…&v=…&c=…&t=…）：参数名都是单个字母，按名字认不出，
- * 页面自己写着「种子和链接包含通行证数据」（issue #1078 的附件里它没有打码）。
+ * 页面自己写着「种子和链接包含通行证数据」（issue #1078 的附件里它没有打码）。带 k 参数的 dl.php 地址，查询串整个换成 REMOVED。
  *
- * 做法：从 dl.php 起往后认一段，只在原样的空白与尖括号处停（不管引号、实体、反斜杠，也不管这段文字在 HTML 属性、
- * 脚本、JSON 还是正文里）；这一段里有 k 参数就把整段换成 REMOVED。宁可多清：同一个属性、同一行脚本里 dl.php 后面
- * 的内容会一起换掉（样本的结构坏一点），换来的是不用分辨引号所在处，也就没有认错引号边界、留下 k 的写法。
- * 换掉以后，这一段末尾收尾用的引号与标点（" ' \" &quot; ; , ) ] }）留着，属性、字符串的结构不至于全坏。
- * 只扫一遍，长串也是线性的。
+ * 地址清到哪里：从 dl.php 往左找（最多 4096 个字符，不越过空白、尖括号和上一个地址），看包着它的是什么——
+ * - 引号（"、'、转义的 \" \'、&quot; 这类实体、JSON 的 \u0022）或左括号：清到同一种收尾为止（2048 个字符以内；
+ *   引号包着时 \" 是值的一部分，空白也算在里面），收尾本身留着；
+ * - 找不到包着它的东西，或收尾找不到：清到原样的空白或尖括号为止，紧挨着的收尾引号留着。
+ * 这样同一行里 DirectLink 后面的别的字段、别的链接都留着；按包着它的东西判断，也就不用分辨它在 HTML 属性、脚本还是 JSON 里。
  *
- * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、\u002f、\x2f；后面可以带一个斜杠（/、\/、
- *   %2F、\u002f、\x2f）；问号：?、%3F、\u003f、\x3f
- * - k 参数：分隔符是这一段的开头（可以多一个 ?）、&、&amp;、&#38;、&#x26;、%26、\u0026、\x26，或嵌在值里的另一个
- *   dl.php?；k 写成 k、%6B、\u006b、\x6b；等号写成 =、%3D、\u003d、\x3d
+ * - dl.php 前面：不是字母数字、点、横线（xdl.php 不算），或是编码的斜杠 %2F、\u002f、\x2f；后面可以带一个斜杠；
+ *   问号：?、%3F、%253F、\u003f、\x3f
+ * - k 参数（只看 # 前面的部分）：分隔符是查询串开头（可以多一个 ?）、&、&amp;、&#38;、&#x26;、%26、%2526、\u0026、\x26，
+ *   或嵌在值里的另一个 dl.php?；k 写成 k、%6B、\u006b、\x6b，前面可以有空格（%20、+、%2B、%2520，PHP 会去掉），
+ *   后面可以跟 []（%5B%5D、%255B%255D）；等号写成 =、%3D、%253D、\u003d、\x3d、&#61;、&#x3d;、&equals;
+ * - 只扫一遍：每种收尾下一次出现的位置记下来重复用，很长的怪输入也是线性的
  */
-const DL_PHP_LEFT = String.raw`(?:(?<=%2[Ff])|(?<=\\u002[Ff])|(?<=\\x2[Ff])|(?<![\w.-]))`;
-const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff]|\\u002[Ff]|\\x2[Ff])?(?:\?|%3[Ff]|\\u003[Ff]|\\x3[Ff])`;
-const DL_PHP_URL = new RegExp(`(${DL_PHP_LEFT}${DL_PHP_NAME})([^\\s<>]+)`, "gi");
-const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|${DL_PHP_LEFT}${DL_PHP_NAME})`;
-// 参数名前面的空格（%20、+）PHP 会去掉，k[] 也读成 k
-const DL_PHP_KEY_EQ = String.raw`(?:%20|\+)*(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:\[\]|%5[Bb]%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`;
+const DL_PHP_LEFT = String.raw`(?:(?<=%2[Ff])|(?<=%252[Ff])|(?<=\\u002[Ff])|(?<=\\x2[Ff])|(?<![\w.-]))`;
+const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff]|%252[Ff]|\\u002[Ff]|\\x2[Ff])?(?:\?|%3[Ff]|%253[Ff]|\\u003[Ff]|\\x3[Ff])`;
+const DL_PHP_START = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "gi");
+const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526|${DL_PHP_LEFT}${DL_PHP_NAME})`;
+const DL_PHP_KEY_EQ = String.raw`(?:%20|%2520|%2[Bb]|\+)*(?:k|%6[Bb]|\\u006[Bb]|\\x6[Bb])(?:(?:\[|%5[Bb]|%255[Bb])(?:\]|%5[Dd]|%255[Dd]))?(?:=|%3[Dd]|%253[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)`;
 const DL_PHP_KEY_PARAM = new RegExp(DL_PHP_SEP + DL_PHP_KEY_EQ, "i");
 const DL_PHP_KEY_VALUE = new RegExp(
   DL_PHP_SEP +
     DL_PHP_KEY_EQ +
-    String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|\\x(?!26|3[Ff])[0-9A-Fa-f]{2}|[^&?%\\"'])+)`,
+    String.raw`((?:\\\/|%(?!26|3[Ff])[0-9A-Fa-f]{2}|\\u(?!00(?:26|3[Ff]))[0-9A-Fa-f]{4}|\\x(?!26|3[Ff])[0-9A-Fa-f]{2}|[^&?%\\"'\s<>#])+)`,
   "gi",
 );
+/** 往左找地址开头时遇到这些就停：它们（或它们前面的）就是包着地址的东西 */
+const OPENERS: readonly { open: string; close: string }[] = [
+  { open: "&quot;", close: "&quot;" },
+  { open: "&#34;", close: "&#34;" },
+  { open: "&#034;", close: "&#034;" },
+  { open: "&#x22;", close: "&#x22;" },
+  { open: "&apos;", close: "&apos;" },
+  { open: "&#39;", close: "&#39;" },
+  { open: "&#039;", close: "&#039;" },
+  { open: "&#x27;", close: "&#x27;" },
+  { open: "\\u0022", close: "\\u0022" },
+  { open: '\\"', close: '\\"' },
+  { open: "\\'", close: "\\'" },
+  { open: '"', close: '"' },
+  { open: "'", close: "'" },
+  { open: "(", close: ")" },
+];
+const LEFT_LIMIT = 4096;
+const RIGHT_LIMIT = 2048;
+const PLAIN_END = /[\s<>]/g;
+
+type Segment = { start: number; queryStart: number; end: number };
+
+/**
+ * 文本里每个 dl.php 地址（从 dl.php 到收尾之前）；收尾见上面的说明。wholeValue：整段文字就是一个已经解出来的值
+ * （JSON 里的字符串），前面没有包着它的引号时清到值的结尾，不在空白处停
+ */
+function dlPhpSegments(text: string, wholeValue = false): Segment[] {
+  const segments: Segment[] = [];
+  const nextClose = new Map<string, number>(); // 收尾 → 下一次出现的位置（-1：后面没有了）
+  const findClose = (close: string, from: number): number => {
+    const cached = nextClose.get(close);
+    if (cached !== undefined && (cached === -1 || cached >= from)) return cached;
+    let at = text.indexOf(close, from);
+    // 引号包着时 \" \' 是值里转义的引号，不是收尾
+    while (at > 0 && close.length === 1 && close !== ")" && text[at - 1] === "\\")
+      at = text.indexOf(close, at + 1);
+    nextClose.set(close, at);
+    return at;
+  };
+  let plainCache = -2;
+  const findPlainEnd = (from: number): number => {
+    if (plainCache !== -2 && (plainCache === -1 || plainCache >= from)) return plainCache;
+    PLAIN_END.lastIndex = from;
+    const m = PLAIN_END.exec(text);
+    plainCache = m ? m.index : -1;
+    return plainCache;
+  };
+  let floor = 0; // 往左找不越过上一段的结尾
+  const re = new RegExp(DL_PHP_START.source, "gi");
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const queryStart = m.index + m[0].length;
+    // 往左找地址的开头
+    let i = m.index;
+    let opener: { open: string; close: string } | undefined;
+    const leftStop = Math.max(floor, m.index - LEFT_LIMIT);
+    while (i > leftStop) {
+      const ch = text[i - 1];
+      if (/[\s<>]/.test(ch)) break;
+      opener = OPENERS.find((o) => text.endsWith(o.open, i));
+      if (opener) break;
+      i--;
+    }
+    let end = -1;
+    if (opener) {
+      const close = findClose(opener.close, queryStart);
+      if (close !== -1 && close - queryStart <= RIGHT_LIMIT) end = close;
+    }
+    if (end === -1) {
+      const plain = wholeValue ? -1 : findPlainEnd(queryStart);
+      end = plain === -1 ? text.length : plain;
+      // 清到空白、尖括号为止时，紧挨着的收尾引号留着（属性、字符串不至于没了结尾）
+      while (end > queryStart && (text[end - 1] === '"' || text[end - 1] === "'")) end--;
+    }
+    segments.push({ start: m.index, queryStart, end });
+    floor = end;
+    re.lastIndex = Math.max(end, queryStart);
+  }
+  return segments;
+}
+
+/** k 只看 # 前面的部分（# 后面是片段，不发给站点）；&#38; 这类实体里的 # 不算 */
+function queryPart(rest: string): string {
+  const hash = rest.search(/#(?!x?[0-9A-Fa-f]{1,7};)/);
+  return hash === -1 ? rest : rest.slice(0, hash);
+}
 
 /** 文本里带 k 参数的 dl.php 地址（HDCiTY 的 DirectLink）里 k 的值；脱敏以后应当一个都没有 */
-export function dlPhpKeyValues(text: string): string[] {
-  return [...text.matchAll(DL_PHP_URL)].flatMap((m) =>
-    [...m[2].matchAll(DL_PHP_KEY_VALUE)].map((k) => k[1]),
+export function dlPhpKeyValues(text: string, wholeValue = false): string[] {
+  return dlPhpSegments(text, wholeValue).flatMap(({ queryStart, end }) =>
+    [...queryPart(text.slice(queryStart, end)).matchAll(DL_PHP_KEY_VALUE)].map((k) => k[1]),
   );
 }
 
-const QUOTE_ENTITY_TAILS = [
-  "&quot;",
-  "&apos;",
-  "&#34;",
-  "&#39;",
-  "&#034;",
-  "&#039;",
-  "&#x22;",
-  "&#x27;",
-  "&#X22;",
-  "&#X27;",
-];
-
-/** 这一段末尾收尾用的引号与标点（最多 64 个字符）：换成 REMOVED 时留着它们 */
-function closingTail(rest: string): string {
-  let i = rest.length;
-  const stop = Math.max(0, rest.length - 64);
-  while (i > stop) {
-    // 引号的实体先认（&quot; 的 ; 不能单独当成标点留着）
-    const entity = QUOTE_ENTITY_TAILS.find((e) => rest.slice(0, i).endsWith(e));
-    if (entity) {
-      i -= entity.length;
-      continue;
-    }
-    const ch = rest[i - 1];
-    if (!`"';,)]}`.includes(ch)) break;
-    // JSON、脚本里转义的引号（\" \'）连同反斜杠一起留着
-    i -= i >= 2 && rest[i - 2] === "\\" && (ch === '"' || ch === "'") ? 2 : 1;
+function redactDlPhpQuery(text: string, wholeValue = false): string {
+  let out = "";
+  let last = 0;
+  for (const { queryStart, end } of dlPhpSegments(text, wholeValue)) {
+    if (!DL_PHP_KEY_PARAM.test(queryPart(text.slice(queryStart, end)))) continue;
+    out += text.slice(last, queryStart) + "REMOVED";
+    last = end;
   }
-  return rest.slice(i);
-}
-
-function redactDlPhpQuery(text: string): string {
-  return text.replace(DL_PHP_URL, (match, prefix: string, rest: string) =>
-    DL_PHP_KEY_PARAM.test(rest) ? `${prefix}REMOVED${closingTail(rest)}` : match,
-  );
+  return out + text.slice(last);
 }
 
 /** 名字像 passkey 的输入框：不管什么类型都清空值（有的站点把 passkey 放在只读文本框里给人复制） */
@@ -265,7 +325,8 @@ function sanitizeJsonValue(value: unknown): unknown {
     return out;
   }
   if (typeof value === "string") {
-    return sanitizeHtml(value);
+    // 解出来的字符串整个是一个值：DirectLink 前面没有包着它的引号时清到值的结尾（值里的空格不是地址的结尾）
+    return sanitizeHtml(redactDlPhpQuery(value, true));
   }
   return value;
 }

@@ -715,8 +715,8 @@ describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
       `{"u":"https:\\/\\/hctres.example\\/dl.php?k=KKK0006\\u0026d=DDD0007","n":1}`,
     );
     for (const v of ["KKK0006", "DDD0007"]) expect(json).not.toContain(v);
-    // 第十轮：从 dl.php 清到空白或尖括号为止，同一行里后面的字段一起换掉，收尾的 } 留着
-    expect(json).toContain(String.raw`{"u":"https:\/\/hctres.example\/dl.php?REMOVED}`);
+    // 第十一轮：按包着地址的引号找收尾，JSON 后面的字段留着
+    expect(json).toContain(String.raw`{"u":"https:\/\/hctres.example\/dl.php?REMOVED","n":1}`);
   });
 
   it("别的站点的 dl.php?id= 不整串清掉，只按参数名清凭证", () => {
@@ -733,7 +733,7 @@ describe("sanitizeHtml: HDCiTY 的 cuhash 与 DirectLink", () => {
     const raw = `<div data-x="{&quot;u&quot;:&quot;/dl.php?k=KKK0008&amp;d=1&quot;,&quot;n&quot;:2}">x</div>`;
     const out = sanitizeHtml(raw);
     expect(out).not.toContain("KKK0008");
-    expect(out).toContain(`/dl.php?REMOVED}">x</div>`);
+    expect(out).toContain(`/dl.php?REMOVED&quot;,&quot;n&quot;:2}">x</div>`);
   });
 
   it("属性里 k 在 &quot; 后面也清掉", () => {
@@ -1065,7 +1065,8 @@ describe("DirectLink：脚本、正文实体、JSON 里的 HTML、页面地址",
   it("正文里的 &quot; 是结尾，后面的说明留着", () => {
     const out = sanitizeHtml(`<p>dl.php?k=KKK1103abcd&quot; 公开说明</p>`);
     expect(out).not.toContain("KKK1103");
-    expect(out).toContain("dl.php?REMOVED&quot; 公开说明</p>");
+    // 前面没有包着它的引号：清到空白为止（紧挨着的 &quot; 一起清掉），后面的说明留着
+    expect(out).toContain("dl.php?REMOVED 公开说明</p>");
   });
 
   it("JSON 字段里的 HTML 片段：属性的引号留着", () => {
@@ -1154,4 +1155,71 @@ it.each([
   const out = sanitizeHtml(`<a href="${path}">x</a>`);
   expect(out).not.toMatch(/KKK14|UUU14/);
   expect(sanitizeUrl(`https://h.example${path}`)).not.toMatch(/KKK14|UUU14/);
+});
+
+// 第十一轮评审：按包着地址的引号找收尾。DirectLink 后面的字段、别的链接留着（照常按参数名脱敏）；引号里的空格、尖括号、
+// 续行不是地址的结尾；嵌套编码的 %20k、k[]、&#61;；没有 DirectLink 时别的链接不动
+describe("DirectLink：按包着它的引号找收尾", () => {
+  const cfg = `var cfg = { dl: "https://h/dl.php?k=KKK1501abcd&u=UUU1502", token: "TOK1503abcdef" };`;
+  it.each([
+    ["独立的 .js", "js", cfg],
+    ["内联 <script>", "html", `<script>${cfg}</script>`],
+  ])("后面紧跟的 token 字段照常清掉：%s", (_name, format, raw) => {
+    const out = sanitizeContent(raw, format as "js" | "html");
+    expect(out).not.toMatch(/KKK1501|UUU1502|TOK1503/);
+    expect(out).toContain(`dl: "https://h/dl.php?REMOVED", token: "REMOVED"`);
+  });
+
+  it.each([
+    ["引号里 k 前面有空格", `<a href="/dl.php?n=a b&amp;k=KKK1504abcd&amp;u=UUU1505">x</a>`],
+    ["引号里 k 前面有尖括号", `<a href="/dl.php?n=a<b>&amp;k=KKK1506abcd&amp;u=UUU1507">x</a>`],
+    ["k 后面的值里有空格", `<a href="/dl.php?k=KKK1508abcd&amp;n=a b&amp;u=UUU1509">x</a>`],
+    [
+      "JS 字符串续行",
+      '<script>var u = "https://h/dl.php?d=1\\\n&k=KKK1510abcd&u=UUU1511";</script>',
+    ],
+    [
+      "嵌套编码的 %20k",
+      `<a href="/go.php?to=${encodeURIComponent("https://h/dl.php?%20k=KKK1512abcd&u=UUU1513")}">x</a>`,
+    ],
+    [
+      "嵌套编码的 k[]",
+      `<a href="/go.php?to=${encodeURIComponent("https://h/dl.php?k[]=KKK1514abcd&u=UUU1515")}">x</a>`,
+    ],
+    ["括号只编码一侧", `<a href="/dl.php?k%5B]=KKK1516abcd&amp;u=UUU1517">x</a>`],
+    ["等号写成 &#61;", `<a href="/dl.php?k&#61;KKK1518abcd&amp;u=UUU1519">x</a>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK15|UUU15/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 地址里 k 前面的值有空格（解出来的值）", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?n=a b&k=KKK1520abcd&u=UUU1521", n: 1 }),
+    );
+    expect(out).not.toMatch(/KKK1520|UUU1521/);
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED", n: 1 });
+  });
+
+  it("值全是标点也整段清掉", () => {
+    const out = sanitizeJsonText(JSON.stringify({ u: "https://h/dl.php?k=;,)]}PUNCT", n: 1 }));
+    expect(out).not.toContain("PUNCT");
+    expect(JSON.parse(out)).toEqual({ u: "https://h/dl.php?REMOVED", n: 1 });
+  });
+
+  it("没有 DirectLink 时别的链接不动（紧凑的 JS 数组、片段里的 k）", () => {
+    const arr = `var a = ["/dl.php?id=1","/search.php?k=public"];`;
+    expect(sanitizeHtml(arr)).toBe(arr);
+    const frag = `<a href="/dl.php?id=1#k=public">x</a>`;
+    expect(sanitizeHtml(frag)).toBe(frag);
+  });
+});
+
+// 跳转参数里嵌着编码的 DirectLink：属性的引号与标签留着
+it("DirectLink：跳转参数里嵌着编码的 DirectLink，属性结构留着", () => {
+  const raw = `<a href="/go.php?to=${encodeURIComponent("https://h/dl.php?k=KKK1601abcd&u=UUU1602")}" class="x">y</a>`;
+  const out = sanitizeHtml(raw);
+  expect(out).not.toMatch(/KKK1601|UUU1602/);
+  expect(out).toMatch(/dl\.php%3FREMOVED" class="x">y<\/a>$/);
 });
