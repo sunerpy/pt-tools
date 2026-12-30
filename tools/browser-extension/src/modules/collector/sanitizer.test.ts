@@ -2039,3 +2039,69 @@ describe("DirectLink：不带 k 的 dl.php 不删公开内容（第十八轮 Cod
     expect(JSON.parse(sanitizeJsonText(JSON.stringify({ u: note })))).toEqual({ u: note });
   });
 });
+
+// 第十八轮评审（Claude）：实体写的参数名里指数回溯；属性值里有 < 时的标签判断；换行接着的 www.、htt\nps；没有参数的帮助链接
+// 后面的 d；&amp;amp;c_secure_pass、c_secure_pass= &quot;值&quot;；引号里嵌着不带 k 的 dl.php 后面的外层参数；中文名字隔着空格
+describe("DirectLink：指数回溯、换行接续与 c_secure（第十八轮 Claude）", () => {
+  it.each([
+    ["&#x2626 连续", (n: number) => `<p>/dl.php?id=1${"&#x2626".repeat(n)}</p>`],
+    ["引号后面 &#x2626 连续", (n: number) => `<p>/dl.php?id=1"${"&#x2626".repeat(n)}</p>`],
+    ["引号后面 &#38 连续", (n: number) => `<p>/dl.php?id=1"${"&#38".repeat(n)}</p>`],
+  ])("实体写的参数名不指数回溯：%s", (_name, build) => {
+    for (const n of [16, 40, 10_000]) {
+      const raw = build(n);
+      const t0 = performance.now();
+      sanitizeHtml(raw);
+      scanTextForLeaks("page.html", raw);
+      expect(performance.now() - t0).toBeLessThan(1000);
+    }
+  });
+
+  it.each([
+    [
+      "属性值里有 <",
+      `<a title="a<b" href="https://h/dl.php?d=DDD4101 faq.php?x=1&amp;k=KKK4102abcd">x</a>`,
+    ],
+    [
+      "换行接着的 www.",
+      `<a title="https://h/dl.php?d=DDD4103\nwww.x.com?y=1&amp;k=KKK4104abcd">x</a>`,
+    ],
+    [
+      "换行接着的 htt\\nps",
+      `<a title="https://h/dl.php?k=KKK4105abcd&amp;r=htt\nps://x/?a=1&amp;d=DDD4106">x</a>`,
+    ],
+    [
+      "没有参数的帮助链接后面的 d",
+      `<a title="https://h/dl.php?k=KKK4107abcd https://help.example/page &amp;d=DDD4108">x</a>`,
+    ],
+    [
+      "引号里嵌着不带 k 的 dl.php",
+      `var s="https://h/dl.php?k=KKK4109abcd 说明&r=/dl.php?id=1&d=DDD4110";`,
+    ],
+    ["中文名字隔着空格", `<p>https://h/dl.php?d=DDD4111&amp; 名字=x &amp;k=KKK4112abcd</p>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK41|DDD41/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "&amp;amp;c_secure_pass",
+      `<p>https://h/dl.php?k=KKK4113abcd&amp;amp;c_secure_pass="CSP4114abcdef"</p>`,
+    ],
+    [
+      "c_secure_pass= &quot;值&quot;",
+      `<p>https://h/dl.php?k=KKK4115abcd&amp; c_secure_pass= &quot;CSP4116abcdef&quot;</p>`,
+    ],
+  ])("%s：值照样清掉", (_name, raw) => {
+    expect(sanitizeHtml(raw)).not.toMatch(/KKK41|CSP41/);
+  });
+
+  it("JSON 地址里没有参数的帮助链接后面的 d 照样清掉", () => {
+    const out = sanitizeJsonText(
+      JSON.stringify({ u: "https://h/dl.php?k=KKK4117abcd https://help.example/p &d=DDD4118" }),
+    );
+    expect(out).not.toMatch(/KKK4117|DDD4118/);
+  });
+});

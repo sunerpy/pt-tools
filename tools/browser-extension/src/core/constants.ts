@@ -845,10 +845,22 @@ const IPV6_PATTERN: RegExp = (() => {
 export const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   { pattern: /passkey=[a-f0-9]{16,}/gi, replacement: "passkey=REMOVED" },
   { pattern: /PHPSESSID=[a-f0-9]+/gi, replacement: "PHPSESSID=REMOVED" },
-  { pattern: /c_secure_uid=[^;]+/gi, replacement: "c_secure_uid=REMOVED" },
-  { pattern: /c_secure_pass=[^;]+/gi, replacement: "c_secure_pass=REMOVED" },
-  { pattern: /c_secure_tracker_ssl=[^;]+/gi, replacement: "c_secure_tracker_ssl=REMOVED" },
-  { pattern: /c_secure_login=[^;]+/gi, replacement: "c_secure_login=REMOVED" },
+  {
+    pattern: /c_secure_uid=(?:\s*(?:&quot;|&#0*34;)[^&]*(?:&quot;|&#0*34;)|[^;]+)/gi,
+    replacement: "c_secure_uid=REMOVED",
+  },
+  {
+    pattern: /c_secure_pass=(?:\s*(?:&quot;|&#0*34;)[^&]*(?:&quot;|&#0*34;)|[^;]+)/gi,
+    replacement: "c_secure_pass=REMOVED",
+  },
+  {
+    pattern: /c_secure_tracker_ssl=(?:\s*(?:&quot;|&#0*34;)[^&]*(?:&quot;|&#0*34;)|[^;]+)/gi,
+    replacement: "c_secure_tracker_ssl=REMOVED",
+  },
+  {
+    pattern: /c_secure_login=(?:\s*(?:&quot;|&#0*34;)[^&]*(?:&quot;|&#0*34;)|[^;]+)/gi,
+    replacement: "c_secure_login=REMOVED",
+  },
   { pattern: /[\w.-]+@[\w.-]+\.\w{2,}/g, replacement: "user@example.com" },
   // IPv6 放在 IPv4 前面：::ffff:192.0.2.1 这类整个换掉
   { pattern: IPV6_PATTERN, replacement: "::1" },

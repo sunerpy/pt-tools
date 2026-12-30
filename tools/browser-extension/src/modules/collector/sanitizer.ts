@@ -158,8 +158,8 @@ const PLAIN_QUOTE_ONE = new RegExp(PLAIN_QUOTE.source);
 /** 解开实体以后的「&名字=」（%26、\u0026、\x26 也算分隔符，名字可以带 %XX、\uXXXX 和前面的空格） */
 /** 原文里的「&名字=」：分隔符、名字、等号的各种写法（实体、%XX、\uXXXX、\xXX）都认 */
 const RAW_PARAM = new RegExp(
-  String.raw`(?:&(?:amp;)?|&#0*38;?|&#[xX]0*26;?|%26|%2526|\\u0026|\\x26)(?:%20|%2520|\+|\s)*` +
-    String.raw`(?:[\w.~-]|%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|&#0*[1-9]\d{0,6};?|&#[xX]0*[1-9A-Fa-f][0-9A-Fa-f]{0,5};?){1,40}` +
+  String.raw`(?:&(?:amp;)?|&#0*38(?!\d);?|&#[xX]0*26(?![0-9A-Fa-f]);?|%26|%2526|\\u0026|\\x26)(?:%20|%2520|\+|\s)*` +
+    String.raw`(?:[\w.~-]|%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|&#0*[1-9]\d{0,6}(?!\d);?|&#[xX]0*[1-9A-Fa-f][0-9A-Fa-f]{0,5}(?![0-9A-Fa-f]);?){1,40}` +
     String.raw`(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;?|&#[xX]0*3[Dd];?|&equals;)`,
   "gi",
 );
@@ -219,7 +219,7 @@ const OTHER_LINK =
  * 脚本里的 a<b、onclick='var data=' 里的 data 都不算
  */
 const TAG_ATTR_PREFIX =
-  /<[A-Za-z][\w:-]*(?:\s+[^\s"'<>=/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=`]+))?)*\s+([^\s"'<>=/]+)\s*=\s*$/;
+  /^<[A-Za-z][\w:-]*(?:\s+[^\s"'<>=/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=`]+))?)*\s+([^\s"'<>=/]+)\s*=\s*$/;
 /** 值本身就是地址的属性（href、src、action 这类）：引号里的空白、别的网址样式文字都是地址的一部分 */
 const URL_ATTR =
   /(?:^|[\s"'<\/])(?:href|src|action|formaction|poster|cite|background|data|codebase|longdesc|manifest|xlink:href|data-original|data-[\w-]*(?:url|href|src|link))\s*=\s*$/i;
@@ -227,11 +227,26 @@ const URL_ATTR =
 const OUTSIDE_VALUE = /^[\w%~.+/-]{1,512}$/;
 /** 「名字=」后面的值留在引号外面时，名字是 DirectLink 自己的一个字母的参数名就不往外清 */
 const TRAILING_NAME = new RegExp(
-  String.raw`(?:${DL_PHP_INNER_SEP_SRC})([^&=%\\;]{2,64})(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)$`,
+  String.raw`(?:${DL_PHP_INNER_SEP_SRC})(?:amp;)*([^&=%\\;]{2,64})(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)$`,
   "i",
 );
 
 type Segment = { start: number; queryStart: number; end: number };
+
+/**
+ * 标签开头到这里是「<标签 完整的属性… 名字=」时给出这个属性名：从后往前试最近的几个「<字母」（属性值里也可能有 <）
+ */
+function tagAttrName(before: string): string | undefined {
+  let at = before.length;
+  for (let tries = 0; tries < 8; tries++) {
+    at = before.lastIndexOf("<", at - 1);
+    if (at === -1) return undefined;
+    if (!/[A-Za-z]/.test(before[at + 1] ?? "")) continue;
+    const m = TAG_ATTR_PREFIX.exec(before.slice(at));
+    if (m) return m[1];
+  }
+  return undefined;
+}
 
 /** 「&名字=」里的名字是多个字母（c_secure_pass），不是 DirectLink 自己的一个字母（k、k[]、 u） */
 function isMultiLetterName(name: string): boolean {
@@ -358,10 +373,10 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     if (!opener && enclosing && enclosing.close >= queryStart) opener = enclosing.opener;
     const addressStart = i;
     const openAt = opener ? i - opener.open.length : i;
-    const tagBefore = text.slice(Math.max(0, openAt - 1024), openAt);
+    const tagBefore = text.slice(Math.max(0, openAt - 4096), openAt);
     const attrName =
       opener !== undefined && (opener.open === '"' || opener.open === "'")
-        ? (TAG_ATTR_PREFIX.exec(tagBefore.slice(tagBefore.lastIndexOf("<")))?.[1] ?? "")
+        ? (tagAttrName(tagBefore) ?? "")
         : "";
     const urlAttr = attrName !== "" && URL_ATTR.test(` ${attrName}=`);
     // 先找出不能越过的地方：片段的 #（后面不发给站点）；编码的里层地址在外层的查询串里（前面有原样的 ?，或者紧接着
@@ -414,16 +429,14 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       quoted = true;
     } else if (end === -1) {
       // 不带引号的属性值：标签开头到这里是「<标签 完整的属性… 名字=」，再接地址（href=/dl.php、href = /dl.php）
-      const before = text.slice(Math.max(0, addressStart - 1024), addressStart);
-      const head = before.slice(before.lastIndexOf("<"));
+      const before = text.slice(Math.max(0, addressStart - 4096), addressStart);
       const lead = text.slice(addressStart, m.index);
       const eq = lead.search(/=[^=]*$/);
       const inAttr =
-        head.startsWith("<") &&
-        (eq !== -1
-          ? TAG_ATTR_PREFIX.test(head + lead.slice(0, eq + 1)) &&
-            !/[\s"'<>]/.test(lead.slice(eq + 1))
-          : TAG_ATTR_PREFIX.test(head));
+        eq !== -1
+          ? !/[\s"'<>]/.test(lead.slice(eq + 1)) &&
+            tagAttrName(before + lead.slice(0, eq + 1)) !== undefined
+          : tagAttrName(before) !== undefined;
       // 一串清到哪里：空白、尖括号为止；不在不带引号的属性里时，最后一个「&名字=」后面的双引号也是结尾
       const wordEnd = (from: number): number => {
         const plainStop = Math.min(plainEnd(from), stop);
@@ -460,7 +473,17 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           : afterEq
             ? !/["']/.test(next) && (eq === -1 || DL_PHP_INNER_SEP.test(next.slice(0, eq)))
             : SEP_THEN_PARAM.test(next);
-        if (!goOn) break;
+        // 分隔符后面先是一串说明（中文参数名 名字=x），再隔着空白是以分隔符开头的参数（&amp;k=…）：也接着清
+        let bridge = false;
+        if (!goOn && afterSep) {
+          let n2 = j + raw.length;
+          while (n2 < stop && /\s/.test(text[n2])) n2++;
+          bridge =
+            n2 > j + raw.length &&
+            n2 < stop &&
+            SEP_THEN_PARAM.test(decodeForKey(text.slice(n2, wordEnd(n2))));
+        }
+        if (!goOn && !bridge) break;
         word = j;
         end = j + raw.length;
       }
@@ -479,6 +502,16 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       const first = decodeForKey(region.slice(0, space));
       let after = /^\??$/.test(first) || ENDS_WITH_SEP.test(first) || ENDS_WITH_EQ.test(first);
       let keep = space;
+      let checked = 0;
+      let hasKey = false;
+      // 这一段从开头到 at 有没有 k 参数（只往后看新加的部分，长输入不反复扫）
+      const seenKey = (at: number): boolean => {
+        if (!hasKey) {
+          hasKey = DL_PHP_KEY_PARAM.test(decodeForKey(region.slice(Math.max(0, checked - 64), at)));
+          checked = at;
+        }
+        return hasKey;
+      };
       let prevEnd = space; // 上一串的结尾（相对 queryStart）
       let prevIn = true; // 上一串算不算地址里的（第一个空白前面那串算）
       for (const run of region.slice(space).matchAll(QUOTED_WORD)) {
@@ -493,8 +526,13 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         const word = decodeForKey(run[0]);
         const sep = word.search(DL_PHP_INNER_SEP);
         // 另一个地址要有自己的参数（?x=1&…）；faq.php?&k=… 的 ? 后面紧跟着分隔符，还算这个地址的
-        if (!after && OTHER_LINK.test(word) && (sep === -1 || /\?[^&]/.test(word.slice(0, sep))))
-          break;
+        // 只隔着换行接在上一串后面的（d=D\nwww.x?y&k=…、htt\nps://…）还是同一个值，只有 http(s):// 开头才算另一个地址
+        const otherLink =
+          !after &&
+          (joined ? /^https?:\/\//i.test(word) : OTHER_LINK.test(word)) &&
+          (sep === -1 || /\?[^&]/.test(word.slice(0, sep)));
+        // 没有自己的参数的链接（https://help.example/page）：这一段前面已经有 k 时不停，后面的 &d=… 还是这个地址的
+        if (otherLink && !(sep === -1 && !word.includes("?") && seenKey(at))) break;
         // 另一个 dl.php：它自己另算一段，这一段清到它前面为止（这一串里它前面的部分照样看）
         const nested = run[0].search(DL_PHP_ANY);
         if (nested !== -1) {
@@ -563,10 +601,16 @@ export function dlPhpKeyValues(text: string, wholeValue = false): string[] {
 function redactDlPhpQuery(text: string, wholeValue = false): string {
   let out = "";
   let last = 0;
-  for (const { queryStart, end } of dlPhpSegments(text, wholeValue)) {
+  let prevEnd = -1; // 上一个换掉的段的结尾
+  for (const { start, queryStart, end } of dlPhpSegments(text, wholeValue)) {
+    if (start === prevEnd) {
+      // 紧接着上一个换掉的段（那一段在这个嵌套的 dl.php 前面截短了）：是那个地址的后半段，一起去掉
+      last = prevEnd = end;
+      continue;
+    }
     if (!DL_PHP_KEY_PARAM.test(decodeForKey(text.slice(queryStart, end)))) continue;
     out += text.slice(last, queryStart) + "REMOVED";
-    last = end;
+    last = prevEnd = end;
   }
   return out + text.slice(last);
 }
