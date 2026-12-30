@@ -2122,7 +2122,8 @@ describe("DirectLink：再脱敏一次、两行链接与超长括号（第十九
 
   it("c_secure 的引号值不越过别的元素", () => {
     const raw = `<p>c_secure_pass=&quot;</p><h2>T</h2><p>&quot;</p>`;
-    expect(sanitizeHtml(raw)).toBe(raw);
+    // 第二十轮起值里可以有 &（合法 Cookie 值），&quot 会被当成值换掉；后面的标签和文字照样留着
+    expect(sanitizeHtml(raw)).toBe(`<p>c_secure_pass=REMOVED;</p><h2>T</h2><p>&quot;</p>`);
   });
 
   it.each([["两行里的公开链接", "/dl.php?id=1\n/browse?q=recent&k=title"]])(
@@ -2221,6 +2222,67 @@ describe("DirectLink：第十九轮 Claude", () => {
   it("不带引号的 href=/r?u=/dl.php：后面的布尔属性留着", () => {
     expect(sanitizeHtml(`<a href=/r?u=/dl.php?k= download>x</a>`)).toBe(
       `<a href=/r?u=/dl.php?REMOVED download>x</a>`,
+    );
+  });
+});
+
+// 第二十轮评审（Codex）：紧凑脚本里相邻对象的字符串；空行隔开的两个公开链接；k 后面有自己查询串的帮助链接和说明里的示例参数；
+// Base64 值的等号；文件名里有配对括号的长 Markdown 链接；c_secure 值里的 &；title 里的 &quot; 与 [class.active] 属性
+describe("DirectLink：第二十轮 Codex", () => {
+  it.each([
+    ["紧凑脚本里相邻对象的字符串", `const items=[{t:"Download /dl.php?id=1"},{s:"&k=sort"}];`],
+  ])("不带 k 的 dl.php 原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it.each([
+    ["空行隔开的 browse.php", "/dl.php?id=1\n\nbrowse.php?q=1&k=sort"],
+    ["空行隔开的 www.", "/dl.php?id=1\n\nwww.x.com/?q=1&k=sort"],
+  ])("JSON 说明里空行隔开的公开链接留着：%s", (_name, note) => {
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ u: note })))).toEqual({ u: note });
+  });
+
+  it.each([
+    [
+      "有自己查询串的帮助链接",
+      `<p>https://h/dl.php?k=KKK4801abcd&amp; https://help.example/x?sort=1&amp;page=2</p>`,
+      `https://help.example/x?sort=1&amp;page=2</p>`,
+    ],
+    [
+      "说明里的示例参数",
+      `<p>https://h/dl.php?k=KKK4802abcd&amp; Read the guide below for more &amp;sort=asc</p>`,
+      `Read the guide below for more &amp;sort=asc</p>`,
+    ],
+  ])("DirectLink 后面的公开内容留着：%s", (_name, raw, kept) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK48/);
+    expect(out).toContain(kept);
+  });
+
+  it.each([
+    ["Base64 值的等号", `<p>https://h/dl.php?n="YWJj=="&amp;k=KKK4803abcd&amp;d=DDD4804</p>`],
+    [
+      "title 里的 &quot;",
+      `<a title="&quot;x" href="https://h/dl.php?k=KKK4805abcd https://x/?a=1&d=DDD4806">x</a>`,
+    ],
+    [
+      "[class.active] 属性",
+      `<a [class.active]="x" href="https://h/dl.php?k=KKK4807abcd https://x/?a=1&d=DDD4808">x</a>`,
+    ],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK48|DDD48/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("文件名里有配对括号的长 Markdown 链接：后面的链接留着", () => {
+    const raw = `[x](/dl.php?id=1&f=a(b)${"c".repeat(1100)}) 后面 [y](/s?q=1&k=sort)`;
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("c_secure 值里的 &：整个值清掉", () => {
+    expect(sanitizeHtml(`Cookie: c_secure_pass=ab&CSP4809cd; x=1`)).toBe(
+      `Cookie: c_secure_pass=REMOVED; x=1`,
     );
   });
 });
