@@ -62,7 +62,8 @@ function decodeEntities(text: string): string {
         return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
       },
     )
-    .replace(/&quot;|&apos;/gi, '"');
+    .replace(/&quot;|&apos;/gi, '"')
+    .replace(/&equals;/gi, "=");
 }
 
 /** 我们自己换上的占位值和测试夹具里的假值 */

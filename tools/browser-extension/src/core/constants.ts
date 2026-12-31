@@ -860,11 +860,17 @@ const C_SECURE_VALUE = String.raw`(?![,)}\]])(?:[^;\s<>"'\x60\\&]|\\\/|&amp;(?!q
  * member?"c_secure_pass=":"guest"、"c_secure_pass="||x 原样留着；拼的是字面值时下面的规则只换值）；"+值" 这种引号里以 + 开头的
  * 值照样换掉
  */
+/**
+ * 引号后面的运算符之后不像一个引号包着的值：像值的是 6 个字符以上、再接（可以隔着空格的）收尾引号（"+值"、":值(v2)"、"&amp;值"）；
+ * 变量和表达式（+user.pass+"、||name;）不算
+ */
+const C_SECURE_NOT_VALUE = String.raw`(?!(?![\w$.]+(?:\(\w*\))?\s*[+,;)?:|&]\s*["'\x60]?)[^\s"'\x60<>]{6,}\s*["'\x60])`;
+
 function cSecurePattern(name: string): RegExp {
   const q = C_SECURE_QUOTE;
   const v = C_SECURE_VALUE;
   return new RegExp(
-    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*[+:?|&),;\]}](?![^\s"'\x60;()<>]{6,}["'\x60]))` +
+    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*(?:[+:?|),;\]}]|&(?![A-Za-z]+;|#))${C_SECURE_NOT_VALUE})` +
       String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|` +
       String.raw`(\\u00(?:22|27)|\\x(?:22|27))\s*${v}\s*\1|\x60\s*${v}\s*\x60|(?:${q}|["']|\\["']|\\u00(?:22|27)|\\x(?:22|27))?${v})`,
     "gi",

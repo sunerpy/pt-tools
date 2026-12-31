@@ -2894,3 +2894,80 @@ describe("DirectLink：第二十四轮", () => {
     expect(performance.now() - t0).toBeLessThan(1000);
   });
 });
+
+// 第二十五轮评审（Codex）：dl.php 和 ? 之间、&amp; 和 k 之间的 <wbr />；引号里以 &amp; 开头、以 : 开头带括号、以 + 开头带空格的
+// Cookie 值；长 k 后面值里的 Who?Part2；收尾引号后面紧跟句号、k%5B%5D 的最后一个引号值；&#63; 写的问号；&equals;；单行模板里的
+// ${…}；Cookie 字符串拼变量；括号里表示英寸的 %22、文件名里的 (dl.php)
+describe("DirectLink：第二十五轮 Codex", () => {
+  const H = "https://tracker.example";
+  const K = "SampleKey24680ACEGIKMOQ";
+  const D = "SampleData4821";
+  const U = "SampleUser7451";
+  const C = "SampleCookie13579AB";
+  const leaks = (out: string): boolean => [K, D, U, C].some((v) => out.includes(v));
+  it.each([
+    [
+      "dl.php 和 ? 之间的 <wbr>",
+      `<a href="/dl.php?k=${K}&amp;d=${D}">/dl.php<wbr>?k=${K}&amp;d=${D}</a>`,
+    ],
+    ["k 后面的 <wbr />", `<p>DirectLink: ${H}/dl.php?k=${K}<wbr />&amp;d=${D}&amp;u=${U}</p>`],
+    ["k 前面的 <wbr />", `<p>DirectLink: ${H}/dl.php?d=${D}&amp;<wbr />k=${K}</p>`],
+    ["Cookie 值以 &amp; 开头", `<pre>Cookie: c_secure_pass="&amp;${C}"; path=/</pre>`],
+    ["Cookie 值以 : 开头、带括号", `<pre>Cookie: c_secure_pass=":${C}(v2)"; path=/</pre>`],
+    ["Cookie 值以 + 开头、后面有空格", `<pre>Cookie: c_secure_pass="+${C} "; theme=dark</pre>`],
+    [
+      "长 k 后面值里的 Who?Part2",
+      `<p>${H}/dl.php?k=${K}&amp;n=Movie Who?Part2&amp;d=${D}&amp;u=${U}</p>`,
+    ],
+    ["收尾引号后面紧跟句号", `<pre>DirectLink: ${H}/dl.php?d=${D}&amp;k="${K}".</pre>`],
+    ["k%5B%5D 的最后一个引号值", `<pre>${H}/dl.php?d=${D}&amp;k%5B%5D="${K}"</pre>`],
+    ["&#63; 写的问号", `<p>${H}/dl.php&#63;k=${K}&amp;n='Pilot',Part2&amp;d=${D}&amp;u=${U}</p>`],
+    ["&equals;", `<pre>${H}/dl.php?d=${D}\n\n说明? &amp;k&equals;${K}</pre>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(leaks(out)).toBe(false);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "JSON",
+      () =>
+        sanitizeJsonText(
+          JSON.stringify({ sample: `/dl.php?k=${K}&n=Movie Who?Part2&d=${D}&u=${U}` }),
+        ),
+    ],
+    ["页面地址", () => sanitizeUrl(`${H}/dl.php?k=${K}&n=Movie Who?Part2&d=${D}&u=${U}`)],
+  ])("长 k 后面值里的 Who?Part2：%s", (_name, run) => {
+    expect(leaks(run())).toBe(false);
+  });
+
+  it("导出前检查认 &equals; 写的长 k", () => {
+    expect(
+      scanTextForLeaks("page.html", `<pre>/dl.php?d=1\n\n说明? &amp;k&equals;${K}</pre>`),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "单行模板里的 ${}",
+      'const row = `entry: ${render(["Download /dl.php?id=1",{query:"view=list&k=sort"}])}`;',
+    ],
+    ["Cookie 字符串拼变量", `const line="c_secure_pass="+user.pass+"; path=/";`],
+    [
+      "CSS 里表示英寸的 %22",
+      `.thumb{background:url(/dl.php?id=1&label=24%22),url(/image?size=1&k=sort)}`,
+    ],
+    ["Markdown 里表示英寸的 %22", `[LCD](/dl.php?id=1&label=24%22)[sort](/browse?x=1&k=sort)`],
+    [
+      "文件名里的 (dl.php)",
+      `[source](/dl.php?id=1&name=copy(dl.php).txt)[sort](/browse?x=1&k=sort)`,
+    ],
+    [
+      "文件名里的 (dl.php.txt)",
+      `[source](/dl.php?id=1&name=copy(dl.php.txt))[sort](/browse?x=1&k=sort)`,
+    ],
+  ])("原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+});
