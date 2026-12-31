@@ -120,6 +120,9 @@ type RSSItemNotice struct {
 	FeedItem  *gofeed.Item
 	SiteName  string
 	TorrentID string
+	// DetailURL 是种子详情页地址（rssNoticeDetailURL 拼的，拼不出时为空）。通知只用它当链接，
+	// 不用 FeedItem 的 <link> 与附件：那常是带 passkey 的下载地址
+	DetailURL string
 }
 
 // RSSFilteredNotice is the payload for the 'filtered' RSS notification path.

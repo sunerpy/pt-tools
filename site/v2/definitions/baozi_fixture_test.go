@@ -2,8 +2,11 @@ package definitions
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -97,6 +100,56 @@ const baoziUserdetailsFixture = `<html><body>
 		<td class="rowfollow"><img alt="Power User" title="Power User" src="pic/power.gif" /> </td>
 	</tr>
 </table>
+</body></html>`
+
+// 新版顶栏（构造的样本，不是真实采集的页面）：按 #1006 的报告，魔力值在 .userbar__bonus-value 里，数字中间夹着 <wbr>；
+// 用户链接按 PT-depiler（MIT）包子定义的选择器放在 #welcome_text > span.nowrap 里，不带 User_Name 这类 class。
+// 其余的结构（#info_block 包着整条顶栏、魔力值前面的标签、签到链接）是照旧版猜的。用户名特意用数字开头的，数值虚构
+const baoziNewUIHeader = `<div id="info_block">
+	<div class="userbar">
+		<span id="welcome_text">欢迎回来，<span class="nowrap"><a href="userdetails.php?id=13143"><b>2333abc</b></a></span></span>
+		<span class="userbar__bonus"><span class="userbar__bonus-label">魔力值</span> <a class="userbar__bonus-value" href="mybonus.php">45,891<wbr/>.2</a></span>
+		<a href="attendance.php">[签到已得1]</a>
+	</div>
+</div>`
+
+// 新版首页（构造的，见 baoziNewUIHeader）：报告里没提做种、下载数，这里没写，做种数要靠做种列表
+const baoziIndexNewUIFixture = "<html><body>\n" + baoziNewUIHeader + "\n</body></html>"
+
+// baoziBonusRow 是个人页表格里的「魔力值」一行（构造的，写法照 PT-depiler 取个人页魔力值的选择器）
+func baoziBonusRow(value string) string {
+	return `<tr><td class="rowhead nowrap">魔力值</td><td class="rowfollow" align="left">` + value + `</td></tr>`
+}
+
+// baoziUserdetailsWith 在旧版个人页的样本前面加上每一页都有的顶栏，表格里加一行「魔力值」
+func baoziUserdetailsWith(header, bonusRow string) string {
+	return strings.Replace(baoziUserdetailsFixture, "<html><body>\n<table>", "<html><body>\n"+header+"\n<table>\n\t"+bonusRow, 1)
+}
+
+// 新版的个人页（构造的）：「魔力值」一行写成和顶栏不一样的数，看得出用的是顶栏的
+var baoziUserdetailsNewUIFixture = baoziUserdetailsWith(baoziNewUIHeader, baoziBonusRow("40,000.0"))
+
+// 认不出魔力值的顶栏（构造的，假设站点哪天又改了顶栏）：没有 .userbar__bonus-value，也没有「魔力值 ：」标签，
+// 只有用户链接和一个不带标签的数。用户名是纯数字
+const baoziUnknownHeader = `<div id="info_block"><span class="nowrap"><a href="userdetails.php?id=13143" class='User_Name'><b>123456</b></a></span> <span title="魔力">45,891.2</span></div>`
+
+const baoziIndexUnknownHeaderFixture = "<html><body>\n" + baoziUnknownHeader + "\n</body></html>"
+
+// 顶栏认不出时的个人页：「魔力值」一行是唯一能取的地方
+var baoziUserdetailsUnknownHeaderFixture = baoziUserdetailsWith(baoziUnknownHeader, baoziBonusRow("45,891.2"))
+
+// 魔力值页说明时魔的一段（数值虚构）：基本奖励一行加官种加成一行，合计比「你当前每小时能获取」那句里的基础魔力大
+var baoziBonusFixture = nexusphpBonusPage(false, "21.345", "25.678",
+	`<td>基本奖励</td><td>7</td><td>1.00 TB</td><td>456.789</td><td>21.345</td><td>1</td><td>21.345</td>`,
+	`<td>官种加成</td><td>2</td><td>120.00 GB</td><td>60.123</td><td>8.666</td><td>0.500</td><td>4.333</td>`)
+
+// 做种列表不是这次要核对的：回一段驱动认得的汇总（7 条、共 1 TB）
+const baoziSeedingListFixture = `<b>7</b>条记录，共计<b>1.000 TB</b><table><tr><td class="colhead">大小</td></tr></table>`
+
+// 只有 #welcome_text 里有自己的链接、前面还有别人的链接（构造的）：id 要取 #welcome_text 里的，不取页面上第一个 userdetails.php 链接
+const baoziWelcomeTextFixture = `<html><body>
+<div class="announce">公告由 <a href="userdetails.php?id=1"><b>sysop</b></a> 发布</div>
+<div id="welcome_text"><span class="nowrap"><a href="userdetails.php?id=13143"><b>123456</b></a></span></div>
 </body></html>`
 
 const baoziDetailFixture = `<html><body>
@@ -269,10 +322,171 @@ func TestBaozi_Fixtures_NoSecrets(t *testing.T) {
 		"userdetails": baoziUserdetailsFixture,
 		"detail":      baoziDetailFixture,
 		"detail_hr":   baoziDetailHRFixture,
+
+		"index_new_ui":               baoziIndexNewUIFixture,
+		"userdetails_new_ui":         baoziUserdetailsNewUIFixture,
+		"index_unknown_header":       baoziIndexUnknownHeaderFixture,
+		"userdetails_unknown_header": baoziUserdetailsUnknownHeaderFixture,
+		"mybonus":                    baoziBonusFixture,
+		"seeding_list":               baoziSeedingListFixture,
+		"welcome_text_after_other":   baoziWelcomeTextFixture,
 	}
 	for name, data := range fixtures {
 		t.Run(name, func(t *testing.T) {
 			RequireNoSecrets(t, name, data)
 		})
 	}
+}
+
+// baoziOldUIHeader 是旧版样本里的顶栏（#info_block 一段），拼个人页用
+func baoziOldUIHeader() string {
+	return strings.TrimSuffix(strings.TrimPrefix(baoziIndexFixture, "<html><body>\n"), "\n</body></html>")
+}
+
+// 新版首页（构造的样本）：id 与用户名取顶栏里的用户链接，魔力值取 .userbar__bonus-value，去掉 <wbr> 与千分位逗号
+func TestBaozi_UserInfo_NewUIIndex(t *testing.T) {
+	def := getBaoziDef(t)
+	driver := newTestNexusPHPDriver(def)
+	doc := FixtureDoc(t, "baozi_index_new_ui", baoziIndexNewUIFixture)
+	for field, want := range map[string]string{"id": "13143", "name": "2333abc", "bonus": "45891.2"} {
+		t.Run(field, func(t *testing.T) {
+			assert.Equal(t, want, driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors[field]))
+		})
+	}
+}
+
+// 旧版首页上数字开头的用户名：魔力值只认「魔力值 ：」标签后面的数，不会把用户名里的数字当成魔力值
+// （#1006 的写法在整个顶栏的文字开头找数字，用户名 2333abc 会取成 2333）
+func TestBaozi_UserInfo_NumericUsername(t *testing.T) {
+	def := getBaoziDef(t)
+	driver := newTestNexusPHPDriver(def)
+	for _, name := range []string{"2333abc", "123456"} {
+		t.Run(name, func(t *testing.T) {
+			page := strings.Replace(baoziIndexFixture, "<b>sample_user</b>", "<b>"+name+"</b>", 1)
+			require.Contains(t, page, name)
+			doc := FixtureDoc(t, "baozi_index_"+name, page)
+			assert.Equal(t, "13143", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["id"]))
+			assert.Equal(t, name, driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["name"]))
+			assert.Equal(t, "12345.6", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["bonus"]))
+		})
+	}
+}
+
+// 魔力值的三处按顺序找：顶栏（新版、旧版）在前，个人页「魔力值」一行是后备；都认不出时为空（不写 0）
+func TestBaozi_UserInfo_BonusSources(t *testing.T) {
+	def := getBaoziDef(t)
+	driver := newTestNexusPHPDriver(def)
+	sel := def.UserInfo.Selectors["bonus"]
+	cases := []struct {
+		name, page, want string
+	}{
+		{"新版个人页用顶栏的", baoziUserdetailsNewUIFixture, "45891.2"},
+		{"旧版个人页用顶栏的", baoziUserdetailsWith(baoziOldUIHeader(), baoziBonusRow("40,000.0")), "12345.6"},
+		{"顶栏认不出的首页", baoziIndexUnknownHeaderFixture, ""},
+		{"顶栏认不出时用个人页那一行", baoziUserdetailsUnknownHeaderFixture, "45891.2"},
+		{"个人页那一行是 0", baoziUserdetailsWith(baoziUnknownHeader, baoziBonusRow("0.0")), "0.0"},
+		// NexusPHP 1.8 常见的写法：数后面跟着「[明细]」之类的链接
+		{"个人页那一行后面跟着链接", baoziUserdetailsWith(baoziUnknownHeader, baoziBonusRow(`45,891.2&nbsp;&nbsp;<a href="bonus-log.php?uid=13143" class="altlink">[明细]</a>`)), "45891.2"},
+		{"个人页那一行数后面直接是字", baoziUserdetailsWith(baoziUnknownHeader, baoziBonusRow("2333abc")), ""},
+		{"顶栏的格子里不是数", `<html><body><div id="info_block"><span class="nowrap"><a href="userdetails.php?id=13143"><b>123456</b></a></span> <a class="userbar__bonus-value" href="mybonus.php">--</a></div></body></html>`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, driver.ExtractFieldValuePublic(FixtureDoc(t, "baozi_bonus", tc.page), sel))
+		})
+	}
+}
+
+// 用户链接只在 #welcome_text 里时：id 与用户名取它，不取页面上排在前面的别人的链接
+func TestBaozi_UserInfo_WelcomeText(t *testing.T) {
+	def := getBaoziDef(t)
+	driver := newTestNexusPHPDriver(def)
+	doc := FixtureDoc(t, "baozi_welcome_text", baoziWelcomeTextFixture)
+	assert.Equal(t, "13143", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["id"]))
+	assert.Equal(t, "123456", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["name"]))
+}
+
+// 走真实的 GetUserInfo：按路径回放首页、魔力值页、个人页与做种列表。包子写了 RequestDelay，一页一页地取：
+// 先首页与魔力值页（不用用户 ID），再按首页的用户 ID 取个人页与做种列表
+func TestBaozi_GetUserInfo(t *testing.T) {
+	def := getBaoziDef(t)
+	cases := []struct {
+		name               string
+		index, userdetails string
+		wantName           string
+		wantBonus          float64
+		wantLeeching       int
+	}{
+		{"旧版首页", baoziIndexFixture, baoziUserdetailsFixture, "sample_user", 12345.6, 2},
+		{"新版首页", baoziIndexNewUIFixture, baoziUserdetailsNewUIFixture, "2333abc", 45891.2, 0},
+		{"顶栏认不出时取个人页", baoziIndexUnknownHeaderFixture, baoziUserdetailsUnknownHeaderFixture, "123456", 45891.2, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pages := map[string]string{
+				"/index.php":                  tc.index,
+				"/mybonus.php":                baoziBonusFixture,
+				"/userdetails.php":            tc.userdetails,
+				"/getusertorrentlistajax.php": baoziSeedingListFixture,
+			}
+			var mu sync.Mutex
+			var order []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				order = append(order, r.URL.RequestURI())
+				mu.Unlock()
+				body, ok := pages[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte(body))
+			}))
+			t.Cleanup(srv.Close)
+
+			d := v2.NewNexusPHPDriver(v2.NexusPHPDriverConfig{BaseURL: srv.URL, Cookie: "test_cookie=1"})
+			d.SetSiteDefinition(def)
+			info, err := d.GetUserInfo(context.Background())
+			require.NoError(t, err)
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, []string{
+				"/index.php",
+				"/mybonus.php",
+				"/userdetails.php?id=13143",
+				"/getusertorrentlistajax.php?type=seeding&userid=13143",
+			}, order)
+			assert.Equal(t, "13143", info.UserID)
+			assert.Equal(t, tc.wantName, info.Username)
+			assert.InDelta(t, tc.wantBonus, info.Bonus, 1e-9)
+			assert.InDelta(t, 25.678, info.BonusPerHour, 1e-9)
+			assert.Equal(t, int64(33656050926223), info.Uploaded)
+			assert.Equal(t, int64(4831838208), info.Downloaded)
+			assert.Equal(t, "Power User", info.LevelName)
+			assert.Positive(t, info.LastAccess)
+			// 旧版首页的做种数是 7，新版样本里没有，取做种列表的 7 条
+			assert.Equal(t, 7, info.Seeding)
+			assert.Equal(t, tc.wantLeeching, info.Leeching)
+			assert.Equal(t, int64(1)<<40, info.SeederSize)
+		})
+	}
+}
+
+// 魔力值页没取到时：时魔按没取到报（保存时沿用上一次的），不当成 0；别的字段照样有
+func TestBaozi_GetUserInfo_BonusPageMissing(t *testing.T) {
+	info, queries, err := userInfoFromPages(t, getBaoziDef(t), map[string]string{
+		"/index.php":       baoziIndexFixture,
+		"/userdetails.php": baoziUserdetailsFixture,
+	})
+	var partial *v2.PartialUserInfoError
+	require.True(t, errors.As(err, &partial), "want *PartialUserInfoError, got %v", err)
+	assert.Equal(t, []string{"bonusPerHour"}, partial.Missing)
+	assert.Equal(t, []string{"id=13143"}, queries["/userdetails.php"])
+	assert.Equal(t, "sample_user", info.Username)
+	assert.InDelta(t, 12345.6, info.Bonus, 1e-9)
+	assert.Zero(t, info.BonusPerHour)
+	assert.Equal(t, int64(33656050926223), info.Uploaded)
 }

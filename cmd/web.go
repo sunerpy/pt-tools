@@ -1147,6 +1147,7 @@ func (a *rssNotifierAdapter) NotifyNewItem(ctx context.Context, ev internal.RSSI
 		FeedItem:  ev.FeedItem,
 		SiteName:  ev.SiteName,
 		TorrentID: ev.TorrentID,
+		DetailURL: ev.DetailURL,
 	})
 }
 

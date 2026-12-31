@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.uber.org/zap"
 )
 
 func TestTrackerResolver(t *testing.T) {
@@ -183,5 +184,103 @@ func TestParseTorrentPageURL(t *testing.T) {
 		got, ok := ParseTorrentPageURL(c.def, c.raw)
 		assert.Equal(t, c.want, got, c.raw)
 		assert.Equal(t, c.want != "", ok, c.raw)
+	}
+}
+
+// TorrentPageURL 按架构拼详情页：NexusPHP 默认 /details.php?id=（不带 hit），改过路由的按 DetailPath；HDDolby、IPTorrents、
+// TTG 照各自驱动；猪猪与 M-Team 用网页地址（baseURL 是接口地址也不用它）。地址只留协议、主机与路径。
+// 编号不是纯数字、架构的详情页拼不出（FireFly、Rousi、Gazelle、Unit3D、ColaPT）时返回 false。
+func TestTorrentPageURL(t *testing.T) {
+	nexus := &SiteDefinition{ID: "hdsky", Schema: SchemaNexusPHP, URLs: []string{"https://hdsky.me/"}}
+	city := &SiteDefinition{
+		ID: "hdcity", Schema: SchemaNexusPHP, URLs: []string{"https://hdcity.city/", "https://hdcity.work/"},
+		NexusRoutes: &NexusPHPRoutes{DetailPath: "/t-{id}"},
+	}
+	dolby := &SiteDefinition{ID: "hddolby", Schema: SchemaHDDolby, URLs: []string{"https://www.uhddolby.com/"}}
+	ipt := &SiteDefinition{ID: "iptorrents", Schema: SchemaIPTorrents, URLs: []string{"https://iptorrents.com/"}}
+	ttg := &SiteDefinition{ID: "ttg", Schema: SchemaTTG, URLs: []string{"https://ttg.example.com/"}}
+	pig := &SiteDefinition{ID: "pig", Schema: SchemaPigGo, URLs: []string{"https://api.pig.example.com/"}, WebURL: "https://pig.example.com/"}
+	mteam := &SiteDefinition{ID: "mteam", Schema: SchemaMTorrent, URLs: []string{"https://api.m-team.cc/"}, WebURL: "https://kp.m-team.cc"}
+	cola := &SiteDefinition{
+		ID: "colapt", Schema: SchemaMTorrent, URLs: []string{"https://api.cola.example.com/"}, WebURL: "https://www.cola.example.com/",
+		CreateDriver: func(SiteConfig, *zap.Logger) (Site, error) { return nil, nil },
+	}
+	ff := &SiteDefinition{ID: "ff", Schema: SchemaFireFly, URLs: []string{"https://ff.example.com/"}}
+	rousi := &SiteDefinition{ID: "rousi", Schema: SchemaRousi, URLs: []string{"https://rousi.example.com/"}}
+	gazelle := &SiteDefinition{ID: "gz", Schema: SchemaGazelle, URLs: []string{"https://gz.example.com/"}}
+	cases := []struct {
+		name string
+		def  *SiteDefinition
+		base string
+		id   string
+		want string
+	}{
+		{"NexusPHP 用站点定义的第一个地址", nexus, "", "7", "https://hdsky.me/details.php?id=7"},
+		{"NexusPHP 用设置里的地址", nexus, "https://hdsky.example.org/", "7", "https://hdsky.example.org/details.php?id=7"},
+		{"地址里的用户名密码、参数与 # 都不要", nexus, "https://u:p@hdsky.me/?passkey=x#a", "7", "https://hdsky.me/details.php?id=7"},
+		{"改过路由的 NexusPHP", city, "https://hdcity.work", "69265", "https://hdcity.work/t-69265"},
+		{"HDDolby", dolby, "", "12", "https://www.uhddolby.com/details.php?id=12"},
+		{"IPTorrents", ipt, "", "9900123", "https://iptorrents.com/t/9900123"},
+		{"TTG", ttg, "", "843981", "https://ttg.example.com/t/843981/"},
+		{"猪猪用网页地址", pig, "https://api.pig.example.com/", "57403", "https://pig.example.com/detail/57403"},
+		{"M-Team 用网页地址", mteam, "https://api.m-team.cc/", "1001", "https://kp.m-team.cc/detail/1001"},
+		{"编号两边的空白去掉", nexus, "", " 7 ", "https://hdsky.me/details.php?id=7"},
+		{"ColaPT 没有核实", cola, "", "1", ""},
+		{"FireFly 分不出区", ff, "", "42", ""},
+		{"Rousi 用 UUID", rousi, "", "42", ""},
+		{"Gazelle 没有核实", gazelle, "", "42", ""},
+		{"info hash 不是种子编号", nexus, "", "0123456789abcdef0123456789abcdef01234567", ""},
+		{"编号为空", nexus, "", "", ""},
+		{"没有定义", nil, "https://hdsky.me/", "7", ""},
+		{"地址不是 http(s)", nexus, "ftp://hdsky.me/", "7", ""},
+		{"定义里没有地址", &SiteDefinition{ID: "x", Schema: SchemaNexusPHP}, "", "7", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := TorrentPageURL(c.def, c.base, c.id)
+			assert.Equal(t, c.want, got)
+			assert.Equal(t, c.want != "", ok)
+		})
+	}
+}
+
+// IsTorrentPageLink 只认站点主机上、不像下载地址、查询参数只有种子编号一类的地址：带 passkey、torrent_pass、rsskey、sign
+// 的，路径里有 download、rss、dl 的，以 .torrent 结尾的，别的主机上的，都不认。
+func TestIsTorrentPageLink(t *testing.T) {
+	nexus := &SiteDefinition{ID: "hdsky", Schema: SchemaNexusPHP, URLs: []string{"https://hdsky.me/"}}
+	ipt := &SiteDefinition{ID: "iptorrents", Schema: SchemaIPTorrents, URLs: []string{"https://iptorrents.com/"}}
+	tl := &SiteDefinition{ID: "tl", Schema: SchemaNexusPHP, URLs: []string{"https://www.torrentleech.org/"}}
+	rousi := &SiteDefinition{ID: "rousi", Schema: SchemaRousi, URLs: []string{"https://rousi.example.com/"}}
+	cases := []struct {
+		def  *SiteDefinition
+		raw  string
+		want bool
+	}{
+		{nexus, "https://hdsky.me/details.php?id=7", true},
+		{nexus, "https://hdsky.me/details.php?id=7&hit=1", true},
+		{nexus, " https://hdsky.me/details.php?id=7 ", true},
+		{ipt, "https://iptorrents.com/t/9900123", true},
+		{rousi, "https://rousi.example.com/torrent/2b0c3f1e-0000-4000-8000-000000000001", true},
+		{nexus, "https://hdsky.me/download.php?id=7&passkey=FAKE_TEST_PASSKEY", false},
+		{nexus, "https://hdsky.me/details.php?id=7&passkey=FAKE_TEST_PASSKEY", false},
+		{nexus, "https://hdsky.me/details.php?id=7&sign=abc&t=1", false},
+		{nexus, "https://hdsky.me/torrentrss.php?rows=10", false},
+		{nexus, "https://hdsky.me/details.php?id=7#comments", false},
+		{nexus, "https://user:pass@hdsky.me/details.php?id=7", false},
+		{nexus, "https://hdsky.me/", false},
+		{nexus, "https://hdsky.me", false},
+		{nexus, "https://evil.example.net/details.php?id=7", false},
+		{nexus, "http://hdsky.me/details.php?id=7;passkey=x", false},
+		{nexus, "0123456789abcdef0123456789abcdef01234567", false},
+		{nexus, "7", false},
+		{nexus, "", false},
+		{ipt, "https://iptorrents.com/download.php/9900123/Fixture.Show.torrent?torrent_pass=FAKE_TEST_PASS", false},
+		{ipt, "https://iptorrents.com/download.php/9900123/Fixture.Show.torrent", false},
+		{tl, "https://www.torrentleech.org/rss/download/123/FAKE_TEST_RSSKEY/a.torrent", false},
+		{tl, "https://www.torrentleech.org/dl/123/FAKE_TEST_RSSKEY", false},
+		{nil, "https://hdsky.me/details.php?id=7", false},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, IsTorrentPageLink(c.def, c.raw), c.raw)
 	}
 }

@@ -71,6 +71,29 @@ func TestTorrentRefFor_NexusRoutes(t *testing.T) {
 	assert.Equal(t, "", torrentRefFor(routed, &gofeed.Item{GUID: ssHashGUID, Link: "https://elsewhere.invalid/t-7"}))
 }
 
+// RSS 通知用的种子编号（rssNoticeTorrentID）在改过路由的站点上跟 torrentRefFor 一致：按站点自己的种子页认，
+// guid 是同可注册域名下别的主机上的同形地址时不按通用取法取编号，这条不发通知
+func TestRSSNoticeTorrentID_NexusRoutes(t *testing.T) {
+	routed := &v2.SiteDefinition{
+		ID: "routed", Schema: v2.SchemaNexusPHP, URLs: []string{"https://routed.example/"},
+		NexusRoutes: &v2.NexusPHPRoutes{DetailPath: "/t-{id}", DownloadPath: "/download"},
+	}
+	cases := []struct {
+		name string
+		item *gofeed.Item
+		want string
+	}{
+		{"种子页带 id 参数时按路由", &gofeed.Item{GUID: ssHashGUID, Link: "https://routed.example/t-101?id=202"}, "101"},
+		{"整理过的纯数字 guid", &gofeed.Item{GUID: "111", Link: "https://routed.example/t-222"}, "111"},
+		{"guid 是站点的种子页", &gofeed.Item{GUID: "https://routed.example/t-300357"}, "300357"},
+		{"guid 是别的主机上的同形地址", &gofeed.Item{GUID: "https://static.routed.example/files/9?id=9"}, ""},
+		{"认不出编号时照旧用不是地址的 guid", &gofeed.Item{GUID: ssHashGUID, Link: "https://elsewhere.invalid/t-7"}, ssHashGUID},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, rssNoticeTorrentID(routed, c.item), c.name)
+	}
+}
+
 // hdcityFake 是站点分组为 hdcity 的 unifiedFake：RSS 按 HDCiTY 的站点定义（改过路由）认条目的编号，
 // 并记下按编号下载（DownloadTorrentByID）的编号。
 type hdcityFake struct {
