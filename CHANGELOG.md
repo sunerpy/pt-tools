@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2](https://github.com/sunerpy/pt-tools/compare/v1.6.1...v1.6.2) (2026-12-31)
+
+
+### Features
+
+* **site:** 新增 HDCiTY（高清城市） ([#1083](https://github.com/sunerpy/pt-tools/issues/1083)) ([bccba1f](https://github.com/sunerpy/pt-tools/commit/bccba1f4e04f2808020b8869c0252277a5a8d385)), refs [#1078](https://github.com/sunerpy/pt-tools/issues/1078)
+
+
+### Bug Fixes
+
+* **notify:** RSS 新条目通知改用种子详情页，不再带下载地址 ([#1093](https://github.com/sunerpy/pt-tools/issues/1093)) ([c1df2d7](https://github.com/sunerpy/pt-tools/commit/c1df2d749c370c9c67d9d2bd06468ae820ae85df))
+* **scheduler:** 停止免费结束监控时不再漏掉正在到点的处理 ([#1084](https://github.com/sunerpy/pt-tools/issues/1084)) ([3954a4a](https://github.com/sunerpy/pt-tools/commit/3954a4aa7638e8ee8c7d2d453cabc9da5b2e74d1))
+* **scheduler:** 手动恢复免费结束暂停的种子后不再被监控暂停 ([#1082](https://github.com/sunerpy/pt-tools/issues/1082)) ([b347da0](https://github.com/sunerpy/pt-tools/commit/b347da02686d2e7081ef380ad977dc53921280da)), refs [#1079](https://github.com/sunerpy/pt-tools/issues/1079)
+* **site:** 包子新版首页的魔力值与时魔 ([#1092](https://github.com/sunerpy/pt-tools/issues/1092)) ([149a04f](https://github.com/sunerpy/pt-tools/commit/149a04fb4b70cc824743c3a18c2fd1453bed360f))
+* **site:** 发布前安全审查的修正：改路由站点的下载与 RSS 编号、恢复接口、凭据脱敏 ([#1085](https://github.com/sunerpy/pt-tools/issues/1085)) ([ff4371f](https://github.com/sunerpy/pt-tools/commit/ff4371f13664d87049a9c91ed24ec95d14ca76df))
+* **site:** 补取四站时魔与 HDWinG 做种体积 ([#1080](https://github.com/sunerpy/pt-tools/issues/1080)) ([1da8179](https://github.com/sunerpy/pt-tools/commit/1da817979618f933aa1bbfb470f76df65d24c5a6)), refs [#1076](https://github.com/sunerpy/pt-tools/issues/1076)
+
 ## [1.6.1](https://github.com/sunerpy/pt-tools/compare/v1.6.0...v1.6.1) (2026-12-27)
 
 
