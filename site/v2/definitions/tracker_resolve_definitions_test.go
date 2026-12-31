@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,4 +81,42 @@ func appendIfMissing(list []string, v string) []string {
 		}
 	}
 	return append(list, v)
+}
+
+// 每个内置站点：能拼详情页的架构拼出的地址在站点主机上、不是下载地址、自己也认得是详情页（IsTorrentPageLink），
+// IPTorrents、TTG、猪猪与各自驱动给 TorrentItem.URL 的写法相同；FireFly、Rousi、Gazelle、ColaPT 拼不出。
+func TestTorrentPageURLAllDefinitions(t *testing.T) {
+	for _, def := range v2.GetDefinitionRegistry().GetAll() {
+		got, ok := v2.TorrentPageURL(def, "", "123")
+		switch {
+		case def.Schema == v2.SchemaNexusPHP, def.Schema == v2.SchemaHDDolby, def.Schema == v2.SchemaIPTorrents,
+			def.Schema == v2.SchemaTTG, def.Schema == v2.SchemaPigGo,
+			def.Schema == v2.SchemaMTorrent && def.CreateDriver == nil:
+			require.True(t, ok, "%s (%s) 应当拼得出详情页", def.ID, def.Schema)
+		default:
+			assert.False(t, ok, "%s (%s): %s", def.ID, def.Schema, got)
+			continue
+		}
+		assert.True(t, v2.IsTorrentPageLink(def, got), "%s: %s", def.ID, got)
+		_, isDownload := v2.ParseDownloadURL(def, got)
+		assert.False(t, isDownload, "%s: %s", def.ID, got)
+		assert.Contains(t, got, "123", def.ID)
+
+		base := strings.TrimRight(def.URLs[0], "/")
+		switch def.Schema {
+		case v2.SchemaIPTorrents:
+			assert.Equal(t, newIPTDriver(iptDriverConfig{BaseURL: def.URLs[0], SiteID: def.ID}).detailURL("123"), got, def.ID)
+		case v2.SchemaTTG:
+			assert.Equal(t, newTTGDriver(ttgDriverConfig{BaseURL: def.URLs[0], SiteID: def.ID}).detailURL("123"), got, def.ID)
+		case v2.SchemaPigGo:
+			item, itemOK := newPigGoDriver(piggoDriverConfig{BaseURL: def.URLs[0], WebURL: def.WebURL, SiteID: def.ID}).
+				toItem(piggoTorrent{ID: 123}, time.Now())
+			require.True(t, itemOK, def.ID)
+			assert.Equal(t, item.URL, got, def.ID)
+		case v2.SchemaNexusPHP:
+			if def.NexusRoutes == nil || def.NexusRoutes.DetailPath == "" {
+				assert.Equal(t, base+"/details.php?id=123", got, def.ID)
+			}
+		}
+	}
 }

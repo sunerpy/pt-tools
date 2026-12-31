@@ -113,7 +113,7 @@ var notifyEvents = []EventSpec{
 			{Key: "rss", Type: VarString, Desc: "RSS 名称", Sample: "HDTime 电影"},
 			{Key: "torrent_title", Type: VarString, Desc: "种子标题", Sample: "Fake.Movie.2026.1080p.WEB-DL.H.264-FAKE"},
 			{Key: "torrent_id", Type: VarString, Desc: "种子编号", Sample: "300101"},
-			{Key: "link", Type: VarString, Desc: "RSS 里这一条的链接", Sample: "https://hdtime.org/details.php?id=300101"},
+			{Key: "link", Type: VarString, Desc: "种子详情页（按站点与种子编号拼的，不是 RSS 里的下载地址；拼不出时是空）", Sample: "https://hdtime.org/details.php?id=300101"},
 			{Key: "published", Type: VarString, Desc: "发布时间", Sample: "2026-10-12 08:00"},
 		},
 		SampleTitle: "Fake.Movie.2026.1080p.WEB-DL.H.264-FAKE",

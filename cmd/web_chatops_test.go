@@ -251,6 +251,28 @@ func TestRSSNotifierAdapter_Delegates(t *testing.T) {
 	assert.Equal(t, 1, rec.filteredCalls)
 }
 
+// 「全部」通知的详情页地址经适配器原样交给 app：通知里的链接只用它。
+func TestRSSNotifierAdapter_PassesDetailURL(t *testing.T) {
+	rec := &lastRSSItemNotifier{}
+	adapter := &rssNotifierAdapter{inner: rec}
+	require.NoError(t, adapter.NotifyNewItem(context.Background(), internal.RSSItemNotice{
+		SiteName: "iptorrents", TorrentID: "9900123", DetailURL: "https://iptorrents.com/t/9900123",
+	}))
+	assert.Equal(t, app.RSSItemEvent{
+		SiteName: "iptorrents", TorrentID: "9900123", DetailURL: "https://iptorrents.com/t/9900123",
+	}, rec.last)
+}
+
+type lastRSSItemNotifier struct {
+	recordingRSSNotifier
+	last app.RSSItemEvent
+}
+
+func (r *lastRSSItemNotifier) NotifyNewItem(_ context.Context, ev app.RSSItemEvent) error {
+	r.last = ev
+	return nil
+}
+
 type recordingRSSNotifier struct {
 	newCalls      int
 	filteredCalls int
