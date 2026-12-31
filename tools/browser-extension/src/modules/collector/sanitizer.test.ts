@@ -2745,3 +2745,45 @@ describe("DirectLink：第二十三轮 Claude", () => {
     expect(sanitizeJsonText(JSON.stringify({ note }))).not.toMatch(/KKK55|DDD55/);
   });
 });
+
+// 用户 2026-12-31 选「按值的样子取舍」：边界拿不准的地方（引号是不是字符串收尾、空行后面是不是另一段、散落的引号）看 k 的值，
+// 16 个字符以上的长串当同一个地址一起清，k=sort、k=title 这类短词留着
+describe("DirectLink：边界拿不准时按 k 的值取舍", () => {
+  const H = "https://hctres.leniter.org";
+  const L = "KKK5601abcdefghijklm";
+  it.each([
+    ["空行后面的说明里有问号", `<pre>${H}/dl.php?d=DDD5602\n\n说明? &amp;k=${L}</pre>`],
+    ["title 里空行后面的长 k", `<a title="${H}/dl.php?d=DDD5603 说明?\n\n&amp;k=${L}">x</a>`],
+    ["单引号 title 里的引号和空行", `<a title='${H}/dl.php?d=DDD5604 "x"\n\n&amp;k=${L}'>x</a>`],
+    ["前面有散落的双引号", `<p>27" ${H}/dl.php?n=",x"&amp;k=${L}&amp;d=DDD5605</p>`],
+    ["前面有散落的双引号、值里有引号", `<p>5" ${H}/dl.php?n=27"&amp;k=${L}</p>`],
+    ["引号后面的长 k", `<p>He said "visit ${H}/dl.php?d=DDD5606"&amp;k=${L}</p>`],
+    ["前面有散落的撇号", `<p>'90s ${H}/dl.php?n='x',&amp;k=${L}&amp;d=DDD5607</p>`],
+  ])("长 k 一起清：%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(out).not.toMatch(/KKK56|DDD56/);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 说明里空行后面的长 k 一起清", () => {
+    const note = `${H}/dl.php?d=DDD5608\n\n说明? &k=${L}`;
+    expect(sanitizeJsonText(JSON.stringify({ note }))).not.toMatch(/KKK56|DDD56/);
+  });
+
+  it.each([
+    ["三元运算符", `x="Download /dl.php?id="?a:"&amp;k=sort";`],
+    ["下一个对象的字符串", `const menu=["Download /dl.php?id=1",{query:"view=list&k=sort"}];`],
+    ["空行后面的另一段", `<pre>GET /dl.php?id=1\n\nSort: &amp;k=title</pre>`],
+    ["单引号的紧凑脚本", `const menu=['Download /dl.php?id=1',{query:'view=list&k=sort'}];`],
+  ])("短 k 留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("导出前检查：dl.php 后面隔着问号、引号、空行的长 k 也报出来", () => {
+    const raw = `<pre>/dl.php?id=1 "说明?"\n\n&amp;k=${L}</pre>`;
+    expect(scanTextForLeaks("page.html", raw)).toHaveLength(1);
+    expect(
+      scanTextForLeaks("page.html", `<pre>/dl.php?id=1\n\nGET /s?q=1&amp;k=published</pre>`),
+    ).toEqual([]);
+  });
+});

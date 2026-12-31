@@ -199,6 +199,15 @@ const TAG_START = /^<\/?[A-Za-z!][\w:-]*(?=[\s/>])/;
 const DL_LETTER = String.raw`(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6])|\\u00(?:6[34Bb]|7[4-6])|\\x(?:6[34Bb]|7[4-6]))`;
 /** 括号里认的实体引号（只看开头） */
 const PAREN_QUOTE_ENTITY = /^&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);/;
+/**
+ * 看起来是真凭据的 k 参数：分隔符（原样、实体、%26、\u0026）、k（也认 %6B、实体）、等号，再跟 16 个字符以上的长值。边界拿不准的
+ * 地方（引号是不是字符串收尾、空行后面是不是另一段）用它取舍：后面有这样的长 k 就当成同一个地址一起清；k=sort、k=title 这类
+ * 短词留着
+ */
+const LONG_KEY_PARAM =
+  /(?:&(?:amp;)*|&#0*38;|&#[xX]0*26;|%(?:25)?26|\\u0026|\\x26)(?:\s|%20|\+|&nbsp;)*(?:k|%(?:25)?6[Bb]|\\u006[Bb]|\\x6[Bb]|&#0*107;|&#[xX]0*6[Bb];)(?:\[[^\]]{0,8}\])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)[\w%~.+/=-]{16}/gi;
+/** 尖括号：往后找长 k 时不越过它 */
+const ANGLE = /[<>]/g;
 /** 实体写的双引号（只看开头） */
 const DQ_ENTITY = /^(?:&quot;|&#0*34;|&#[xX]0*22;)/;
 /** 解开实体以后以 DirectLink 自己的参数名开头（k=、d=、u[]=） */
@@ -345,6 +354,18 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
   const findFragment = forward(FRAGMENT);
   const findQuoteBreak = forward(QUOTE_BREAK);
   const findOuterAmp = forward(OUTER_AMP);
+  const findLongKey = forward(LONG_KEY_PARAM);
+  const findAngle = forward(ANGLE);
+  // from 到 limit 之间有没有像真凭据的长 k（见 LONG_KEY_PARAM）
+  const longKeyAhead = (from: number, limit: number): boolean => {
+    const at = findLongKey(from);
+    return at !== -1 && at < limit;
+  };
+  // 引号后面同一行、尖括号之前（最多 2048 个字符）有没有长 k
+  const longKeyOnLine = (from: number, limit: number): boolean => {
+    const brk = findQuoteBreak(from);
+    return longKeyAhead(from, Math.min(limit, brk === -1 ? text.length : brk, from + 2048));
+  };
   // 同一串里的下一个引号：只在这一串里找（找不到不往后扫）
   const nextQuoteIn = (from: number, limit: number): number => {
     const at = text.slice(from, limit).search(PLAIN_QUOTE_ONE);
@@ -599,7 +620,12 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         // 单引号收尾了这一行前面开始的字符串、后面紧跟 ) ; , } 这类（'…?id=1',{query:'…&k=…'}、content:'…'}）：是结尾
         const aposLimit = Math.min(plainStop, dlNext);
         for (let a = from; a < aposLimit; a++) {
-          if (text[a] === "'" && AFTER_CLOSING_APOS.test(text[a + 1] ?? "") && closesString(a)) {
+          if (
+            text[a] === "'" &&
+            AFTER_CLOSING_APOS.test(text[a + 1] ?? "") &&
+            closesString(a) &&
+            !longKeyOnLine(a, Math.min(stop, dlNext))
+          ) {
             plainStop = a;
             break;
           }
@@ -608,7 +634,8 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         for (let q = nextQuoteIn(from, scan); q !== -1;) {
           const len = (PLAIN_QUOTE_ONE.exec(text.slice(q, q + 12)) ?? [""])[0].length || 1;
           // 引号后面紧跟 ) ; , 这类、又正在收尾前面开始的字符串：是结尾
-          const closing = closesString(q);
+          // 后面同一行里有像真凭据的长 k 时不当成收尾（宁可多清）
+          const closing = closesString(q) && !longKeyOnLine(q, Math.min(stop, dlNext));
           if (closing && AFTER_CLOSING_QUOTE.test(text[q + len] ?? "")) return q;
           let cont = QUOTE_CONTINUES.exec(text.slice(q + len, Math.min(plainStop, q + len + 2048)));
           if (!cont && ENDS_WITH_EQ.test(text.slice(Math.max(0, q - 12), q))) {
@@ -648,6 +675,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       };
       // 往后看几串时用：到空白、尖括号为止，超过 2048 个字符不算（不用 wordEnd：往后看过的位置会留在共用的缓存里，
       // 后面的地址找结尾时会拿到太远的位置）
+      // 空行后面往后找长 k 的范围：尖括号、下一个 dl.php、截断处之前，最多 2048 个字符
+      const longKeyLimit = (from: number): number => {
+        const angle = findAngle(from);
+        return Math.min(stop, nextDlPhp(from), angle === -1 ? text.length : angle, from + 2048);
+      };
       const probeEnd = (from: number): number => {
         const lim = Math.min(stop, from + 2048);
         let e = from;
@@ -659,7 +691,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         let n = from;
         while (n < stop && /\s/.test(text[n])) n++;
         if (n === from || n >= stop || text[n] === "<" || text[n] === ">") return -1;
-        return /\n[^\S\n]*\n/.test(text.slice(from, n)) ? -1 : n;
+        return /\n[^\S\n]*\n/.test(text.slice(from, n)) &&
+          !hasKeyNow() &&
+          !longKeyAhead(n, longKeyLimit(n))
+          ? -1
+          : n;
       };
       while (!inAttr && end < stop && /\s/.test(text[end])) {
         const prev = decodeForKey(text.slice(word, end));
@@ -669,7 +705,10 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         while (j < stop && /\s/.test(text[j])) j++;
         if (j >= stop || text[j] === "<" || text[j] === ">") break;
         // 隔着空行的是另一段：这一段还没有 k 时，隔着说明往后接的几种都不越过它（已经有 k 时照旧往后清 d、u）
-        const blankBefore = /\n[^\S\n]*\n/.test(text.slice(end, j)) && !hasKeyNow();
+        const blankBefore =
+          /\n[^\S\n]*\n/.test(text.slice(end, j)) &&
+          !hasKeyNow() &&
+          !longKeyAhead(j, longKeyLimit(j));
         const raw = text.slice(j, wordEnd(j));
         if (!raw) break;
         const next = decodeForKey(raw);
@@ -793,7 +832,8 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         // 隔着空行、又不是接着的值：这一段到这里还没有 k 时，后面是另一段文字（另一段里的 &k=… 不算这个地址的）
         if (!joined && /\n[^\S\n]*\n/.test(gap)) {
           regionKey ??= DL_PHP_KEY_PARAM.test(decodeForKey(region.slice(0, keep)));
-          if (!regionKey) break;
+          // 空行后面（这一对引号里）有像真凭据的长 k 时照样往后清
+          if (!regionKey && !longKeyAhead(queryStart + at, queryStart + region.length)) break;
         }
         prevEnd = at + run[0].length;
         const word = decodeForKey(run[0]);
