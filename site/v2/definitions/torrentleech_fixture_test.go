@@ -561,32 +561,42 @@ func TestTorrentLeech_DetailMissingAndErrors(t *testing.T) {
 // 免得机器忙时误报。
 func TestTorrentLeechDetailManyCategoryRowsLinear(t *testing.T) {
 	d := newTLDriver(tlDriverConfig{BaseURL: "https://torrentleech.invalid", Cookie: "x", SiteID: "torrentleech"})
-	build := func(rows int) *goquery.Document {
-		var b strings.Builder
-		b.WriteString(`<html><body><h2 id="torrentnameid">Fixture</h2><table><tbody>`)
-		for range rows {
-			b.WriteString(`<tr><td class="description">Category</td><td>Unknown Category</td></tr>`)
-		}
-		b.WriteString(`</tbody></table><script>var parentCategory = '1';</script></body></html>`)
-		doc, err := goquery.NewDocumentFromReader(strings.NewReader(b.String()))
-		require.NoError(t, err)
-		return doc
+	const pair = `<td class="description">Category</td><td>Unknown Category</td>`
+	layouts := []struct {
+		name string
+		body func(n int) string
+	}{
+		{"每行一组", func(n int) string { return strings.Repeat("<tr>"+pair+"</tr>", n) }},
+		// 一行里好几组时，每组都去找一遍整行里的分类链接也会按平方增长
+		{"同一行好几组", func(n int) string { return "<tr>" + strings.Repeat(pair, n) + "</tr>" }},
 	}
-	fastest := func(doc *goquery.Document) time.Duration {
-		best := time.Duration(math.MaxInt64)
-		for range 3 {
-			start := time.Now()
-			item, err := d.parseDetail(doc, "1")
-			elapsed := time.Since(start)
-			require.NoError(t, err)
-			require.Equal(t, "Movies/Unknown Category", item.Category, "认不出分类链接时按脚本里的 parentCategory 补大类")
-			best = min(best, elapsed)
-		}
-		return best
+	for _, layout := range layouts {
+		t.Run(layout.name, func(t *testing.T) {
+			build := func(n int) *goquery.Document {
+				doc, err := goquery.NewDocumentFromReader(strings.NewReader(
+					`<html><body><h2 id="torrentnameid">Fixture</h2><table><tbody>` + layout.body(n) +
+						`</tbody></table><script>var parentCategory = '1';</script></body></html>`,
+				))
+				require.NoError(t, err)
+				return doc
+			}
+			fastest := func(doc *goquery.Document) time.Duration {
+				best := time.Duration(math.MaxInt64)
+				for range 3 {
+					start := time.Now()
+					item, err := d.parseDetail(doc, "1")
+					elapsed := time.Since(start)
+					require.NoError(t, err)
+					require.Equal(t, "Movies/Unknown Category", item.Category, "认不出分类链接时按脚本里的 parentCategory 补大类")
+					best = min(best, elapsed)
+				}
+				return best
+			}
+			small := fastest(build(1000))
+			large := fastest(build(4000))
+			assert.Less(t, large, 10*small, "1000 组 %v，4000 组 %v：耗时不该按组数平方增长", small, large)
+		})
 	}
-	small := fastest(build(1000))
-	large := fastest(build(4000))
-	assert.Less(t, large, 10*small, "1000 行 %v，4000 行 %v：耗时不该按行数平方增长", small, large)
 }
 
 // --- Suite: UserInfo ---
@@ -885,6 +895,13 @@ func TestTorrentLeechDownloadRejectsUnsafeButtons(t *testing.T) {
 		{"编号对得上但 ../ 指向别的种子", "{target}", "/download/9900002/../9900003/Fixture.Movie.torrent", "没有种子下载链接"},
 		{"编号对得上但 ../ 指向站内别的页面", "{target}", "/download/9900002/../../user/account/logout", "没有种子下载链接"},
 		{"路径里带转义的点", "{target}", "/download/9900002/%2e%2e/9900003/Fixture.Movie.torrent", "没有种子下载链接"},
+		{"转义的点混着空格", "{target}", "/download/9900002/%2E%2E/9900003/Fixture Movie.torrent", "没有种子下载链接"},
+		{"转义的斜杠", "{target}", "/download/9900002%2f..%2f9900003/Fixture.Movie.torrent", "没有种子下载链接"},
+		{"反斜杠", "{target}", `/download/9900002/..\\9900003/Fixture.Movie.torrent`, "没有种子下载链接"},
+		{"带查询参数", "{target}", okPath + "?rsskey=FAKE_TEST_RSSKEY", "没有种子下载链接"},
+		{"相对写法", "{target}", "download/9900002/Fixture.Show.S01.torrent", "没有种子下载链接"},
+		{"没有文件名", "{target}", "/download/9900002", "没有种子下载链接"},
+		{"文件名是空的", "{target}", "/download/9900002/", "没有种子下载链接"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -929,6 +946,7 @@ func TestTorrentLeechSiteURL(t *testing.T) {
 		{"相对地址", "https://www.torrentleech.org", "/download/1/a.torrent", "https://www.torrentleech.org/download/1/a.torrent", ""},
 		{"同源的完整地址", "https://www.torrentleech.org", "https://www.torrentleech.org/download/1/a.torrent", "https://www.torrentleech.org/download/1/a.torrent", ""},
 		{"写明默认端口、主机大小写不同", "https://www.torrentleech.org", "https://WWW.torrentleech.org:443/download/1/a.torrent", "", ""},
+		{"端口前面带 0", "https://www.torrentleech.org", "https://www.torrentleech.org:0443/download/1/a.torrent", "", ""},
 		{"http 站点的相对地址", "http://127.0.0.1:8080", "/download/1/a.torrent", "http://127.0.0.1:8080/download/1/a.torrent", ""},
 		{"降成 http", "https://www.torrentleech.org", "http://www.torrentleech.org/download/1/a.torrent", "", "协议"},
 		{"http 站点换成 https", "http://127.0.0.1:8080", "https://127.0.0.1:8080/download/1/a.torrent", "", "协议"},

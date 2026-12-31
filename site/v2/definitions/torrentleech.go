@@ -122,17 +122,20 @@ var (
 	tlCategoryHrefRe = regexp.MustCompile(`/categories/(\d+)`)
 	tlParentCatRe    = regexp.MustCompile(`parentCategory\s*=\s*["'](\d+)["']`)
 	tlDownloadHrefRe = regexp.MustCompile(`^/download/(\d+)(?:/.*)?$`)
-	tlRSSDownloadRe  = regexp.MustCompile(`^/rss/download/(\d+)/[^/]+(?:/.*)?$`)
-	tlTorrentPageRe  = regexp.MustCompile(`^/torrent/(\d+)/?$`)
-	tlSizeRe         = regexp.MustCompile(`(?i)(\d[\d,]*(?:\.\d+)?)\s*([KMGTP]?i?B)\b`)
-	tlIntRe          = regexp.MustCompile(`\d[\d,]*`)
-	tlFloatRe        = regexp.MustCompile(`\d[\d,]*(?:\.\d+)?`)
-	tlParenIntRe     = regexp.MustCompile(`\((\d[\d,]*)\)`)
-	tlPeersRe        = regexp.MustCompile(`(?i)(\d[\d,]*)\s+Seeders?\s+and\s+(\d[\d,]*)\s+leechers?`)
-	tlOrdinalRe      = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)\b`)
-	tlWeekdayRe      = regexp.MustCompile(`(?i)^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+`)
-	tlOffsetRe       = regexp.MustCompile(`(?i)^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$`)
-	tlLeadingDashRe  = regexp.MustCompile(`(^|\s)-+`)
+	// tlDownloadButtonRe 是详情页上种子下载按钮的路径：/download/{id}/{文件名}，文件名不能空（tlDownloadHrefRe 还用来从别的
+	// 链接里认编号，放得宽，按钮另用这一条）
+	tlDownloadButtonRe = regexp.MustCompile(`^/download/(\d+)/[^/]`)
+	tlRSSDownloadRe    = regexp.MustCompile(`^/rss/download/(\d+)/[^/]+(?:/.*)?$`)
+	tlTorrentPageRe    = regexp.MustCompile(`^/torrent/(\d+)/?$`)
+	tlSizeRe           = regexp.MustCompile(`(?i)(\d[\d,]*(?:\.\d+)?)\s*([KMGTP]?i?B)\b`)
+	tlIntRe            = regexp.MustCompile(`\d[\d,]*`)
+	tlFloatRe          = regexp.MustCompile(`\d[\d,]*(?:\.\d+)?`)
+	tlParenIntRe       = regexp.MustCompile(`\((\d[\d,]*)\)`)
+	tlPeersRe          = regexp.MustCompile(`(?i)(\d[\d,]*)\s+Seeders?\s+and\s+(\d[\d,]*)\s+leechers?`)
+	tlOrdinalRe        = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)\b`)
+	tlWeekdayRe        = regexp.MustCompile(`(?i)^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+`)
+	tlOffsetRe         = regexp.MustCompile(`(?i)^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$`)
+	tlLeadingDashRe    = regexp.MustCompile(`(^|\s)-+`)
 )
 
 // tlCategoryNames 是 TorrentLeech 分类编号 → 前端用的分类名。编号来自站点分类筛选（facetswoc.categoryID）；
@@ -663,13 +666,13 @@ func tlTorrentIDFromLink(raw string) string {
 
 // tlCategoryFromDetail 读详情页 Category 一行：先认分类链接里的编号；认不出时用这一行的文字，前面补上
 // parentCategory 的大类名（parentCategory 由调用方按整页只取一次）。
-func tlCategoryFromDetail(row, value *goquery.Selection, parentCategory func() string) string {
+func tlCategoryFromDetail(value *goquery.Selection, rowHref, parentCategory func() string) string {
 	href := ""
 	if value != nil {
 		href = value.Find("a[href*='/categories/']").First().AttrOr("href", "")
 	}
-	if href == "" && row != nil {
-		href = row.Find("a[href*='/categories/']").First().AttrOr("href", "")
+	if href == "" && rowHref != nil {
+		href = rowHref()
 	}
 	if m := tlCategoryHrefRe.FindStringSubmatch(href); m != nil {
 		if id, err := strconv.Atoi(m[1]); err == nil {
@@ -728,6 +731,8 @@ func (d *tlDriver) parseDetail(doc *goquery.Document, id string) (*v2.TorrentIte
 	free := heading.Find("span.labelfreeleech").Length() > 0
 	// 整页文本最多取一次：每行 Category 都取一遍整页文本再扫正则，行数一多耗时按行数的平方增长
 	parentCategory := sync.OnceValue(func() string { return tlParentCategory(doc) })
+	// 同一行里的分类链接也每行只找一次：一行里有好几组 Category 时，每组都去找一遍整行也会按平方增长
+	rowHrefs := map[any]string{}
 	doc.Find("td.description").Each(func(_ int, td *goquery.Selection) {
 		label := strings.ToLower(strings.TrimSpace(td.Text()))
 		value := td.Next()
@@ -737,7 +742,19 @@ func (d *tlDriver) parseDetail(doc *goquery.Document, id string) (*v2.TorrentIte
 		text := tlText(value)
 		switch label {
 		case "category":
-			item.Category = tlCategoryFromDetail(td.Parent(), value, parentCategory)
+			row := td.Parent()
+			item.Category = tlCategoryFromDetail(value, func() string {
+				if row.Length() == 0 {
+					return ""
+				}
+				key := any(row.Get(0))
+				if href, ok := rowHrefs[key]; ok {
+					return href
+				}
+				href := row.Find("a[href*='/categories/']").First().AttrOr("href", "")
+				rowHrefs[key] = href
+				return href
+			}, parentCategory)
 		case "added":
 			item.UploadedAt = tlParseDateTime(text, time.UTC)
 		case "size":
@@ -863,15 +880,23 @@ func tlDownloadButtonHref(doc *goquery.Document, wantID string) string {
 	href := ""
 	doc.Find("a#detailsDownloadButton[href]").EachWithBreak(func(_ int, a *goquery.Selection) bool {
 		candidate := strings.TrimSpace(a.AttrOr("href", ""))
+		// 转义的点、斜杠、反斜杠（%2e、%2f、%5c）和反斜杠本身都不认：有的服务器会先解码再当路径分隔或 ../ 处理，
+		// 按原样核对的编号就不是实际请求的那个。在原始的 href 上查：url 包重新编码路径时会把 %2E 还原成点
+		lower := strings.ToLower(candidate)
+		if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") ||
+			strings.Contains(candidate, `\`) {
+			return true
+		}
 		u, err := url.Parse(candidate)
-		// 路径里带转义的点（%2e）不认：有的服务器会先解码再当 ../ 处理，按原样核对的编号就不是实际请求的那个
-		if err != nil || strings.Contains(strings.ToLower(u.EscapedPath()), "%2e") {
+		// 只认从站点根写起的地址（/download/…）或完整地址；download/… 这种相对写法按详情页的位置补全是另一个地址。
+		// 带查询参数的也不认：详情页的按钮本来没有参数，参数里可能是 rsskey 这类凭据，请求失败时会跟着地址进错误
+		if err != nil || u.RawQuery != "" || u.ForceQuery || (u.Host == "" && !strings.HasPrefix(u.Path, "/")) {
 			return true
 		}
 		// 按去掉 ./ 与 ../ 以后的路径核对：siteURL 补全地址时会去掉它们，实际请求的是去掉以后的地址
 		// （/download/{id}/../{别的编号}/… 按原样看编号对得上，请求的却是别的种子）
 		resolved := (&url.URL{Path: "/"}).ResolveReference(u)
-		m := tlDownloadHrefRe.FindStringSubmatch(resolved.EscapedPath())
+		m := tlDownloadButtonRe.FindStringSubmatch(resolved.EscapedPath())
 		if m == nil || (wantID != "" && m[1] != wantID) {
 			return true
 		}
@@ -913,6 +938,10 @@ func (d *tlDriver) siteURL(href string) (string, error) {
 // tlEffectivePort 是地址实际连的端口：写了端口用写的，没写按协议的默认端口（https 443、http 80）。
 func tlEffectivePort(u *url.URL) string {
 	if p := u.Port(); p != "" {
+		// 按数比较：:0443 和 443 是同一个端口
+		if n, err := strconv.ParseUint(p, 10, 16); err == nil {
+			return strconv.FormatUint(n, 10)
+		}
 		return p
 	}
 	switch u.Scheme {
