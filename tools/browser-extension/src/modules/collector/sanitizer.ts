@@ -6,7 +6,7 @@ import type { CollectedFacts, PageFormat, UserIdentity } from "../../core/types"
  * 地址里的凭证（RSS 的 passkey、HDDolby 的 downhash、Gazelle 的 torrent_pass、签名下载链接的 hash 等）都在这里。
  */
 const SENSITIVE_NAME =
-  /^(passkey|authkey|apikey|api_key|rsskey|key|token|access_token|refresh_token|auth|auth_token|secret|sign|signature|downhash|hash|cuhash|torrent_pass|tp|sid|sessionid|phpsessid|csrf|csrf_token|csrftoken|_csrf|xsrf|xsrf_token|_token|nonce|password|passwd|pwd)$/i;
+  /^(passkey|authkey|apikey|api_key|rsskey|key|token|access_token|refresh_token|auth|auth_token|secret|sign|signature|downhash|hash|cuhash|torrent_pass|tp|sid|sessionid|phpsessid|csrf|csrf_token|csrftoken|_csrf|xsrf|xsrf_token|_token|nonce|password|passwd|pwd|c_secure_uid|c_secure_pass|c_secure_tracker_ssl|c_secure_login)$/i;
 
 /** 名字里出现这些词也算：csrf_hash、session_token 这类 */
 const SENSITIVE_NAME_PART = /csrf|xsrf|passkey|password|passwd|token|secret|session/i;
@@ -102,7 +102,7 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  */
 const DL_PHP_ENC_NONWORD = String.raw`(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f])`;
 const DL_PHP_LEFT = String.raw`(?:(?<=%(?:25)?${DL_PHP_ENC_NONWORD})|(?<=\\u00${DL_PHP_ENC_NONWORD})|(?<=\\x${DL_PHP_ENC_NONWORD})|(?<![\w.-]))`;
-const DL_PHP_NAME = String.raw`dl\.(?:<wbr\s*\/?>)?php(?:\/|\\\/|%2[Ff]|%252[Ff]|\\u002[Ff]|\\x2[Ff])?(?:<wbr\s*\/?>)?(?:\?|%3[Ff]|%253[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)`;
+const DL_PHP_NAME = String.raw`dl\.(?:<wbr\b[^<>]{0,64}>)?php(?:\/|\\\/|%2[Ff]|%252[Ff]|\\u002[Ff]|\\x2[Ff])?(?:<wbr\b[^<>]{0,64}>)?(?:\?|%3[Ff]|%253[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)`;
 const DL_PHP_START = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "gi");
 const DL_PHP_ANY = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "i");
 const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526|${DL_PHP_LEFT}${DL_PHP_NAME})`;
@@ -155,7 +155,9 @@ const OPENERS: readonly { open: string; close: string }[] = [
   { open: "(", close: ")" },
 ];
 /** 正文里地址的结尾：空白、尖括号；<wbr> 只是换行的机会，地址照样接着（…dl.php?k=…<wbr>&amp;d=…） */
-const PLAIN_END = /(?<!<wbr\s{0,16})\s|<(?!wbr\s{0,16}\/?>)|(?<!<wbr\s{0,16}\/?)>/gi;
+const PLAIN_END = /[\s<>]/g;
+/** <wbr>（可以带属性、里面可以换行）：只是换行的机会，正文里的地址照样接着 */
+const WBR_TAG = /^<wbr\b[^<>]{0,256}>/i;
 /**
  * 没有引号包着时，最后一个「&名字=」后面的双引号（或转义的 \"、&quot;）也是地址的结尾：「"复制 https://…dl.php?k=…";var b」。
  * 引号后面还有「&名字=」（d=&quot;x&quot;&amp;k=…）时引号在地址里
@@ -230,7 +232,7 @@ const QUOTED_LAST_VALUE =
 const LONG_VALUE_TO_QUOTE = /^[^\n\r<>"]{1,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")/;
 /** 以 DirectLink 自己的参数开了一个引号值、还没收尾（解开实体以后：&k="长值、?d='值） */
 const OPEN_QUOTED_DL_VALUE =
-  /(?:^|[?&;])(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6]))(?:\[[^\]]{0,8}\])?=(?:"[^"]*|'[^']*)$/i;
+  /(?:^|[?&;])(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6]))(?:\[[^\]]{0,8}\])?="[^"]*$/i;
 /** 正则字面量：/…/ 加标志，里面的 \/ 和 […] 里的 / 不算结尾 */
 const REGEX_LITERAL = /^\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/;
 /** 尖括号：往后找长 k 时不越过它 */
@@ -419,10 +421,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     tag: boolean; // 正在一个标签里一个字一个字地看（要找的位置在这个标签里）
     aq: string; // 标签里正在哪一种引号包着的属性值里
     tpl: number[]; // 模板字符串的 ${…} 里：每一层里还没配对的 { 个数
+    tso: number[]; // 每一层 ${…} 外面那个模板字符串从哪里开始
   };
   const QUOTE_STEP = 2048;
   const marks: QuoteState[] = [
-    { pos: 0, str: "", so: -1, esc: -1, ent: -1, tag: false, aq: "", tpl: [] },
+    { pos: 0, str: "", so: -1, esc: -1, ent: -1, tag: false, aq: "", tpl: [], tso: [] },
   ];
   let last = marks[0];
   const tagEnds = new Map<number, number>(); // 标签开头 → 它的 >（-1：不是标签）
@@ -468,10 +471,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     const from = last.pos <= pos && last.pos >= marks[lo].pos ? last : marks[lo];
     let { pos: i, str, so, esc, ent, tag, aq } = from;
     let tpl = from.tpl.slice();
+    let tso = from.tso.slice();
     const recording = lo === marks.length - 1;
     while (i < pos) {
       if (recording && i >= marks[marks.length - 1].pos + QUOTE_STEP)
-        marks.push({ pos: i, str, so, esc, ent, tag, aq, tpl: tpl.slice() });
+        marks.push({ pos: i, str, so, esc, ent, tag, aq, tpl: tpl.slice(), tso: tso.slice() });
       const c = text[i];
       if (tag && !aq) {
         // 标签里、属性值外面：等号后面的引号是属性值的开头，从那里重新算
@@ -493,11 +497,15 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         str = "";
         so = esc = ent = -1;
         tpl = [];
+        tso = [];
       } else if (str === "`" && c === "$" && text[i + 1] === "{") {
         // 模板字符串里的 ${：里面按脚本算，到配对的 } 回到模板字符串里
+        if (tpl.length < 8) {
+          tpl.push(0);
+          tso.push(so);
+        }
         str = "";
         so = -1;
-        if (tpl.length < 8) tpl.push(0);
         i += 2;
         continue;
       } else if (!str && tpl.length > 0 && (c === "{" || c === "}")) {
@@ -507,7 +515,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         else {
           tpl.pop();
           str = "`";
-          so = i;
+          so = tso.pop() ?? i;
         }
       } else if (c === "\\") {
         if (text[i + 1] === '"') esc = esc === -1 ? i : -1;
@@ -559,7 +567,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       }
       i++;
     }
-    last = { pos: i, str, so, esc, ent, tag, aq, tpl };
+    last = { pos: i, str, so, esc, ent, tag, aq, tpl, tso };
     return last;
   };
   // 这个引号（原样的 "、\"、实体、单引号、反引号）收尾的是这一行里从哪里开始的同一种字符串（-1：不是收尾）
@@ -578,7 +586,13 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
   };
   const findRawDlPhp = forward(RAW_DL_PHP);
   const plainEnd = (from: number): number => {
-    const at = findPlainEnd(from);
+    let at = findPlainEnd(from);
+    // <wbr> 跳过去接着找（…dl.php?k=…<wbr\n   />&amp;d=…）
+    while (at !== -1 && text[at] === "<") {
+      const w = WBR_TAG.exec(text.slice(at, at + 260));
+      if (!w) break;
+      at = findPlainEnd(at + w[0].length);
+    }
     return at === -1 ? text.length : at;
   };
   let floor = 0; // 往左找不越过上一段的结尾
@@ -798,6 +812,13 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         let scan = Math.min(plainStop, dlNext);
         for (let q = nextQuoteIn(from, scan); q !== -1;) {
           const len = (PLAIN_QUOTE_ONE.exec(text.slice(q, q + 12)) ?? [""])[0].length || 1;
+          // <wbr class="x"> 里的引号是标签的属性，不是地址里的
+          const inWbr = /<wbr\b[^<>]*$/i.exec(text.slice(Math.max(from, q - 260), q));
+          if (inWbr) {
+            const close = text.indexOf(">", q);
+            q = close === -1 ? -1 : nextQuoteIn(close + 1, scan);
+            continue;
+          }
           // 引号后面紧跟 ) ; , 这类、又正在收尾前面开始的字符串：是结尾
           // 后面同一行里有像真凭据的长 k 时不当成收尾（宁可多清）
           const closing =
@@ -890,6 +911,15 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           : n;
       };
       while (!inAttr && end < stop && /\s/.test(text[end])) {
+        // 字符串里的续行（…dl.php?\⏎k=…）：反斜杠加换行在脚本里什么都不是，后面还是这一串
+        if (text[end - 1] === "\\" && /^\r?\n/.test(text.slice(end, end + 2))) {
+          const k2 = end + (text[end] === "\r" ? 2 : 1);
+          const e2 = wordEnd(k2);
+          if (e2 > k2) {
+            end = e2;
+            continue;
+          }
+        }
         const prev = decodeForKey(text.slice(word, end));
         const afterSep = /^\??$/.test(prev) || ENDS_WITH_SEP.test(prev);
         const afterEq = !afterSep && ENDS_WITH_EQ.test(prev);
@@ -1087,7 +1117,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         if (isIn) keep = prevEnd;
         // DirectLink 自己的参数的值用引号包着、里面有空格（&k="长值 说明"）：到收尾的引号为止都是这个值
         if (inQuotedValue) {
-          if (/["']/.test(word)) inQuotedValue = false;
+          if (word.includes('"')) inQuotedValue = false;
         } else if (isIn && OPEN_QUOTED_DL_VALUE.test(word)) inQuotedValue = true;
         prevIn = isIn;
         bareSepBefore = !isIn && ENDS_WITH_SEP.test(word);
@@ -1147,7 +1177,8 @@ function decodeForKey(query: string): string {
         return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
       },
     )
-    .replace(/<wbr\s*\/?>/gi, "")
+    .replace(/<wbr\b[^<>]*>/gi, "")
+    .replace(/\\\r?\n/g, "")
     .replace(/&equals;/gi, "=")
     .replace(/[\t\n\r]|\\[ntr]/g, "");
 }

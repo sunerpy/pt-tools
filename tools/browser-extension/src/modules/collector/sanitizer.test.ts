@@ -3124,3 +3124,52 @@ describe("DirectLink：第二十六轮 Codex", () => {
     expect(performance.now() - t0).toBeLessThan(1000);
   });
 });
+
+// 第二十七轮（最后一轮）评审（Codex）的高：<wbr> 里换行缩进很长、带属性；模板 ${id} 以后的收尾反引号；脚本字符串里的续行；
+// JSON 里以 c_secure 名字作字段的值；另外 &d='80s 这类撇号不再当成引号值的开头
+describe("DirectLink：第二十七轮 Codex", () => {
+  const K = "SampleKey24680ACEGIKMOQ";
+  const D = "SampleData4821";
+  const U = "SampleUser7451";
+  const C = "SampleCookie13579ABCDEFGHIJKLMNO";
+  const leaks = (out: string): boolean => [K, D, U, C].some((v) => out.includes(v));
+  it.each([
+    [
+      "<wbr> 里换行缩进很长",
+      `<pre>https://h/dl.php?k=${K}<wbr\n${" ".repeat(40)}/>&amp;d=${D}&amp;u=${U}</pre>`,
+    ],
+    ["带属性的 <wbr>", `<pre>https://h/dl.php?k=${K}<wbr class="x">&amp;d=${D}</pre>`],
+    ["脚本字符串里的续行", `var u = "Download https://h/dl.php?\\\nk=${K}&d=${D}&u=${U}";`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(leaks(out)).toBe(false);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("模板 ${id} 以后的收尾反引号：后面的 Cookie 赋值照样认得", () => {
+    const raw =
+      "const a=`Download https://h/dl.php?k=" +
+      K +
+      "&d=" +
+      D +
+      '&t=${id}`;document.cookie="c_secure_pass=\\"' +
+      C +
+      '\\"";';
+    expect(sanitizeHtml(raw)).toBe(
+      'const a=`Download https://h/dl.php?REMOVED`;document.cookie="c_secure_pass=REMOVED";',
+    );
+  });
+
+  it("JSON 里以 c_secure 名字作字段的值", () => {
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ cookies: { c_secure_pass: C } })))).toEqual(
+      {
+        cookies: { c_secure_pass: "REMOVED" },
+      },
+    );
+  });
+
+  it("&d='80s 的撇号不当成引号值的开头", () => {
+    const u = `https://h/dl.php?k=x&d='80s Cookie: c_secure_pass=" ${C}"`;
+    expect(sanitizeJsonText(JSON.stringify({ u }))).not.toContain(C);
+  });
+});
