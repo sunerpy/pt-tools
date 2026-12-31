@@ -89,6 +89,26 @@ func TestFetchUnified_AllNoticeLinksToDetailPage(t *testing.T) {
 			wantURL: "",
 			secret:  "FAKE_TEST_RSSKEY",
 		},
+		{
+			// <link> 取不到编号时退回 guid：guid 是带 passkey 的下载地址，只取里面的种子编号
+			name: "NexusPHP 没有 <link>，guid 是带 passkey 的下载地址",
+			site: func(f *unifiedFake) UnifiedPTSite { return f },
+			item: `<item><title>Fixture.Movie</title>` +
+				`<guid isPermaLink="false">https://springsunday.net/download.php?id=14&amp;passkey=FAKE_TEST_PASSKEY</guid>` +
+				`<enclosure url="https://springsunday.net/download.php?id=14&amp;passkey=FAKE_TEST_PASSKEY" type="application/x-bittorrent"/></item>`,
+			wantID:  "14",
+			wantURL: "https://springsunday.net/details.php?id=14",
+			secret:  "FAKE_TEST_PASSKEY",
+		},
+		{
+			name: "NexusPHP <link> 里没有编号，guid 是带 passkey 的下载地址",
+			site: func(f *unifiedFake) UnifiedPTSite { return f },
+			item: `<item><title>Fixture.Movie</title><link>https://springsunday.net/torrents.php</link>` +
+				`<guid isPermaLink="false">https://springsunday.net/download.php?id=16&amp;passkey=FAKE_TEST_PASSKEY</guid></item>`,
+			wantID:  "16",
+			wantURL: "https://springsunday.net/details.php?id=16",
+			secret:  "FAKE_TEST_PASSKEY",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -118,6 +138,7 @@ func TestFetchUnified_AllNoticeLinksToDetailPage(t *testing.T) {
 			assert.Equal(t, c.wantID, got.TorrentID)
 			assert.Equal(t, c.wantURL, got.DetailURL)
 			assert.NotContains(t, got.DetailURL, c.secret)
+			assert.NotContains(t, got.TorrentID, c.secret)
 		})
 	}
 }
@@ -141,4 +162,68 @@ func TestRSSNoticeDetailURL_GUIDFallback(t *testing.T) {
 		assert.Equal(t, c.want, rssNoticeDetailURL(rousi, "", item, "1"), c.guid)
 	}
 	assert.Empty(t, rssNoticeDetailURL(nil, "", nil, "1"))
+}
+
+// 通知用的种子编号先从 <link> 取，取不到再看 guid。guid 不是地址时原样用；是地址时只取里面的种子编号（站点主机上不带凭据的
+// 详情页原样用），取不到就是空（不发通知），带凭据的地址不会原样当编号。同一条目两次取到的相同（编号是去重唯一键的一部分）。
+func TestRSSNoticeTorrentID(t *testing.T) {
+	const secret = "FAKE_TEST_PASSKEY"
+	ssd := v2.GetDefinitionRegistry().GetOrDefault("springsunday")
+	require.NotNil(t, ssd)
+	rousi := &v2.SiteDefinition{ID: "rousi", Schema: v2.SchemaRousi, URLs: []string{"https://rousi.example.com/"}}
+	rousiPage := "https://rousi.example.com/torrent/2b0c3f1e-0000-4000-8000-000000000001"
+	cases := []struct {
+		name string
+		def  *v2.SiteDefinition
+		link string
+		guid string
+		want string
+	}{
+		{"<link> 里的 id=", ssd, "https://springsunday.net/details.php?id=7", "https://springsunday.net/download.php?id=8&passkey=" + secret, "7"},
+		{"guid 是纯数字编号", ssd, "", "300101", "300101"},
+		{"guid 是 info hash", ssd, "", "0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef01234567"},
+		{"没有 <link> 也没有 guid", ssd, "", "", ""},
+		{"没有 <link>，guid 是带 passkey 的下载地址", ssd, "", "https://springsunday.net/download.php?id=14&passkey=" + secret, "14"},
+		{"<link> 是列表页，guid 是带 passkey 的下载地址", ssd, "https://springsunday.net/torrents.php", "https://springsunday.net/download.php?id=16&passkey=" + secret, "16"},
+		{"guid 是相对的下载地址", ssd, "", "download.php?id=31&passkey=" + secret, "31"},
+		{"guid 是站点上不带凭据的详情页", ssd, "", "https://springsunday.net/details.php?id=21", "https://springsunday.net/details.php?id=21"},
+		{"guid 是只带 passkey 的订阅地址", ssd, "", "https://springsunday.net/torrentrss.php?passkey=" + secret, ""},
+		{"Rousi guid 是带 passkey 的下载地址", rousi, rousiPage, "https://rousi.example.com/api/torrent/2b0c3f1e/download?passkey=" + secret, ""},
+		{"Rousi guid 是详情页", rousi, "", rousiPage, rousiPage},
+		{"没有站点定义，rsskey 在路径里", nil, "", "https://www.torrentleech.org/rss/download/123/" + secret + "/a.torrent", "123"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			item := &gofeed.Item{Link: c.link, GUID: c.guid}
+			got := rssNoticeTorrentID(c.def, item)
+			assert.Equal(t, c.want, got)
+			assert.NotContains(t, got, secret)
+			assert.Equal(t, got, rssNoticeTorrentID(c.def, item), "同一条目两次取到的编号要相同")
+		})
+	}
+	assert.Empty(t, rssNoticeTorrentID(ssd, nil))
+}
+
+// guid 是地址、<link> 与 guid 里都取不到种子编号时不发「全部」通知：整条地址可能带凭据，不能当编号发出去。
+func TestFetchUnified_AllNoticeSkipsGUIDWithoutTorrentID(t *testing.T) {
+	setupDB(t)
+	t.Cleanup(func() { global.GlobalDB = nil })
+	n := &noticeCapture{}
+	SetRSSNotifier(n)
+	t.Cleanup(func() { SetRSSNotifier(nil) })
+
+	item := `<item><title>Fixture.Movie</title><link>https://springsunday.net/torrents.php</link>` +
+		`<guid isPermaLink="false">https://springsunday.net/torrentrss.php?passkey=FAKE_TEST_PASSKEY</guid></item>`
+	srv := feedServerUnified(t, rssBody(item))
+	site := &unifiedFake{
+		enabled: true,
+		detail:  &v2.TorrentItem{ID: "1", Title: "Fixture", DiscountLevel: v2.DiscountNone, SizeBytes: 1024},
+	}
+	require.NoError(t, FetchAndDownloadFreeRSSUnified(context.Background(), site,
+		models.RSSConfig{ID: 7, Name: "r", URL: srv.URL, Tag: "movie", NotifyMode: "all", NotifyConfIDs: "[1]"}))
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	assert.Empty(t, n.notices)
+	assert.Equal(t, int32(1), site.detailCalls.Load(), "不发通知不影响后面读详情")
 }

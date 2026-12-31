@@ -578,10 +578,7 @@ func downloadWorkerUnified(
 			// 已跳过的记录也每轮读详情、整套刷新并按这一轮重新判断（不再等 6 小时）
 			if notifier := getRSSNotifier(); notifier != nil {
 				if rssCfg.NotifyMode == "all" || rssCfg.NotifyMode == "both" {
-					_, torrentRef := extractTorrentRef(item)
-					if torrentRef == "" {
-						torrentRef = item.GUID
-					}
+					torrentRef := rssNoticeTorrentID(siteDef, item)
 					if torrentRef != "" {
 						_ = notifier.NotifyNewItem(ctx, RSSItemNotice{
 							RSS:       &rssCfg,
@@ -590,6 +587,8 @@ func downloadWorkerUnified(
 							TorrentID: torrentRef,
 							DetailURL: rssNoticeDetailURL(siteDef, noticeBase, item, torrentRef),
 						})
+					} else if strings.TrimSpace(item.GUID) != "" {
+						logNoticeWithoutTorrentID(siteName, rssCfg.Name, title, "全部")
 					}
 				}
 			}
@@ -629,10 +628,8 @@ func downloadWorkerUnified(
 					isFree, rssCfg.ID,
 				)
 				if matched {
-					_, torrentRef := extractTorrentRef(item)
-					if torrentRef == "" {
-						torrentRef = item.GUID
-					}
+					// 与「全部」通知同一个编号：「两种都发」时匹配通知按它把同一种子还没发的「全部」通知压下去
+					torrentRef := rssNoticeTorrentID(siteDef, item)
 					if torrentRef != "" {
 						_ = notifier.NotifyFilteredItem(ctx, RSSFilteredNotice{
 							RSS:       &rssCfg,
@@ -641,6 +638,8 @@ func downloadWorkerUnified(
 							SiteName:  string(siteName),
 							TorrentID: torrentRef,
 						})
+					} else if strings.TrimSpace(item.GUID) != "" {
+						logNoticeWithoutTorrentID(siteName, rssCfg.Name, title, "匹配")
 					}
 				}
 			}
@@ -1539,6 +1538,50 @@ func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {
 		}
 	}
 	return siteName, ""
+}
+
+// rssNoticeTorrentID 是 RSS 通知（「全部」与「匹配」）用的种子编号：事件字段 torrent_id、通知记录的 torrent_id 列
+// （也是去重唯一键的一部分）、「立即下载」按钮回站点取种子用的都是它。先从 <link> 取（extractTorrentRef）；取不到时看 guid，
+// guid 不是地址（纯数字的编号、NexusPHP 的 info hash、UUID）时原样用，与原来相同。
+// guid 是地址时不原样用：它可能是带 passkey、torrent_pass、rsskey 的下载地址（没有 <link> 只有附件、<link> 是列表页时就会
+// 退到这里），原样用就跟着事件发到通知通道、存进通知记录。依次取：站点定义认得出的下载地址或种子页里的编号
+// （v2.ParseTorrentPageURL）；站点主机上不带凭据的详情页原样用（v2.IsTorrentPageLink，与原来相同，升级前存下的通知记录
+// 照样去重）；地址里 id= 的值或路径里纯数字的一段（与 <link> 同一种取法）。都取不到时返回空，这条不发通知。
+// 结果只由站点定义与条目决定，同一条目每轮取到的相同，去重不受影响。
+func rssNoticeTorrentID(def *v2.SiteDefinition, item *gofeed.Item) string {
+	if item == nil {
+		return ""
+	}
+	if _, ref := extractTorrentRef(item); ref != "" {
+		return ref
+	}
+	guid := strings.TrimSpace(item.GUID)
+	if !rssGUIDLooksLikeURL(guid) {
+		return item.GUID
+	}
+	if id, ok := v2.ParseTorrentPageURL(def, guid); ok {
+		return id
+	}
+	if v2.IsTorrentPageLink(def, guid) {
+		return item.GUID
+	}
+	if _, ref := extractTorrentRef(&gofeed.Item{Link: guid}); ref != "" {
+		return ref
+	}
+	return ""
+}
+
+// rssGUIDLooksLikeURL 报告 guid 是不是地址：带协议（://），或者带查询参数、路径分隔
+// （download.php?id=…&passkey=…、/rss/download/{id}/{rsskey} 这类相对地址）。
+func rssGUIDLooksLikeURL(guid string) bool {
+	return strings.Contains(guid, "://") || strings.ContainsAny(guid, "?/")
+}
+
+// logNoticeWithoutTorrentID 记下一条因为取不到种子编号没发的 RSS 通知（kind 是「全部」或「匹配」）。
+// 日志里只写标题，不写 guid：它就是可能带凭据的那个地址。
+func logNoticeWithoutTorrentID(siteName models.SiteGroup, rssName, title, kind string) {
+	sLogger().Warnf("[RSS] 站点=%s, RSS=%s: %s 的 guid 是地址、取不到种子编号（可能带凭据，不原样用），不发「%s」通知",
+		siteName, rssName, title, kind)
 }
 
 // rssNoticeDetailURL 是「全部」通知里给的种子详情页：按站点定义与种子编号拼（v2.TorrentPageURL，与驱动给的详情页同一种写法）；
