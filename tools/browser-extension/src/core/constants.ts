@@ -794,6 +794,31 @@ export const KNOWN_SITES: KnownSite[] = [
     cookieNames: ["uid", "pass"],
     syncField: "cookie",
   },
+  {
+    // TorrentLeech 是站点自己写的程序，不是 NexusPHP。登录 Cookie 里有 PHPSESSID、uid、pass 等，整组一起同步。
+    // TL 没登录、只打开过站点时也会下发 PHPSESSID 这类会话 Cookie，过期时间也不是登录的期限，所以按会话 Cookie 处理：
+    // 扩展认出来也只显示「待验证」，由 pt-tools 先拿这组 Cookie 实际登录一次、登录上了才保存（见 cookie-reader.ts）。
+    // 用户现在用的是不带 www 的 torrentleech.me，另有 www 和几个镜像地址，一并登记。
+    id: "torrentleech",
+    name: "TorrentLeech",
+    domains: [
+      "torrentleech.me",
+      "www.torrentleech.me",
+      "torrentleech.org",
+      "www.torrentleech.org",
+      "torrentleech.cc",
+      "www.torrentleech.cc",
+      "tleechreload.org",
+      "www.tleechreload.org",
+      "tlgetin.cc",
+      "www.tlgetin.cc",
+    ],
+    schema: "TorrentLeech",
+    authMethod: "cookie",
+    cookieNames: ["PHPSESSID"],
+    sessionCookie: true,
+    syncField: "cookie",
+  },
 ];
 
 /**

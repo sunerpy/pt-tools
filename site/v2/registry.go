@@ -218,6 +218,11 @@ func (r *SiteRegistry) CreateSite(siteID string, creds SiteCredentials, customBa
 			return nil, fmt.Errorf("site %s requires cookie", siteID)
 		}
 		options, err = json.Marshal(TTGOptions{Cookie: creds.Cookie})
+	case SiteTorrentLeech:
+		if creds.Cookie == "" {
+			return nil, fmt.Errorf("site %s requires cookie", siteID)
+		}
+		options, err = json.Marshal(TorrentLeechOptions{Cookie: creds.Cookie})
 	default:
 		return nil, fmt.Errorf("unsupported site kind: %s", meta.Kind)
 	}

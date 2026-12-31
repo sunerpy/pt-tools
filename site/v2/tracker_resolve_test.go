@@ -185,3 +185,55 @@ func TestParseTorrentPageURL(t *testing.T) {
 		assert.Equal(t, c.want != "", ok, c.raw)
 	}
 }
+
+// TorrentLeech 的按编号下载地址、RSS 下载地址与种子页。RSS 的文件名里可能有 /（如 FLAC 16/44.1），
+// 两种下载地址都只取编号，不把 RSS key 带出去。
+func TestParseDownloadURL_TorrentLeech(t *testing.T) {
+	tl := &SiteDefinition{
+		ID: "torrentleech", Schema: SchemaTorrentLeech,
+		URLs: []string{
+			"https://www.torrentleech.org/", "https://torrentleech.me/",
+			"https://www.torrentleech.me/", "https://www.torrentleech.cc/",
+		},
+	}
+	downloads := map[string]string{
+		"https://torrentleech.me/download/9900002/Fixture.Show.S01.1080p.WEB-DL.torrent":                                     "9900002",
+		"https://www.torrentleech.me/download/9900002/a/b/Fixture.torrent":                                                   "9900002",
+		"https://www.torrentleech.org/rss/download/9900002/FAKE_TEST_RSSKEY/Fixture.Show.torrent":                            "9900002",
+		"https://www.torrentleech.org/rss/download/9900009/FAKE_TEST_RSSKEY/Fixture.Collection.FLAC.16/44.1.FIXTURE.torrent": "9900009",
+	}
+	for raw, want := range downloads {
+		got, ok := ParseDownloadURL(tl, raw)
+		assert.True(t, ok, raw)
+		assert.Equal(t, want, got, raw)
+	}
+	for _, raw := range []string{
+		"https://torrentleech.me/download/abc/file.torrent",
+		"https://torrentleech.me/rss/download/feed/key/file.torrent",
+		"https://elsewhere.invalid/download/9900002/file.torrent",
+		"https://torrentleech.me/torrent/9900002",
+	} {
+		_, ok := ParseDownloadURL(tl, raw)
+		assert.False(t, ok, raw)
+	}
+
+	pages := map[string]string{
+		"https://torrentleech.me/torrent/9900002":        "9900002",
+		"https://www.torrentleech.org/torrent/9900002":   "9900002",
+		"https://www.torrentleech.org/torrent/9900002/":  "9900002",
+		"https://www.torrentleech.cc/torrent/9900002":    "9900002",
+		"https://www.torrentleech.org/torrents/browse/x": "",
+		"https://elsewhere.invalid/torrent/9900002":      "",
+		"https://torrentleech.me/torrent/abc":            "",
+	}
+	for raw, want := range pages {
+		got, ok := ParseTorrentPageURL(tl, raw)
+		assert.Equal(t, want, got, raw)
+		assert.Equal(t, want != "", ok, raw)
+	}
+	rtl := NewTrackerResolverFrom(tl)
+	site, id, ok := rtl.ResolveDownloadURL("https://www.torrentleech.org/rss/download/9900002/FAKE_TEST_RSSKEY/Fixture.Show.torrent")
+	assert.True(t, ok)
+	assert.Equal(t, "torrentleech", site)
+	assert.Equal(t, "9900002", id)
+}

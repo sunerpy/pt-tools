@@ -658,3 +658,63 @@ describe("checkCookieHealth: Star-space 的 ffid、ff1、ff2", () => {
     expect(health.format).toBeNull();
   });
 });
+
+/*
+ * TorrentLeech 不是 NexusPHP：登录 Cookie 里有 PHPSESSID、uid、pass 等，整组一起同步。
+ * PHPSESSID 是 PHP 的会话 Cookie，没登录、只打开过站点也会下发，过期时间也不是登录的期限，
+ * 所以有 PHPSESSID 也只算待验证：交给 pt-tools 先验证再保存，不按它算剩余天数。
+ */
+describe("checkCookieHealth: TorrentLeech 的 PHPSESSID 只是会话", () => {
+  const TL = KNOWN_SITES.find((site) => site.id === "torrentleech") as KnownSite;
+
+  it("有 PHPSESSID 也只算待验证：整组 Cookie 交给 pt-tools 验证，不按它算剩余天数", async () => {
+    jar["torrentleech.me"] = [
+      cookie("PHPSESSID", "fakesession", 30),
+      cookie("uid", "123456", 30),
+      cookie("pass", "f".repeat(32), 30),
+    ];
+    jar[".torrentleech.me"] = [cookie("cf_clearance", "clearance", 365)];
+
+    const health = await checkCookieHealth(TL);
+
+    expect(TL.schema).toBe("TorrentLeech");
+    expect(TL.sessionCookie).toBe(true);
+    expect(health.status).toBe("unverified");
+    expect(health.format).toBeNull();
+    expect(health.expireDays).toBeNull();
+    expect(health.hasCookie).toBe(true);
+    for (const name of ["PHPSESSID", "uid", "pass", "cf_clearance"]) {
+      expect(health.cookieString).toContain(`${name}=`);
+    }
+  });
+
+  it("www 镜像地址上登录的 Cookie 也认", async () => {
+    jar["www.torrentleech.org"] = [cookie("PHPSESSID", "fakesession", 30)];
+
+    const health = await checkCookieHealth(TL);
+
+    expect(health.status).toBe("unverified");
+    expect(health.cookieString).toBe("PHPSESSID=fakesession");
+  });
+
+  it("没有 PHPSESSID、只有 uid 与 pass 时仍交给 pt-tools 先验证再保存", async () => {
+    jar["torrentleech.me"] = [cookie("uid", "123456", 60), cookie("pass", "f".repeat(32), 60)];
+
+    const health = await checkCookieHealth(TL);
+
+    expect(health.status).toBe("unverified");
+    expect(health.format).toBeNull();
+    expect(health.cookieString).toContain("uid=123456");
+    expect(health.cookieString).toContain(`pass=${"f".repeat(32)}`);
+  });
+
+  it("只有 Cloudflare 的 Cookie 时算没登录", async () => {
+    jar[".torrentleech.me"] = [cookie("cf_clearance", "clearance", 365)];
+
+    const health = await checkCookieHealth(TL);
+
+    expect(health.status).toBe("missing");
+    expect(health.hasCookie).toBe(true);
+    expect(health.cookieString).toBe("");
+  });
+});

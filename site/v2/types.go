@@ -74,6 +74,9 @@ const (
 	SitePigGo SiteKind = "piggo"
 	// SiteTTG 是 TTG（totheglory.im）自己的站点程序（网页 + Cookie）
 	SiteTTG SiteKind = "ttg"
+	// SiteTorrentLeech 是 TorrentLeech（torrentleech.org）自己的站点程序：搜索是 JSON 接口，
+	// 详情和个人页是 HTML，用 Cookie 访问（见 definitions/torrentleech.go）
+	SiteTorrentLeech SiteKind = "torrentleech"
 )
 
 // AuthMethod represents the authentication method for a site
@@ -135,12 +138,16 @@ const (
 	// 地址与写法都和 NexusPHP 不同（种子页 /t/{id}/、下载 /dl/{id}/…、签到 signed.php），没有给第三方用的 API，
 	// 用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/ttg.go）
 	SchemaTTG Schema = "TTG"
+	// SchemaTorrentLeech 是 TorrentLeech（torrentleech.org）自己的站点程序：不是 NexusPHP、Gazelle 或 Unit3D。
+	// 种子列表与搜索走登录后的 JSON 接口（/torrents/browse/list），详情和个人页是 HTML；驱动由站点定义的
+	// CreateDriver 提供（definitions/torrentleech.go）
+	SchemaTorrentLeech Schema = "TorrentLeech"
 )
 
 // IsValid checks if the schema is a known valid value
 func (s Schema) IsValid() bool {
 	switch s {
-	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG:
+	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG, SchemaTorrentLeech:
 		return true
 	default:
 		return false
@@ -175,6 +182,8 @@ func (s Schema) ToSiteKind() SiteKind {
 		return SitePigGo
 	case SchemaTTG:
 		return SiteTTG
+	case SchemaTorrentLeech:
+		return SiteTorrentLeech
 	default:
 		return SiteNexusPHP // Default fallback
 	}

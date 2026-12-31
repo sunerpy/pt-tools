@@ -269,12 +269,7 @@ const NEXUSPHP_DOMAINS: string[] = [
   "www.sts.tw",
   "www.tangpt.top",
   "www.tjupt.org",
-  "www.tleechreload.org",
-  "www.tlgetin.cc",
   "www.tokyopt.xyz",
-  "www.torrentleech.cc",
-  "www.torrentleech.me",
-  "www.torrentleech.org",
   "www.uhddolby.com",
   "www.yemapt.org",
   "www.yhpp.cc",
@@ -364,6 +359,19 @@ const FIREFLY_DOMAINS: string[] = ["star-space.net"];
 /** TTG 自己的程序（页面像早年的 TBSource：browse.php、/t/{id}/、signed.php，2026-12-11 核实；以前列在 NexusPHP 里） */
 const TTG_DOMAINS: string[] = ["totheglory.im"];
 
+/** TorrentLeech 自己写的程序（搜索走 JSON 接口，详情与个人页是网页，不是 NexusPHP；以前列在 NexusPHP 里） */
+const TORRENTLEECH_DOMAINS: string[] = [
+  "torrentleech.me",
+  "www.torrentleech.me",
+  "torrentleech.org",
+  "www.torrentleech.org",
+  "torrentleech.cc",
+  "www.torrentleech.cc",
+  "tleechreload.org",
+  "www.tleechreload.org",
+  "tlgetin.cc",
+  "www.tlgetin.cc",
+];
 const MTORRENT_DOMAINS: string[] = ["api.colapt.com", "www.colapt.com"];
 
 const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
@@ -376,6 +384,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [FIREFLY_DOMAINS, "FireFly"],
   [PIGGO_DOMAINS, "PigGo"],
   [TTG_DOMAINS, "TTG"],
+  [TORRENTLEECH_DOMAINS, "TorrentLeech"],
 ];
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
@@ -388,6 +397,7 @@ const ALL_PT_DOMAINS: Set<string> = new Set([
   ...FIREFLY_DOMAINS,
   ...PIGGO_DOMAINS,
   ...TTG_DOMAINS,
+  ...TORRENTLEECH_DOMAINS,
 ]);
 
 export function lookupPtDomain(hostname: string): SiteSchema | null {

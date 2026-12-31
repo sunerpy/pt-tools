@@ -116,6 +116,7 @@ func TestClassifyUserInfo_RoutesBySchema(t *testing.T) {
 		{v2.SchemaFireFly, OK, ProbeSourceHTTPCookie},
 		{v2.SchemaPigGo, OK, ProbeSourceHTTPAPIKey},
 		{v2.SchemaTTG, OK, ProbeSourceHTTPCookie},
+		{v2.SchemaTorrentLeech, OK, ProbeSourceHTTPCookie},
 		{v2.SchemaMTorrent, OK, ProbeSourceHTTPAPIKey},
 		{v2.SchemaGazelle, OK, ProbeSourceHTTPCookie},
 		{v2.SchemaUnit3D, OK, ProbeSourceHTTPCookie},

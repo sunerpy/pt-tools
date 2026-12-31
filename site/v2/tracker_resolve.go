@@ -117,6 +117,13 @@ var (
 	ttgDownloadRe = regexp.MustCompile(`^/dl/(\d+)/[^/]+/?$`)
 	// ttgPageRe 是 TTG 的种子页 /t/{id}/（结尾的 / 可以没有）
 	ttgPageRe = regexp.MustCompile(`^/t/(\d+)/?$`)
+	// tlDownloadRe 是 TorrentLeech 按编号下载的地址 /download/{id}/{文件名}（文件名可省略；文件名里可能有 /）。
+	tlDownloadRe = regexp.MustCompile(`^/download/(\d+)(?:/.*)?$`)
+	// tlRSSDownloadRe 是 TorrentLeech RSS 里的下载地址 /rss/download/{id}/{rsskey}/{文件名}；
+	// 路径里的 rsskey 是个人密钥，只取编号，不把它写进日志或错误。实测文件名里可能有 /（如 FLAC 16/44.1）。
+	tlRSSDownloadRe = regexp.MustCompile(`^/rss/download/(\d+)/[^/]+(?:/.*)?$`)
+	// tlPageRe 是 TorrentLeech 的种子页 /torrent/{id}（结尾的 / 可以没有）。
+	tlPageRe = regexp.MustCompile(`^/torrent/(\d+)/?$`)
 )
 
 // ParseDownloadURL 按站点架构从种子下载地址里取出种子 ID：
@@ -124,7 +131,8 @@ var (
 // Gazelle 是 torrents.php?action=download&id=，IPTorrents 是 /download.php/{id}/{文件名}.torrent，
 // FireFly（Star-space）是 /p_torrent/download.php?tid=（视频区与音乐区共用，带 passkey），
 // 猪猪是 /v1/web/torrents/{id}/dl/{令牌}（临时地址，取出的种子 ID 用来重新签发），也认它换程序以前的 download.php?id=
-// （种子编号沿用旧站的，同样只取编号、重新签发），TTG 是 /dl/{id}/{数字或 passkey}。
+// （种子编号沿用旧站的，同样只取编号、重新签发），TTG 是 /dl/{id}/{数字或 passkey}，
+// TorrentLeech 是 /download/{id}/{文件名} 与 RSS 的 /rss/download/{id}/{rsskey}/{文件名}。
 // M-Team 的下载地址是临时签名链接、不含种子 ID，返回 false；
 // 地址的主机不属于这个站点时也返回 false。
 func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
@@ -177,15 +185,23 @@ func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
 		if m := ttgDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
 			return m[1], true
 		}
+	case SchemaTorrentLeech:
+		if m := tlDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
+			return m[1], true
+		}
+		if m := tlRSSDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
+			return m[1], true
+		}
 	}
 	return "", false
 }
 
 // ParseTorrentPageURL 从站点上种子的地址里取出种子 ID（RSS 条目的 guid、link 与附件用）：下载地址照 ParseDownloadURL；
-// 另认两种架构的种子页面：FireFly（Star-space）视频区与音乐区的详情页（/p_torrent/video_detail.php?tid=、
+// 另认几种架构的种子页面：FireFly（Star-space）视频区与音乐区的详情页（/p_torrent/video_detail.php?tid=、
 // /p_music/music_detail.php?tid=）与下载地址共用编号；猪猪的网页详情页 /detail/{id}、/torrents/{id} 与实验室接口的
 // /v1/api/torrents/{id}（它的订阅格式没有核实，guid 可能是详情页地址）；TTG 的种子页 /t/{id}/ 与 details.php?id=
-// （它的订阅格式也没有核实）；改过路由的 NexusPHP 站点按定义里的详情路径认（HDCiTY 的 /t-{id}）。别的架构的详情页不认；
+// （它的订阅格式也没有核实）；TorrentLeech 的种子页 /torrent/{id}；改过路由的 NexusPHP 站点按定义里的详情路径认
+// （HDCiTY 的 /t-{id}）。别的架构的详情页不认；
 // 地址的主机不属于这个站点时返回 false。
 func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 	if id, ok := ParseDownloadURL(def, rawURL); ok {
@@ -200,7 +216,7 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 		}
 		return "", false
 	}
-	if def == nil || (def.Schema != SchemaFireFly && def.Schema != SchemaPigGo && def.Schema != SchemaTTG) {
+	if def == nil || (def.Schema != SchemaFireFly && def.Schema != SchemaPigGo && def.Schema != SchemaTTG && def.Schema != SchemaTorrentLeech) {
 		return "", false
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -226,6 +242,10 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 		}
 		if strings.HasSuffix(u.EscapedPath(), "/details.php") && numericID.MatchString(u.Query().Get("id")) {
 			return u.Query().Get("id"), true
+		}
+	case SchemaTorrentLeech:
+		if m := tlPageRe.FindStringSubmatch(u.EscapedPath()); m != nil {
+			return m[1], true
 		}
 	}
 	return "", false

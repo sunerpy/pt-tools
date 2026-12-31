@@ -75,9 +75,9 @@ func GetTorrentDetailForTest(ctx context.Context, siteName models.SiteGroup, ite
 			return result, nil
 		}
 		switch def.Schema {
-		case v2.SchemaMTorrent, v2.SchemaNexusPHP, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaPigGo, v2.SchemaTTG:
+		case v2.SchemaMTorrent, v2.SchemaNexusPHP, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaPigGo, v2.SchemaTTG, v2.SchemaTorrentLeech:
 			// ColaPT 是 mTorrent 兼容接口，实际方式由驱动按凭据选择。不能在原生会话模式另发 API Key。
-			// IPTorrents、FireFly（Star-space）、TTG 也是用 Cookie 读详情页，猪猪用存取令牌读实验室接口：都经站点驱动的
+			// IPTorrents、FireFly（Star-space）、TTG、TorrentLeech 也是用 Cookie 读详情页，猪猪用存取令牌读实验室接口：都经站点驱动的
 			// TorrentDetailFetcher 取（与 RSS 取详情同一条路）
 			detail, err := fetchSiteDetail(ctx, siteName, item, def.Schema)
 			if err != nil {

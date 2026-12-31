@@ -151,6 +151,27 @@ func TestValidate_RequiredFields(t *testing.T) {
 	}
 }
 
+// Schema 无效时的报错列出全部可用的架构：新增架构时这里和报错文字要一起补上。
+func TestValidate_InvalidSchemaListsValidValues(t *testing.T) {
+	def := SiteDefinition{ID: "test", Name: "Test", Schema: "InvalidSchema", URLs: []string{"https://example.com/"}}
+	var valErrs ValidationErrors
+	require.ErrorAs(t, def.Validate(), &valErrs)
+	detail := ""
+	for _, ve := range valErrs {
+		if ve.Field == "Schema" && ve.Rule == "InvalidValue" {
+			detail = ve.Detail
+		}
+	}
+	require.NotEmpty(t, detail)
+	for _, schema := range []Schema{
+		SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi,
+		SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG, SchemaTorrentLeech,
+	} {
+		require.True(t, schema.IsValid(), schema)
+		assert.Contains(t, detail, string(schema))
+	}
+}
+
 func TestValidate_IDFormat(t *testing.T) {
 	tests := []struct {
 		id      string
@@ -320,6 +341,22 @@ func TestValidate_TTGRequiresCreateDriver(t *testing.T) {
 		Name:   "Test",
 		Schema: SchemaTTG,
 		URLs:   []string{"https://ttg.example.com/"},
+	}
+	err := def.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CreateDriver")
+
+	def.CreateDriver = func(SiteConfig, *zap.Logger) (Site, error) { return nil, nil }
+	assert.NoError(t, def.Validate())
+}
+
+// TorrentLeech 的程序只有这一个站点用：必须由站点定义提供 CreateDriver，不走 NexusPHP 的选择器校验。
+func TestValidate_TorrentLeechRequiresCreateDriver(t *testing.T) {
+	def := &SiteDefinition{
+		ID:     "test",
+		Name:   "Test",
+		Schema: SchemaTorrentLeech,
+		URLs:   []string{"https://torrentleech.me/"},
 	}
 	err := def.Validate()
 	require.Error(t, err)
