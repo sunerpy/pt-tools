@@ -889,8 +889,9 @@ func tlDownloadButtonHref(doc *goquery.Document, wantID string) string {
 		}
 		u, err := url.Parse(candidate)
 		// 只认从站点根写起的地址（/download/…）或完整地址；download/… 这种相对写法按详情页的位置补全是另一个地址。
-		// 带查询参数的也不认：详情页的按钮本来没有参数，参数里可能是 rsskey 这类凭据，请求失败时会跟着地址进错误
-		if err != nil || u.RawQuery != "" || u.ForceQuery || (u.Host == "" && !strings.HasPrefix(u.Path, "/")) {
+		// 带查询参数或 # 片段的也不认：详情页的按钮本来都没有，里面可能是 rsskey 这类凭据，请求失败时会跟着地址进错误
+		if err != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(candidate, "#") ||
+			(u.Host == "" && !strings.HasPrefix(u.Path, "/")) {
 			return true
 		}
 		// 按去掉 ./ 与 ../ 以后的路径核对：siteURL 补全地址时会去掉它们，实际请求的是去掉以后的地址

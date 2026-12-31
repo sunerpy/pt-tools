@@ -899,6 +899,9 @@ func TestTorrentLeechDownloadRejectsUnsafeButtons(t *testing.T) {
 		{"转义的斜杠", "{target}", "/download/9900002%2f..%2f9900003/Fixture.Movie.torrent", "没有种子下载链接"},
 		{"反斜杠", "{target}", `/download/9900002/..\\9900003/Fixture.Movie.torrent`, "没有种子下载链接"},
 		{"带查询参数", "{target}", okPath + "?rsskey=FAKE_TEST_RSSKEY", "没有种子下载链接"},
+		{"空的查询参数", "{target}", okPath + "?", "没有种子下载链接"},
+		{"带 # 片段", "{target}", okPath + "#rsskey=FAKE_TEST_RSSKEY", "没有种子下载链接"},
+		{"空的 # 片段", "{target}", okPath + "#", "没有种子下载链接"},
 		{"相对写法", "{target}", "download/9900002/Fixture.Show.S01.torrent", "没有种子下载链接"},
 		{"没有文件名", "{target}", "/download/9900002", "没有种子下载链接"},
 		{"文件名是空的", "{target}", "/download/9900002/", "没有种子下载链接"},
@@ -932,6 +935,7 @@ func TestTorrentLeechDownloadRejectsUnsafeButtons(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErr)
 			assert.NotContains(t, err.Error(), "fake@", "错误里不带链接里的密码")
+			assert.NotContains(t, err.Error(), "FAKE_TEST_RSSKEY", "错误里不带链接里的 rsskey")
 			assert.Empty(t, targetRequests(), "不同源或认不出的下载地址不能带 Cookie 去请求")
 			assert.Empty(t, otherRequests())
 		})
