@@ -102,7 +102,7 @@ const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
  */
 const DL_PHP_ENC_NONWORD = String.raw`(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f])`;
 const DL_PHP_LEFT = String.raw`(?:(?<=%(?:25)?${DL_PHP_ENC_NONWORD})|(?<=\\u00${DL_PHP_ENC_NONWORD})|(?<=\\x${DL_PHP_ENC_NONWORD})|(?<![\w.-]))`;
-const DL_PHP_NAME = String.raw`dl\.php(?:\/|\\\/|%2[Ff]|%252[Ff]|\\u002[Ff]|\\x2[Ff])?(?:<wbr\s*\/?>)?(?:\?|%3[Ff]|%253[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)`;
+const DL_PHP_NAME = String.raw`dl\.(?:<wbr\s*\/?>)?php(?:\/|\\\/|%2[Ff]|%252[Ff]|\\u002[Ff]|\\x2[Ff])?(?:<wbr\s*\/?>)?(?:\?|%3[Ff]|%253[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)`;
 const DL_PHP_START = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "gi");
 const DL_PHP_ANY = new RegExp(DL_PHP_LEFT + DL_PHP_NAME, "i");
 const DL_PHP_SEP = String.raw`(?:^\??|&(?:amp;)?|&#0*38;|&#[xX]0*26;|\\u0026|\\x26|%26|%2526|${DL_PHP_LEFT}${DL_PHP_NAME})`;
@@ -168,7 +168,7 @@ const PLAIN_QUOTE_ONE = new RegExp(PLAIN_QUOTE.source);
 const RAW_PARAM = new RegExp(
   String.raw`(?:&(?:amp;)?|&#0*38(?!\d);?|&#[xX]0*26(?![0-9A-Fa-f]);?|%26|%2526|\\u0026|\\x26)(?:%20|%2520|\+|\s)*` +
     String.raw`(?:[\w.~-]|%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|&#0*[1-9]\d{0,6}(?!\d);?|&#[xX]0*[1-9A-Fa-f][0-9A-Fa-f]{0,5}(?![0-9A-Fa-f]);?){1,40}` +
-    String.raw`(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;?|&#[xX]0*3[Dd];?|&equals;)`,
+    String.raw`(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;?|&#[xX]0*3[Dd];?|&(?:amp;)*equals;)`,
   "gi",
 );
 /**
@@ -225,7 +225,7 @@ const ENDS_WITH_DL_LETTER_EQ =
   /(?:^|[?&;])(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6]))(?:\[[^\]]{0,8}\]|%(?:25)?5[Bb][^&=]{0,8}%(?:25)?5[Dd])?(?:=|%(?:25)?3[Dd])$/i;
 /** 最后一个参数的值包在引号里（…&k="长值"）：值后面紧跟引号，再后面是空白、尖括号或结尾 */
 const QUOTED_LAST_VALUE =
-  /^(?!\s)[^\s<>"]{1,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")(?=[\s<>.,;:!?)\]}]|$)/;
+  /^(?!\s)[^\s<>"]{1,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")(?![\w%~+/=-])/;
 /** 尖括号：往后找长 k 时不越过它 */
 const ANGLE = /[<>]/g;
 /** 实体写的双引号（只看开头） */
@@ -539,6 +539,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     if (text[q] === "\\") return state.esc === 1;
     if (text[q] === "&") return state.ent === 1;
     if (text[q] === "'") return state.str === "'";
+    if (text[q] === "`") return state.str === "`";
     return state.str === '"';
   };
   const findNextDl = forward(new RegExp(DL_PHP_START.source, "gi"));
@@ -746,11 +747,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         // 第一个后面不是查询串接续的双引号是结尾：n="x"&k=…、n=&quot;很长的值&amp;k=… 的引号在地址里，
         // ");ui.add(…)、";var b 的引号是字符串的收尾。只看到下一个 dl.php 为止，长输入不反复扫
         const dlNext = nextDlPhp(from);
-        // 单引号收尾了这一行前面开始的字符串、后面紧跟 ) ; , } 这类（'…?id=1',{query:'…&k=…'}、content:'…'}）：是结尾
+        // 单引号、反引号收尾了这一行前面开始的字符串、后面紧跟 ) ; , } 这类（'…?id=1',{query:'…&k=…'}、content:'…'}、`…`;）：是结尾
         const aposLimit = Math.min(plainStop, dlNext);
         for (let a = from; a < aposLimit; a++) {
           if (
-            text[a] === "'" &&
+            (text[a] === "'" || text[a] === "`") &&
             AFTER_CLOSING_APOS.test(text[a + 1] ?? "") &&
             closesString(a) &&
             !longKeyOnLine(a, Math.min(stop, dlNext)) &&
@@ -790,9 +791,24 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
               text.slice(q + len, Math.min(stop, dlNext, q + len + 2048)),
             );
           }
-          if (!cont) return q;
+          let after = cont ? q + len + cont[0].length : -1;
+          // 紧跟在 DirectLink 参数等号后面的长值没有收尾的引号，或者值里有空格（&k="长值、&k="长值 说明"）：值清到它的结尾
+          if (after === -1 && opensLongValue(q)) {
+            const run = /^[^\s<>"]+/.exec(
+              text.slice(q + len, Math.min(stop, dlNext, q + len + 2048)),
+            );
+            if (run) after = q + len + run[0].length;
+          }
+          // 这一段已经有长 k、后面同一行还有 DirectLink 自己的参数（&k=长值&n="Pilot")Part2&d=…）：引号不当收尾，接到那个参数
+          if (
+            after === -1 &&
+            segmentLongKey(q) &&
+            letterParamOnLine(q + len, Math.min(stop, dlNext))
+          ) {
+            after = findLetterParam(q + len);
+          }
+          if (after === -1) return q;
           // 引号在地址里：一直到那个「&名字=」之前的引号也都在地址里，从它后面接着找（值里有空格时这一串也接到那里）
-          const after = q + len + cont[0].length;
           if (after > plainStop) {
             plainStop = Math.min(plainEnd(after), stop);
             scan = Math.min(plainStop, dlNext);
@@ -1057,6 +1073,11 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         const name = TRAILING_NAME.exec(text.slice(queryStart, end));
         if (name && isMultiLetterName(name[1])) end -= name[0].length;
       }
+    }
+    // 引号收尾后面不隔空白就接着像真凭据的长 k（"…dl.php?d=D&n=x",&amp;k=长值）：拿不准时按长 k 取舍，一起清到这一串的结尾
+    if (quoted && end === closeAt && !wholeValue) {
+      const runEnd = Math.min(plainEnd(end), stop, nextDlPhp(end));
+      if (longKeyAhead(end, runEnd)) end = runEnd;
     }
     segments.push({ start: m.index, queryStart, end });
     floor = end;

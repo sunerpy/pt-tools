@@ -2971,3 +2971,58 @@ describe("DirectLink：第二十五轮 Codex", () => {
     expect(sanitizeHtml(raw)).toBe(raw);
   });
 });
+
+// 第二十五轮评审（Claude）：收尾引号后面紧跟中文标点、没有收尾引号、值里有空格的最后一个长 k；dl.<wbr>php；双引号值收尾后面紧跟
+// ) ; 的长 k 地址；引号收尾后面不隔空白接着的长 k（含 &amp;equals;）；反引号字符串的收尾
+describe("DirectLink：第二十五轮 Claude", () => {
+  const H = "https://h";
+  const K = "LongKey0123456789abcdefg";
+  const D = "DDDD5678";
+  const U = "UUUU5678";
+  const leaks = (out: string): boolean => [K, D, U].some((v) => out.includes(v));
+  it.each([
+    ["收尾引号后面紧跟句号", `<pre>${H}/dl.php?d=${D}&amp;k="${K}"。</pre>`],
+    ["收尾引号后面紧跟逗号", `<pre>${H}/dl.php?d=${D}&amp;k="${K}"，说明</pre>`],
+    ["没有收尾引号", `<pre>${H}/dl.php?d=${D}&amp;k="${K}</pre>`],
+    ["值里有空格", `<pre>${H}/dl.php?d=${D}&amp;k="${K} x"</pre>`],
+    ["dl.<wbr>php", `<p>${H}/dl.<wbr>php?d=${D}&amp;k=${K}</p>`],
+    [
+      "双引号值收尾后面紧跟 )",
+      `<p>${H}/dl.php?k=${K}&amp;n="Pilot")Part2&amp;d=${D}&amp;u=${U}</p>`,
+    ],
+    [
+      "双引号值收尾后面紧跟 ;",
+      `<p>${H}/dl.php?k=${K}&amp;n="Pilot";Part2&amp;d=${D}&amp;u=${U}</p>`,
+    ],
+    [
+      "实体引号值收尾后面紧跟 ;",
+      `<p>${H}/dl.php?k=${K}&amp;n=&quot;Pilot&quot;;Part2&amp;d=${D}&amp;u=${U}</p>`,
+    ],
+    [
+      "引号收尾后面接着 &amp;equals; 的长 k",
+      `<p>say "${H}/dl.php?d=${D}&amp;n=x",&amp;k&amp;equals;${K}&amp;u=${U}</p>`,
+    ],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(leaks(out)).toBe(false);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 说明里收尾引号后面紧跟句号", () => {
+    const note = `复制 ${H}/dl.php?d=${D}&k="${K}"。`;
+    expect(leaks(sanitizeJsonText(JSON.stringify({ note })))).toBe(false);
+  });
+
+  it("反引号字符串的收尾留着", () => {
+    expect(sanitizeHtml("x=`Get /dl.php?id=1&amp;k=title`;y=2;")).toBe(
+      "x=`Get /dl.php?REMOVED`;y=2;",
+    );
+  });
+
+  it.each([
+    ["变量拼接", `document.cookie="c_secure_login="+login+";path=/"`],
+    ["单双引号混用的拼接", `document.cookie='c_secure_pass='+value+"; path=/";`],
+  ])("Cookie 拼接原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+});
