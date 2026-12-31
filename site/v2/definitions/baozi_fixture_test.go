@@ -385,6 +385,9 @@ func TestBaozi_UserInfo_BonusSources(t *testing.T) {
 		{"顶栏认不出的首页", baoziIndexUnknownHeaderFixture, ""},
 		{"顶栏认不出时用个人页那一行", baoziUserdetailsUnknownHeaderFixture, "45891.2"},
 		{"个人页那一行是 0", baoziUserdetailsWith(baoziUnknownHeader, baoziBonusRow("0.0")), "0.0"},
+		// NexusPHP 1.8 常见的写法：数后面跟着「[明细]」之类的链接
+		{"个人页那一行后面跟着链接", baoziUserdetailsWith(baoziUnknownHeader, baoziBonusRow(`45,891.2&nbsp;&nbsp;<a href="bonus-log.php?uid=13143" class="altlink">[明细]</a>`)), "45891.2"},
+		{"个人页那一行数后面直接是字", baoziUserdetailsWith(baoziUnknownHeader, baoziBonusRow("2333abc")), ""},
 		{"顶栏的格子里不是数", `<html><body><div id="info_block"><span class="nowrap"><a href="userdetails.php?id=13143"><b>123456</b></a></span> <a class="userbar__bonus-value" href="mybonus.php">--</a></div></body></html>`, ""},
 	}
 	for _, tc := range cases {

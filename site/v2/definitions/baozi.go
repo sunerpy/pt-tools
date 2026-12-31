@@ -36,7 +36,8 @@ var BaoziDefinition = &v2.SiteDefinition{
 		},
 		Selectors: map[string]v2.FieldSelector{
 			// #welcome_text 一条是新版首页的用户链接（选择器照 PT-depiler（MIT）的包子定义），排在旧版的两条后面。
-			// id 的这一条放在最后那条「页面上第一个 userdetails.php 链接」前面：别人的链接排在前面时那条会取错人
+			// id 的这一条放在最后那条「页面上第一个 userdetails.php 链接」前面：顶栏前面有别人的普通链接时那条会取错人。
+			// 带 *_Name class 的别人链接挡不住（第一条在整页里找），要等拿到真实的新版首页再定顺序
 			"id": {
 				Selector: []string{
 					"a[href*='userdetails.php'][class*='Name']",
@@ -74,8 +75,8 @@ var BaoziDefinition = &v2.SiteDefinition{
 			//   1. 新版顶栏的 .userbar__bonus-value（#1006）：整格是数，数字中间可能夹着 <wbr>；
 			//   2. 旧版顶栏 #info_block 里「魔力值 ：」标签后面的数。#info_block 里有这个标签（a > span）才用它，
 			//      顶栏改成别的样子时轮到下一处；
-			//   3. 个人页的「魔力值」一行，顶栏两种写法都认不出时的后备。
-			// 取到的整格必须是数（第 2 处先截成标签后面的数），用户名和顶栏里别的数都不会被当成魔力值（#1006 的写法
+			//   3. 个人页的「魔力值」一行，顶栏两种写法都认不出时的后备（数后面可以跟着「[明细]」这类链接）。
+			// 取到的整格必须以数开头、后面只能是空白或链接（第 2 处先截成标签后面的数），用户名和顶栏里别的数都不会被当成魔力值（#1006 的写法
 			// 会把数字开头的用户名取成魔力值）。个人页上也有顶栏，同样先取顶栏，和首页取到的是同一个数。
 			// 最后不用 parseNumber：它把没取到变成 0，个人页在首页之后取，这个 0 会盖掉首页取到的数。
 			"bonus": {
@@ -88,7 +89,7 @@ var BaoziDefinition = &v2.SiteDefinition{
 				Filters: []v2.Filter{
 					{Name: "regexReplace", Args: []any{`<wbr\s*/?>`, ""}},
 					{Name: "regexReplace", Args: []any{`(?s)^.*?魔力值\s*[：:]\s*</span>\s*</a>\s*([\d.,]+).*$`, "$1"}},
-					{Name: "regex", Args: []any{`^(?:\s|&nbsp;)*(\d[\d.,]*)(?:\s|&nbsp;)*$`}},
+					{Name: "regex", Args: []any{`^(?:\s|\x{00a0}|&nbsp;)*(\d[\d.,]*)(?:\s|\x{00a0}|&nbsp;)*(?:<a\b[^>]*>[^<]*</a>(?:\s|\x{00a0}|&nbsp;)*)*$`}},
 					{Name: "regexReplace", Args: []any{`,`, ""}},
 				},
 			},
