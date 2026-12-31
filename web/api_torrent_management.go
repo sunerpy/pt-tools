@@ -1,13 +1,17 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/taskrecord"
@@ -85,6 +89,8 @@ type ArchiveTorrentResponse struct {
 type ResumeTorrentResponse struct {
 	Success bool   `json:"success"`
 	Message string `json:"message,omitempty"`
+	// Warning：下载器恢复了，但记录没有按预期改（没写成，或已经不是这一次的系统暂停），页面按提醒显示 Message
+	Warning bool `json:"warning,omitempty"`
 }
 
 // apiPausedTorrents 获取已暂停种子列表
@@ -395,6 +401,14 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无效的种子ID", http.StatusBadRequest)
 		return
 	}
+	// 同一条记录的恢复一个一个来：读记录、恢复下载器、核对并写记录、必要时停回去是一整段，两个恢复交错时
+	// 后一个的「停回去」会盖掉前一个刚做完的恢复（库里已恢复、下载器却暂停）
+	unlock, lockErr := resumeLocks.lock(r.Context(), id)
+	if lockErr != nil {
+		http.Error(w, "请求已取消，没有恢复", http.StatusServiceUnavailable)
+		return
+	}
+	defer unlock()
 
 	db := global.GlobalDB.DB
 
@@ -428,11 +442,19 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 
 	dl, err := acquireDownloader(r.Context(), dlMgr, torrent.DownloaderName)
 	if err != nil {
+		if r.Context().Err() != nil {
+			http.Error(w, "请求已取消，没有恢复", http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, "获取下载器失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	// 恢复下载
+	// 恢复下载：请求已经取消（用户放弃了）就不再发给下载器
+	if err := r.Context().Err(); err != nil {
+		http.Error(w, "请求已取消，没有恢复", http.StatusServiceUnavailable)
+		return
+	}
 	if err := dl.ResumeTorrent(torrent.DownloaderTaskID); err != nil {
 		http.Error(w, "恢复下载失败: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -457,9 +479,41 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 		updates["free_end_pause_overridden"] = true
 		message = "种子已恢复下载，免费结束的处理不再暂停它"
 	}
-	if err := db.Model(&torrent).Updates(updates).Error; err != nil {
-		global.GetSlogger().Errorf("更新种子恢复状态失败 (种子:%s): %v", torrent.Title, err)
-		// 下载器已恢复，即使数据库更新失败也返回成功
+	// 只改还是这一次暂停的那一份：读完记录以后这个种子又推送了一次（新加入时清掉暂停与手动恢复的标记）、
+	// 甚至又被暂停了一次，迟到的恢复不能把「手动恢复过」写到新的那一次上。事务里重读，暂停原因与暂停时间都对得上才改
+	var changed, warning bool
+	var cur models.TorrentInfo
+	txErr := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Select("id", "is_paused_by_system", "pause_reason", "paused_at", "downloader_name", "downloader_task_id").
+			First(&cur, torrent.ID).Error; err != nil {
+			return err
+		}
+		if !samePause(torrent, cur) {
+			return nil
+		}
+		res := tx.Model(&models.TorrentInfo{}).Where("id = ? AND is_paused_by_system = ?", torrent.ID, true).Updates(updates)
+		changed = res.RowsAffected > 0
+		return res.Error
+	})
+	if txErr != nil {
+		global.GetSlogger().Errorf("更新种子恢复状态失败 (种子:%s): %v", torrent.Title, txErr)
+		// 下载器已恢复，数据库没写成：照样返回成功，但不说「不再暂停」（记录没改，下一轮巡检可能再暂停它）
+		message = "种子已恢复下载，但记录没有写成，下一轮检查可能再次暂停它"
+		warning = true
+	} else if !changed && cur.IsPausedBySystem && cur.DownloaderName == torrent.DownloaderName &&
+		cur.DownloaderTaskID == torrent.DownloaderTaskID {
+		// 读完记录以后同一个任务又被系统暂停了一次（暂停原因或时间变了）：上面的恢复让它又跑起来了，
+		// 按新的这次暂停把它停回去，下载器与记录一致
+		warning = true
+		if err := dl.PauseTorrent(torrent.DownloaderTaskID); err != nil {
+			global.GetSlogger().Errorf("恢复期间种子又被暂停，停回去失败 (种子:%s): %v", torrent.Title, err)
+			message = "种子刚又被系统暂停了一次（" + cur.PauseReason + "），恢复让它又跑起来了，停回去失败，请在下载器里手动暂停"
+		} else {
+			message = "种子刚又被系统暂停了一次（" + cur.PauseReason + "），已按这次暂停停回去，没有改动"
+		}
+	} else if !changed {
+		message = "种子已恢复下载（这条记录已经不是这一次的系统暂停了，没有改动）"
+		warning = true
 	}
 
 	global.GetSlogger().Infof("已恢复暂停种子: %s (ID:%d)", torrent.Title, torrent.ID)
@@ -467,7 +521,74 @@ func (s *Server) apiResumeTorrent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, ResumeTorrentResponse{
 		Success: true,
 		Message: message,
+		Warning: warning,
 	})
+}
+
+// resumeLocks 让同一条记录的恢复按顺序进行；不同记录互不等待。用完的锁随即删掉，不随记录数增长。
+var resumeLocks = &keyedLock{m: map[uint64]*keyedEntry{}}
+
+// keyedLock 是按编号的锁：等锁时请求取消了就不再等（用户放弃以后排着的恢复不会接着执行）。
+type keyedLock struct {
+	mu sync.Mutex
+	m  map[uint64]*keyedEntry
+}
+
+type keyedEntry struct {
+	ch   chan struct{} // 容量 1：放得进去就是拿到了锁
+	refs int           // 正在用或等着用的请求数，为 0 时从表里删掉
+}
+
+func (k *keyedLock) lock(ctx context.Context, key uint64) (func(), error) {
+	k.mu.Lock()
+	e := k.m[key]
+	if e == nil {
+		e = &keyedEntry{ch: make(chan struct{}, 1)}
+		k.m[key] = e
+	}
+	e.refs++
+	k.mu.Unlock()
+	select {
+	case e.ch <- struct{}{}:
+		var once sync.Once
+		unlock := func() {
+			once.Do(func() {
+				<-e.ch
+				k.release(key, e)
+			})
+		}
+		// 取消与放锁同时发生时 select 随便挑一个：拿到了也再看一眼，已经取消就放回去
+		if err := ctx.Err(); err != nil {
+			unlock()
+			return nil, err
+		}
+		return unlock, nil
+	case <-ctx.Done():
+		k.release(key, e)
+		return nil, ctx.Err()
+	}
+}
+
+func (k *keyedLock) release(key uint64, e *keyedEntry) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	e.refs--
+	if e.refs == 0 && k.m[key] == e {
+		delete(k.m, key)
+	}
+}
+
+// samePause 判断重读的记录还是不是读到的那一次系统暂停：同一个下载器上的同一个任务，暂停原因、暂停时间都一样
+// （转移做种只改下载器与任务、不改暂停时间和原因）
+func samePause(read, cur models.TorrentInfo) bool {
+	if !cur.IsPausedBySystem || cur.PauseReason != read.PauseReason ||
+		cur.DownloaderName != read.DownloaderName || cur.DownloaderTaskID != read.DownloaderTaskID {
+		return false
+	}
+	if read.PausedAt == nil || cur.PausedAt == nil {
+		return read.PausedAt == nil && cur.PausedAt == nil
+	}
+	return read.PausedAt.Equal(*cur.PausedAt)
 }
 
 // apiTorrentManagementRouter 种子管理路由

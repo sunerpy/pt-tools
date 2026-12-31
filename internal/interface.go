@@ -42,3 +42,8 @@ type UnifiedPTSite interface {
 	// SiteGroup 返回站点分组标识
 	SiteGroup() models.SiteGroup
 }
+
+// idDownloader 是能按种子编号经站点下载的站点（UnifiedSiteImpl）：改过路由的站点的 RSS 用它，不用 RSS 给的下载地址。
+type idDownloader interface {
+	DownloadTorrentByID(ctx context.Context, torrentID, title, downloadDir string) (string, error)
+}

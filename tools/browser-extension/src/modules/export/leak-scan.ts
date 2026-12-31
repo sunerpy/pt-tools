@@ -1,4 +1,5 @@
 import type { CollectionSession } from "../../core/types";
+import { dlPhpKeyValues } from "../collector/sanitizer";
 import { type ExportFile, buildExportFiles } from "./zipper";
 
 /**
@@ -21,7 +22,49 @@ export interface LeakFinding {
 const LABELLED =
   /(?:passkey|pass_key|authkey|rsskey|torrent_?pass|密钥|秘钥)(?:[^A-Za-z0-9<]|<[^<>]{0,200}>){1,40}?([A-Za-z0-9]{16,128})(?![A-Za-z0-9])/gi;
 const DL_PATH = /\/dl\/\d+\/([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
-const PARAM = /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash)=([^&#"'\s<>\\]{8,})/gi;
+const PARAM =
+  /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash|cuhash)=([^&#"'\s<>\\]{8,})/gi;
+
+/**
+ * DirectLink 的兜底：不管 dl.php 和 k= 怎么编码（&amp;amp;、两次编码的 %253D、%6B、&#46;），同一个地址里
+ * dl.php 后面跟着 k 的长值就报出来。脱敏认得的写法已经换成 REMOVED，这里只拦脱敏认不出的写法，让用户确认。
+ * 中间只认地址里会有的 ASCII 字符（不含引号、尖括号、空白），正文里的中文、空格隔开的不算同一个地址；# 只在 &#38; 这类
+ * 实体里算，单独的 # 后面是片段（不发给站点），里面的 k 不报。
+ */
+const DL_PHP_LOOSE =
+  /(?:(?<=%(?:25)?(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\u00(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\x(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<![A-Za-z0-9_.-]))dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php(?:(?!&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);)(?:&#[xX]?0*(?:[1-9A-Fa-f][0-9A-Fa-f]{0,6})?;|[!$-&(-;=?-~])){0,400}?(?:^|[?&;]|&#0*(?:63|38);|&#[xX]0*(?:3[Ff]|26);|%(?:25)?(?:3[Ff]|26)|\\u00(?:3[Ff]|26)|\\x(?:3[Ff]|26))(?:k|%(?:25)?6[Bb]|\\u006[Bb])(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd])([A-Za-z0-9_\-]{8,})/gi;
+
+/**
+ * 正文、说明里的 DirectLink：dl.php? 后面隔着空格、中文说明再接「&amp; k=长值」（PHP 会去掉名字前面的空格）。脱敏按地址的
+ * 边界清，说明隔开、空行隔开的 k 可能认不出；这里不管边界，400 个字符以内（不越过尖括号、双引号、片段的 #，以及别的地址的 ?、
+ * &#63;）dl.php 后面的 k 长值都报出来，让用户确认
+ */
+const DL_PHP_PROSE =
+  /(?:(?<=%(?:25)?(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\u00(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<=\\x(?:2[0-9A-Ca-cFf]|3[A-Fa-f]|40|5[B-Eb-e]|60|7[B-Fb-f]))|(?<![A-Za-z0-9_.-]))dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php(?:\/|\\\/|%(?:25)?2[Ff])?(?:\?|%(?:25)?3[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)(?:(?!&(?:quot|#0*34|#[xX]0*22);)(?:&#(?!0*63;|[xX]0*3[Ff];)[xX]?0*(?:[1-9A-Fa-f][0-9A-Fa-f]{0,6})?;|[^<>#"?])){0,400}?(?:&(?:amp;)?|&#0*38;|&#[xX]0*26;|%(?:25)?26|\\u0026|\\x26)(?:\s|%20|\+|&nbsp;)*(?:k|%(?:25)?6[Bb]|\\u006[Bb]|\\x6[Bb]|&#0*107;?|&#[xX]0*6[Bb];?)(?:\[[^\]]{0,8}\])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;?|&#[xX]0*3[Dd];?|&equals;)([A-Za-z0-9_\-]{8,})/gi;
+
+/**
+ * 像真凭据的长 k（16 个字符以上）：dl.php? 后面 400 个字符以内、不越过尖括号和片段的 #，越过空行、引号和别的问号也报。脱敏在
+ * 边界拿不准的地方按长 k 取舍，这里兜底，让用户确认。先解开数字实体和 &amp;（&#63; 是问号、&#107; 是 k，不再算片段的 #），
+ * 再按原样的写法找，正则里没有会多种拆分的写法
+ */
+const DL_PHP_LONG =
+  /(?<![A-Za-z0-9_.-])dl(?:\.|%(?:25)?2[Ee])php(?:\/|\\\/|%(?:25)?2[Ff])?(?:\?|%(?:25)?3[Ff]|\\u003[Ff]|\\x3[Ff])[^<>#]{0,400}?(?:&|%(?:25)?26|\\u0026|\\x26)(?:\s|%(?:25)?20|%(?:25)?2[Bb]|%(?:25)?09|\+|\\u0020|\\x20|&nbsp;)*(?:k|%(?:25)?6[Bb]|\\u006[Bb]|\\x6[Bb])(?:\[[^\]]{0,8}\]|%(?:25)?5[Bb][^&=]{0,8}%(?:25)?5[Dd])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd])["'\x60]?([A-Za-z0-9_\-]{16,})/gi;
+
+/** 解开数字实体和 &amp;（只用来找 DL_PHP_LONG） */
+function decodeEntities(text: string): string {
+  // 先解开多套的 &amp;，&amp;#38k 才解得出 &k
+  return text
+    .replace(/&(?:amp;)+/gi, "&")
+    .replace(
+      /&#(?:[xX]0*([1-9A-Fa-f][0-9A-Fa-f]{0,5})|0*([1-9]\d{0,6}));?/g,
+      (raw, hex?: string, dec?: string) => {
+        const code = hex ? parseInt(hex, 16) : Number(dec);
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+      },
+    )
+    .replace(/&quot;|&apos;/gi, '"')
+    .replace(/&equals;/gi, "=");
+}
 
 /** 我们自己换上的占位值和测试夹具里的假值 */
 const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
@@ -44,6 +87,12 @@ export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
   for (const m of text.matchAll(LABELLED)) add("labelled", m[1]);
   for (const m of text.matchAll(DL_PATH)) add("dl_path", m[1]);
   for (const m of text.matchAll(PARAM)) add("param", m[1]);
+  // HDCiTY 的 DirectLink：dl.php?k=… 的 k 是通行证数据，和脱敏用同一套匹配（见 sanitizer 的 dlPhpKeyValues）
+  for (const value of dlPhpKeyValues(text)) if (value.length >= 8) add("param", value);
+  for (const m of text.matchAll(DL_PHP_LOOSE)) add("param", m[1]);
+  for (const m of text.matchAll(DL_PHP_PROSE)) add("param", m[1]);
+  if (/dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php/i.test(text))
+    for (const m of decodeEntities(text).matchAll(DL_PHP_LONG)) add("param", m[1]);
   return found.slice(0, MAX_PER_FILE);
 }
 

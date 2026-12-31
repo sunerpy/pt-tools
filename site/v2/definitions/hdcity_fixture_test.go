@@ -226,6 +226,14 @@ func testHDCityDetail(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "300357", item.ID)
 	assert.Equal(t, []string{""}, hs.query("/t-300357"))
+
+	// RSS 整理过的 guid（纯数字）和 <link> 对不上时按 guid 取：记录、资格、下载用同一个编号
+	hs2 := newHDCityServer(t, map[string]string{"/t-300357": hdcityDetailFixture})
+	fetcher2, ok := hs2.site(t).(v2.DetailFetcherProvider)
+	require.True(t, ok)
+	_, err = fetcher2.GetDetailFetcher().GetTorrentDetail(context.Background(), "300357", "https://hdcity.city/t-111", "")
+	require.NoError(t, err)
+	assert.Len(t, hs2.query("/t-300357"), 1, "按 guid 取，不按 <link> 的 111")
 }
 
 func testHDCityUserInfo(t *testing.T) {
@@ -421,4 +429,155 @@ func TestHDCity_Fixtures_NoSecrets(t *testing.T) {
 		RequireNoSecrets(t, name, data)
 		assert.NotContains(t, data, "dl.php?k=", "%s 不带 DirectLink 通行证链接", name)
 	}
+}
+
+// 详情页上别人贴的下载链接（简介、评论）：按「种子操作」里的按钮下载，不请求别的主机；页面上只有别处的链接时报错、
+// 也不去请求（1.7.0 发布前评审：通用规则会先在整页里找 download.php?id=，HDCiTY 的按钮是 download?id=）
+func TestHDCity_DownloadIgnoresForeignLinks(t *testing.T) {
+	var foreignHits int
+	var mu sync.Mutex
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		foreignHits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-bittorrent")
+		_, _ = w.Write([]byte(hdcityTorrentFile))
+	}))
+	defer foreign.Close()
+	// 站点的测试服务器在 127.0.0.1 上；别的主机用 localhost（主机名不同才认得出不是站点）
+	evil := strings.Replace(foreign.URL, "127.0.0.1", "localhost", 1) + "/download.php?id=1"
+	planted := `<div class="block"><div class="blocktitle">简介</div><div class="blockcontent"><a class="faqlink" href="` + evil + `">点这里下载</a></div></div>`
+
+	withBoth := strings.Replace(hdcityDetailFixture, `<div id="tdcontainer"`, planted+`<div id="tdcontainer"`, 1)
+	require.NotEqual(t, hdcityDetailFixture, withBoth)
+	hs := newHDCityServer(t, map[string]string{"/t-300357": withBoth, "/download": hdcityTorrentFile})
+	data, err := hs.site(t).Download(context.Background(), "300357")
+	require.NoError(t, err)
+	assert.Equal(t, hdcityTorrentFile, string(data))
+	assert.Equal(t, []string{"id=300357&cuhash=fixture0cuhash"}, hs.query("/download"))
+
+	onlyForeign := strings.Replace(withBoth, `href="download?id=300357&amp;cuhash=fixture0cuhash"`, `href="#"`, 1)
+	require.NotEqual(t, withBoth, onlyForeign)
+	hs2 := newHDCityServer(t, map[string]string{"/t-300357": onlyForeign})
+	_, err = hs2.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	// 按钮不在时不按通用规则在整页里找，简介里的链接根本不会被选中（选中了也会因为不在站点上被拒，见 site/v2 的路由测试）
+	assert.Contains(t, err.Error(), "no download URL")
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Zero(t, foreignHits, "不请求别的主机")
+}
+
+// 「种子操作」按钮的编号和这一页的种子对不上时不下载；按钮不在、只有简介里同站的 download?id=（可能是另一个种子）时
+// 也不拿它兜底（1.7.0 发布前评审第二轮）
+func TestHDCity_DownloadRejectsOtherTorrentLinks(t *testing.T) {
+	button := `href="download?id=300357&amp;cuhash=fixture0cuhash"`
+	mismatched := strings.Replace(hdcityDetailFixture, button, `href="download?id=999&amp;cuhash=fixture0cuhash"`, 1)
+	require.NotEqual(t, hdcityDetailFixture, mismatched)
+	hs := newHDCityServer(t, map[string]string{"/t-300357": mismatched, "/download": hdcityTorrentFile})
+	_, err := hs.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "不是要下的种子")
+	assert.Empty(t, hs.query("/download"), "不去下载别的种子")
+
+	// 按要下的编号（请求的 /t-<id>）核对，不只看页面隐藏的编号：隐藏编号缺了、或者也写成别的种子，都不下
+	hidden := `<input type="hidden" name="detail_torrent_id" value="300357" />`
+	require.Contains(t, mismatched, hidden)
+	for name, page := range map[string]string{
+		"隐藏编号缺了":         strings.Replace(mismatched, hidden, "", 1),
+		"隐藏编号也是别的种子":     strings.Replace(mismatched, hidden, `<input type="hidden" name="detail_torrent_id" value="999" />`, 1),
+		"编号写两次（站点取最后一个）": strings.Replace(hdcityDetailFixture, button, `href="download?id=300357&amp;id=999&amp;cuhash=fixture0cuhash"`, 1),
+		"第一个编号空着":        strings.Replace(hdcityDetailFixture, button, `href="download?id=&amp;id=999&amp;cuhash=fixture0cuhash"`, 1),
+	} {
+		hsx := newHDCityServer(t, map[string]string{"/t-300357": page, "/download": hdcityTorrentFile})
+		_, dlErr := hsx.site(t).Download(context.Background(), "300357")
+		require.Error(t, dlErr, name)
+		assert.Contains(t, dlErr.Error(), "不是要下的种子", name)
+		assert.Empty(t, hsx.query("/download"), name)
+	}
+	// 按钮的地址里没有编号：选择器只认 download?id=，选不到就是没有下载地址，也不请求
+	noID := strings.Replace(hdcityDetailFixture, button, `href="download?cuhash=fixture0cuhash"`, 1)
+	hsn := newHDCityServer(t, map[string]string{"/t-300357": noID, "/download": hdcityTorrentFile})
+	_, err = hsn.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	assert.Empty(t, hsn.query("/download"))
+
+	planted := `<div class="block"><div class="blocktitle">简介</div><div class="blockcontent"><a href="download?id=999&amp;cuhash=x">另一部</a></div></div>`
+	onlyPlanted := strings.Replace(strings.Replace(hdcityDetailFixture, button, `href="#"`, 1),
+		`<div id="tdcontainer"`, planted+`<div id="tdcontainer"`, 1)
+	require.Contains(t, onlyPlanted, planted)
+	hs2 := newHDCityServer(t, map[string]string{"/t-300357": onlyPlanted, "/download": hdcityTorrentFile})
+	_, err = hs2.site(t).Download(context.Background(), "300357")
+	require.Error(t, err)
+	assert.Empty(t, hs2.query("/download"), "简介里的链接不拿来兜底")
+}
+
+// 下载地址按核对过的参数重新拼：只带 id 与 cuhash；查询串解析不了、cuhash 写两次时不下（1.7.0 发布前评审第四轮）
+func TestHDCity_DownloadRebuildsVerifiedQuery(t *testing.T) {
+	button := `href="download?id=300357&amp;cuhash=fixture0cuhash"`
+	extra := strings.Replace(hdcityDetailFixture, button, `href="download?id=300357&amp;cuhash=fixture0cuhash&amp;id%5B%5D=999&amp;+id=999&amp;x=1"`, 1)
+	hs := newHDCityServer(t, map[string]string{"/t-300357": extra, "/download": hdcityTorrentFile})
+	data, err := hs.site(t).Download(context.Background(), "300357")
+	require.NoError(t, err)
+	assert.Equal(t, hdcityTorrentFile, string(data))
+	// id[]、+id（PHP 会去掉参数名前的空格，取最后一个）这类站点会当成 id 的写法都不发出去
+	assert.Equal(t, []string{"id=300357&cuhash=fixture0cuhash"}, hs.query("/download"), "只带核对过的 id 与 cuhash")
+
+	// 解析不了的那段可能就是 cuhash：错误（会写进日志）里不带地址
+	leaky := strings.Replace(hdcityDetailFixture, button, `href="download?id=300357&amp;cuhash=SECRETCU0001%zz"`, 1)
+	hsl := newHDCityServer(t, map[string]string{"/t-300357": leaky, "/download": hdcityTorrentFile})
+	_, leakErr := hsl.site(t).Download(context.Background(), "300357")
+	require.Error(t, leakErr)
+	assert.NotContains(t, leakErr.Error(), "SECRETCU0001")
+
+	for name, href := range map[string]string{
+		"查询串解析不了":    `href="download?id=300357&amp;cuhash=%zz"`,
+		"cuhash 写两次": `href="download?id=300357&amp;cuhash=a&amp;cuhash=b"`,
+	} {
+		page := strings.Replace(hdcityDetailFixture, button, href, 1)
+		hsx := newHDCityServer(t, map[string]string{"/t-300357": page, "/download": hdcityTorrentFile})
+		_, dlErr := hsx.site(t).Download(context.Background(), "300357")
+		require.Error(t, dlErr, name)
+		assert.Empty(t, hsx.query("/download"), name)
+	}
+}
+
+// 取详情：认不出编号时只认站点自己主机上的种子页；详情页上的编号是另一个种子时不用这页（订阅会按页面的编号去下载）
+func TestHDCity_DetailRequiresConfirmedID(t *testing.T) {
+	hs := newHDCityServer(t, map[string]string{"/t-300357": hdcityDetailFixture, "/t-7": hdcityDetailFixture})
+	fetcher, ok := hs.site(t).(v2.DetailFetcherProvider)
+	require.True(t, ok)
+	_, err := fetcher.GetDetailFetcher().GetTorrentDetail(context.Background(),
+		"0123456789abcdef0123456789abcdef01234567", "https://elsewhere.invalid/t-7?id=7", "")
+	require.ErrorIs(t, err, v2.ErrInvalidTorrentID, "别的主机上的同形链接不认")
+	assert.Empty(t, hs.query("/t-7"))
+
+	item, err := fetcher.GetDetailFetcher().GetTorrentDetail(context.Background(),
+		"0123456789abcdef0123456789abcdef01234567", "https://hdcity.city/t-300357", "")
+	require.NoError(t, err, "站点自己主机上的种子页认得")
+	assert.Equal(t, "300357", item.ID)
+
+	_, err = fetcher.GetDetailFetcher().GetTorrentDetail(context.Background(), "7", "", "")
+	require.ErrorIs(t, err, v2.ErrTorrentDetailUnavailable, "/t-7 返回的页面写着 300357：不用这页")
+}
+
+// 改过路由的站点认种子页、下载地址里的编号时只认站点地址里写的主机：同可注册域名的别的主机（leniter.org 下放静态文件、
+// DirectLink 的）不算（1.7.0 发布前评审第五轮）
+func TestHDCity_PageAndDownloadURLExactHost(t *testing.T) {
+	def := getHDCityDef(t)
+	for _, raw := range []string{"https://hdcity.city/t-5", "https://HDCity.Leniter.Org/t-5", "https://hdcity.work/t-5/"} {
+		id, ok := v2.ParseTorrentPageURL(def, raw)
+		assert.True(t, ok, raw)
+		assert.Equal(t, "5", id, raw)
+	}
+	for _, raw := range []string{"https://static.leniter.org/t-5", "https://leniter.org/t-5", "https://www.hdcity.work/t-5", "https://x.hdcity.city/t-5"} {
+		_, ok := v2.ParseTorrentPageURL(def, raw)
+		assert.False(t, ok, raw)
+	}
+	_, ok := v2.ParseDownloadURL(def, "https://hctres.leniter.org/download?id=5")
+	assert.False(t, ok)
+	id, ok := v2.ParseDownloadURL(def, "https://hdcity.city/download?id=5&cuhash=x")
+	assert.True(t, ok)
+	assert.Equal(t, "5", id)
 }

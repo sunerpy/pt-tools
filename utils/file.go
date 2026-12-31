@@ -97,6 +97,8 @@ var sensitiveParams = map[string]bool{
 	"credential":   true,
 	// playload 是 M-Team 签名下载地址跳转到的下载节点地址里加密的下载凭证（拼法照原样）
 	"playload": true,
+	// cuhash 是 HDCiTY 下载地址（/download?id=&cuhash=）里按用户签的下载凭证
+	"cuhash": true,
 }
 
 // secretPathSegment 是把 passkey 写在路径里的那一段（TTG 的 /dl/{id}/{passkey}、Unit3D 一类）：16 位以上的字母数字。

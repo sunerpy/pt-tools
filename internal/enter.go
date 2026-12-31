@@ -69,8 +69,9 @@ func SetSubscriptionOffer(f SubscriptionOfferFunc) {
 	subscriptionOfferF = f
 }
 
-// offerToSubscriptions 把 RSS 里取到详情的种子交给订阅。详情里没有种子编号时从 RSS 条目的链接里取（取不到用 GUID）。
-func offerToSubscriptions(site string, detail *v2.TorrentItem, feedItem *gofeed.Item) {
+// offerToSubscriptions 把 RSS 里取到详情的种子交给订阅。详情里没有种子编号时从 RSS 条目的链接里取（改过路由的站点按路由认，
+// 取不到用 GUID）。
+func offerToSubscriptions(site string, def *v2.SiteDefinition, detail *v2.TorrentItem, feedItem *gofeed.Item) {
 	subscriptionOfferMu.RLock()
 	f := subscriptionOfferF
 	subscriptionOfferMu.RUnlock()
@@ -82,7 +83,7 @@ func offerToSubscriptions(site string, detail *v2.TorrentItem, feedItem *gofeed.
 		it.SourceSite = site
 	}
 	if it.ID == "" && feedItem != nil {
-		if _, ref := extractTorrentRef(feedItem); ref != "" {
+		if ref := torrentRefFor(def, feedItem); ref != "" {
 			it.ID = ref
 		} else {
 			it.ID = feedItem.GUID

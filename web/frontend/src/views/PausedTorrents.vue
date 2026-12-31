@@ -302,8 +302,15 @@ async function resumeTorrent(torrent: PausedTorrent) {
     });
 
     const result = await pausedTorrentsApi.resume(torrent.id);
-    if (result.success) {
-      ElMessage.success(freeEnd ? "已恢复下载，免费结束的处理不再暂停它" : "已恢复下载");
+    if (result.success && result.warning) {
+      // 恢复了，但记录没写成或已经变了：照后端的说明提醒，不说「不再暂停」
+      ElMessage.warning(result.message || "已恢复下载，但记录没有改动");
+      await loadPausedTorrents();
+    } else if (result.success) {
+      // 以后端的说明为准：列表加载后暂停原因可能已经变了，按点击前的原因拼的话会说错
+      ElMessage.success(
+        result.message || (freeEnd ? "已恢复下载，免费结束的处理不再暂停它" : "已恢复下载"),
+      );
       await loadPausedTorrents();
     } else {
       ElMessage.error(result.message || "恢复失败");

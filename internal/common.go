@@ -363,13 +363,15 @@ func attemptDownloadWithContext(ctx context.Context, siteID, url, title, downloa
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP 状态码错误: %d", resp.StatusCode)
 	}
-	// 获取响应体字节
-	bodyBytes := resp.Bytes()
-	// 先计算种子的 torrentHash，确认响应体确实是合法 .torrent 后再落盘。
-	// 旧逻辑先写文件再算 hash，站点返回 HTML/JSON 错误页时会留下无效 .torrent，后续推送扫描反复报错。
+	return writeTorrentFile(resp.Bytes(), resp.StatusCode, title, downloadDir)
+}
+
+// writeTorrentFile 把下载到的种子文件写到 downloadDir/<title>.torrent，返回 info hash。先算 hash、确认是合法种子再落盘：
+// 旧逻辑先写文件再算 hash，站点返回 HTML/JSON 错误页时会留下无效 .torrent，后续推送扫描反复报错。
+func writeTorrentFile(bodyBytes []byte, status int, title, downloadDir string) (string, error) {
 	torrentHash, err := qbit.ComputeTorrentHash(bodyBytes)
 	if err != nil {
-		return "", fmt.Errorf("下载到的内容不是有效种子文件，无法解析 info hash: status=%d, size=%d, preview=%q, err=%w", resp.StatusCode, len(bodyBytes), invalidTorrentPreview(bodyBytes), err)
+		return "", fmt.Errorf("下载到的内容不是有效种子文件，无法解析 info hash: status=%d, size=%d, preview=%q, err=%w", status, len(bodyBytes), invalidTorrentPreview(bodyBytes), err)
 	}
 	// 创建下载目录
 	if err = os.MkdirAll(downloadDir, os.ModePerm); err != nil {
@@ -609,7 +611,7 @@ func downloadWorkerUnified(
 			}
 			snap := detailSnapshot(siteName, item.GUID, detail, requestedAt)
 			// 订阅也看 RSS 拉到的种子（不阻塞；对上了由订阅自己推送，和这里的过滤规则各管各的）
-			offerToSubscriptions(siteID, detail, item)
+			offerToSubscriptions(siteID, siteDef, detail, item)
 			dec := decideItem(title, detail, snap, gl, rssCfg, filterSvc, hasAssociatedRules, margin)
 			isFree, canFinished, detailTag, sizeGB := dec.isFree, dec.canFinished, dec.tag, dec.sizeGB
 			if dec.freeShort {
@@ -667,7 +669,7 @@ func downloadWorkerUnified(
 			if len(item.Categories) > 0 {
 				cat = strings.Join(item.Categories, "/")
 			}
-			_, detailRef := extractTorrentRef(item)
+			detailRef := torrentRefFor(siteDef, item)
 			now := time.Now()
 			facts := SnapshotColumns(snap)
 			facts["is_expired"] = promotionEnded(snap)
@@ -771,7 +773,21 @@ func downloadWorkerUnified(
 				stats.skipped.Add(1)
 				continue
 			}
-			hash, downloadErr := site.DownloadTorrent(torrentURL, fileBase, downloadPath)
+			var hash string
+			var downloadErr error
+			if siteDef != nil && siteDef.NexusRoutes != nil {
+				// 改过路由的站点按记录的编号经站点下载（详情页「种子操作」按钮、核对过编号），不用 RSS 给的地址：
+				// 资格是按这个编号取的详情，下载的就是这个种子
+				idl, ok := site.(idDownloader)
+				if !ok || !rssNumericGUID.MatchString(item.GUID) {
+					sLogger().Warnf("%s: 认不出 RSS 条目的种子编号（%s），不下载", title, item.GUID)
+					stats.skipped.Add(1)
+					continue
+				}
+				hash, downloadErr = idl.DownloadTorrentByID(ctx, item.GUID, fileBase, downloadPath)
+			} else {
+				hash, downloadErr = site.DownloadTorrent(torrentURL, fileBase, downloadPath)
+			}
 			if downloadErr != nil {
 				sLogger().Errorf("%s: 种子下载失败, %v", title, downloadErr)
 				stats.downloadFailed.Add(1)
@@ -1096,11 +1112,25 @@ func FetchAndDownloadFreeRSSUnified(ctx context.Context, m UnifiedPTSite, rssCfg
 	siteDef := v2.GetDefinitionRegistry().GetOrDefault(string(siteName))
 	var discarded int
 	for _, item := range feed.Items {
-		if len(item.Enclosures) == 0 && strings.TrimSpace(item.Link) == "" {
-			discarded++
-			continue
+		if siteDef != nil && siteDef.NexusRoutes != nil {
+			// 改过路由的站点只认站点的种子编号（guid、种子页、附件里认得出就行）：认不出时（guid 可能是别的主机上带凭据的
+			// 地址）不入库、不通知、不进日志；认得出就把 <link> 换成站点自己的种子页、去掉附件。下载按编号经站点取，
+			// RSS 给的地址（可能带 cuhash、passkey）不进通知、日志和库
+			item.GUID = strings.TrimSpace(rssItemGUID(siteDef, item))
+			if !rssNumericGUID.MatchString(item.GUID) {
+				discarded++
+				continue
+			}
+			item.Link = routedDetailURL(siteDef, item.GUID)
+			item.Links = nil // gofeed 把原始的 <link> 也放在这里
+			item.Enclosures = nil
+		} else {
+			if len(item.Enclosures) == 0 && strings.TrimSpace(item.Link) == "" {
+				discarded++
+				continue
+			}
+			item.GUID = rssItemGUID(siteDef, item)
 		}
-		item.GUID = rssItemGUID(siteDef, item)
 		select {
 		case <-ctxWithTimeout.Done():
 			sLogger().Info("任务被取消")
@@ -1111,7 +1141,7 @@ func FetchAndDownloadFreeRSSUnified(ctx context.Context, m UnifiedPTSite, rssCfg
 		}
 	}
 	if discarded > 0 {
-		sLogger().Warnf("[RSS] 站点=%s, RSS=%s, 丢弃 %d 个无下载链接条目", siteName, rssCfg.Name, discarded)
+		sLogger().Warnf("[RSS] 站点=%s, RSS=%s, 丢弃 %d 个无下载链接或认不出种子编号的条目", siteName, rssCfg.Name, discarded)
 	}
 	close(torrentChan)
 	wg.Wait()
@@ -1496,6 +1526,7 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 		if def.NexusRoutes == nil || rssNumericGUID.MatchString(guid) {
 			return item.GUID
 		}
+		// <link> 在前、附件与 guid 在后：取详情（按 <link>）与入库用同一个编号
 		for _, link := range append(rssItemLinks(item), guid) {
 			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
 				return id
@@ -1503,6 +1534,19 @@ func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 		}
 	}
 	return item.GUID
+}
+
+// routedDetailURL 是改过路由的站点上种子 id 的种子页地址（站点定义的第一个地址 + DetailPath）。
+func routedDetailURL(def *v2.SiteDefinition, id string) string {
+	base := ""
+	if len(def.URLs) > 0 {
+		base = strings.TrimRight(def.URLs[0], "/")
+	}
+	path, params := def.NexusRoutes.DetailURLPath(id)
+	if len(params) > 0 {
+		return base + path + "?" + params.Encode()
+	}
+	return base + path
 }
 
 // rssNumericGUID 认纯数字的 guid（已经是站点的种子编号）。
@@ -1517,6 +1561,26 @@ func rssItemLinks(item *gofeed.Item) []string {
 		}
 	}
 	return links
+}
+
+// torrentRefFor 是 RSS 条目的种子编号（详情编号、通知、交给订阅）。改过路由的站点（HDCiTY）只用一个编号：
+// 整理过的 guid（rssItemGUID，纯数字）；还没整理时按站点自己的种子页地址认（/t-101?id=202 是 101），认不出为空，
+// 不用别的主机上的同形链接。别的站点照 extractTorrentRef。
+func torrentRefFor(def *v2.SiteDefinition, item *gofeed.Item) string {
+	if item == nil {
+		return ""
+	}
+	if def != nil && def.NexusRoutes != nil {
+		if rssNumericGUID.MatchString(strings.TrimSpace(item.GUID)) {
+			return strings.TrimSpace(item.GUID)
+		}
+		if id, ok := v2.ParseTorrentPageURL(def, item.Link); ok {
+			return id
+		}
+		return ""
+	}
+	_, ref := extractTorrentRef(item)
+	return ref
 }
 
 func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {
@@ -1541,7 +1605,8 @@ func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {
 }
 
 // rssNoticeTorrentID 是 RSS 通知（「全部」与「匹配」）用的种子编号：事件字段 torrent_id、通知记录的 torrent_id 列
-// （也是去重唯一键的一部分）、「立即下载」按钮回站点取种子用的都是它。先从 <link> 取（extractTorrentRef）；取不到时看 guid，
+// （也是去重唯一键的一部分）、「立即下载」按钮回站点取种子用的都是它。先按 torrentRefFor 取（改过路由的站点按站点自己的
+// 种子页认，别的站点从 <link> 取）；取不到时看 guid，
 // guid 不是地址（纯数字的编号、NexusPHP 的 info hash、UUID）时原样用，与原来相同。
 // guid 是地址时不原样用：它可能是带 passkey、torrent_pass、rsskey 的下载地址（没有 <link> 只有附件、<link> 是列表页时就会
 // 退到这里），原样用就跟着事件发到通知通道、存进通知记录。依次取：站点定义认得出的下载地址或种子页里的编号
@@ -1552,7 +1617,7 @@ func rssNoticeTorrentID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
 	}
-	if _, ref := extractTorrentRef(item); ref != "" {
+	if ref := torrentRefFor(def, item); ref != "" {
 		return ref
 	}
 	guid := strings.TrimSpace(item.GUID)
@@ -1564,6 +1629,10 @@ func rssNoticeTorrentID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	}
 	if v2.IsTorrentPageLink(def, guid) {
 		return item.GUID
+	}
+	// 改过路由的站点（HDCiTY）不按通用取法认：同可注册域名下别的主机上的同形链接，编号不是站点的种子编号（见 torrentRefFor）
+	if def != nil && def.NexusRoutes != nil {
+		return ""
 	}
 	if _, ref := extractTorrentRef(&gofeed.Item{Link: guid}); ref != "" {
 		return ref

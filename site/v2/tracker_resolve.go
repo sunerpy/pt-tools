@@ -331,11 +331,15 @@ func IsTorrentPageLink(def *SiteDefinition, raw string) bool {
 	return true
 }
 
+// belongsToSite 判断 host 是不是站点的主机：与站点地址、tracker 主机里的任一个相同，或同属一个可注册域名。
+// 改过路由的站点（HDCiTY）只认相同的主机：同可注册域名下还有放静态文件、DirectLink 的别的主机，
+// 那些地址里的编号不是站点的种子编号（与驱动的 isSiteHost 一致）。
 func belongsToSite(def *SiteDefinition, host string) bool {
 	domain := domainKey(host)
+	exact := def != nil && def.NexusRoutes != nil
 	for _, raw := range siteHostSources(def) {
 		h := hostOf(raw)
-		if h != "" && (h == host || domainKey(h) == domain) {
+		if h != "" && (h == host || (!exact && domainKey(h) == domain)) {
 			return true
 		}
 	}

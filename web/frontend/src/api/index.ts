@@ -1757,6 +1757,8 @@ export interface DeletePausedResponse {
 export interface ResumeTorrentResponse {
   success: boolean;
   message?: string;
+  /** 下载器恢复了，但记录没有按预期改（没写成，或已经不是这一次的系统暂停）：按提醒显示 message */
+  warning?: boolean;
 }
 
 export interface ArchiveTorrent {

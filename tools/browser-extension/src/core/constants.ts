@@ -842,13 +842,68 @@ const IPV6_PATTERN: RegExp = (() => {
   return new RegExp(`(?<![\\w:])(?:${forms.join("|")})(?:%[0-9a-z]+)?(?![\\w:])`, "gi");
 })();
 
+/** NexusPHP 的登录 Cookie：值按名字清 */
+const C_SECURE_NAMES = ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl", "c_secure_login"];
+/** 实体写的引号 */
+const C_SECURE_QUOTE = String.raw`(?:&quot;|&#0*34;|&#[xX]0*22;|&apos;|&#0*39;|&#[xX]0*27;)`;
+/**
+ * 值本身：到分号、空白、尖括号、引号、反引号、反斜杠为止（JSON 里转义的 \/ 算值里的），不以 , ) } ] 开头
+ * （"c_secure_pass=",b="x" 的引号是字符串的收尾）。Cookie 值里可以有 &（ab&cd、页面里写成
+ * ab&amp;cd），后面接着「名字=」、&#…、引号实体时是地址里的分隔符或收尾（c_secure_uid=42&sort=title、42&amp;sort=、V&quot;），
+ * 值到此为止
+ */
+const C_SECURE_VALUE = String.raw`(?![,)}\]])(?:[^;\s<>"'\x60\\&]|\\\/|&amp;(?!quot;|apos;|#|[\w.%[\]-]{1,40}=)|&(?!amp;|quot;|apos;|lt;|gt;|#|[\w.%[\]-]{1,40}=))+`;
+
+/**
+ * c_secure_* 的值：引号（原样、实体、转义的 \" \'、\u0022、\x22，反引号）包着的整个换掉，引号里前后可以有空格；没有收尾引号时换到值的结尾。
+ * 引号后面紧跟 + : ? | & ) , ; ] } 这类运算符、又不是「引号 值 引号」时是脚本里字符串的收尾（"c_secure_pass=" + encodeURIComponent(v)、
+ * member?"c_secure_pass=":"guest"、"c_secure_pass="||x 原样留着；拼的是字面值时下面的规则只换值）；"+值" 这种引号里以 + 开头的
+ * 值照样换掉
+ */
+/**
+ * 引号后面的运算符之后不像一个引号包着的值。像值的是 6 个字符以上（不含空白、括号以外的分隔符号）、最后一个不是 +、再接（可以
+ * 隔着空格的）收尾引号："+值"、"+Base64+中间也有加号=="、":值(v2)"、"&amp;值"。变量和表达式最后是「+ 引号」或者里面有 [ { 空格：
+ * +user.pass+"、+String(user.id)+"、+session["user"]+"、||name;
+ */
+const C_SECURE_NOT_VALUE = String.raw`(?![^\s"'\x60<>[\]{}]{6,}(?<!\+)\s*["'\x60])`;
+
+function cSecurePattern(name: string): RegExp {
+  const q = C_SECURE_QUOTE;
+  const v = C_SECURE_VALUE;
+  return new RegExp(
+    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*(?:[+:?|),;\]}]|&(?![A-Za-z]+;|#))${C_SECURE_NOT_VALUE})` +
+      String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|` +
+      String.raw`(\\u00(?:22|27)|\\x(?:22|27))\s*${v}\s*\1|\x60\s*${v}\s*\x60|(?:${q}|["']|\\["']|\\u00(?:22|27)|\\x(?:22|27))?${v})`,
+    "gi",
+  );
+}
+
 export const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   { pattern: /passkey=[a-f0-9]{16,}/gi, replacement: "passkey=REMOVED" },
   { pattern: /PHPSESSID=[a-f0-9]+/gi, replacement: "PHPSESSID=REMOVED" },
-  { pattern: /c_secure_uid=[^;]+/gi, replacement: "c_secure_uid=REMOVED" },
-  { pattern: /c_secure_pass=[^;]+/gi, replacement: "c_secure_pass=REMOVED" },
-  { pattern: /c_secure_tracker_ssl=[^;]+/gi, replacement: "c_secure_tracker_ssl=REMOVED" },
-  { pattern: /c_secure_login=[^;]+/gi, replacement: "c_secure_login=REMOVED" },
+  ...C_SECURE_NAMES.map((name) => ({
+    pattern: cSecurePattern(name),
+    replacement: `${name}=REMOVED`,
+  })),
+  // 字符串拼接（"c_secure_pass="+"值"、`c_secure_pass=`+'值'）：只换值，引号和加号留着，脚本还能解析
+  {
+    pattern: new RegExp(
+      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=)((?:["'\x60]|\\["'])\s*\+\s*\\?["'\x60])` +
+        C_SECURE_VALUE,
+      "gi",
+    ),
+    replacement: "$1$2REMOVED",
+  },
+  // 值包在标签里（c_secure_pass=<b>值</b>、<code>值; path=/</code>、<a href="#">值</a>、<td>值</td>）：只换值，标签留着。
+  // <br>、<hr>、<img> 这类空元素后面是下一行文字，<button>、<select> 里是控件的文字，都不是值；<textarea> 里是字段的值，照样换
+  {
+    pattern: new RegExp(
+      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<(?!(?:br|hr|img|input|wbr|meta|link|area|base|col|embed|source|track|param|button|select|option|svg)\b)[A-Za-z][\w-]{0,15}(?:\s[^<>]{0,100})?>\s*){1,3}(?:(?:${C_SECURE_QUOTE}|["'])\s*)?)` +
+        C_SECURE_VALUE,
+      "gi",
+    ),
+    replacement: "$1$2REMOVED",
+  },
   { pattern: /[\w.-]+@[\w.-]+\.\w{2,}/g, replacement: "user@example.com" },
   // IPv6 放在 IPv4 前面：::ffff:192.0.2.1 这类整个换掉
   { pattern: IPV6_PATTERN, replacement: "::1" },

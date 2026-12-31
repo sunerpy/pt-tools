@@ -48,13 +48,17 @@ type FreeEndMonitor struct {
 	// inFlight 记录正在处理的种子：独立定时器与周期巡检可能同时拿到同一个到期种子，
 	// 只让先到的那个处理，避免重复暂停、删除和改写状态。
 	inFlight map[uint]struct{}
-	wg       sync.WaitGroup
-	running  bool
+	// rerun 是处理期间又到点、被跳过的记录：那次处理结束时再处理一次
+	rerun   map[uint]models.TorrentInfo
+	wg      sync.WaitGroup
+	running bool
 	// 每小时最多记录一条缺少时区的示例，避免启动加载和周期巡检重复提醒。
 	zoneWarnedAt time.Time
 	// pauseConfirmWait 是暂停以后回读状态的间隔（测试里改短）
 	pauseConfirmWait time.Duration
 	notifier         *MonitorNotifier
+	// beforeReschedule 只给测试用：到点处理改期前调用，模拟处理期间别处登记的预约
+	beforeReschedule func()
 }
 
 // freeEndNotifySource 是免费结束监控告警在通知日志里的来源。
@@ -210,22 +214,48 @@ func NewFreeEndMonitor(db *gorm.DB, downloaderMgr *downloader.DownloaderManager)
 
 // beginProcessing 占用种子的处理权；已有协程在处理时返回 false。
 func (m *FreeEndMonitor) beginProcessing(id uint) bool {
+	return m.beginProcessingOrRerun(models.TorrentInfo{ID: id})
+}
+
+// beginProcessingOrRerun 取得这条记录的处理权；正在处理时在同一次加锁里记下补跑（rec 是到点时手里的记录），
+// 由那次处理结束时的 endProcessing 接着做。判断与记下补跑分两次加锁的话，中间那次处理可能已经结束、没看到补跑
+func (m *FreeEndMonitor) beginProcessingOrRerun(rec models.TorrentInfo) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.inFlight == nil {
 		m.inFlight = make(map[uint]struct{})
 	}
-	if _, busy := m.inFlight[id]; busy {
+	if _, busy := m.inFlight[rec.ID]; busy {
+		if m.rerun == nil {
+			m.rerun = make(map[uint]models.TorrentInfo)
+		}
+		m.rerun[rec.ID] = rec
 		return false
 	}
-	m.inFlight[id] = struct{}{}
+	delete(m.rerun, rec.ID) // 这次处理会读最新的记录，之前记下的补跑不用了
+	m.inFlight[rec.ID] = struct{}{}
 	return true
 }
 
+// endProcessing 结束一条记录的处理。处理期间这条记录又到点了（RSS 把免费期改短、计时器立刻触发，那次因为正在处理
+// 直接返回）：这里马上再处理一次，按库里最新的记录办；不然那个已经触发过的计时器不会再响，要等周期巡检。
 func (m *FreeEndMonitor) endProcessing(id uint) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.inFlight, id)
+	again, ok := m.rerun[id]
+	if !ok {
+		return
+	}
+	delete(m.rerun, id)
+	if m.ctx.Err() != nil {
+		return // 已经停止：下次启动时按记录重新预约
+	}
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		m.handleFreeEndedTorrent(again)
+	}()
 }
 
 func (m *FreeEndMonitor) advanceDuration() time.Duration {
@@ -343,7 +373,9 @@ func (m *FreeEndMonitor) ScheduleTorrent(torrent models.TorrentInfo) {
 		delete(m.pendingTasks, torrent.ID)
 	}
 
-	m.scheduleAtLocked(torrent, deadline)
+	if !m.scheduleAtLocked(torrent, deadline) {
+		return
+	}
 	global.GetSlogger().Infof("[FreeEndMonitor] 已调度种子 %s (ID:%d) 的免费结束监控，将在 %v 后检查",
 		torrent.Title, torrent.ID, time.Until(deadline))
 }
@@ -370,23 +402,47 @@ func stopTask(task *monitorTask) {
 	}
 }
 
-func (m *FreeEndMonitor) scheduleTask(torrent models.TorrentInfo) {
+// scheduleTask 按当前的提前量登记这条记录，登记了返回 true（监控已停止时不登记）。
+func (m *FreeEndMonitor) scheduleTask(torrent models.TorrentInfo) bool {
 	adv := m.advanceDuration()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.scheduleTaskLockedWithAdvance(torrent, adv)
+	return m.scheduleTaskLockedWithAdvance(torrent, adv)
 }
 
-func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInfo, advance time.Duration) {
+// scheduleTaskLockedWithAdvance 按提前量登记这条记录（调用方持有 mu），登记了返回 true。
+func (m *FreeEndMonitor) scheduleTaskLockedWithAdvance(torrent models.TorrentInfo, advance time.Duration) bool {
 	deadline := pauseDeadline(torrent, advance)
 	if deadline.IsZero() {
-		return
+		return false
 	}
-	m.scheduleAtLocked(torrent, deadline)
+	return m.scheduleAtLocked(torrent, deadline)
 }
 
-// scheduleAtLocked 在 deadline 处理这条记录（调用方持有 mu）。到时处理函数会重读记录，不用这里的结构体判断。
-func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline time.Time) {
+// rescheduleLocked 给到期处理里的改期与重试用（调用方持有 mu）：这条记录的计时器已经在处理开始时停掉、从表里删了，
+// 表里还有预约说明是处理期间别处（RSS 刷新资格、推送）按更新的记录登记的。那个预约不晚于 deadline 就留着它
+// （到时处理函数会重读记录，早到无害；按这里读到的旧记录换掉它，缩短了的免费期会被推迟到下一轮巡检），
+// 否则停掉它再按 deadline 登记。返回实际生效的处理时刻；监控已停止时第二个返回值为 false。
+func (m *FreeEndMonitor) rescheduleLocked(torrent models.TorrentInfo, deadline time.Time) (time.Time, bool) {
+	if old, exists := m.pendingTasks[torrent.ID]; exists {
+		// 不晚于 deadline 的留着，到点了的也留着：它的回调要么还在等锁、马上就跑，要么已经跑过、因为这次处理正在进行
+		// 记下了补跑（beginProcessingOrRerun），这次处理结束时接着做。停掉它的话，还在等锁的回调看到已取消就直接返回了
+		if !old.deadline.After(deadline) {
+			return old.deadline, m.ctx.Err() == nil
+		}
+		stopTask(old)
+	}
+	if !m.scheduleAtLocked(torrent, deadline) {
+		return time.Time{}, false
+	}
+	return deadline, true
+}
+
+// scheduleAtLocked 在 deadline 处理这条记录（调用方持有 mu），登记了返回 true。到时处理函数会重读记录，不用这里的结构体判断。
+func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline time.Time) bool {
+	if m.ctx.Err() != nil {
+		return false // 已经停止（stopTimers）：停止时还在跑的处理（重试、改期）不再登记新的计时器
+	}
 	delay := max(time.Until(deadline), 0)
 
 	ctx, cancel := context.WithCancel(m.ctx)
@@ -413,6 +469,7 @@ func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline t
 
 	m.pendingTasks[torrent.ID] = task
 	global.GetSlogger().Debugf("已调度种子 %s (ID:%d) 的免费结束监控，将在 %v 后检查", torrent.Title, torrent.ID, delay)
+	return true
 }
 
 func (m *FreeEndMonitor) CancelTorrent(torrentID uint) {
@@ -633,8 +690,9 @@ func (m *FreeEndMonitor) rescheduleMissingFutureTorrents(cutoff time.Time) {
 		if _, exists := m.pendingTasks[t.ID]; exists {
 			continue
 		}
-		m.scheduleTaskLockedWithAdvance(t, adv)
-		rescheduled++
+		if m.scheduleTaskLockedWithAdvance(t, adv) {
+			rescheduled++
+		}
 	}
 	m.mu.Unlock()
 
@@ -665,14 +723,20 @@ func (m *FreeEndMonitor) pendingTaskIDs() []uint {
 // handleFreeEndedTorrent 处理到了暂停时间的种子。登记时的结构体只用来找记录：处理前重读，
 // 不再归监控管（关了到期暂停、已暂停、已完成）就不动，免费延长了就按新的结束时间重新预约。
 func (m *FreeEndMonitor) handleFreeEndedTorrent(scheduled models.TorrentInfo) {
-	if !m.beginProcessing(scheduled.ID) {
-		global.GetSlogger().Debugf("[FreeEndMonitor] 种子正在处理中，跳过 (种子:%s, ID:%d)", scheduled.Title, scheduled.ID)
+	if !m.beginProcessingOrRerun(scheduled) {
+		// 正在处理：已经记下补跑，那次处理结束时按最新的记录再处理一次（见 endProcessing）
+		global.GetSlogger().Debugf("[FreeEndMonitor] 种子正在处理中，处理完再看一次 (种子:%s, ID:%d)", scheduled.Title, scheduled.ID)
 		return
 	}
 	defer m.endProcessing(scheduled.ID)
 
+	// 表里这条记录的预约停掉再删（周期巡检触发时它可能是别处刚登记、还没到点的那个）：处理完要改期时再登记一个，
+	// 同一条记录不会同时挂着两个计时器
 	m.mu.Lock()
-	delete(m.pendingTasks, scheduled.ID)
+	if task, exists := m.pendingTasks[scheduled.ID]; exists {
+		stopTask(task)
+		delete(m.pendingTasks, scheduled.ID)
+	}
 	m.mu.Unlock()
 
 	var torrent models.TorrentInfo
@@ -687,8 +751,17 @@ func (m *FreeEndMonitor) handleFreeEndedTorrent(scheduled models.TorrentInfo) {
 	adv := m.advanceDuration()
 	if deadline := pauseDeadline(torrent, adv); deadline.After(time.Now()) {
 		// 免费延长了（或提前量改小了）：按记录里现在的处理时刻重新预约
-		m.scheduleTask(torrent)
-		global.GetSlogger().Infof("[FreeEndMonitor] 种子 %s 的处理时刻变晚了，改在 %s 处理", torrent.Title, deadline.Format(time.DateTime))
+		// 用上面算好的时刻登记（不再读一次提前量），日志写的就是实际生效的时刻；表里已有更早的预约（处理期间 RSS 按
+		// 更新的记录登记的）就留着它
+		if m.beforeReschedule != nil {
+			m.beforeReschedule()
+		}
+		m.mu.Lock()
+		at, scheduled := m.rescheduleLocked(torrent, deadline)
+		m.mu.Unlock()
+		if scheduled {
+			global.GetSlogger().Infof("[FreeEndMonitor] 种子 %s 的处理时刻变晚了，改在 %s 处理", torrent.Title, at.Format(time.DateTime))
+		}
 		return
 	}
 	advanced := adv > 0
@@ -1018,13 +1091,16 @@ func (m *FreeEndMonitor) markRetry(torrent models.TorrentInfo, errMsg string) {
 	retry := torrent
 	retry.FreeEndFailures = failures
 	m.mu.Lock()
-	if old, exists := m.pendingTasks[torrent.ID]; exists {
-		stopTask(old)
-	}
-	m.scheduleAtLocked(retry, now.Add(freeEndBackoff(failures)))
+	at, scheduled := m.rescheduleLocked(retry, now.Add(freeEndBackoff(failures)))
 	m.mu.Unlock()
+	if !scheduled {
+		// 监控已经停止：不再重试，下次启动时按记录重新预约
+		global.GetSlogger().Warnf("[FreeEndMonitor] 种子 %s 到期处理失败（第 %d 次），监控已停止，没有安排重试: %s",
+			torrent.Title, failures, errMsg)
+		return
+	}
 	global.GetSlogger().Warnf("[FreeEndMonitor] 种子 %s 到期处理失败（第 %d 次），%v 后重试: %s",
-		torrent.Title, failures, freeEndBackoff(failures), errMsg)
+		torrent.Title, failures, max(time.Until(at), 0).Round(time.Second), errMsg)
 }
 
 // alertPauseFailing 发一次「到期暂停一直没成功」的告警，同一个免费期只发一次。
