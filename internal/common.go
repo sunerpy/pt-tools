@@ -524,6 +524,12 @@ func downloadWorkerUnified(
 	}
 	margin := SafetyMarginFor(gl.FreeEndAdvanceMinutes)
 
+	// 「全部」通知里的详情页按访问站点用的地址拼，这一轮读一次
+	var noticeBase string
+	if rssCfg.NotifyMode == "all" || rssCfg.NotifyMode == "both" {
+		noticeBase = rssNoticeBaseURL(siteName)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -582,6 +588,7 @@ func downloadWorkerUnified(
 							FeedItem:  item,
 							SiteName:  string(siteName),
 							TorrentID: torrentRef,
+							DetailURL: rssNoticeDetailURL(siteDef, noticeBase, item, torrentRef),
 						})
 					}
 				}
@@ -1532,4 +1539,31 @@ func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {
 		}
 	}
 	return siteName, ""
+}
+
+// rssNoticeDetailURL 是「全部」通知里给的种子详情页：按站点定义与种子编号拼（v2.TorrentPageURL，与驱动给的详情页同一种写法）；
+// 拼不出时 guid 像是站点上的详情页地址就用它（v2.IsTorrentPageLink）；都不行时为空，通知里不写链接。
+// 不用 RSS 条目的 <link> 与附件：它们常是带凭据的下载地址（IPTorrents 是 /download.php/{id}/{文件名}.torrent?torrent_pass=…，
+// NexusPHP 的订阅选了下载链接时是 download.php?id=…&passkey=…），发到通知通道、写进通知记录就把凭据交出去了。
+func rssNoticeDetailURL(def *v2.SiteDefinition, baseURL string, item *gofeed.Item, torrentID string) string {
+	if link, ok := v2.TorrentPageURL(def, baseURL, torrentID); ok {
+		return link
+	}
+	if item != nil && v2.IsTorrentPageLink(def, item.GUID) {
+		return strings.TrimSpace(item.GUID)
+	}
+	return ""
+}
+
+// rssNoticeBaseURL 是拼详情页用的站点地址：首选地址或站点设置里的地址（与取详情时访问站点的地址相同）；
+// 读不到时为空，按站点定义的第一个地址拼。只读地址，不读凭据。
+func rssNoticeBaseURL(siteName models.SiteGroup) string {
+	if global.GlobalDB == nil || global.GlobalDB.DB == nil {
+		return ""
+	}
+	addr, _, err := core.NewConfigStore(global.GlobalDB).SiteRegistrationAddress(siteName)
+	if err != nil {
+		return ""
+	}
+	return addr
 }

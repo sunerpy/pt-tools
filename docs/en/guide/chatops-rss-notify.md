@@ -96,10 +96,11 @@ ChatOps → RSS notification log (RSS 通知日志) shows, for every notificatio
 
 ### All new torrents (brief)
 
-Every new item in the feed triggers a notification with the title and link from the feed itself. **The details page is not read**, so the information is brief.
+Every new item in the feed triggers a notification with the title and publish time from the feed and a link to the torrent's details page. **The details page is not read**, so the information is brief.
 
 - **When it fires**: the moment the feed brings in an `<item>`
-- **Data**: the feed's fields only (title, link, pubDate)
+- **Data**: the feed's fields only (title, pubDate; the torrent ID comes from link and guid)
+- **Link**: the torrent's details page, built from the site and the torrent ID, not the feed's link. On many sites the feed's link and enclosure are download URLs that carry your passkey (IPTorrents adds `torrent_pass`), and sending them as they are would hand the credential to the notification channel. When no details page can be built (pt-tools has no definition for the site, or the site's details page cannot be built from the ID alone, as on FireFly and Rousi, and the guid is not a details page on the site), the link line is left out
 - **No extra requests to the site**: the details page is not read, which saves your request allowance
 - **For**: ratio builders, and anyone who likes to glance at everything new
 

@@ -231,6 +231,106 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 	return "", false
 }
 
+// TorrentPageURL 拼种子在站点网页上的详情页地址（通知里给人点开用），写法与各驱动搜索、取详情时给的 TorrentItem.URL 相同：
+// NexusPHP 按站点定义的详情路径（NexusRoutes.DetailURLPath：HDCiTY 是 /t-{id}，没写时是 /details.php?id={id}，这里不带 hit），
+// HDDolby 是 /details.php?id={id}，IPTorrents 是 /t/{id}，TTG 是 /t/{id}/，猪猪与 M-Team 是网页地址上的 /detail/{id}。
+// baseURL 是访问站点用的地址（首选地址或站点设置里的地址），空时用站点定义的第一个地址；定义里另有网页地址（WebURL）的
+// 站点用网页地址（它们的 baseURL 是接口地址）。地址只取协议、主机与路径，不带用户名密码、参数与 #。
+// 种子编号不是纯数字、地址不是 http(s)，或者拼不出可靠的详情页时返回 false：FireFly 视频区与音乐区的详情页不同，只凭编号
+// 分不出；Rousi 的详情页用 UUID；Gazelle、Unit3D 与 ColaPT 的网页详情页没有核实。
+func TorrentPageURL(def *SiteDefinition, baseURL, torrentID string) (string, bool) {
+	torrentID = strings.TrimSpace(torrentID)
+	if def == nil || !numericID.MatchString(torrentID) {
+		return "", false
+	}
+	base := strings.TrimSpace(baseURL)
+	if def.WebURL != "" {
+		base = def.WebURL
+	} else if base == "" && len(def.URLs) > 0 {
+		base = def.URLs[0]
+	}
+	root, ok := pageRoot(base)
+	if !ok {
+		return "", false
+	}
+	switch def.Schema {
+	case SchemaNexusPHP:
+		path, params := def.NexusRoutes.DetailURLPath(torrentID)
+		// hit=1 是站点列表上的链接带的「记一次点击」，给人点开的地址不替站点记
+		params.Del("hit")
+		if len(params) > 0 {
+			return root + path + "?" + params.Encode(), true
+		}
+		return root + path, true
+	case SchemaHDDolby:
+		return root + "/details.php?id=" + torrentID, true
+	case SchemaIPTorrents:
+		return root + "/t/" + torrentID, true
+	case SchemaTTG:
+		return root + "/t/" + torrentID + "/", true
+	case SchemaPigGo:
+		if def.WebURL != "" {
+			return root + "/detail/" + torrentID, true
+		}
+	case SchemaMTorrent:
+		// ColaPT 也是 mTorrent 架构，但用自己的驱动，网页上的详情页没有核实
+		if def.WebURL != "" && def.CreateDriver == nil {
+			return root + "/detail/" + torrentID, true
+		}
+	}
+	return "", false
+}
+
+// pageRoot 是拼网页地址用的站点根：只留协议、主机与路径（去掉结尾的 /）；不是 http(s) 地址时返回 false。
+func pageRoot(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false
+	}
+	return u.Scheme + "://" + u.Host + strings.TrimRight(u.EscapedPath(), "/"), true
+}
+
+// torrentPageParams 是详情页地址里认得的查询参数：种子编号与 NexusPHP 的 hit。别的参数都可能是凭据
+// （passkey、torrent_pass、rsskey、sign、token……），带了就不认。
+var torrentPageParams = map[string]bool{"id": true, "tid": true, "torrentid": true, "torrent_id": true, "hit": true}
+
+// IsTorrentPageLink 报告 raw 能不能当种子详情页地址给人看（TorrentPageURL 拼不出时看 RSS 条目的 guid 用）。只按地址的样子判断：
+// 要是这个站点主机上的 http(s) 地址，不带用户名密码与 #，路径不是首页；不能是下载地址（ParseDownloadURL 认得出的、路径里
+// 有一段含 download 或 rss、以 dl 开头，或者以 .torrent 结尾的都不算）；查询参数只能是种子编号一类（见 torrentPageParams）。
+func IsTorrentPageLink(def *SiteDefinition, raw string) bool {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if def == nil || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || u.Fragment != "" {
+		return false
+	}
+	if !belongsToSite(def, strings.ToLower(u.Hostname())) {
+		return false
+	}
+	if _, ok := ParseDownloadURL(def, raw); ok {
+		return false
+	}
+	path := strings.ToLower(strings.Trim(u.EscapedPath(), "/"))
+	if path == "" || strings.HasSuffix(path, ".torrent") {
+		return false
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if strings.Contains(seg, "download") || strings.Contains(seg, "rss") || strings.HasPrefix(seg, "dl") {
+			return false
+		}
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for k := range q {
+		if !torrentPageParams[strings.ToLower(k)] {
+			return false
+		}
+	}
+	return true
+}
+
 func belongsToSite(def *SiteDefinition, host string) bool {
 	domain := domainKey(host)
 	for _, raw := range siteHostSources(def) {

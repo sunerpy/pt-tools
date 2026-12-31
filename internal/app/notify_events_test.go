@@ -18,9 +18,11 @@ import (
 // RSS 的两种通知带上事件，内置的标题与正文和原来逐字节相同
 func TestRSSPayloadsCarryEvents(t *testing.T) {
 	pub := time.Date(2026, 10, 12, 8, 0, 0, 0, time.Local)
+	// 链接来自 RSS 管线拼好的 DetailURL，不看条目的 <link>（这里给的是带 passkey 的下载地址）
 	got := renderAllPayload(RSSItemEvent{
 		RSS: &models.RSSConfig{Name: "HDTime 电影"}, SiteName: "hdtime", TorrentID: "300101",
-		FeedItem: &gofeed.Item{Title: "Fake.Movie", PublishedParsed: &pub, Link: "https://hdtime.org/details.php?id=300101"},
+		FeedItem:  &gofeed.Item{Title: "Fake.Movie", PublishedParsed: &pub, Link: "https://hdtime.org/download.php?id=300101&passkey=FAKE_TEST_PASSKEY"},
+		DetailURL: "https://hdtime.org/details.php?id=300101",
 	})
 	assert.Equal(t, "Fake.Movie", got.Title)
 	assert.Equal(t, "🆕 [hdtime] Fake.Movie\n\n📅 2026-10-12 08:00\n🔗 https://hdtime.org/details.php?id=300101", got.Text)

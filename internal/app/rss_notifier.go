@@ -23,6 +23,8 @@ type RSSItemEvent struct {
 	FeedItem  *gofeed.Item
 	SiteName  string
 	TorrentID string
+	// DetailURL 是 RSS 管线按站点定义与种子编号拼好的种子详情页（拼不出时为空）。通知里的链接只用它
+	DetailURL string
 }
 
 type RSSFilteredEvent struct {
@@ -388,13 +390,15 @@ func renderAllPayload(ev RSSItemEvent) renderedNotice {
 	} else if ev.FeedItem.Published != "" {
 		pubStr = ev.FeedItem.Published
 	}
-	text := fmt.Sprintf(
-		"🆕 [%s] %s\n\n📅 %s\n🔗 %s",
-		ev.SiteName, title, pubStr, ev.FeedItem.Link,
-	)
+	// 链接只用拼好的详情页（DetailURL），不用 RSS 条目的 <link>：IPTorrents 等站点的 <link> 是带 torrent_pass、passkey 的
+	// 下载地址，写进正文与事件就发到了外部通道，也存进了通知记录。拼不出详情页时不写链接这一行
+	text := fmt.Sprintf("🆕 [%s] %s\n\n📅 %s", ev.SiteName, title, pubStr)
+	if ev.DetailURL != "" {
+		text += "\n🔗 " + ev.DetailURL
+	}
 	return renderedNotice{Title: title, Text: text, Event: notify.NewEvent(notify.EventRSSNew, time.Now(), map[string]any{
 		"site": ev.SiteName, "rss": rssName(ev.RSS), "torrent_title": title, "torrent_id": ev.TorrentID,
-		"link": ev.FeedItem.Link, "published": pubStr,
+		"link": ev.DetailURL, "published": pubStr,
 	})}
 }
 
