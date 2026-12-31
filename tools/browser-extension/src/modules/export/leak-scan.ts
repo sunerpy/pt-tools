@@ -44,10 +44,26 @@ const DL_PHP_PROSE =
 
 /**
  * 像真凭据的长 k（16 个字符以上）：dl.php? 后面 400 个字符以内、不越过尖括号和片段的 #，越过空行、引号和别的问号也报。脱敏在
- * 边界拿不准的地方按长 k 取舍，这里兜底，让用户确认
+ * 边界拿不准的地方按长 k 取舍，这里兜底，让用户确认。先解开数字实体和 &amp;（&#63; 是问号、&#107; 是 k，不再算片段的 #），
+ * 再按原样的写法找，正则里没有会多种拆分的写法
  */
 const DL_PHP_LONG =
-  /(?<![A-Za-z0-9_.-])dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php(?:\/|\\\/|%(?:25)?2[Ff])?(?:\?|%(?:25)?3[Ff]|\\u003[Ff]|\\x3[Ff]|&#0*63;|&#[xX]0*3[Ff];)[^<>#]{0,400}?(?:&(?:amp;)*|&#0*38;|&#[xX]0*26;|%(?:25)?26|\\u0026|\\x26)(?:\s|%20|\+|&nbsp;)*(?:k|%(?:25)?6[Bb]|\\u006[Bb]|\\x6[Bb]|&#0*107;?|&#[xX]0*6[Bb];?)(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;?|&#[xX]0*3[Dd];?|&equals;)([A-Za-z0-9_\-]{16,})/gi;
+  /(?<![A-Za-z0-9_.-])dl(?:\.|%(?:25)?2[Ee])php(?:\/|\\\/|%(?:25)?2[Ff])?(?:\?|%(?:25)?3[Ff]|\\u003[Ff]|\\x3[Ff])[^<>#]{0,400}?(?:&|%(?:25)?26|\\u0026|\\x26)(?:\s|%(?:25)?20|%(?:25)?2[Bb]|%(?:25)?09|\+|\\u0020|\\x20|&nbsp;)*(?:k|%(?:25)?6[Bb]|\\u006[Bb]|\\x6[Bb])(?:\[[^\]]{0,8}\]|%(?:25)?5[Bb][^&=]{0,8}%(?:25)?5[Dd])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd])["'\x60]?([A-Za-z0-9_\-]{16,})/gi;
+
+/** 解开数字实体和 &amp;（只用来找 DL_PHP_LONG） */
+function decodeEntities(text: string): string {
+  // 先解开多套的 &amp;，&amp;#38k 才解得出 &k
+  return text
+    .replace(/&(?:amp;)+/gi, "&")
+    .replace(
+      /&#(?:[xX]0*([1-9A-Fa-f][0-9A-Fa-f]{0,5})|0*([1-9]\d{0,6}));?/g,
+      (raw, hex?: string, dec?: string) => {
+        const code = hex ? parseInt(hex, 16) : Number(dec);
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+      },
+    )
+    .replace(/&quot;|&apos;/gi, '"');
+}
 
 /** 我们自己换上的占位值和测试夹具里的假值 */
 const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
@@ -74,7 +90,8 @@ export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
   for (const value of dlPhpKeyValues(text)) if (value.length >= 8) add("param", value);
   for (const m of text.matchAll(DL_PHP_LOOSE)) add("param", m[1]);
   for (const m of text.matchAll(DL_PHP_PROSE)) add("param", m[1]);
-  for (const m of text.matchAll(DL_PHP_LONG)) add("param", m[1]);
+  if (/dl(?:\.|%(?:25)?2[Ee]|&#0*46;|&#[xX]0*2[Ee];)php/i.test(text))
+    for (const m of decodeEntities(text).matchAll(DL_PHP_LONG)) add("param", m[1]);
   return found.slice(0, MAX_PER_FILE);
 }
 

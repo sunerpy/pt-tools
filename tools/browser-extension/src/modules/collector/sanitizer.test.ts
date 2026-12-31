@@ -2787,3 +2787,110 @@ describe("DirectLink：边界拿不准时按 k 的值取舍", () => {
     ).toEqual([]);
   });
 });
+
+// 第二十四轮评审（两路）：只读复制框；<wbr> 断开的链接文字；引号里以 + 开头的 Cookie 值；值以 + 开头的长 k；长 k 后面单引号值
+// 收尾以后的 d、u；Title?&d=；括号里嵌着第二个 dl.php；JSON 里第二个空行；字符串里只有一个双引号、反引号；onclick 属性；
+// 三元运算符和 || 后面的 Cookie 名；最后一个参数的值包在引号里；k%5B%5D；&#63; 写的问号；JSON 说明里的相对链接；长 k 的各种写法；
+// 标签跳过、括号两遍扫描的平方耗时
+describe("DirectLink：第二十四轮", () => {
+  const H = "https://tracker.example";
+  const K = "SampleKey24680ACEGIKMOQ";
+  const D = "SampleData4821";
+  const U = "SampleUser7451";
+  const C = "SampleCookie13579AB";
+  const leaks = (out: string): boolean => [K, D, U, C].some((v) => out.includes(v));
+  it.each([
+    ["只读复制框", `<label>c_secure_pass=<textarea readonly>${C}</textarea></label>`],
+    [
+      "<wbr> 在 k 后面",
+      `<p><a href="${H}/dl.php?k=${K}&amp;d=${D}">${H}/dl.php?k=${K}<wbr>&amp;d=${D}&amp;u=${U}</a></p>`,
+    ],
+    [
+      "<wbr> 在 k 前面",
+      `<p><a href="${H}/dl.php?k=${K}&amp;d=${D}">${H}/dl.php?d=${D}&amp;<wbr>k=${K}</a></p>`,
+    ],
+    ["引号里以 + 开头的 Cookie 值", `<pre>Cookie: c_secure_pass="+${C}"; theme=dark</pre>`],
+    ["值以 + 开头的长 k", `<p>5' ${H}/dl.php?d=${D}&amp;k='+${K}'</p>`],
+    ["长 k 后面值以 + 开头的 d", `<p>5' ${H}/dl.php?k=${K}&amp;d='+${D}'</p>`],
+    [
+      "长 k 后面单引号值收尾",
+      `<p>${H}/dl.php?k=${K}&amp;n='Pilot',Part2&amp;d=${D}&amp;u=${U}</p>`,
+    ],
+    ["Title?&d=", `<p>${H}/dl.php?k=${K}&amp;n=Movie Title?&amp;d=${D}&amp;u=${U}</p>`],
+    [
+      "括号里嵌着第二个 dl.php",
+      `[link](${H}/dl.php?k=${K}&n='a)'&next=/dl.php?id=7&d=${D}&u=${U})`,
+    ],
+    ["括号里值嵌着 dl.php", `[x](${H}/dl.php?k=${K}&amp;n='a/dl.php?b)'&amp;d=${D})`],
+    ["最后一个参数的值包在引号里", `<pre>DirectLink: ${H}/dl.php?d=${D}&amp;k="${K}"</pre>`],
+    ["最后一个参数是引号里的 d", `<pre>DirectLink: ${H}/dl.php?k=${K}&amp;d="${D}"</pre>`],
+    ["实体引号里的最后一个参数", `<p>${H}/dl.php?d=${D}&amp;k=&quot;${K}&quot;</p>`],
+    ["k%5B%5D", `<p>27" ${H}/dl.php?n=27"&amp;k%5B%5D=${K}&amp;d=${D}</p>`],
+    ["&#63; 写的问号", `<pre>${H}/dl.php?d=${D}\n\n说明&#63; 示例 &amp;k=${K}</pre>`],
+    ["长 k 写成 %2Bk", `<p>${H}/dl.php?n='x',&amp;%2Bk=${K}&amp;d=${D}</p>`],
+    ["长 k 写成 \\u0020k", `<p>27" ${H}/dl.php?n=27"&amp;\\u0020k=${K}&amp;d=${D}</p>`],
+  ])("%s", (_name, raw) => {
+    const out = sanitizeHtml(raw);
+    expect(leaks(out)).toBe(false);
+    expect(scanTextForLeaks("page.html", out)).toEqual([]);
+  });
+
+  it("JSON 里两个空行之间隔着长 k", () => {
+    const u = `${H}/dl.php?d=${D}\n\n说明 &k=${K}\n\n说明 &u=${U}`;
+    expect(leaks(sanitizeJsonText(JSON.stringify({ u })))).toBe(false);
+  });
+
+  it("页面地址里编码的括号链接", () => {
+    const inner = `[link](${H}/dl.php?k=${K}&n='a)'&next=/dl.php?id=7&d=${D}&u=${U})`;
+    expect(leaks(sanitizeUrl(`${H}/detail?r=${encodeURIComponent(inner)}`))).toBe(false);
+  });
+
+  it.each([
+    [
+      "字符串里只有一个双引号",
+      `const inch='"';const menu=["Download /dl.php?id=1",{query:"view=list&k=sort"}];`,
+    ],
+    [
+      "反引号字符串里的双引号",
+      'const inch=`"`;const menu=["Download /dl.php?id=1",{query:"view=list&k=sort"}];',
+    ],
+    [
+      "双引号字符串里的撇号",
+      `const suffix="'";const menu=['Download /dl.php?id=1',{query:'view=list&k=sort'}];`,
+    ],
+    [
+      "onclick 里的脚本",
+      `<button onclick='render(["Download /dl.php?id=1",{query:"view=list&k=sort"}])'>Menu</button>`,
+    ],
+    [
+      "onclick 里实体写的引号",
+      `<button onclick="render([&quot;Download /dl.php?id=1&quot;,{query:&quot;view=list&amp;k=sort&quot;}])">Menu</button>`,
+    ],
+    ["三元运算符后面的 Cookie 名", `const name=member?"c_secure_pass=":"guest";`],
+    ["|| 前面的 Cookie 名", `const x="c_secure_pass="||defaultName;`],
+  ])("原样留着：%s", (_name, raw) => {
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it("JSON 说明里的相对链接留着", () => {
+    const note = "/dl.php?id=1 search?view=list&k=sort";
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ note }))).note).toBe(note);
+  });
+
+  it.each([
+    [
+      "属性里很多下载地址",
+      () => sanitizeHtml(`<div data-options='[${'"Get /dl.php?id=1",'.repeat(10_000)}"x"]'></div>`),
+    ],
+    [
+      "标签属性里很多单引号",
+      () => sanitizeHtml(`<a title='${"' /dl.php?n=\"x\",'".repeat(11_000)}'>`),
+    ],
+    ["括号里很多单引号收尾", () => sanitizeHtml("(/dl.php?n='x',(".repeat(12_500))],
+    ["页面地址里很多括号", () => sanitizeUrl(`https://h/x?${"(/dl.php?n='x',(".repeat(12_500)}`)],
+  ])("不卡住：%s", (_name, run) => {
+    const t0 = performance.now();
+    run();
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+});

@@ -154,7 +154,8 @@ const OPENERS: readonly { open: string; close: string }[] = [
   // 括号只在后面紧跟着地址开头、又没在路径里配对时算（url(/dl.php…)、[x](https://…)）；/a(b)/dl.php 里的不算
   { open: "(", close: ")" },
 ];
-const PLAIN_END = /[\s<>]/g;
+/** 正文里地址的结尾：空白、尖括号；<wbr> 只是换行的机会，地址照样接着（…dl.php?k=…<wbr>&amp;d=…） */
+const PLAIN_END = /\s|<(?!wbr\s*\/?>)|(?<!<wbr\s*\/?)>/gi;
 /**
  * 没有引号包着时，最后一个「&名字=」后面的双引号（或转义的 \"、&quot;）也是地址的结尾：「"复制 https://…dl.php?k=…";var b」。
  * 引号后面还有「&名字=」（d=&quot;x&quot;&amp;k=…）时引号在地址里
@@ -198,14 +199,33 @@ const TAG_START = /^<\/?[A-Za-z!][\w:-]*(?=[\s/>])/;
 /** DirectLink 自己的一个字母的参数名：k、d、u、v、c、t，也认 %64、%2564、\u0064、\x64 这类写法（PHP 会解开） */
 const DL_LETTER = String.raw`(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6])|\\u00(?:6[34Bb]|7[4-6])|\\x(?:6[34Bb]|7[4-6]))`;
 /** 括号里认的实体引号（只看开头） */
-const PAREN_QUOTE_ENTITY = /^&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);/;
+const PAREN_QUOTE_ENTITY = /^(?:&(?:quot|apos|#0*3[49]|#[xX]0*2[27]);|%(?:25)?2[27])/;
 /**
  * 看起来是真凭据的 k 参数：分隔符（原样、实体、%26、\u0026）、k（也认 %6B、实体）、等号，再跟 16 个字符以上的长值。边界拿不准的
  * 地方（引号是不是字符串收尾、空行后面是不是另一段）用它取舍：后面有这样的长 k 就当成同一个地址一起清；k=sort、k=title 这类
  * 短词留着
  */
-const LONG_KEY_PARAM =
-  /(?:&(?:amp;)*|&#0*38;|&#[xX]0*26;|%(?:25)?26|\\u0026|\\x26)(?:\s|%20|\+|&nbsp;)*(?:k|%(?:25)?6[Bb]|\\u006[Bb]|\\x6[Bb]|&#0*107;|&#[xX]0*6[Bb];)(?:\[[^\]]{0,8}\])?(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|&#0*61;|&#[xX]0*3[Dd];|&equals;)[\w%~.+/=-]{16}/gi;
+// 实体写法前面可以多套几层 &amp;（&amp;#38k=），分号可以没有
+const LONG_ENT = (body: string): string => String.raw`&(?:amp;)*#${body}`;
+const LONG_KEY_PARAM = new RegExp(
+  String.raw`(?:\?|%(?:25)?3[Ff]|&(?:amp;)*(?!#|nbsp;|equals;)|${LONG_ENT("0*38;?")}|${LONG_ENT("[xX]0*26;?")}|%(?:25)?26|\\u0026|\\x26)` +
+    String.raw`(?:\s|%(?:25)?20|%(?:25)?2[Bb]|%(?:25)?09|\+|\\u0020|\\x20|${LONG_ENT("0*32;?")}|&(?:amp;)*nbsp;)*` +
+    String.raw`(?:k|%(?:25)?6[Bb]|\\u006[Bb]|\\x6[Bb]|${LONG_ENT("0*107;?")}|${LONG_ENT("[xX]0*6[Bb];?")})` +
+    String.raw`(?:\[[^\]]{0,8}\]|%(?:25)?5[Bb][^&=]{0,8}%(?:25)?5[Dd])?` +
+    String.raw`(?:=|%(?:25)?3[Dd]|\\u003[Dd]|\\x3[Dd]|${LONG_ENT("0*61;?")}|${LONG_ENT("[xX]0*3[Dd];?")}|&(?:amp;)*equals;)` +
+    String.raw`(?:["'\x60]|\\["']|&(?:amp;)*(?:quot|apos);|${LONG_ENT("0*3[49];?")})?[\w%~.+/=-]{16}`,
+  "gi",
+);
+const LONG_KEY_PARAM_ONE = new RegExp(LONG_KEY_PARAM.source, "i");
+/** DirectLink 自己的参数（原文里的写法）：已经有长 k 的地址后面还有它们时，拿不准的引号不当收尾 */
+const DL_LETTER_RAW =
+  /(?:&(?:amp;)*|&#0*38;|&#[xX]0*26;|%(?:25)?26|\\u0026|\\x26)(?:\s|%20|\+)*(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6]))(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%(?:25)?3[Dd]|&#0*61;)/gi;
+/** 以 DirectLink 自己的一个字母的参数名加等号结尾（解开实体以后） */
+const ENDS_WITH_DL_LETTER_EQ =
+  /(?:^|[?&;])(?:[kduvct]|%(?:25)?(?:6[34Bb]|7[4-6]))(?:\[[^\]]{0,8}\])?(?:=|%(?:25)?3[Dd])$/i;
+/** 最后一个参数的值包在引号里（…&k="长值"）：值后面紧跟引号，再后面是空白、尖括号或结尾 */
+const QUOTED_LAST_VALUE =
+  /^(?!\s)[^\s<>"]{1,2048}?(?:"|&quot;|&#0*34;|&#[xX]0*22;|\\")(?=[\s<>]|$)/;
 /** 尖括号：往后找长 k 时不越过它 */
 const ANGLE = /[<>]/g;
 /** 实体写的双引号（只看开头） */
@@ -217,9 +237,11 @@ const DL_LETTER_START = new RegExp(
 );
 /** 解开实体以后的 DirectLink 自己的参数（k、d、u、v、c、t，前面是分隔符） */
 const DL_LETTER_PARAM = new RegExp(
-  String.raw`(?:&|%26|\\u0026|\\x26)(?:%20|\+|\s)*${DL_LETTER}(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`,
+  String.raw`(?:&|%26|\\u0026|\\x26)(?:%(?:25)?20|%(?:25)?2[Bb]|%(?:25)?09|\+|\s|\\u0020|\\x20)*${DL_LETTER}(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])`,
   "i",
 );
+/** 以分隔符开头、接着 DirectLink 自己的参数（&d=、& k=、%26%20u=）的一串 */
+const SEP_THEN_DL_LETTER = new RegExp(`^${DL_LETTER_PARAM.source}`, "i");
 const DECODED_PARAM =
   /(?:&|%26|\\u0026|\\x26)(?:%20|\+|\s)*(?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}){1,40}(?:\[[^\]]{0,8}\]|%5[Bb][^&=]{0,8}%5[Dd])?(?:=|%3[Dd]|\\u003[Dd]|\\x3[Dd])/i;
 /** 地址里不会有的：尖括号、换行。紧挨在地址字符后面的引号，收尾之前出现了这些就不算包着地址的 */
@@ -355,6 +377,10 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
   const findQuoteBreak = forward(QUOTE_BREAK);
   const findOuterAmp = forward(OUTER_AMP);
   const findLongKey = forward(LONG_KEY_PARAM);
+  // 「这一段前面有没有长 k」单独一个缓存：和往后找的那个交替用会每次都重新扫到结尾
+  const findLongKeyBehind = forward(new RegExp(LONG_KEY_PARAM.source, "gi"));
+  const findLetterParam = forward(DL_LETTER_RAW);
+  const findParenDl = forward(/\((?:[a-z][a-z0-9+.-]{0,31}:\/\/[^\s()<>]*?|[\w/.~%-]*?)dl\.php/gi);
   const findAngle = forward(ANGLE);
   // from 到 limit 之间有没有像真凭据的长 k（见 LONG_KEY_PARAM）
   const longKeyAhead = (from: number, limit: number): boolean => {
@@ -371,15 +397,52 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     const at = text.slice(from, limit).search(PLAIN_QUOTE_ONE);
     return at === -1 ? -1 : from + at;
   };
-  // 这一行里某个位置之前还没收尾的字符串：原样的 "、转义的 \"、实体写的 &quot;、单引号各算各的奇偶。换行处重新算；HTML 标签
-  // 整个跳过（属性里的引号不算）；夹在两个字母、数字中间的撇号（it's、André's、O'Brien）不算。从前往后算一遍，每 2048 个字符
-  // 记一个位置，往回查时从最近记下的位置接着算
-  type QuoteState = { pos: number; dq: number; esc: number; ent: number; sq: number };
+  // 这一行里某个位置之前还没收尾的字符串，按脚本的规矩算：在双引号字符串里只有双引号收尾，单引号、反引号同理（'"'、`"` 里的
+  // 双引号不算）；转义的 \"、实体写的 &quot; 另算奇偶。换行处重新算；夹在两个字母数字中间的撇号（it's、André's、O'Brien）
+  // 不算。HTML 标签整个跳过（属性里的引号不算）；要找的位置在标签里时，从那个属性值的开头重新算（onclick='…"…"…'）。
+  // 从前往后算一遍，每 2048 个字符记一个位置，往回查时从最近记下的位置接着算；每个标签的结尾只找一次
+  type QuoteState = {
+    pos: number;
+    str: string; // 正在哪一种字符串里（" ' `，或 ""）
+    esc: number;
+    ent: number;
+    tag: boolean; // 正在一个标签里一个字一个字地看（要找的位置在这个标签里）
+    aq: string; // 标签里正在哪一种引号包着的属性值里
+  };
   const QUOTE_STEP = 2048;
-  const marks: QuoteState[] = [{ pos: 0, dq: 0, esc: 0, ent: 0, sq: 0 }];
+  const marks: QuoteState[] = [{ pos: 0, str: "", esc: 0, ent: 0, tag: false, aq: "" }];
   let last = marks[0];
+  const tagEnds = new Map<number, number>(); // 标签开头 → 它的 >（-1：不是标签）
+  const tagEndAt = (at: number): number => {
+    let end = tagEnds.get(at);
+    if (end === undefined) {
+      end = -1;
+      const t = TAG_START.exec(text.slice(at, at + 64));
+      if (t) {
+        // 到这个标签的 > 为止（属性值里的 > 不算；中间又有 < 就不算标签）
+        let quote = "";
+        for (let k = at + t[0].length; k < text.length; k++) {
+          const c = text[k];
+          if (quote) {
+            if (c === quote) quote = "";
+          } else if (c === '"' || c === "'") quote = c;
+          else if (c === ">") {
+            end = k;
+            break;
+          } else if (c === "<") break;
+        }
+      }
+      tagEnds.set(at, end);
+    }
+    return end;
+  };
   const isWordChar = (c: string | undefined): boolean =>
     c !== undefined && /[\p{L}\p{N}_]/u.test(c);
+  // 夹在两个字母数字中间的撇号（it's、O'Brien）；紧跟在等号后面的（n='x'、%3D'x'）是引号
+  const isApostrophe = (at: number): boolean =>
+    isWordChar(text[at - 1]) &&
+    isWordChar(text[at + 1]) &&
+    !/(?:=|%(?:25)?3[Dd])$/.test(text.slice(Math.max(0, at - 5), at));
   const stringStateAt = (pos: number): QuoteState => {
     let lo = 0;
     let hi = marks.length - 1;
@@ -390,14 +453,31 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     }
     // 上一次算到的位置在最近的记号和 pos 之间时从那里接着算
     const from = last.pos <= pos && last.pos >= marks[lo].pos ? last : marks[lo];
-    let { pos: i, dq, esc, ent, sq } = from;
+    let { pos: i, str, esc, ent, tag, aq } = from;
     const recording = lo === marks.length - 1;
     while (i < pos) {
       if (recording && i >= marks[marks.length - 1].pos + QUOTE_STEP)
-        marks.push({ pos: i, dq, esc, ent, sq });
+        marks.push({ pos: i, str, esc, ent, tag, aq });
       const c = text[i];
+      if (tag && !aq) {
+        // 标签里、属性值外面：等号后面的引号是属性值的开头，从那里重新算
+        if (c === ">") tag = false;
+        else if ((c === '"' || c === "'") && /=\s*$/.test(text.slice(Math.max(0, i - 8), i))) {
+          aq = c;
+          str = "";
+          esc = ent = 0;
+        }
+        i++;
+        continue;
+      }
+      if (tag && c === aq) {
+        aq = "";
+        i++;
+        continue;
+      }
       if (c === "\n") {
-        dq = esc = ent = sq = 0;
+        str = "";
+        esc = ent = 0;
       } else if (c === "\\") {
         if (text[i + 1] === '"') esc ^= 1;
         i += 2;
@@ -409,26 +489,29 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           i += e[0].length;
           continue;
         }
-      } else if (c === "<" && !isWordChar(text[i - 1])) {
+      } else if (c === "<" && !tag && !isWordChar(text[i - 1])) {
         // 脚本里的 a<b 不是标签
-        const t = TAG_START.exec(text.slice(i, i + 64));
-        if (t) {
-          // 到这个标签的 > 为止（中间又有 < 就不算标签）
-          let k = i + t[0].length;
-          while (k < text.length && text[k] !== ">" && text[k] !== "<") k++;
-          if (text[k] === ">") {
-            i = k + 1;
+        const end = tagEndAt(i);
+        if (end !== -1) {
+          if (end < pos) {
+            i = end + 1;
             continue;
           }
+          tag = true;
+          aq = "";
+          i++;
+          continue;
         }
-      } else if (c === '"') {
-        dq ^= 1;
-      } else if (c === "'" && !(isWordChar(text[i - 1]) && isWordChar(text[i + 1]))) {
-        sq ^= 1;
+      } else if (str) {
+        if (c === str) str = "";
+      } else if (c === '"' || c === "`") {
+        str = c;
+      } else if (c === "'" && !isApostrophe(i)) {
+        str = c;
       }
       i++;
     }
-    last = { pos: i, dq, esc, ent, sq };
+    last = { pos: i, str, esc, ent, tag, aq };
     return last;
   };
   // 这个引号（原样的 "、\"、实体、单引号）是不是在收尾这一行里前面开始的同一种字符串
@@ -436,8 +519,8 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
     const state = stringStateAt(q);
     if (text[q] === "\\") return state.esc === 1;
     if (text[q] === "&") return state.ent === 1;
-    if (text[q] === "'") return state.sq === 1;
-    return state.dq === 1;
+    if (text[q] === "'") return state.str === "'";
+    return state.str === '"';
   };
   const findNextDl = forward(new RegExp(DL_PHP_START.source, "gi"));
   const nextDlPhp = (from: number): number => {
@@ -550,18 +633,25 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
       const limit = Math.min(wholeValue ? text.length : plainEnd(queryStart), stop);
       // track：认引号包着的值；值的引号到 limit 都没配上时（n='abc)）不认值再扫一遍
       const scanParen = (track: boolean): number => {
-        // 认值的这一遍不越过下一个 dl.php：值里藏着的 ) 让深度回不到 0 时，很多这样的串连在一起也不至于每一段都扫到底
-        const until = track ? Math.min(limit, nextDlPhp(queryStart)) : limit;
+        // 两遍都不越过下一个括号包着的 dl.php 地址（(/dl.php、(https://…/dl.php）：值里藏着的 ) 让深度回不到 0 时，很多这样的串
+        // 连在一起也不至于每一段都扫到底；值里、参数里嵌着的 /dl.php（&next=/dl.php?…）不算
+        const nextParen = findParenDl(queryStart);
+        const until = Math.min(limit, nextParen === -1 ? text.length : nextParen);
         let inValue = ""; // 正在哪一种引号包着的值里（"、'）
         let values = 0; // 引号包着的值最多认 8 个：很多这样的串连在一起时不至于每一段都扫到底
         for (let d = 0, j = queryStart; j < until; j++) {
           const esc = text[j] === "\\" ? 1 : 0;
           const ent =
-            text[j] === "&" ? (PAREN_QUOTE_ENTITY.exec(text.slice(j, j + 12))?.[0] ?? "") : "";
-          const ch = ent ? (/^&(?:quot|#0*34|#[xX]0*22);/.test(ent) ? '"' : "'") : text[j + esc];
+            text[j] === "&" || text[j] === "%"
+              ? (PAREN_QUOTE_ENTITY.exec(text.slice(j, j + 12))?.[0] ?? "")
+              : "";
+          const ch = ent
+            ? /^(?:&(?:quot|#0*34|#[xX]0*22);|%(?:25)?22)/.test(ent)
+              ? '"'
+              : "'"
+            : text[j + esc];
           // 夹在字母数字中间的撇号（O'Brien）不是引号
-          const apostrophe =
-            ch === "'" && !ent && !esc && isWordChar(text[j - 1]) && isWordChar(text[j + 1]);
+          const apostrophe = ch === "'" && !ent && !esc && isApostrophe(j);
           if ((ch === '"' || ch === "'") && !apostrophe) {
             if (inValue === ch) inValue = "";
             else if (inValue) {
@@ -611,6 +701,26 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
             tagAttrName(before + lead.slice(0, eq + 1)) !== undefined
           : tagAttrName(before) !== undefined;
       // 一串清到哪里：空白、尖括号为止；不在不带引号的属性里时，最后一个「&名字=」后面的双引号也是结尾
+      // 这一段到 at 为止已经有像真凭据的长 k
+      const segmentLongKey = (at: number): boolean => {
+        const p = findLongKeyBehind(queryStart - 1);
+        return p !== -1 && p < at;
+      };
+      // at 后面同一行、尖括号之前（最多 2048 个字符）还有 DirectLink 自己的参数
+      const letterParamOnLine = (at: number, limit: number): boolean => {
+        const brk = findQuoteBreak(at);
+        const p = findLetterParam(at);
+        return p !== -1 && p < Math.min(limit, brk === -1 ? text.length : brk, at + 2048);
+      };
+      // at 这个引号紧跟在 DirectLink 自己的参数的等号后面（&k='…、&d="…），而这一段有长 k、或者这个值本身就是长 k：
+      // 是值的开头，不是字符串的收尾
+      const opensLongValue = (at: number): boolean => {
+        const start = Math.max(queryStart - 1, at - 24);
+        return (
+          ENDS_WITH_DL_LETTER_EQ.test(decodeForKey(text.slice(start, at))) &&
+          (segmentLongKey(at) || longKeyAhead(start, at + 24))
+        );
+      };
       const wordEnd = (from: number): number => {
         let plainStop = Math.min(plainEnd(from), stop);
         if (inAttr) return plainStop;
@@ -624,7 +734,9 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
             text[a] === "'" &&
             AFTER_CLOSING_APOS.test(text[a + 1] ?? "") &&
             closesString(a) &&
-            !longKeyOnLine(a, Math.min(stop, dlNext))
+            !longKeyOnLine(a, Math.min(stop, dlNext)) &&
+            !(segmentLongKey(a) && letterParamOnLine(a, Math.min(stop, dlNext))) &&
+            !opensLongValue(a)
           ) {
             plainStop = a;
             break;
@@ -635,13 +747,28 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           const len = (PLAIN_QUOTE_ONE.exec(text.slice(q, q + 12)) ?? [""])[0].length || 1;
           // 引号后面紧跟 ) ; , 这类、又正在收尾前面开始的字符串：是结尾
           // 后面同一行里有像真凭据的长 k 时不当成收尾（宁可多清）
-          const closing = closesString(q) && !longKeyOnLine(q, Math.min(stop, dlNext));
+          const closing =
+            closesString(q) &&
+            !longKeyOnLine(q, Math.min(stop, dlNext)) &&
+            !(segmentLongKey(q) && letterParamOnLine(q, Math.min(stop, dlNext))) &&
+            !opensLongValue(q);
           if (closing && AFTER_CLOSING_QUOTE.test(text[q + len] ?? "")) return q;
           let cont = QUOTE_CONTINUES.exec(text.slice(q + len, Math.min(plainStop, q + len + 2048)));
           if (!cont && ENDS_WITH_EQ.test(text.slice(Math.max(0, q - 12), q))) {
             // 正在收尾前面开始的字符串时，值不越过空格（"…?id="in config ? "&k=…"）
             cont = QUOTED_VALUE_CONTINUES.exec(
               text.slice(q + len, Math.min(closing ? plainStop : stop, dlNext, q + len + 2048)),
+            );
+          }
+          // DirectLink 自己的参数的值包在引号里、后面再没有参数（…&k="长值"）：到收尾的引号为止都在地址里
+          if (
+            !cont &&
+            ENDS_WITH_DL_LETTER_EQ.test(
+              decodeForKey(text.slice(Math.max(queryStart - 1, q - 24), q)),
+            )
+          ) {
+            cont = QUOTED_LAST_VALUE.exec(
+              text.slice(q + len, Math.min(stop, dlNext, q + len + 2048)),
             );
           }
           if (!cont) return q;
@@ -722,11 +849,12 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           : afterEq
             ? !/["']/.test(next) && (eq === -1 || DL_PHP_INNER_SEP.test(next.slice(0, eq)))
             : SEP_THEN_PARAM.test(next) ||
+              SEP_THEN_DL_LETTER.test(next) ||
               // 说明后面紧贴着分隔符和 DirectLink 自己的参数（k=K 说明&amp;d=D）：这一段已经有 k 时也接着清；参数前面有自己的 ?
-              // 的是另一个地址（search?view=list&d=desc）
+              // 的是另一个地址（search?view=list&d=desc）；Title?&d= 这种 ? 后面紧跟分隔符的不算
               (DL_LETTER_PARAM.test(next) &&
                 !blankBefore &&
-                !next.slice(0, next.search(DL_LETTER_PARAM)).includes("?") &&
+                !/\?[^&]/.test(next.slice(0, next.search(DL_LETTER_PARAM))) &&
                 hasKeyNow());
         // 分隔符后面先是一串说明（中文参数名 名字=x），再隔着空白是以分隔符开头的参数（&amp;k=…）：也接着清
         // 这一段已经有 k 时，中间可以隔着最多 8 串说明（&amp; 名字 说明 &amp;d=D），没有 k 时只隔一串
@@ -755,7 +883,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           let s2 = j;
           let e2 = j + raw.length;
           let w2 = next;
-          const hops = hasKeyNow() ? 8 : 2;
+          const hops = hasKeyNow() || longKeyAhead(j, longKeyLimit(j)) ? 8 : 2;
           for (let hop = 0; hop < hops; hop++) {
             const lastEnd = e2; // 上一串的结尾
             if (hop > 0) {
@@ -766,7 +894,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
             // 分隔符贴在参数上的（说明 &amp;d=D）：清到它前面为止
             if (
               hop > 0 &&
-              SEP_THEN_PARAM.test(w2) &&
+              (SEP_THEN_PARAM.test(w2) || SEP_THEN_DL_LETTER.test(w2)) &&
               DL_LETTER_PARAM.test(w2) &&
               (hasKeyNow() || DL_PHP_KEY_PARAM.test(`\u0000${w2}`))
             ) {
@@ -833,7 +961,10 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
         if (!joined && /\n[^\S\n]*\n/.test(gap)) {
           regionKey ??= DL_PHP_KEY_PARAM.test(decodeForKey(region.slice(0, keep)));
           // 空行后面（这一对引号里）有像真凭据的长 k 时照样往后清
-          if (!regionKey && !longKeyAhead(queryStart + at, queryStart + region.length)) break;
+          if (!regionKey) {
+            if (!longKeyAhead(queryStart + at, queryStart + region.length)) break;
+            regionKey = true; // 后面那个长 k 会清进来
+          }
         }
         prevEnd = at + run[0].length;
         const word = decodeForKey(run[0]);
@@ -849,6 +980,14 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
           (sep === -1 || /\?[^&]/.test(word.slice(0, sep)));
         // 没有自己的参数的链接（https://help.example/page）不截停：后面的 &d=、&k= 还可能是这个地址的（宁可多清）
         if (otherLink && word.includes("?")) break;
+        // 相对链接有自己的查询串（search?view=list&k=sort）：也是另一个地址，里面有像真凭据的长 k 时除外
+        if (
+          !after &&
+          !joined &&
+          /^[\w.~%/-]+\?[^&\s]/.test(word) &&
+          !LONG_KEY_PARAM_ONE.test(run[0])
+        )
+          break;
         // 另一个 dl.php：它自己另算一段，这一段清到它前面为止（这一串里它前面的部分照样看）
         const nested = run[0].search(DL_PHP_ANY);
         if (nested !== -1) {
@@ -911,6 +1050,7 @@ function dlPhpSegments(text: string, wholeValue = false): Segment[] {
  */
 function decodeForKey(query: string): string {
   return query
+    .replace(/&(?:amp;)+/gi, "&")
     .replace(
       /&#(?:[xX]0*([1-9A-Fa-f][0-9A-Fa-f]{0,5})|0*([1-9]\d{0,6}));?/g,
       (raw, hex?: string, dec?: string) => {
@@ -918,7 +1058,7 @@ function decodeForKey(query: string): string {
         return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : raw;
       },
     )
-    .replace(/&(?:amp;)+/gi, "&")
+    .replace(/<wbr\s*\/?>/gi, "")
     .replace(/[\t\n\r]|\\[ntr]/g, "");
 }
 

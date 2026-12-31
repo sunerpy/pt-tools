@@ -856,14 +856,15 @@ const C_SECURE_VALUE = String.raw`(?![,)}\]])(?:[^;\s<>"'\x60\\&]|\\\/|&amp;(?!q
 
 /**
  * c_secure_* 的值：引号（原样、实体、转义的 \" \'、\u0022、\x22，反引号）包着的整个换掉，引号里前后可以有空格；没有收尾引号时换到值的结尾。
- * 后面是「引号 + …」的字符串拼接时不在这里换（"c_secure_pass=" + encodeURIComponent(v) 原样留着；拼的是字面值时下面的规则
- * 只换值，脚本还能解析）
+ * 引号后面紧跟 + : ? | & ) , ; ] } 这类运算符、又不是「引号 值 引号」时是脚本里字符串的收尾（"c_secure_pass=" + encodeURIComponent(v)、
+ * member?"c_secure_pass=":"guest"、"c_secure_pass="||x 原样留着；拼的是字面值时下面的规则只换值）；"+值" 这种引号里以 + 开头的
+ * 值照样换掉
  */
 function cSecurePattern(name: string): RegExp {
   const q = C_SECURE_QUOTE;
   const v = C_SECURE_VALUE;
   return new RegExp(
-    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*\+)` +
+    String.raw`${name}=\s*(?!(?:["'\x60]|\\["'])\s*[+:?|&),;\]}](?![^\s"'\x60;()<>]{6,}["'\x60]))` +
       String.raw`(?:${q}\s*${v}\s*${q}|"\s*${v}\s*"|'\s*${v}\s*'|\\"\s*${v}\s*\\"|\\'\s*${v}\s*\\'|` +
       String.raw`(\\u00(?:22|27)|\\x(?:22|27))\s*${v}\s*\1|\x60\s*${v}\s*\x60|(?:${q}|["']|\\["']|\\u00(?:22|27)|\\x(?:22|27))?${v})`,
     "gi",
@@ -887,10 +888,10 @@ export const SENSITIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }>
     replacement: "$1$2REMOVED",
   },
   // 值包在标签里（c_secure_pass=<b>值</b>、<code>值; path=/</code>、<a href="#">值</a>、<td>值</td>）：只换值，标签留着。
-  // <br>、<hr>、<img> 这类空元素后面是下一行文字，<button>、<select> 里是控件的文字，都不是值
+  // <br>、<hr>、<img> 这类空元素后面是下一行文字，<button>、<select> 里是控件的文字，都不是值；<textarea> 里是字段的值，照样换
   {
     pattern: new RegExp(
-      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<(?!(?:br|hr|img|input|wbr|meta|link|area|base|col|embed|source|track|param|button|select|option|textarea|svg)\b)[A-Za-z][\w-]{0,15}(?:\s[^<>]{0,100})?>\s*){1,3}(?:(?:${C_SECURE_QUOTE}|["'])\s*)?)` +
+      String.raw`(c_secure_(?:uid|pass|tracker_ssl|login)=\s*)((?:<(?!(?:br|hr|img|input|wbr|meta|link|area|base|col|embed|source|track|param|button|select|option|svg)\b)[A-Za-z][\w-]{0,15}(?:\s[^<>]{0,100})?>\s*){1,3}(?:(?:${C_SECURE_QUOTE}|["'])\s*)?)` +
         C_SECURE_VALUE,
       "gi",
     ),
