@@ -1,0 +1,96 @@
+package scheduler
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
+)
+
+// 免费结束暂停过、用户在「暂停任务」页手动恢复了的种子（issue #1079）：记录还开着到期暂停、计划暂停时间早就过了，
+// 周期巡检的查询、到点处理和预约都不再管它，不会几分钟后又暂停。没有手动恢复过的同样一条照常归监控管
+func TestFreeEndMonitor_ManualResumeOverridden(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	fake.torrentByID["task-ov"] = downloader.Torrent{
+		ID: "task-ov", Progress: 0.7, State: downloader.TorrentDownloading, TotalSize: 100,
+	}
+	m, db := newFreeEndMonitorWithFake(t, fake)
+
+	planned := time.Now().Add(-time.Hour)
+	ended := time.Now().Add(-2 * time.Hour)
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "ov1", Title: "OV", PauseOnFreeEnd: true, FreeEndPauseOverridden: true,
+		PausePlannedAt: &planned, FreeEndedAt: &ended, DownloaderTaskID: "task-ov", DownloaderName: "qb1",
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+	normal := tor
+	normal.ID, normal.TorrentID, normal.DownloaderTaskID, normal.FreeEndPauseOverridden = 0, "ov2", "task-n", false
+	require.NoError(t, db.DB.Create(&normal).Error)
+
+	assert.False(t, freeEndMonitored(tor))
+	assert.True(t, freeEndMonitored(normal))
+	rows, err := m.monitoredRows(db.DB)
+	require.NoError(t, err)
+	ids := make([]uint, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	assert.Equal(t, []uint{normal.ID}, ids, "周期巡检与启动加载只读到没有手动恢复过的那条")
+
+	m.handleFreeEndedTorrent(tor)
+	m.ScheduleTorrent(tor)
+
+	var got models.TorrentInfo
+	require.NoError(t, db.DB.First(&got, tor.ID).Error)
+	assert.False(t, got.IsPausedBySystem)
+	assert.Empty(t, fake.pausedIDs)
+	assert.NotContains(t, m.pendingTaskIDs(), tor.ID)
+}
+
+// 暂停原因是免费结束处理写下的（暂停、提前暂停、受保护改成暂停）才算免费结束暂停；竞争度、分享率保护暂停的不算
+func TestIsFreeEndPause(t *testing.T) {
+	for reason, want := range map[string]bool{
+		"免费期结束，下载未完成":                   true,
+		"免费期临近结束，已暂停（未完成）":              true,
+		"免费期结束，下载未完成（受保护，没有删除：保留标签）":    true,
+		"免费期临近结束，已暂停（未完成；受保护，没有删除：H&R）": true,
+		PauseReasonPeerRatio:         false,
+		models.PauseReasonRatioGuard: false,
+		"":                           false,
+	} {
+		assert.Equal(t, want, IsFreeEndPause(reason), reason)
+	}
+}
+
+// 停止时恰好到点的计时器：回调在 mu 里看上下文再登记到 wg，停止（在 mu 里取消）以后不再开始处理，
+// wg.Wait 返回以后也不会再有处理在跑（以前回调先看上下文、再登记，两步之间停止的话处理在停止以后照样暂停种子）
+func TestFreeEndMonitor_StopBeatsFiringTimer(t *testing.T) {
+	fake := newSchedFakeDownloader("qb1")
+	fake.torrentByID["task-st"] = downloader.Torrent{
+		ID: "task-st", Progress: 0.5, State: downloader.TorrentDownloading, TotalSize: 100,
+	}
+	m, db := newFreeEndMonitorWithFake(t, fake)
+	ended := time.Now().Add(-time.Minute)
+	tor := models.TorrentInfo{
+		SiteName: "s", TorrentID: "st1", Title: "ST", PauseOnFreeEnd: true, IsFree: true,
+		FreeEndTime: &ended, DownloaderTaskID: "task-st", DownloaderName: "qb1",
+	}
+	require.NoError(t, db.DB.Create(&tor).Error)
+
+	m.mu.Lock()
+	m.scheduleAtLocked(tor, time.Now()) // 马上到点
+	// 给计时器的回调一点时间跑起来：它要等 mu，停在登记之前（这里没有别的信号可等）
+	time.Sleep(50 * time.Millisecond)
+	m.cancel()
+	m.mu.Unlock()
+	m.wg.Wait()
+
+	assert.Never(t, func() bool {
+		var got models.TorrentInfo
+		return db.DB.First(&got, tor.ID).Error == nil && got.IsPausedBySystem
+	}, 300*time.Millisecond, 20*time.Millisecond, "停止以后不再暂停")
+}

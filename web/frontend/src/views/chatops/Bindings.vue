@@ -15,7 +15,13 @@ import PtStatusPill from "@/components/ui/PtStatusPill.vue";
 import PtTag from "@/components/ui/PtTag.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
-import { activityText, maskUserId, notifyViaText, roleTexts } from "@/utils/bindingChannels";
+import {
+  activityText,
+  maskNotifyTarget,
+  maskUserId,
+  notifyViaText,
+  roleTexts,
+} from "@/utils/bindingChannels";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -207,12 +213,14 @@ const CHANNEL_NAMES: Record<string, string> = {
   telegram: "Telegram",
   qq_onebot: "QQ",
   feishu_app: "飞书",
+  wecom_app: "企业微信",
+  wecom_aibot: "智能机器人",
 };
 
 /** 通知（每日战报、签到、追剧…）发给谁：「默认 Chat ID 12***7890」；没有收件人时写原因 */
 function notifyLine(ch: ChatOpsBindingChannel): string {
   if (ch.notify_target) {
-    return `${notifyViaText(ch.notify_via, ch.channel_type)} ${maskUserId(ch.notify_target)}`.trim();
+    return `${notifyViaText(ch.notify_via, ch.channel_type)} ${maskNotifyTarget(ch.notify_target)}`.trim();
   }
   return ch.notify_error || "";
 }
@@ -827,7 +835,9 @@ function getConfNameByConfId(confId?: number) {
           MessageChain 判管理员命令只看这个字段。通道凭证里的两栏名单只决定谁能和机器人说话：
           Telegram 见 adapter/telegram/inbound.go 的 permitted（不在名单里回一条拒绝），
           QQ 见 adapter/qq/inbound.go 的 isUserAllowed（不在名单里直接忽略），
-          飞书见 adapter/feishuapp/inbound.go 的 onMessage（私聊回一条带 open_id 的提示，群里不回）。
+          飞书见 adapter/feishuapp/inbound.go 的 onMessage（私聊回一条带 open_id 的提示，群里不回），
+          企业微信自建应用见 adapter/wecomapp/callback.go 的 accept（回一条带 UserID 的提示），
+          企业微信智能机器人见 adapter/wecomaibot/inbound.go 的 onMessage（单聊回一条带 UserID 的提示，群里不回）。
         -->
         <li>
           绑定之后这个聊天账号才能发命令，而且目前<strong>每个完成绑定的账号都拥有管理员权限</strong>，
@@ -837,7 +847,8 @@ function getConfNameByConfId(confId?: number) {
           通道凭证里的两栏名单（Telegram 的 <code>admin_users</code> /
           <code>allowed_users</code>，QQ 的 <code>admin_qq_users</code> /
           <code>allowed_qq_users</code>，飞书应用机器人的「管理员 open_id」/「允许的用户
-          open_id」）只决定谁能和机器人说话， 两栏都空时谁都用不了；它们不决定谁是管理员。
+          open_id」，企业微信自建应用与智能机器人的「管理员 UserID」/「允许的成员
+          UserID」）只决定谁能和机器人说话， 两栏都空时谁都用不了；它们不决定谁是管理员。
         </li>
       </ol>
     </PtPanel>

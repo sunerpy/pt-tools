@@ -64,6 +64,8 @@ type RuleResult struct {
 	Matched int      `json:"matched"`
 	Created int      `json:"created"`
 	Skipped []string `json:"skipped,omitempty"`
+	// Shared 是和别的种子共用数据、不单独转的种子数（#933，不在 Skipped 里：这一组每轮都在，写在前面会盖住要处理的原因）
+	Shared int `json:"shared,omitempty"`
 }
 
 // Summary 是写进规则 last_result 的一句话。
@@ -72,11 +74,14 @@ func (r RuleResult) Summary() string {
 	if len(r.Skipped) > 0 {
 		s += fmt.Sprintf("，跳过 %d 个（%s）", len(r.Skipped), r.Skipped[0])
 	}
+	if r.Shared > 0 {
+		s += fmt.Sprintf("，另有 %d 个和别的种子共用数据，不单独转", r.Shared)
+	}
 	return s
 }
 
 // RunRule 按规则在源下载器里挑种子建转移任务：已下完、不是刷流的种子，分类、标签、站点、做种时长都符合，
-// 目标里还没有、也没有进行中的任务；按添加时间从早到晚，最多 MaxPerRun 个。
+// 目标里还没有、也没有进行中的任务，也不和别的种子共用数据；按添加时间从早到晚，最多 MaxPerRun 个。
 func (s *Service) RunRule(ctx context.Context, r models.TransferRule) (RuleResult, error) {
 	res := RuleResult{}
 	if r.SourceDownloaderID == r.TargetDownloaderID {
@@ -142,10 +147,29 @@ func (s *Service) RunRule(ctx context.Context, r models.TransferRule) (RuleResul
 	if limit <= 0 {
 		limit = models.TransferRuleDefaultMaxPerRun
 	}
+	// 和别的种子共用数据的不单独转（#933，见 sharedReason），不占名额；读过的文件列表建任务时接着用
+	lists := newFileLists()
+	ds := downloader.NewDataSharing(all, lists.reader(ctx, src))
+	pending, err := s.pendingReseeds(ctx, r.SourceDownloaderID)
+	if err != nil {
+		return res, err
+	}
 	items := make([]Item, 0, limit)
+	var unsure []string
 	for _, t := range matched {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
 		h := strings.ToLower(t.InfoHash)
 		if inTarget[h] || active[h] {
+			continue
+		}
+		switch why, kind := sharedReason(ds, pending, t); kind {
+		case shareYes:
+			res.Shared++
+			continue
+		case shareUnsure:
+			unsure = append(unsure, fmt.Sprintf("%s：%s", t.Name, why))
 			continue
 		}
 		items = append(items, Item{SourceID: r.SourceDownloaderID, Hash: h})
@@ -153,18 +177,19 @@ func (s *Service) RunRule(ctx context.Context, r models.TransferRule) (RuleResul
 			break
 		}
 	}
-	if len(items) == 0 {
-		return res, nil
+	if len(items) > 0 {
+		ruleID := r.ID
+		created, skipped, cerr := s.create(ctx, r.TargetDownloaderID, items, &ruleID, lists)
+		if cerr != nil {
+			return res, cerr
+		}
+		res.Created = len(created)
+		for _, sk := range skipped {
+			res.Skipped = append(res.Skipped, fmt.Sprintf("%s：%s", sk.Name, sk.Reason))
+		}
 	}
-	ruleID := r.ID
-	created, skipped, err := s.Create(ctx, r.TargetDownloaderID, items, &ruleID)
-	if err != nil {
-		return res, err
-	}
-	res.Created = len(created)
-	for _, sk := range skipped {
-		res.Skipped = append(res.Skipped, fmt.Sprintf("%s：%s", sk.Name, sk.Reason))
-	}
+	// 建任务时跳过的写在前面（要处理的原因），读不到文件列表的放后面
+	res.Skipped = append(res.Skipped, unsure...)
 	return res, nil
 }
 

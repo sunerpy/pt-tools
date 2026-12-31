@@ -1,6 +1,6 @@
 # pt-tools
 
-PT 站点自动化管理：RSS 自动下载、多站点搜索与数据统计、签到、登录保号提醒、刷流，统一管理 qBittorrent 和 Transmission，支持 QQ 与 Telegram ChatOps。
+PT 站点自动化管理：刷流（直接读站点的种子列表，不用配置 RSS）、RSS 自动下载、多站点搜索与数据统计、签到、登录保号提醒，统一管理 qBittorrent 和 Transmission，支持 QQ 与 Telegram ChatOps。
 
 - 上游：https://github.com/sunerpy/pt-tools
 - 文档：https://firlab.app/pt-tools/

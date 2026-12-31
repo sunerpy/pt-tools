@@ -78,7 +78,7 @@ Clients such as Claude Desktop only start a local program and talk to it over st
 | `list_tasks`                      | MCP read   | Fetched torrents: what RSS, subscriptions, the app and MCP pushed, filterable by site and keyword                                            |
 | `list_downloader_torrents`        | MCP read   | Torrents in the downloaders, paginated, filterable by downloader, state and keyword, sortable                                                |
 | `get_downloader_stats`            | MCP read   | Whether each downloader is reachable, its upload and download speed, totals and free space                                                   |
-| `search_torrents`                 | MCP read   | Search the enabled sites; results carry the site and torrent ID, never a download link                                                       |
+| `search_torrents`                 | MCP read   | Search the enabled sites (on M-Team, optionally the adult section); results carry the site and torrent ID, never a download link             |
 | `get_site_userinfo`               | MCP read   | Upload, billed download, ratio, bonus, seeding count, unread messages, login state and check-in per site                                     |
 | `check_updates`                   | MCP read   | Whether a newer release exists; it never upgrades                                                                                            |
 | `explore_media`                   | MCP read   | Find movies and TV shows on TMDB by title, or list this week's trending and popular ones                                                     |

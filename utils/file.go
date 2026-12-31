@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -98,8 +99,11 @@ var sensitiveParams = map[string]bool{
 	"playload": true,
 }
 
-// SanitizeURL 对 URL 中的敏感查询参数进行脱敏处理
-// 返回脱敏后的 URL 字符串，敏感参数值会被替换为 "***"
+// secretPathSegment 是把 passkey 写在路径里的那一段（TTG 的 /dl/{id}/{passkey}、Unit3D 一类）：16 位以上的字母数字。
+var secretPathSegment = regexp.MustCompile(`^[A-Za-z0-9]{16,}$`)
+
+// SanitizeURL 对 URL 中的敏感查询参数与路径里像密钥的长段进行脱敏处理
+// 返回脱敏后的 URL 字符串，敏感参数值与路径里 16 位以上的字母数字段会被替换为 "***"
 // 如果解析失败，返回 "<invalid-url>"
 func SanitizeURL(rawURL string) string {
 	parsed, err := url.Parse(rawURL)
@@ -107,25 +111,46 @@ func SanitizeURL(rawURL string) string {
 		return "<invalid-url>"
 	}
 
-	query := parsed.Query()
-	if len(query) == 0 {
-		return rawURL
-	}
+	modified := redactSecretPath(parsed)
 
-	modified := false
+	query := parsed.Query()
+	queryModified := false
 	for key := range query {
 		if sensitiveParams[strings.ToLower(key)] {
 			query.Set(key, "***")
-			modified = true
+			queryModified = true
 		}
 	}
-
-	if !modified {
-		return rawURL
+	if queryModified {
+		parsed.RawQuery = query.Encode()
 	}
 
-	parsed.RawQuery = query.Encode()
+	if !modified && !queryModified {
+		return rawURL
+	}
 	return parsed.String()
+}
+
+// redactSecretPath 把路径里像密钥的段换成 ***（写进 RawPath，输出时不转义成 %2A）；有改动时返回 true。
+func redactSecretPath(u *url.URL) bool {
+	segs := strings.Split(u.EscapedPath(), "/")
+	changed := false
+	for i, seg := range segs {
+		if secretPathSegment.MatchString(seg) {
+			segs[i] = "***"
+			changed = true
+		}
+	}
+	if !changed {
+		return false
+	}
+	raw := strings.Join(segs, "/")
+	path, err := url.PathUnescape(raw)
+	if err != nil {
+		return false
+	}
+	u.Path, u.RawPath = path, raw
+	return true
 }
 
 // RedactURLError 把错误链里 *url.Error 的地址换成脱敏后的地址，返回原错误。

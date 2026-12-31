@@ -187,3 +187,70 @@ func TestAppTorrentPurge(t *testing.T) {
 	assert.DirExists(t, dlDir)
 	assert.True(t, strings.HasPrefix(appBaseNames("删除 /a/b/c.mkv 失败：权限不够"), "删除 c.mkv 失败"))
 }
+
+// 主种和辅种直接使用同一库文件。确认前，手机只需知道任务属于同一组及是否直接使用库路径。
+func TestAppPurgePreviewSharedLibraryAndDisabledDirectory(t *testing.T) {
+	root := t.TempDir()
+	lib := filepath.Join(root, "media")
+	data := filepath.Join(lib, "E01.mkv")
+	disabled := filepath.Join(lib, "offline")
+	require.NoError(t, os.MkdirAll(disabled, 0o755))
+	require.NoError(t, os.WriteFile(data, make([]byte, 4096), 0o600))
+	held := filepath.Join(disabled, "E01-copy.mkv")
+	require.NoError(t, os.Link(data, held))
+	fake := &fakeDownloader{name: "qb", files: []downloader.TorrentFile{{Name: "E01.mkv", Size: 4096, Progress: 1}}}
+	for _, name := range []string{"main", "cross"} {
+		fake.torrents = append(fake.torrents, downloader.Torrent{
+			ID: name, InfoHash: name, Name: name, SavePath: lib, ContentPath: data, Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding,
+		})
+	}
+	dls := purgeDLs{fake}
+	var org *organize.Service
+	srv, _ := newSubscribeEnv(t, func(c *subscribe.Config) {
+		org = organize.New(organize.Config{DB: c.DB, Downloaders: dls})
+		c.Deleter, c.Downloaders = org, dls
+		c.Guard = func(context.Context) (subscribe.Guard, error) { return noGuard{}, nil }
+	})
+	db := global.GlobalDB.DB
+	require.NoError(t, db.AutoMigrate(&models.MediaPathMap{}, &models.MediaWatchDir{}, &models.MediaOrganizeSetting{}, &models.MediaReplaceJournal{}, &models.DownloaderSetting{}))
+	require.NoError(t, db.Create(&models.MediaPathMap{DownloaderID: 7, DownloaderPrefix: "/external", LocalPrefix: disabled}).Error)
+	library := models.MediaLibrary{Name: "测试剧集", Kind: models.MediaKindTV, Path: lib, Enabled: true}
+	require.NoError(t, db.Create(&library).Error)
+	fid, err := transfer.FileID(data)
+	require.NoError(t, err)
+	row := models.MediaTransferHistory{
+		SourcePath: filepath.Join(root, "download.mkv"), TargetPath: data, TargetFileID: fid, Mode: models.MediaModeHardlink,
+		MediaType: models.MediaKindTV, TMDBID: 1001, Season: 1, Episode: 1, Status: models.MediaTransferDone, InfoHash: "main", DownloaderID: 1, LibraryID: library.ID, Size: 4096,
+	}
+	require.NoError(t, db.Create(&row).Error)
+	srv.SetOrganizeService(org)
+	org.Start()
+	t.Cleanup(org.Stop)
+	w := appAsWith(t, srv.appPurgeScanStart, http.MethodPost, "/api/app/v1/torrents/purge/scan", `{"downloader_id":1,"task_id":"main"}`, "app:write")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var start AppPurgeScan
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &start))
+	var v AppPurgeScan
+	var response []byte
+	require.Eventually(t, func() bool {
+		reply := appWithID(t, srv.appPurgeScanGet, http.MethodGet, "/api/app/v1/torrents/purge/scans/"+start.ID, start.ID, "")
+		response = reply.Body.Bytes()
+		return reply.Code != http.StatusOK || json.Unmarshal(response, &v) != nil || v.Status == "done" || v.Status == "failed"
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, "done", v.Status, string(response))
+	assertNoSecrets(t, response)
+	assert.NotContains(t, string(response), root)
+	assert.NotContains(t, string(response), disabled)
+	require.Empty(t, v.Unreachable)
+	require.Len(t, v.Related, 1)
+	assert.Positive(t, v.Torrent.DataGroup)
+	assert.Equal(t, v.Torrent.DataGroup, v.Related[0].DataGroup)
+	assert.True(t, v.Torrent.UsesLibraryPath)
+	assert.True(t, v.Related[0].UsesLibraryPath)
+	assert.Empty(t, v.Extras)
+	assert.Empty(t, v.Kept)
+	assert.Zero(t, v.ExtraBytes)
+	assert.Contains(t, strings.Join(v.Notes, " "), "E01-copy.mkv")
+	assert.FileExists(t, held)
+	assert.FileExists(t, data)
+}

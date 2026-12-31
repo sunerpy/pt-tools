@@ -15,18 +15,26 @@ import (
 
 // UserInfoService provides user information management across multiple sites
 type UserInfoService struct {
-	repo   UserInfoRepo
-	sites  map[string]Site
-	cache  *userInfoCache
-	logger *zap.Logger
-	mu     sync.RWMutex
+	repo    UserInfoRepo
+	sites   map[string]Site
+	cache   *userInfoCache
+	logger  *zap.Logger
+	onSaved UserInfoSavedFunc
+	mu      sync.RWMutex
 }
+
+// UserInfoSavedFunc 在用户信息保存成功以后调用（FetchAndSave 里 repo.Save 之后，同步执行）：site 是站点 ID，
+// cur 是保存的数据，partial 为真表示这次只取到一部分、上传或下载量是沿用上一次的（不该拿来判断增量）。
+// 登录探测、手动同步、网页登录后同步都经 FetchAndSave，都会调到它。分享率保护（internal/guard）用它写样本与评估。
+type UserInfoSavedFunc func(ctx context.Context, site string, cur UserInfo, partial bool)
 
 // UserInfoServiceConfig holds configuration for UserInfoService
 type UserInfoServiceConfig struct {
 	Repo     UserInfoRepo
 	CacheTTL time.Duration
 	Logger   *zap.Logger
+	// OnSaved 在每次保存成功以后调用（可以为空），见 UserInfoSavedFunc
+	OnSaved UserInfoSavedFunc
 }
 
 // userInfoCache provides in-memory caching for user info
@@ -60,7 +68,8 @@ func NewUserInfoService(config UserInfoServiceConfig) *UserInfoService {
 			data: make(map[string]cachedUserInfo),
 			ttl:  config.CacheTTL,
 		},
-		logger: config.Logger,
+		logger:  config.Logger,
+		onSaved: config.OnSaved,
 	}
 }
 
@@ -116,6 +125,8 @@ func (s *UserInfoService) FetchAndSave(ctx context.Context, siteID string) (User
 	// 失败的原因由调用方记（并发同步时一个站点一行，带原因分类，见 FetchAndSaveAllWithConcurrency）
 	info, err := site.GetUserInfo(ctx)
 	var partial *PartialUserInfoError
+	// keptCore 表示上传或下载量是沿用上一次的：分享率保护不拿这次的结果判断
+	keptCore := false
 	if errors.As(err, &partial) && strings.TrimSpace(info.Username) != "" {
 		// 只取到一部分：缺的字段沿用上一次的；连上传、下载量都缺、又没有上一次的时不保存（免得统计里冒出 0）
 		merged, kept, ok := s.fillMissing(ctx, siteID, info, partial.Missing)
@@ -130,6 +141,7 @@ func (s *UserInfoService) FetchAndSave(ctx context.Context, siteID string) (User
 			zap.Error(partial.Err),
 		)
 		info, err = merged, nil
+		keptCore = missesCore(kept)
 	}
 	if err != nil {
 		return UserInfo{}, fmt.Errorf("fetch user info from %s: %w", siteID, err)
@@ -155,6 +167,9 @@ func (s *UserInfoService) FetchAndSave(ctx context.Context, siteID string) (User
 
 	// Update cache
 	s.cache.set(siteID, info)
+	if s.onSaved != nil {
+		s.onSaved(ctx, siteID, info, keptCore)
+	}
 
 	// 账号的下载量有两种口径，日志里并列写明：downloaded_billed 是站点计费的下载量（按免费、折扣折算以后
 	// 计入分享率），downloaded_actual 是部分站点另外报的实际传输量（站点不报时没有这一项）。

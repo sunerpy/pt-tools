@@ -18,6 +18,20 @@ const (
 	MaxConcurrency     int32 = 10 // 最大并发数
 )
 
+// 刷流额外保留空间（SettingsGlobal.BrushDiskHeadroomGB）：默认 30 GB，0 不留，最多 10000 GB。
+// 默认值同时写在列的 gorm default 里（已有的安装加列时用它），两处要一致。
+const (
+	DefaultBrushDiskHeadroomGB = 30.0
+	MaxBrushDiskHeadroomGB     = 10000.0
+)
+
+// 任务记录自动清理的保留天数（SettingsGlobal.TaskRecordRetentionDays）：默认 30 天，0 不自动清理，最多 3650 天。
+// 默认值同时写在列的 gorm default 里（已有的安装加列时用它），两处要一致。
+const (
+	DefaultTaskRecordRetentionDays = 30
+	MaxTaskRecordRetentionDays     = 3650
+)
+
 // FilterMode controls which download channels are active for an RSS feed.
 type FilterMode string
 
@@ -87,6 +101,10 @@ type SettingsGlobal struct {
 	CleanupDelFreeExpired bool    `json:"cleanup_del_free_expired" gorm:"default:true"`
 	CleanupDiskProtect    bool    `json:"cleanup_disk_protect" gorm:"default:true"`
 	CleanupMinDiskSpaceGB float64 `json:"cleanup_min_disk_space_gb" gorm:"default:50"`
+	// BrushDiskHeadroomGB 是刷流额外保留空间：刷流推送要在磁盘保底之外再留出这么多，这一段只给追剧、RSS、手动推送等用
+	// （刷流会把保底线上面的空间一直填满，2026-12-19 追剧的新集因此晚了 18 小时）。只在磁盘空间保护开着时起作用；0 是不留。
+	// 只经 GlobalSettingsPatch 改（没带这个字段的保存不动它）
+	BrushDiskHeadroomGB float64 `json:"brush_disk_headroom_gb" gorm:"default:30"`
 	// CleanupEmergency 是空间低于下限时紧急清理（自动删种按优先级多挑种子删、推送遇到空间不足时提前开始一轮检查）；
 	// 只在 CleanupDiskProtect 开着时起作用。v16 以前没有这个开关，紧急清理跟着磁盘空间保护一起开
 	CleanupEmergency   bool   `json:"cleanup_emergency" gorm:"default:true"`
@@ -118,7 +136,7 @@ type SettingsGlobal struct {
 	// 只经 ConfigStore.SaveAttendanceWindow 写；SaveGlobalSettings 不改这两列。
 	AttendanceWindowStart string `json:"attendance_window_start" gorm:"size:5;default:'08:00'"`
 	AttendanceWindowEnd   string `json:"attendance_window_end" gorm:"size:5;default:'10:00'"`
-	// AttendanceAIEnabled 让 AI 过签到的验证码与答题（HDSky、OpenCD 识别验证码，CHDBits、52PT 答题），默认关闭。
+	// AttendanceAIEnabled 让 AI 过签到的验证码与答题（HDSky、OpenCD 识别验证码，CHDBits 答题），默认关闭。
 	// AttendanceVisionModel 是识别验证码用的模型（要能看图，用 AI 助手的服务商与 Key），空时用 AI 助手的模型。
 	// 只经 ConfigStore.SaveAttendanceAI 写；SaveGlobalSettings 不改这两列。
 	AttendanceAIEnabled   bool   `json:"attendance_ai_enabled" gorm:"default:false"`
@@ -145,6 +163,26 @@ type SettingsGlobal struct {
 	DeadTorrentScanEnabled    bool   `json:"dead_torrent_scan_enabled" gorm:"default:false"`
 	DeadTorrentScanIntervalH  int    `json:"dead_torrent_scan_interval_h" gorm:"default:0"`
 	DeadTorrentScanChannelIDs string `json:"dead_torrent_scan_channel_ids" gorm:"size:512;default:''"`
+
+	// TaskRecordRetentionDays 是任务记录自动清理的保留天数（任务列表与归档）：没推送过的、种子已经不在任何启用的下载器里的记录，
+	// 最后一次变动早于这么多天就删掉，随归档每 6 小时一次（见 internal/taskrecord）。0 是不自动清理。
+	// 已有的安装加列时也是 30（默认开启，DefaultTaskRecordRetentionDays）；只经 ConfigStore.SaveTaskCleanupSettings 写，
+	// SaveGlobalSettings 不改这一列。
+	TaskRecordRetentionDays int `json:"task_record_retention_days" gorm:"default:30"`
+
+	// 分享率保护（internal/guard）：站点的计费下载量比 pt-tools 预计的多出阈值，或分享率异常下降时，停止这个站点的新增下载
+	// 并暂停它在下载的种子。默认开启，已有的安装加列时也是开启（列的 gorm default，与 core 里的默认值一致）。
+	// 两种信号各有开关与阈值：计费下载异常是窗口内无法解释的计费下载量（GiB），分享率下降是扣掉可解释部分后的降幅（%）。
+	// 窗口 6–72 小时、检测间隔 30–360 分钟；通知通道是 JSON 数组，空表示所有启用的通道。
+	// 只经 ConfigStore.SaveRatioGuardSettings 写；SaveGlobalSettings 不改这几列。
+	RatioGuardEnabled          bool    `json:"ratio_guard_enabled" gorm:"default:true"`
+	RatioGuardBillableEnabled  bool    `json:"ratio_guard_billable_enabled" gorm:"default:true"`
+	RatioGuardBillableGiB      float64 `json:"ratio_guard_billable_gib" gorm:"column:ratio_guard_billable_gib;default:50"`
+	RatioGuardRatioDropEnabled bool    `json:"ratio_guard_ratio_drop_enabled" gorm:"default:true"`
+	RatioGuardRatioDropPct     float64 `json:"ratio_guard_ratio_drop_pct" gorm:"default:15"`
+	RatioGuardWindowH          int     `json:"ratio_guard_window_h" gorm:"column:ratio_guard_window_h;default:24"`
+	RatioGuardIntervalMin      int     `json:"ratio_guard_interval_min" gorm:"default:60"`
+	RatioGuardChannelIDs       string  `json:"ratio_guard_channel_ids" gorm:"size:512;default:'[]'"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -242,15 +280,22 @@ type SiteSetting struct {
 	UploadLimitKBs    int     `gorm:"default:0" json:"upload_limit_kbs"`
 	DownloadLimitKBs  int     `gorm:"default:0" json:"download_limit_kbs"`
 	SeedingCapacityGB float64 `gorm:"default:0" json:"seeding_capacity_gb"` // 单站点刷流容量上限(GB)，0=不限制 (#405)
+	HRMarkOnly        bool    `gorm:"not null;default:false" json:"hr_mark_only"`
 	// HRSeedTimeH 是用户填的 H&R 做种要求（小时）：站点定义里没有 H&R 做种时长时用它（#727），0=未填
 	HRSeedTimeH int `gorm:"default:0" json:"hr_seed_time_h"`
 	// HRUploadRatio 是用户填的「H&R 上传量达标」（#542）：种子下完以后，上传量达到体积的这么多倍也算 H&R 达标；0=不用
-	HRUploadRatio     float64   `gorm:"default:0" json:"hr_upload_ratio"`
-	AttendanceEnabled bool      `gorm:"default:false" json:"attendance_enabled"` // 每日自动签到，默认关闭；只经 ConfigStore.SetSiteAttendanceEnabled 写
-	IsBuiltin         bool      `json:"is_builtin"`
-	TemplateID        *uint     `gorm:"index" json:"template_id,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	HRUploadRatio     float64 `gorm:"default:0" json:"hr_upload_ratio"`
+	AttendanceEnabled bool    `gorm:"default:false" json:"attendance_enabled"` // 每日自动签到，默认关闭；只经 ConfigStore.SetSiteAttendanceEnabled 写
+	// RatioGuardDisabled 是对这个站点关掉分享率保护（默认不关）：不检测、不触发；已经触发的照样要手动恢复。
+	// 只经 ConfigStore.SetSiteRatioGuardDisabled 写
+	RatioGuardDisabled bool      `gorm:"default:false" json:"ratio_guard_disabled"`
+	IsBuiltin          bool      `json:"is_builtin"`
+	TemplateID         *uint     `gorm:"index" json:"template_id,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	// PreferredURL 是用户选的首选地址（#1001）：pt-tools 访问站点、生成种子链接用它。只能是站点定义 URLs 里的一个，
+	// 空串是用第一个。只经 ConfigStore 写（写入时按站点定义校验），读出来时不在定义里的值当作空串（见 v2.ResolvePreferredURL）
+	PreferredURL string `gorm:"size:512;default:''" json:"preferred_url"`
 }
 
 // RSS 订阅
@@ -384,10 +429,25 @@ type SiteConfig struct {
 	UploadLimitKBs    int         `json:"upload_limit_kbs"`
 	DownloadLimitKBs  int         `json:"download_limit_kbs"`
 	SeedingCapacityGB float64     `json:"seeding_capacity_gb"`
+	HRMarkOnly        *bool       `json:"hr_mark_only,omitempty"`
 	HRSeedTimeH       int         `json:"hr_seed_time_h"`
 	HRUploadRatio     float64     `json:"hr_upload_ratio"`
 	RSS               []RSSConfig `json:"rss"`
+	// PreferredURL 是首选地址（#1001）：ConfigStore 读出来的一定是站点定义 URLs 里的写法或空串（空串是用第一个）。
+	// 保存（UpsertSiteWithRSS）时整份覆盖：不带它就回到默认。
+	PreferredURL string `json:"preferred_url"`
 }
+
+// RequestBaseURL 是 pt-tools 访问这个站点用的地址，即新建站点实例时交给 v2.SiteRegistry.CreateSite 的 customBaseURL：
+// 选了首选地址用它，否则用 APIUrl（M-Team 是接口地址，其余内置站点是空串，即站点定义的第一个地址）。
+// 首选地址打不开时不换用别的地址：Cookie 只发给用户选的那一个。
+func (sc SiteConfig) RequestBaseURL() string {
+	if sc.PreferredURL != "" {
+		return sc.PreferredURL
+	}
+	return sc.APIUrl
+}
+
 type Config struct {
 	Global SettingsGlobal           `json:"global"`
 	Qbit   QbitSettings             `json:"qbit"`

@@ -3,12 +3,12 @@ layout: home
 markdownStyles: false
 title: pt-tools：面向 PT 站点的自动化管理工具
 titleTemplate: false
-description: RSS 自动下载、刷流、IYUU 辅种、追剧与媒体库整理、多站点统计与下载器管理，在网页和手机 App 里统一操作，也可以在 QQ、Telegram、飞书里查看和控制，或者交给 AI 助手。支持 Docker、Linux 和 Windows。
+description: 刷流（不用配置 RSS）、IYUU 辅种、追剧与媒体库整理、RSS 自动下载、多站点统计与下载器管理，在网页和手机 App 里统一操作，也可以在 QQ、Telegram、飞书、企业微信里查看和控制，或者交给 AI 助手。支持 Docker、Linux 和 Windows。
 
 hero:
   name: pt-tools
   text: PT 站点的<wbr>自动化<wbr>管理工具
-  tagline: 自动下载、刷流与 IYUU 辅种，追剧并整理进媒体库；汇总各站点的数据与登录状态，管理 qBittorrent 与 Transmission，在网页、手机 App、QQ、Telegram 和飞书里查看和控制。
+  tagline: 刷流任务直接读站点的种子列表，不用配置 RSS；IYUU 辅种、RSS 下载，追剧并整理进媒体库；汇总各站点的数据与登录状态，管理 qBittorrent 与 Transmission，在网页、手机 App、QQ、Telegram、飞书和企业微信里查看和控制。
   actions:
     - theme: brand
       text: 安装
@@ -60,27 +60,35 @@ home:
       - icon: globe
         title: 站点与数据
         status: available
-        body: 内置 74 个站点；用户统计页汇总每个站点的上传、分享率、做种与等级进度，跨站点搜索，长期没登录、快要封号之前提醒。
+        body: 内置 82 个站点；用户统计页汇总每个站点的上传、分享率、做种与等级进度，跨站点搜索，长期没登录、快要封号之前提醒。
         evidence:
           kind: chips
           items: [Cookie, API Key, Passkey]
         link: /sites
-      - icon: rss
-        title: RSS 自动下载
+      - icon: trending-up
+        title: 刷流与辅种
         status: available
-        body: 定时拉取订阅，没关联过滤规则时只下载免费种子；规则可以限定体积，免费期结束时尚未下完的按订阅的选择暂停或删除。
+        body: 刷流任务用站点凭证直接读种子列表，按条件挑免费新种，不需要 RSS 链接，按做种时长、分享率与上传速度删除；IYUU 辅种把别的站点上数据相同的种子加进同一台下载器，校验到 100% 才做种。
+        evidence:
+          kind: code
+          text: 列表 50 个、符合条件 4 个、加入 2 个
+        link: /guide/brush
+      - icon: download
+        title: 分享率保护
+        status: available
+        body: 站点记下的计费下载量比 pt-tools 推算的多出很多，或者分享率异常下降时，停止这个站点的刷流、RSS、等免费、订阅与手动推送，暂停它在下载的种子并马上通知。只看下降速度，分享率低时照常刷流；确认原因后一键恢复。
+        evidence:
+          kind: code
+          text: 分享率保护已停止加种
+        link: /guide/ratio-guard
+      - icon: rss
+        title: RSS 自动下载（可选）
+        status: available
+        body: 定时拉取订阅，可以按过滤规则追特定资源，也可以用来刷流；没关联过滤规则时只下载免费种子；规则可以限定体积，免费期结束时尚未下完的按订阅的选择暂停或删除。
         evidence:
           kind: chips
           items: [关键词, 通配符, 正则]
         link: /guide/rss-subscription
-      - icon: trending-up
-        title: 刷流与辅种
-        status: available
-        body: 刷流任务从站点的种子列表里按条件挑免费新种，按做种时长、分享率与上传速度删除；IYUU 辅种把别的站点上数据相同的种子加进同一台下载器，校验到 100% 才做种。
-        evidence:
-          kind: code
-          text: 列表 50 个，符合条件 4 个，加入 2 个
-        link: /guide/brush
       - icon: server
         title: 下载器
         status: available
@@ -99,18 +107,17 @@ home:
         link: /guide/mobile-app
       - icon: sparkles
         title: AI 助手与 MCP
-        wide: true
         status: available
-        body: 接一个 OpenAI 兼容的大模型，在网页、手机 App 或 Telegram、QQ、飞书里用自然语言查数据、搜索与推送种子、管理订阅；Claude、Cursor 这类 MCP 客户端也能接进来。改动类操作每次都要你确认。
+        body: 接一个 OpenAI 兼容的大模型，在网页、手机 App 或 Telegram、QQ、飞书、企业微信里用自然语言查数据、搜索与推送种子、管理订阅；Claude、Cursor 这类 MCP 客户端也能接进来。改动类操作每次都要你确认。
         evidence:
           kind: chips
           items:
             [DeepSeek, 通义千问, Kimi, 硅基流动, Google AI Studio, Groq, OpenRouter, Ollama, OpenAI]
         link: /guide/assistant
       - icon: bell
-        title: QQ、Telegram、飞书与通知
+        title: QQ、Telegram、飞书、企业微信与通知
         status: available
-        body: 飞书应用机器人可以扫码一键创建，不用去飞书开发者后台配置。在 QQ、Telegram、飞书里查看运行状态和种子，暂停、恢复或删除种子，添加 RSS 订阅，每条命令都记入操作审计；RSS 上新推送支持静默时段、合并摘要和每小时配额。
+        body: 飞书应用机器人可以扫码一键创建，不用去飞书开发者后台配置；企业微信可以用自建应用或智能机器人收发，智能机器人不需要公网地址。在 QQ、Telegram、飞书、企业微信里查看运行状态和种子，暂停、恢复或删除种子，添加 RSS 订阅，每条命令都记入操作审计；RSS 上新推送支持静默时段、合并摘要和每小时配额。
         evidence:
           kind: code
           text: 扫码一键创建（推荐）
@@ -149,6 +156,8 @@ home:
           body: 加种之前同样检查磁盘预留与站点做种容量，删种只动这个任务加的种子。
         - title: 收益按周期看
           body: 按日、周、月、季、年看上传与下载，最近 30 天每天一根柱子。
+        - title: 计费异常时停下
+          body: 站点记下的计费下载和 pt-tools 推算的对不上时，分享率保护停止这个站点加种、暂停在下的种子，恢复以后照常刷流。
       guide:
         text: 刷流任务
         link: /guide/brush
@@ -186,7 +195,7 @@ home:
         - title: 凭证不交给模型
           body: Cookie、Passkey 与密码不会发给模型，工具查到的数据先脱敏。
         - title: 哪里都能问
-          body: 网页、手机 App 都能对话，Telegram、QQ 与飞书的机器人也能把消息转给助手。
+          body: 网页、手机 App 都能对话，Telegram、QQ、飞书的机器人，企业微信的自建应用与智能机器人也能把消息转给助手。
       guide:
         text: AI 助手
         link: /guide/assistant

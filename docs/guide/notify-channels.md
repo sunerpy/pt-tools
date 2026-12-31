@@ -1,8 +1,10 @@
 # 更多通知通道
 
-除了能收发命令的 [QQ](chatops-qq-napcat.md)、[Telegram](chatops-telegram.md) 与[飞书应用机器人](chatops-feishu.md)，pt-tools 还能把通知推送到下面这些只出站的通道：企业微信群机器人、钉钉群机器人、飞书群机器人、Bark、Server 酱和 ntfy。它们只发不收，不能在里面发命令。
+除了能收发命令的 [QQ](chatops-qq-napcat.md)、[Telegram](chatops-telegram.md) 与[飞书应用机器人](chatops-feishu.md)，pt-tools 还能把通知推送到下面这些只出站的通道：企业微信群机器人、钉钉群机器人、飞书群机器人、Bark、Server 酱和 ntfy。它们只发不收，不能在里面发命令。[企业微信自建应用](#企业微信自建应用)默认只发通知，打开「接收消息」以后也能收命令；[企业微信智能机器人](#企业微信智能机器人)经长连接收命令、发通知，不需要公网地址。
 
-在「ChatOps → 消息通知」里点「添加通道」，选类型、填名称和各项设置。用自建服务器的 Bark、ntfy 要在这一步就填好服务器地址和鉴权：通道创建后立即启用，留空就会先发到默认的公共服务器。创建后点「发送测试消息」确认能收到，之后可以在通道的「设置」里修改。凭据和其他通道一样加密保存，列表里不显示。
+在「ChatOps → 消息通知」里点「添加通道」，选类型、填名称和各项设置。用自建服务器的 Bark、ntfy 要在这一步就填好服务器地址和鉴权：通道创建后立即启用，留空就会先发到默认的公共服务器。凭据加密保存，列表里不显示。
+
+测试消息使用通道已保存的设置。修改凭证或收件人后，先点「保存凭证」，再点「发送测试消息」。发送失败时，按当前通道提示的原因和步骤排查。企业微信智能机器人首次设置时，请先[指定收件人](#绑定账号并测试)。
 
 保存时会检查各项设置，格式不对（比如 Webhook 地址不是对应服务的地址、ntfy 的 topic 含有 `.`）时不会保存，并写明哪一项不对。
 
@@ -24,6 +26,199 @@
 | Webhook Key | 群机器人地址 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…` 里 `key=` 后面那一段 |
 
 消息按 Markdown 发送。企业微信返回的错误码（key 无效、发送太频繁等）会记为发送失败，按通知的重试规则再试。
+
+群机器人只发到群里、收不到命令。要发给成员个人，或者在企业微信里发命令、和 AI 助手对话，用下面的[企业微信自建应用](#企业微信自建应用)或[企业微信智能机器人](#企业微信智能机器人)。
+
+## 企业微信自建应用
+
+在企业微信管理后台创建一个自建应用，pt-tools 用它把通知发给企业里的成员。打开「接收消息」以后，成员还能在企业微信里给这个应用发命令、和 AI 助手对话，绑定、名单、权限与操作审计和 QQ、Telegram、飞书应用机器人一样，见 [ChatOps 快速开始](chatops-quickstart.md)。它和上面的群机器人是两种通道：自建应用发给成员个人，群机器人发到群里。
+
+### 创建应用
+
+1. 用管理员账号登录企业微信管理后台，在「应用管理」里创建一个自建应用，填名称、上传图标，可见范围选上要收通知、发命令的成员（不在可见范围里的人收不到消息，也不能给应用发消息）。
+2. 打开这个应用的详情页，记下 AgentId 与 Secret（Secret 要在企业微信客户端里查看）。企业 ID 在「我的企业 → 企业信息」最下面。
+3. 在应用详情页的「企业可信IP」里填 pt-tools 发请求用的公网 IPv4，见下面的[企业可信IP 与固定出口](#企业可信ip-与固定出口)。
+4. 在 pt-tools 的「ChatOps → 消息通知」里添加「企业微信自建应用」通道，填好以后点「发送测试消息」。
+
+| 项目                             | 说明                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| 企业 ID                          | 「我的企业 → 企业信息」最下面，`ww` 开头                                                                                 |
+| AgentId                          | 应用详情页里的数字                                                                                                       |
+| Secret                           | 应用详情页里的 Secret，重置以后要填新的                                                                                  |
+| 默认成员（可选）                 | 没有指定收件人的通知（每日战报、签到、追剧…）发给谁：成员账号（UserID），多个用 `\|` 分开；`@all` 是可见范围里的全部成员 |
+| 默认部门 ID、默认标签 ID（可选） | 也可以发给部门或标签，填数字 ID，多个用 `\|` 分开                                                                        |
+| 消息格式                         | 文本（默认）、Markdown 或文本卡片，见下面的[发送](#发送)                                                                 |
+| 代理地址（可选）                 | `http://`、`https://` 或 `socks5://` 开头，带主机与端口；留空时跟环境变量 `HTTPS_PROXY`、`NO_PROXY`                      |
+
+成员的 UserID 在管理后台「通讯录」里点开成员，「账号」那一栏就是。UserID 不分大小写，pt-tools 一律按小写保存与比对。
+
+企业 ID 和 AgentId 保存后不可修改。更换企业或应用时，请新建通道，核对成员名单并重新绑定，避免同名成员沿用旧权限。只轮换 Secret、Token 或 EncodingAESKey 时，在原通道保存即可，现有绑定保留。升级前曾经更换过身份的通道，请在「ChatOps 绑定」页核对旧绑定，解除不再适用的绑定。
+
+### 企业可信IP 与固定出口
+
+企业微信只接受「企业可信IP」里的来源调用自建应用的接口：2022 年 6 月 20 日以后新建的自建应用必须配置，只能填固定的公网 IPv4。
+
+- 出口 IP 不在里面时，发送失败、错误码是 `60020`，错误信息里写着企业微信看到的来源 IP：把它加进「企业可信IP」，约 1 分钟后生效。
+- 家庭宽带的公网 IP 会变，变了以后通知就发不出去。这时在「代理地址」里填一个出口固定的代理（比如云服务器上的 HTTP 或 SOCKS5 代理），把那台服务器的公网 IP 加进「企业可信IP」。
+- 只有这个通道走「代理地址」，其余通道不受影响；留空时按环境变量 `HTTPS_PROXY` 决定走不走代理。
+
+### 发送
+
+- 收件人：ChatOps 的回复发给说话的成员；后台通知发给「默认成员」「默认部门 ID」「默认标签 ID」；三项都没填时发给第一个管理员 UserID，再没有时发给第一个完成绑定的账号。
+- 文本与 Markdown 每条最多 2048 字节，更长的在换行处分成几条发，一条通知最多分 8 条，再多的截断并注明。文本卡片要有链接，没有链接的通知按文本发；卡片的描述最多 512 个字。
+- 按钮和图片不发。种子标题里的 `<a` 与 `](` 换成全角字符，标题里不能伪造链接。
+- 企业微信规定每个应用给同一个成员每分钟最多发 30 条、每小时最多 1000 条，超出的直接丢掉、不报错。pt-tools 对每个成员限速为每分钟 15 条（短时间内最多连发 10 条）：同一个成员出现在几组收件人里也只有这一份额度，一次发给几个成员时要每个人都有额度才发。发给部门、标签或 `@all` 时按整组限速（pt-tools 不知道里面有哪些成员）。等不到额度的那一次算发送失败，按通知的重试规则再试。
+- 后台通知打开了企业微信的重复消息检查（10 分钟）：一条通知分几条发、发到一半失败时，重试时已经收到的那几条不会再收到一遍。命令回复与测试消息不检查重复，同样的命令连发两次也能收到两次回复。
+- 部分收件人无效（不在可见范围、不存在）时企业微信照常发给其余的人，pt-tools 在日志里记下无效的那几个。
+- Secret 不对时，30 秒内不再用它向企业微信换凭证：用错误的 Secret 反复去换，企业微信会把这个 IP 禁用一小时。
+
+常见的错误码：
+
+| 错误码           | 原因                                             |
+| ---------------- | ------------------------------------------------ |
+| `60020`          | 出口 IP 不在「企业可信IP」里                     |
+| `40001`、`40091` | Secret 不对，或者填了别的企业、别的应用的 Secret |
+| `40013`          | 企业 ID 不对                                     |
+| `40056`          | AgentId 不对                                     |
+| `81013`、`60011` | 收件人全部无效，或者不在应用的可见范围里         |
+| `45009`          | 调用太频繁，被企业微信限制了                     |
+
+### 在微信里收消息
+
+成员在微信里关注了企业的微信插件以后，应用发的消息也会出现在微信里。
+
+- 微信里只显示文本：Markdown 消息在微信里看不到。要在微信里看，「消息格式」保持「文本」。
+- 应用设置了「在微工作台中始终进入主页」时，微信里只收到文本消息，而且最多 20 个字节，超出的部分被截断；要在微信里看全文，把这一项关掉。
+
+### 接收消息：发命令与和 AI 助手对话
+
+1. 在企业微信管理后台打开应用详情页的「接收消息 → 设置 API 接收」，点「随机获取」生成 Token 与 EncodingAESKey，先不要保存。
+2. 在 pt-tools 的通道设置里打开「接收消息」，填同样的 Token 与 EncodingAESKey，在「管理员 UserID」里填自己的 UserID，点「保存凭证」。保存以后「回调地址」一栏显示完整的地址，形如 `https://<你的地址>/api/notify/wecom/callback/<随机段>`，点「复制」。
+3. 让企业微信从公网访问到这个地址：pt-tools 在家里或内网时，用反向代理（Nginx、Caddy，或者 NAS 自带的反向代理）把一个公网域名转发到 pt-tools，建议只转发 `/api/notify/wecom/callback/` 这一个前缀，网页的其余部分不放到公网上。网页上显示的地址开头是你打开网页时用的地址，经反向代理时把开头换成公网地址再填。建议用 HTTPS。
+4. 回到企业微信后台的「设置 API 接收」，URL 填回调地址，Token、EncodingAESKey 保持第 1 步生成的，数据格式保持默认的 XML，点保存。企业微信马上发一次验证请求，pt-tools 回答正确以后才能保存。
+5. 在企业微信里打开这个应用，发一条 `/help`。不在名单里的人会收到一句回复，里面写着他的 UserID，管理员把它填进「管理员 UserID」或「允许的成员 UserID」即可。
+6. 完成绑定：在「ChatOps 绑定」页直接绑定名单里的成员，或者在应用里发 `/bind <绑定码>`。之后命令、AI 助手对话与操作审计和其他通道一样。
+
+### 回调地址怎么防止别人调用
+
+回调地址是 pt-tools 里唯一不经登录的地址：企业微信推消息时不会带 pt-tools 的登录信息。网页的其余部分和其余接口照旧要登录。
+
+- 地址里的随机段在打开接收消息时随机生成（256 位），加密保存在通道配置里，只在通道详情页显示，日志里打码。随机段不对、通道停用、没开接收消息时一律回 404，和不存在的地址一样。
+- 每个请求都要带企业微信用 Token 算出的签名，消息用 EncodingAESKey 加密，解开以后里面要是本企业的企业 ID 和这个应用的 AgentId。签名不对、解不开、企业 ID 或 AgentId 对不上、请求里的时间与 pt-tools 的时间相差超过 5 分钟、请求体超过 64 KiB 的请求一律回 403。只有知道 Token 与 EncodingAESKey 的企业微信能让 pt-tools 处理消息。
+- 同一条消息 10 分钟内只处理一次：企业微信 5 秒内收不到响应会重发，最多重发 3 次；被截下来重放的请求也不会再执行。
+- 按来源 IP 与通道限流；日志里不写消息内容、验证字符串、密钥和随机段。
+- Token、EncodingAESKey、Secret 与随机段都加密保存，AI 助手经配置接口改设置时读不到它们；随机段只由 pt-tools 生成，请求里带来的不认。
+- 请求里的时间要和 pt-tools 所在机器的时间对得上，机器的时间要准（开启 NTP 校时）。
+- 关闭接收、停用通道或删除通道时，保存成功立即撤下回调，保存失败则原地址继续生效。重新打开接收时沿用原地址，除非你重新生成过地址。新配置在通道重载后开始接收消息。
+- 地址泄露了、或者想换一个时，在通道详情页「回调地址」一栏点「重新生成」：pt-tools 换一个新的随机段，保存以后旧地址马上回 404。再到企业微信后台「接收消息 → 设置 API 接收」把 URL 改成新地址并保存（企业微信会重新验证一次）；改好之前成员发来的消息收不到。Token 与 EncodingAESKey 不变。AI 助手经配置接口改设置时，给 `config.regenerate_callback` 填 `true` 也是同样的效果，新地址同样读不到。
+
+### 限制
+
+- 只处理文字消息：图片、语音、文件、位置与事件（进入应用等）都忽略。只在成员与应用之间收发，不进群。
+- pt-tools 确认接收后，按通道、应用和成员分别排队，同一成员的消息依次处理。重载时，只有同一应用能接手，回复通道就绪后才开始处理，还会重新检查成员名单。正在执行的消息可能中止。2 分钟内没有接手，待处理的消息就会过期。
+- 接收消息的数据格式只认 XML。
+- 回调地址要能从公网访问；放不到公网时这个通道只用来发通知。不需要公网地址的方式见下面的[企业微信智能机器人](#企业微信智能机器人)。
+
+## 企业微信智能机器人
+
+pt-tools 主动连上企业微信的长连接，经企业微信的「智能机器人」收发消息：成员在单聊里给机器人发消息，或者在群里 @ 机器人，就能发命令、和 AI 助手对话，通知也经这个机器人推送。不需要公网地址，也不需要企业可信IP，放在家里或内网的 pt-tools 也能用。绑定、名单、权限与操作审计和 QQ、Telegram、飞书应用机器人一样，见 [ChatOps 快速开始](chatops-quickstart.md)。
+
+### 和自建应用怎么选
+
+|                | 智能机器人                              | 自建应用                                                         |
+| -------------- | --------------------------------------- | ---------------------------------------------------------------- |
+| 怎么连         | pt-tools 主动连企业微信的长连接         | 发通知调企业微信的接口；收命令要企业微信访问 pt-tools 的回调地址 |
+| 公网地址       | 不需要                                  | 收命令时需要，经反向代理放到公网                                 |
+| 企业可信IP     | 不需要                                  | 需要固定的公网出口 IPv4                                          |
+| 通知能发给谁   | 给机器人发过消息的单聊或群              | 可见范围里的成员、部门与标签，不用先发消息                       |
+| 群聊           | 群里 @ 机器人能发命令，通知也能推送到群 | 只在成员与应用之间收发                                           |
+| 在微信插件里收 | 没有验证过                              | 文本消息能收到，见[在微信里收消息](#在微信里收消息)              |
+| 消息格式       | Markdown                                | 文本、Markdown 或文本卡片                                        |
+
+没有公网地址、出口 IP 不固定时用智能机器人；要把通知发给没给机器人发过消息的人，或者要在微信里收通知，用[企业微信自建应用](#企业微信自建应用)。
+
+### 创建机器人
+
+登录 pt-tools 网页，进入「ChatOps → 消息通知」，点「添加通道」，选择「企业微信智能机器人」。
+
+#### 扫码一键创建（推荐）
+
+1. 保持默认的「扫码一键创建（推荐）」，点「生成二维码」。
+2. 在 5 分钟内用手机企业微信扫码，核对所在企业并确认。只扫自己在 pt-tools 里生成的二维码，不要转发截图。
+3. 授权成功后，pt-tools 自动加密保存 Bot ID 和 Secret，创建并启用通道。**扫码不会自动将你设为管理员。** 在「消息通知」列表确认通道显示「已连接」后，按[下方步骤](#绑定账号并测试)设置收件人。
+
+二维码过期后可以重新生成。如果已在手机上确认，先检查通道列表和企业微信里的机器人，避免重复创建。
+
+#### 填写 Bot ID 与 Secret
+
+已有长连接机器人的用户可直接跳到第 5 步。
+
+1. 打开企业微信客户端，进入「工作台 → 智能机器人」，点「创建机器人 → 手动创建」。
+2. 选「API 模式」创建，在 API 配置页把连接方式选为「使用长连接」。页面上会显示 Bot ID 和 Secret，记下来。
+3. 补充机器人的可见范围，要用这个机器人的成员都要在里面；其余保持默认。API 模式不支持预览与调试，直接保存。
+4. 不能选「使用长连接」时，按页面提示向企业超级管理员申请权限，或者请管理员在管理后台「智能专区 → 智能机器人 → 权限管理」的「API 模式管理」里给你授权。
+5. 回到 pt-tools 的添加通道窗口，选择「填写 Bot ID 与 Secret」，填入这两项并保存，在「消息通知」列表里确认该通道显示「已连接」。
+
+### 绑定账号并测试
+
+**先私聊，再设置收件人。** 扫码和手动创建的通道都适用。只打开聊天窗口无法接收推送。
+
+1. 在企业微信里单聊机器人，用文字发送 `/help`。通道尚未设置管理员、你也不在允许名单里时，机器人会回复你的 UserID 和 **6 位核对码**。
+2. 登录 pt-tools，打开该通道详情。核对码会自动出现在页面上。请在 **5 分钟内**找到与本人私聊回复一致的核对码，点对应的「设为管理员」。pt-tools 会自动保存并重连，无需复制 UserID，也不会覆盖已有管理员或修改「默认会话」。请勿转发核对码。核对码过期或通道重载后失效时，重新私聊发送 `/help`。
+3. 在「消息通知」列表确认「已连接」，核对收件人后点「发送测试消息」。**「默认会话」优先于管理员**，如果填了群会话 ID，测试消息会发到该群。留空时优先发给第一位管理员。
+
+**只收通知**时，可以直接把本人 UserID 填入「默认会话（可选）」，点「保存凭证」后测试，无需设置管理员或绑定账号。
+
+**手动设置管理员**时，把本人 UserID 原样填入「管理员 UserID」，点「保存凭证」。已有管理员、本人已在允许名单里或没有核对码时都可使用此方式。
+
+**要发送命令**，还需进入「ChatOps 绑定」，核对通道和账号，点「绑定」并确认。也可以在单聊里发 `/bind <绑定码>`。核对码只用于设置管理员，不能代替绑定码。目前每个完成绑定的账号都拥有管理员权限，请只绑定可信账号。完成后再单聊发送 `/help`，检查是否收到命令列表。
+
+#### 测试消息无法发送
+
+- 如果**测试按钮不可用**或提示**无可用收件人**，先设置管理员或保存「默认会话」。手动修改收件人后要点「保存凭证」。只填「允许的成员 UserID」不会指定收件人。
+- 如果**会话未给机器人发过消息**，用收件账号私聊机器人，或先在目标群里 @ 机器人发一条消息，再测试。
+- 如果**长连接未连上**，先等待通道在保存凭证后重新连接。若持续显示「异常」，检查 Bot ID 和 Secret，并确认没有其他程序连接同一机器人。
+
+#### 通道设置
+
+| 项目              | 说明                                                                                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bot ID            | 机器人的标识，扫码创建时自动填写                                                                                                                        |
+| Secret            | 长连接专用 Secret，扫码创建时自动填写。回调方式的 Token 和 EncodingAESKey 不能用于长连接                                                                |
+| 默认会话（可选）  | 没有指定收件人的通知（每日战报、签到、追剧…）推送到哪：单聊填成员的 UserID，群聊填群的会话 ID；留空时发给第一个管理员，再没有时发给第一个完成绑定的账号 |
+| 管理员 UserID     | 可绑定的成员。按机器人回复填写，区分大小写，多人用逗号分开                                                                                              |
+| 允许的成员 UserID | 这些成员也可以绑定，绑定后可执行管理员命令                                                                                                              |
+| 代理地址（可选）  | `http://` 或 `socks5://` 开头，带主机与端口；长连接经它连企业微信。留空时跟环境变量 `HTTPS_PROXY`、`NO_PROXY`                                           |
+
+机器人的创建者是企业超级管理员时，回复里的 UserID 就是成员账号；不是时，企业微信给的是加密过的 UserID。两种都照机器人回复里写的原样填。
+
+Bot ID 保存后不可修改。换机器人时，请新建通道并重新绑定。在原通道轮换 Secret 不影响绑定。升级前曾经换过机器人的通道，请核对旧绑定。使用群聊时，命令的多步操作需要在发起操作的原聊天中完成，见 [ChatOps 快速开始](chatops-quickstart.md)。
+
+### 推送通知
+
+- 企业微信只允许机器人往「有人在里面给机器人发过消息」的会话推送。pt-tools 记下给机器人发过消息的单聊和群（存在数据库里，重启以后照样有效），只往这些会话推送；会话没给机器人发过消息时不发，发送结果里写明原因。
+- 默认会话填群时，先在那个群里 @ 机器人发一条消息。群的会话 ID 在 pt-tools 的日志里：有人在群里 @ 机器人时，「收到消息」那一行写着 `chatid=…`。
+- ChatOps 的回复用企业微信的回复消息发到说话的那个会话（收到消息以后 24 小时以内）；企业微信不接受回复时改用推送发到同一个会话。
+- 消息按 Markdown 发，每条最多 20480 字节，更长的在换行处分成几条发，一条通知最多 8 条，再多的截断并注明。按钮和图片不发，链接放在最后一行。种子标题里的 `](` 与尖括号标签换成全角字符，不能伪造链接，也不能把正文藏起来。
+- 企业微信规定回复与推送合计每个会话每分钟最多 30 条、每小时最多 1000 条。pt-tools 对每个会话限速为每分钟 15 条（短时间内最多连发 10 条），等不到额度的那一次算发送失败，按通知的重试规则再试。
+
+### 收消息与连接
+
+- 文字消息与图文混排里的文字交给 ChatOps。单聊里的语音由企业微信转成文字以后发给 pt-tools，和文字消息一样处理（以 `/` 开头的是命令，其余交给 AI 助手）；转不出文字时回一句没听清。图片、文件和视频回一句只处理文字与语音消息。群里只有 @ 机器人的消息会发给 pt-tools，开头的「@机器人名」会去掉。
+- 名单外的成员单聊机器人时会收到自己的 UserID。普通提示对同一个人每 10 分钟最多回复一次。首次设置管理员时请单聊发送文字 `/help` 获取核对码。群聊中不向名单外的成员回复。
+- 名单里的人每天第一次打开和机器人的单聊时，机器人回一句「pt-tools 已连接：发 /help 查看命令，也可以直接用文字或语音提问。」（企业微信的进入会话事件，只能在 5 秒内回，回不上就算了）；名单外的人打开时不回。
+- 同一条消息只处理一次。队列按通道、Bot ID、会话和成员区分，同一队列中的消息依次处理。重载时正在执行的消息可能中止。排队的消息等同一机器人连上、可以回复后再处理，接手时会重新检查成员名单。2 分钟内没有接手，只有该队列的消息会过期。
+- pt-tools 每 30 秒发一次心跳，75 秒没收到企业微信的任何回应就断开重连；断线以后等一会儿再连：大约从 2 秒起加倍，最长约 2 分钟。
+- Bot ID 或 Secret 不对时企业微信拒绝连接，通道显示「异常」，大约从 1 分钟起加倍等待再试，最长约 10 分钟；改对以后点「保存凭证」马上重连。
+- 同一个机器人同一时间只能有一条长连接：别处（另一个 pt-tools，或者 OpenClaw 等程序）用同一个机器人连上以后，企业微信断开 pt-tools 这一条。pt-tools 这时不自动重连（重连会把对方断开，两边来回抢），通道显示「异常」；确认别处不再用这个机器人以后，在通道设置里点「保存凭证」就会重连。同一个 pt-tools 里两个通道填了同一个机器人时，只有先启动的那个连接，另一个显示「异常」。
+- 智能机器人的「API 模式」只能选一种连接方式：在企业微信里改成「设置接收消息回调地址」以后，长连接就失效了。
+
+### 限制
+
+- 能不能在微信插件里收到机器人的消息没有验证过；要在微信里收通知，用[企业微信自建应用](#企业微信自建应用)。
+- 只处理文字与语音（用企业微信转好的文字，pt-tools 不下载语音文件）：图片、文件、视频不处理；智能助理调用、频道转来的消息不处理。
+- 不发模板卡片；AI 助手的回答写完以后一次发出，不逐字显示。
+- 主动推送只能发到给机器人发过消息的会话。
 
 ## 钉钉群机器人
 
@@ -95,36 +290,40 @@ Server 酱的标题最多 32 个字，超出时截短，完整标题放在正文
 
 每种事件都有的变量：`event`（事件类型）、`event_name`（事件名称）、`time`（本地时间，形如 `2026-10-12 08:00:00`）、`timestamp`（秒级时间戳）、`title`、`text`（内置的标题与正文，可以在自己的模板里接着用）。各事件的主要变量：
 
-| 事件                                                | 主要变量                                                                                                                                                        |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rss.new` RSS 新种子                                | `site`、`rss`、`torrent_title`、`torrent_id`、`link`、`published`                                                                                               |
-| `rss.matched` RSS 命中过滤规则                      | 同上，再加 `subtitle`、`size`、`size_bytes`、`free`、`free_end`、`free_remaining`、`rule`、`seeders`、`leechers`、`has_hr`                                      |
-| `rss.digest` RSS 合并通知                           | `count`，`items`（每项 `title`、`site`、`torrent_title`、`torrent_id`）                                                                                         |
-| `subscribe.downloaded` 订阅下载                     | `subscription`、`media_type`、`year`、`season`、`episodes`、`torrent_title`、`site`、`quality`、`poster`                                                        |
-| `media.followshow.found` 追剧更新                   | `subscription`、`season`、`episodes`、`torrent_title`、`site`、`quality`、`version`、`poster`                                                                   |
-| `media.followshow.waiting` 追剧等版本               | `subscription`、`subscription_id`、`season`、`episodes`、`version`、`days`                                                                                      |
-| `media.followshow.failed` 追剧出错                  | `subscription`、`season`、`fails`、`error`                                                                                                                      |
-| `media.calendar.today` 今日更新                     | `day`、`count`（几项）、`in_library`（其中已入库的），`items`（每项 `title`、`media_type`、`season`、`episode`、`name`、`air_time`、`state`、`state_label`）    |
-| `subscribe.douban_failed` 豆瓣想看拉取失败          | `source`、`fails`、`error`                                                                                                                                      |
-| `media.organized` 入库                              | `name`、`media_type`、`episodes`、`files`、`quality`、`library`、`torrent`、`poster`                                                                            |
-| `media.playback` 媒体服务器播放                     | `server`、`user`、`action`（`start`、`stop`）、`action_label`、`name`（片名，剧集带季集与集名）、`media_type`、`season`、`episode`、`device`、`client`          |
-| `site.login_expiring` 站点即将被封号                | `site`、`tier`、`days_remaining`、`last_active`、`days_since_active`、`access_stale`                                                                            |
-| `site.probe_failed` 站点探测失败                    | `site`、`status`、`status_label`、`since`、`advice`、`diagnosis`                                                                                                |
-| `site.probe_recovered` 站点探测恢复                 | `site`、`probed_at`                                                                                                                                             |
-| `site.login_test` 登录提醒测试                      | `site`、`tier`、`days_remaining`、`last_active`                                                                                                                 |
-| `attendance.daily` 签到结果                         | `day`、`signed`、`failed`，`items`（每项 `site`、`status`、`status_label`、`message`）                                                                          |
-| `report.daily` 每日战报                             | `day`（统计的日期）、`scope`（统计范围：`previous_day` 或 `today`）、`uploaded`、`downloaded`、`uploaded_bytes`、`downloaded_bytes`、`bonus`，`items`（各站点） |
-| `downloader.dead_torrents` 失效种子                 | `downloader`、`count`、`size`、`size_bytes`，`items`（每项 `name`、`size`、`size_bytes`）                                                                       |
-| `downloader.free_end_pause_failed` 免费结束暂停失败 | `site`、`torrent_title`、`downloader`、`free_end`、`failures`、`error`                                                                                          |
-| `torrent.free_watch.pushed` 等到免费                | `site`、`torrent_title`、`torrent_id`、`downloader`、`size`、`free_end`、`free_remaining`（长期免费时后两个为空）                                               |
-| `torrent.free_watch.expired` 等免费到期             | `site`、`torrent_title`、`torrent_id`、`days`（等了几天）                                                                                                       |
-| `torrent.free_watch.failed` 等免费不再等            | `site`、`torrent_title`、`torrent_id`、`fails`、`error`（最近一次的原因）                                                                                       |
-| `reseed.round` 辅种结果                             | `run_id`、`trigger`、`status`、`status_label`、`hashes`、`candidates`、`created`、`failed`、`gone`、`skipped`、`iyuu_calls`、`duration`、`stopped`、`summary`   |
-| `remote.paired` 新设备配对                          | `device`、`permission`                                                                                                                                          |
-| `system.backup_failed` 备份失败                     | `dir`、`error`、`last_ok`（上一次成功的时间，从没成功过时为空）                                                                                                 |
-| `test` 通道测试                                     | `channel`                                                                                                                                                       |
+| 事件                                                  | 主要变量                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rss.new` RSS 新种子                                  | `site`、`rss`、`torrent_title`、`torrent_id`、`link`、`published`                                                                                                                                                                                                                                                                                                                                                                                |
+| `rss.matched` RSS 命中过滤规则                        | 同上，再加 `subtitle`、`size`、`size_bytes`、`free`、`free_end`、`free_remaining`、`rule`、`seeders`、`leechers`、`has_hr`                                                                                                                                                                                                                                                                                                                       |
+| `rss.digest` RSS 合并通知                             | `count`，`items`（每项 `title`、`site`、`torrent_title`、`torrent_id`）                                                                                                                                                                                                                                                                                                                                                                          |
+| `subscribe.downloaded` 订阅下载                       | `subscription`、`media_type`、`year`、`season`、`episodes`、`torrent_title`、`site`、`quality`、`poster`                                                                                                                                                                                                                                                                                                                                         |
+| `media.followshow.found` 追剧更新                     | `subscription`、`season`、`episodes`、`torrent_title`、`site`、`quality`、`version`、`poster`                                                                                                                                                                                                                                                                                                                                                    |
+| `media.followshow.waiting` 追剧等版本                 | `subscription`、`subscription_id`、`season`、`episodes`、`version`、`days`                                                                                                                                                                                                                                                                                                                                                                       |
+| `media.followshow.missing` 追剧缺集提醒               | `subscription`、`subscription_id`、`season`、`episodes`、`days`、`sites`                                                                                                                                                                                                                                                                                                                                                                         |
+| `media.followshow.failed` 追剧出错                    | `subscription`、`season`、`fails`、`error`                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `media.calendar.today` 今日更新                       | `day`、`count`（几项）、`in_library`（其中已入库的），`items`（每项 `title`、`media_type`、`season`、`episode`、`name`、`air_time`、`state`、`state_label`）                                                                                                                                                                                                                                                                                     |
+| `subscribe.douban_failed` 豆瓣想看拉取失败            | `source`、`fails`、`error`                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `media.organized` 入库                                | `name`、`media_type`、`episodes`、`files`、`quality`、`library`、`torrent`、`poster`                                                                                                                                                                                                                                                                                                                                                             |
+| `media.playback` 媒体服务器播放                       | `server`、`user`、`action`（`start`、`stop`）、`action_label`、`name`（片名，剧集带季集与集名）、`media_type`、`season`、`episode`、`device`、`client`                                                                                                                                                                                                                                                                                           |
+| `site.login_expiring` 站点即将被封号                  | `site`、`tier`、`days_remaining`、`last_active`、`days_since_active`、`access_stale`                                                                                                                                                                                                                                                                                                                                                             |
+| `site.probe_failed` 站点探测失败                      | `site`、`status`、`status_label`、`since`、`advice`、`diagnosis`                                                                                                                                                                                                                                                                                                                                                                                 |
+| `site.probe_recovered` 站点探测恢复                   | `site`、`probed_at`                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `site.login_test` 登录提醒测试                        | `site`、`tier`、`days_remaining`、`last_active`                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `attendance.daily` 签到结果                           | `day`、`signed`、`failed`，`items`（每项 `site`、`status`、`status_label`、`message`）                                                                                                                                                                                                                                                                                                                                                           |
+| `report.daily` 每日战报                               | `day`（统计的日期）、`scope`（统计范围：`previous_day` 或 `today`）、`uploaded`、`downloaded`、`uploaded_bytes`、`downloaded_bytes`、`bonus`，`items`（各站点）                                                                                                                                                                                                                                                                                  |
+| `downloader.dead_torrents` 失效种子                   | `downloader`、`count`、`size`、`size_bytes`，`items`（每项 `name`、`size`、`size_bytes`）                                                                                                                                                                                                                                                                                                                                                        |
+| `downloader.free_end_pause_failed` 免费结束暂停失败   | `site`、`torrent_title`、`downloader`、`free_end`、`failures`、`error`                                                                                                                                                                                                                                                                                                                                                                           |
+| `ratio_guard.tripped` 分享率保护触发                  | `site`（站点 ID）、`site_name`、`signal`（`billable` 或 `ratio_drop`）、`signal_label`、`reason`、`window_hours`、`billed`、`expected`、`unexplained`（各有字节数 `billed_bytes`、`expected_bytes`、`unexplained_bytes`）、`threshold`、`ratio_before`、`ratio_now`、`ratio_adjusted`、`drop_pct`、`stopped_entrances`、`paused`、`pause_pending`、`missing_downloaders`、`tripped_at`、`resume_hint`，见[分享率保护](ratio-guard.md#通知与审计) |
+| `ratio_guard.resumed` 分享率保护恢复                  | `site`、`site_name`、`tripped_at`、`resumed_by`、`resume_torrents`、`resumed`、`resume_pending`、`gone`、`kept`                                                                                                                                                                                                                                                                                                                                  |
+| `torrent.free_watch.pushed` 等到免费                  | `site`、`torrent_title`、`torrent_id`、`downloader`、`size`、`free_end`、`free_remaining`（长期免费、推送改为辅种、或 `push_error` 为真时这两个为空）、`push_error`（推送报了错但已加进去，可能还暂停着）                                                                                                                                                                                                                                        |
+| `torrent.free_watch.expired` 等免费到期               | `site`、`torrent_title`、`torrent_id`、`days`（等了几天）、`saw_free`（读到过免费，只是一直没推成）                                                                                                                                                                                                                                                                                                                                              |
+| `torrent.free_watch.failed` 等免费不再等              | `site`、`torrent_title`、`torrent_id`、`fails`、`error`（最近一次的原因）                                                                                                                                                                                                                                                                                                                                                                        |
+| `torrent.free_watch.round` 等免费这一轮的到期与不再等 | `expired`、`failed`、`count`、`items`（每项 `site`、`torrent_title`、`torrent_id`、`kind`、`kind_label`、`error`）、`items_more`；批量、接口与搜索订阅登记的才合进这一条                                                                                                                                                                                                                                                                         |
+| `reseed.round` 辅种结果                               | `run_id`、`trigger`、`status`、`status_label`、`hashes`、`candidates`、`created`、`failed`、`gone`、`skipped`、`iyuu_calls`、`duration`、`stopped`、`summary`                                                                                                                                                                                                                                                                                    |
+| `remote.paired` 新设备配对                            | `device`、`permission`                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `system.backup_failed` 备份失败                       | `dir`、`error`、`last_ok`（上一次成功的时间，从没成功过时为空）                                                                                                                                                                                                                                                                                                                                                                                  |
+| `test` 通道测试                                       | `channel`                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-每日战报的变量只有合计与各站点；登录异常、签到、刷流、辅种、追剧几段在 `text` 里。辅种结果见 [IYUU 辅种的通知](reseed.md#通知)。列表最多 100 项，省略的条数在 `items_more` 里。
+每日战报的变量只有合计与各站点；登录异常、分享率保护、签到、刷流、辅种、追剧几段在 `text` 里。辅种结果见 [IYUU 辅种的通知](reseed.md#通知)。列表最多 100 项，省略的条数在 `items_more` 里。
 
 能用的函数：比较 `eq`、`ne`、`lt`、`le`、`gt`、`ge`（整数与小数可以直接比），`default`（为空时用默认值），`truncate`（按字符截断，截掉了补「…」），`contains`、`hasPrefix`、`hasSuffix`，`replace`、`upper`、`lower`、`trim`，`bytes`（字节数写成 `15.00 GB`），`date`（按 Go 的版式写时间），`printf`，`json`（写成 JSON 字面量）。写法举例：
 

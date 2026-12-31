@@ -271,7 +271,7 @@ func Downloaders(list func(ctx context.Context) ([]DownloaderTarget, error)) Che
 		if len(targets) == 0 {
 			return []Item{{
 				Key: "downloaders", Group: GroupDownloaders, Title: "下载器", Status: StatusWarn,
-				Detail: "没有启用的下载器：RSS、订阅与搜索都推送不了", Hint: "在「下载器设置」里添加并启用一台",
+				Detail: "没有启用的下载器：刷流、RSS、订阅与搜索都推送不了", Hint: "在「下载器设置」里添加并启用一台",
 			}}
 		}
 		return each(ctx, targets, downloaderItem)

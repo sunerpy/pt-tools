@@ -6,11 +6,11 @@ This page explains how to obtain a site's credentials (a cookie, an API key or a
 
 pt-tools supports three ways of authenticating with a site:
 
-| Method      | Sites                        | Characteristics                                                             | Recommended setup                                |
-| ----------- | ---------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------ |
-| **Cookie**  | HDSky, SpringSunday, NovaHD  | The traditional way; expires from time to time                              | ✅ Synced automatically by the browser extension |
-| **API key** | M-Team, UHDDolby (RSS key)   | M-Team's lasts a long time; UHDDolby's RSS key expires after 30 to 180 days | Entered by hand                                  |
-| **Passkey** | Rousi Pro (personal API key) | Valid for a long time                                                       | Entered by hand                                  |
+| Method      | Sites                                                    | Characteristics                                                                        | Recommended setup                                |
+| ----------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| **Cookie**  | HDSky, SpringSunday, NovaHD                              | The traditional way; expires from time to time                                         | ✅ Synced automatically by the browser extension |
+| **API key** | M-Team, ColaPT, UHDDolby (RSS key), PigGo (access token) | M-Team's and PigGo's last a long time; UHDDolby's RSS key expires after 30 to 180 days | Entered by hand                                  |
+| **Passkey** | Rousi Pro (personal API key)                             | Valid for a long time                                                                  | Entered by hand                                  |
 
 **For sites that use a cookie, the browser extension is strongly recommended.** It saves you copying and pasting by hand, and updates the cookie when it expires.
 
@@ -184,7 +184,7 @@ An API key is an access token the site generates for you. Compared with a cookie
 - **It lasts a long time**: it does not expire as often as a cookie
 - **It can be revoked at any time**: if it leaks, you can generate a new one immediately
 
-**Sites**: M-Team
+**Sites**: M-Team, ColaPT, UHDDolby (RSS key), PigGo (access token)
 
 ### Getting an M-Team API key
 
@@ -215,6 +215,12 @@ The API key is shown only once after it is generated. Copy it straight away and 
 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 ```
 
+### ColaPT
+
+Enter your own ColaPT API key in **API Key / RSS Key**. Both the extension and CookieCloud skip cookie sync for this site. With only a key, pt-tools uses the mTorrent compatibility API. In [issue #1066](https://github.com/sunerpy/pt-tools/issues/1066), a key with read and download scopes returned `403 api_key_scope_denied`. Check permissions with the site if that happens.
+
+To use read-only search and statistics, sign in through the browser and also enter the `reelcore_session` cookie in **Cookie (optional)**. pt-tools requires exactly one non-empty session cookie and stores only that cookie, encrypted. The settings still require an API key. In this mode pt-tools sends only session credentials. It does not sign in for you or try a different credential on failure. Leaving the cookie field blank preserves a saved session. To switch back, select **Clear cookie and use the compatibility API (清除 Cookie 并切回兼容接口)** and confirm. This clears the saved cookie immediately and leaves your other settings unchanged.
+
 ### Getting a Rousi Pro personal API key
 
 Rousi Pro uses passkey authentication in pt-tools, but the field takes the site's personal API key, not the tracker passkey:
@@ -238,6 +244,19 @@ UHDDolby (HDDolby, 高清杜比, now at `www.uhddolby.com`) searches, downloads 
 - The cookie is optional. It is used for bonus per hour, sign-in and downloads that only know the torrent ID, such as cross-seeding and transfers: the download addresses the site's API gives are only in search results, so when pt-tools only has the ID it downloads with the cookie, the same as clicking Download on the web page. Without a cookie there is no bonus per hour or sign-in, and downloading by ID only works for torrents in recent search results, so cross-seeding older torrents fails; everything else works. It is the cookie the browser extension syncs.
 - The site enforces two-step verification. The first time the cookie is used from the network pt-tools runs on, the site may ask for a two-step code first; bonus per hour, sign-in and downloads by ID then fail with that reason, while searching, user data and downloads from search results or RSS go through the API and keep working.
 - The site's API allows at most 50 requests an hour and blocks you for 4 hours after that; pt-tools stays within this limit. You can download at most 60 torrents an hour (100 for VIP); more gets you blacklisted for 4 hours.
+
+### Getting a PigGo access token
+
+PigGo (猪猪) moved to software of its own in 2026-11. pt-tools now signs in to the site's lab API (实验室接口) with an access token, and the cookie you used before no longer works:
+
+1. Sign in to PigGo in a browser and open 个人中心 → 安全设定 (`https://piggo.me/usercp?tab=security`).
+2. On the 存取令牌 row, click 建立存取令牌.
+3. Copy the token (32 lowercase hexadecimal characters), enter it in the API Key field of PigGo's site details in pt-tools, save, and turn the site on.
+
+- The token never expires and is as powerful as your password; delete it on the same page when you stop using it. If the site turns access tokens off, pt-tools reports that PigGo does not accept the token (猪猪不认这个存取令牌).
+- The 在线调试 button on the same page opens the site's API documentation (`https://piggo.me/lab-api`), where you can try the token first.
+- While a required notice on the site is unread, the API refuses every request; read the notice on the website and it works again.
+- The lab API returns no promotion, H&R or price for torrents (checked on 2026-11-30), so pt-tools treats every PigGo torrent as a normal torrent. After upgrading, replace the old RSS feed address with a feed created on the website's 订阅管理 page; see the PigGo note in [Supported sites](../sites.md).
 
 ### Keeping an API key safe
 
@@ -285,13 +304,13 @@ Click Probe now (立即探测) on the row to check the login status at once; see
 
 ## The methods compared
 
-| Aspect        | Cookie (synced by the extension) | Cookie (by hand)         | API key                     |
-| ------------- | -------------------------------- | ------------------------ | --------------------------- |
-| Effort        | ⭐ Very low (one click)          | Higher (developer tools) | Low (generated on the site) |
-| Lifetime      | Renewed automatically            | One to four weeks        | Long                        |
-| How it is set | Pushed by the extension          | Pasted by hand           | Pasted by hand              |
-| Security      | Average                          | Average                  | Better                      |
-| Sites         | NexusPHP                         | NexusPHP                 | M-Team, UHDDolby            |
+| Aspect        | Cookie (synced by the extension) | Cookie (by hand)         | API key                         |
+| ------------- | -------------------------------- | ------------------------ | ------------------------------- |
+| Effort        | ⭐ Very low (one click)          | Higher (developer tools) | Low (generated on the site)     |
+| Lifetime      | Renewed automatically            | One to four weeks        | Long                            |
+| How it is set | Pushed by the extension          | Pasted by hand           | Pasted by hand                  |
+| Security      | Average                          | Average                  | Better                          |
+| Sites         | NexusPHP                         | NexusPHP                 | M-Team, ColaPT, UHDDolby, PigGo |
 
 ## Troubleshooting
 
@@ -355,4 +374,4 @@ Click Probe now (立即探测) on the row to check the login status at once; see
 
 ---
 
-Once the credentials are in place, the next step is [RSS subscriptions](rss-subscription.md), to set up automatic downloads.
+Once the credentials are in place, the next step is a [brush task](brush.md), which needs no RSS link; to download from feeds, see [RSS subscriptions](rss-subscription.md).

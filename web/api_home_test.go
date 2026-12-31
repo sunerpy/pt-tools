@@ -26,7 +26,7 @@ func newHomeServer(t *testing.T) (*Server, *http.ServeMux, string) {
 	db := global.GlobalDB.DB
 	require.NoError(t, db.AutoMigrate(
 		&models.SiteLoginState{}, &models.SiteAttendanceLog{}, &models.MediaTransferHistory{}, &models.MediaSubscription{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaIssue{}, &models.MediaServer{}, &models.MediaPathMap{}, &models.MediaLibrary{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaIssue{}, &models.MediaServer{}, &models.MediaPathMap{}, &models.MediaLibrary{},
 		&models.MediaServerItem{},
 	))
 	local := t.TempDir()

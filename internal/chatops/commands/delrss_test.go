@@ -125,7 +125,7 @@ func TestDelrssWizardPickByNameAndConfirm(t *testing.T) {
 	require.Len(t, calls, 1)
 	assert.Equal(t, "hdsky", calls[0].site)
 	assert.Equal(t, uint(9), calls[0].rssID)
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 }
 
@@ -166,7 +166,7 @@ func TestDelrssWizardCancelKeepsRSS(t *testing.T) {
 	runDelrssToConfirm(t, h, "hdsky", "alpha")
 	assert.Contains(t, h.send(t, "NO").Text, "已取消删除")
 	assert.Empty(t, wizard.deleteCallsList())
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 }
 
@@ -179,7 +179,7 @@ func TestDelrssWizardInvalidRSSStaysOnStep(t *testing.T) {
 	reply := h.send(t, "nonexistent")
 	assert.Contains(t, reply.Text, "RSS 订阅不存在")
 	assert.Empty(t, wizard.deleteCallsList())
-	state, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	state, pending := h.sessions.PendingFor(h.source())
 	require.True(t, pending)
 	assert.Equal(t, delrssStepPickRSS, state.Step)
 }
@@ -192,7 +192,7 @@ func TestDelrssWizardEmptyListEndsWizard(t *testing.T) {
 	reply := h.send(t, "hdsky")
 	assert.Contains(t, reply.Text, "没有 RSS 订阅")
 	assert.Empty(t, wizard.deleteCallsList())
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 }
 
@@ -202,7 +202,7 @@ func TestDelrssWizardNoEnabledSites(t *testing.T) {
 
 	reply := h.send(t, "/delrss")
 	assert.Contains(t, reply.Text, "Web 界面配置并启用站点")
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 	assert.Empty(t, wizard.deleteCallsList())
 }
@@ -214,7 +214,7 @@ func TestDelrssWizardAuthGateRequiresAdmin(t *testing.T) {
 	reply := h.send(t, "/delrss")
 	assert.Contains(t, reply.Text, "管理员权限")
 	assert.Empty(t, wizard.deleteCallsList())
-	_, pending := h.sessions.Pending(h.channel, h.confID, h.userID)
+	_, pending := h.sessions.PendingFor(h.source())
 	assert.False(t, pending)
 }
 

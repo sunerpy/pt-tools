@@ -3,6 +3,7 @@ package qbit
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -381,4 +382,42 @@ func TestQbitProcessTorrentFile_InvalidTorrent(t *testing.T) {
 
 	err := c.processTorrentFile(t.Context(), path, "", "")
 	require.Error(t, err)
+}
+
+// #1033：跳过校验在 qBittorrent 5.2 及以前叫 skip_checking，5.3 起只认 seedMode（WebAPI 2.16.0）。两个名字都写、各只写一次
+// （qBittorrent 同名字段取最后一个，写两次 skip_checking 时后写的会覆盖前面的）；不跳过时两个都是 false。不看版本探测的结果。
+// 文件加种与按链接加种走同一段代码；高级选项里塞的 skip_checking、seedMode 不再另写。
+func TestQbitAdd_SkipHashCheckFields(t *testing.T) {
+	var form map[string][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		form = r.MultipartForm.Value
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	adds := map[string]func(c *QbitClient, o downloader.AddTorrentOptions) error{
+		"file": func(c *QbitClient, o downloader.AddTorrentOptions) error {
+			_, err := c.AddTorrentFileEx(fixtureTorrentBytes(), o)
+			return err
+		},
+		"url": func(c *QbitClient, o downloader.AddTorrentOptions) error {
+			_, err := c.AddTorrentEx("https://tracker.example/download.php?id=1", o)
+			return err
+		},
+	}
+	for name, add := range adds {
+		for _, v520 := range []bool{false, true} {
+			for _, skip := range []bool{false, true} {
+				want := []string{fmt.Sprintf("%t", skip)}
+				require.NoError(t, add(coverageTestClient(srv.URL, v520), downloader.AddTorrentOptions{
+					AddAtPaused: true, SkipHashCheck: skip,
+					AdvanceOptions: map[string]any{"skip_checking": "false", "seedMode": !skip, "contentLayout": "Original"},
+				}), name)
+				assert.Equal(t, want, form["skip_checking"], "%s v520=%v skip=%v", name, v520, skip)
+				assert.Equal(t, want, form["seedMode"], "%s v520=%v skip=%v", name, v520, skip)
+				assert.Equal(t, []string{"Original"}, form["contentLayout"], "别的高级选项照写")
+			}
+		}
+	}
 }

@@ -11,159 +11,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      contents: read
       issues: write
     steps:
+      # 只取判定脚本；定时任务跑的是默认分支上的代码
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # 判定逻辑与测试在 .github/scripts/site-request-attachments(.test).cjs
       - name: Close stale site requests without attachments
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const STALE_DAYS = 14;
-            const CLOSE_GRACE_DAYS = 7;
-            const now = new Date();
-
-            // Find open issues that are site requests
-            const issues = await github.paginate(github.rest.issues.listForRepo, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              per_page: 100,
-            });
-
-            const siteRequestIssues = issues.filter(issue => {
-              const title = issue.title || '';
-              return (
-                title.includes('新站点请求') ||
-                title.includes('New Site Request') ||
-                title.includes('站点支持') ||
-                title.includes('增加') && title.includes('站点')
-              );
-            });
-
-            for (const issue of siteRequestIssues) {
-              const body = issue.body || '';
-              const hasAttachment =
-                body.includes('user-attachments/files') ||
-                body.includes('user-attachments/assets');
-
-              if (hasAttachment) continue; // Has valid attachment, skip
-
-              // Check if there's a bot reminder or maintainer reply asking for attachment
-              const comments = await github.rest.issues.listComments({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-              });
-
-              const hasReminder = comments.data.some(c =>
-                c.body.includes('<!-- attachment-check -->') ||
-                c.body.includes('没有上传采集') ||
-                c.body.includes('提供下详情信息') ||
-                c.body.includes('ZIP')
-              );
-
-              if (!hasReminder) continue; // No reminder sent yet, skip
-
-              // Find the earliest reminder/reply date
-              const reminderComment = comments.data.find(c =>
-                c.body.includes('<!-- attachment-check -->') ||
-                c.body.includes('没有上传采集') ||
-                c.body.includes('提供下详情信息') ||
-                c.body.includes('ZIP')
-              );
-
-              if (!reminderComment) continue;
-
-              const reminderDate = new Date(reminderComment.created_at);
-              const daysSinceReminder = (now - reminderDate) / (1000 * 60 * 60 * 24);
-
-              if (daysSinceReminder < STALE_DAYS) continue; // Not stale yet
-
-              // Check if already has close warning
-              const hasCloseWarning = comments.data.some(c =>
-                c.body.includes('<!-- stale-close -->')
-              );
-
-              if (hasCloseWarning) {
-                // Find the close warning comment
-                const closeWarningComment = comments.data.find(c =>
-                  c.body.includes('<!-- stale-close -->')
-                );
-                if (!closeWarningComment) continue;
-
-                const warningDate = new Date(closeWarningComment.created_at);
-                const daysSinceWarning = (now - warningDate) / (1000 * 60 * 60 * 24);
-
-                // Check if any non-bot user replied after the warning
-                const hasUserReplyAfterWarning = comments.data.some(c => {
-                  if (c.user.type === 'Bot') return false;
-                  return new Date(c.created_at) > warningDate;
-                });
-
-                if (hasUserReplyAfterWarning) {
-                  console.log(`Skipped #${issue.number}: user replied after close warning`);
-                  continue;
-                }
-
-                // Wait for the full grace period
-                if (daysSinceWarning < CLOSE_GRACE_DAYS) {
-                  console.log(`Skipped #${issue.number}: only ${Math.floor(daysSinceWarning)} days since warning (need ${CLOSE_GRACE_DAYS})`);
-                  continue;
-                }
-
-                // Grace period expired with no user reply, close the issue
-                await github.rest.issues.update({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  state: 'closed',
-                  state_reason: 'not_planned',
-                });
-
-                await github.rest.issues.addLabels({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issue.number,
-                  labels: ['stale-closed'],
-                });
-
-                console.log(`Closed #${issue.number}: ${issue.title} (${Math.floor(daysSinceWarning)} days since warning)`);
-                continue;
-              }
-
-              // Post close warning (first pass)
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issue.number,
-                body: [
-                  '<!-- stale-close -->',
-                  '⏰ **即将关闭 / Will be closed soon**',
-                  '',
-                  '你好 @' + issue.user.login + '，',
-                  '',
-                  `此 Issue 已超过 ${STALE_DAYS} 天未收到所需的采集数据 ZIP 附件。`,
-                  '如果 **7 天内** 仍未补充附件，此 Issue 将被自动关闭。',
-                  '',
-                  '如果你仍然需要此站点支持，请：',
-                  '1. 使用 [PT Tools Helper 浏览器扩展](https://github.com/sunerpy/pt-tools/releases) 采集站点数据',
-                  '2. 编辑此 Issue，将 ZIP 文件拖拽上传到正文中',
-                  '',
-                  '关闭后如有需要可以重新提交。',
-                  '',
-                  '---',
-                  '',
-                  `Hi @${issue.user.login},`,
-                  '',
-                  `This issue has been waiting for the required collected data ZIP file for over ${STALE_DAYS} days.`,
-                  'If no attachment is provided within **7 days**, this issue will be automatically closed.',
-                  '',
-                  'If you still need this site supported, please:',
-                  '1. Use the [PT Tools Helper extension](https://github.com/sunerpy/pt-tools/releases) to collect site data',
-                  '2. Edit this issue and drag-and-drop the ZIP file into the body',
-                  '',
-                  'You can always re-open or submit a new request later.',
-                ].join('\n'),
-              });
-
-              console.log(`Warned #${issue.number}: ${issue.title} (${Math.floor(daysSinceReminder)} days since reminder)`);
-            }
+            const lib = require('./.github/scripts/site-request-attachments.cjs');
+            await lib.runStaleCheck({ github, context });

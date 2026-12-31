@@ -288,10 +288,18 @@ func findDefinitionsDir(t *testing.T) string {
 
 func fakeOptionsForSchema(schema v2.Schema) json.RawMessage {
 	switch schema {
+	case v2.SchemaMTorrent:
+		return json.RawMessage(`{"apiKey":"FAKE_TEST_KEY"}`)
 	case v2.SchemaRousi:
 		return json.RawMessage(`{"passkey":"FAKE_TEST_PASSKEY_1234"}`)
 	case v2.SchemaIPTorrents:
 		return json.RawMessage(`{"cookie":"uid=1; pass=FAKE_TEST_PASS"}`)
+	case v2.SchemaFireFly:
+		return json.RawMessage(`{"cookie":"ffid=1; ff1=FAKE; ff2=FAKE"}`)
+	case v2.SchemaPigGo:
+		return json.RawMessage(`{"apiKey":"FAKE_TEST_PIGGO_TOKEN"}`)
+	case v2.SchemaTTG:
+		return json.RawMessage(`{"cookie":"uid=1; pass=FAKE"}`)
 	default:
 		return json.RawMessage(`{}`)
 	}

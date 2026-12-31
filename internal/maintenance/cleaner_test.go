@@ -342,3 +342,38 @@ func TestShouldSweepStaging_MirrorsIssue450(t *testing.T) {
 	seedTorrent(t, db, freshHash, false, 0)
 	assert.False(t, ShouldSweepStaging(db, freshPath, testSite, 24, 3), "新鲜未推送应保留")
 }
+
+// 统一清理不删推送前辅种还要用的暂存文件（StagedHold，生产由 cmd 接上 internal.StagedReseedHold）：没推送的照它，
+// 已推送的照常删；没接上时和以前一样（#933 第二轮评审）。
+func TestCleaner_StagingKeepsReseedHold(t *testing.T) {
+	home, db := setupCleanerHome(t)
+	require.NoError(t, core.NewConfigStore(db).SaveGlobalSettings(models.SettingsGlobal{
+		DownloadDir: t.TempDir(), RetainHours: 24, MaxRetry: 3,
+	}))
+	tag := filepath.Join(home, models.WorkDir, "downloads", "mytag")
+	require.NoError(t, os.MkdirAll(tag, 0o755))
+	old := time.Now().Add(-48 * time.Hour)
+	heldPath, heldHash := writeTorrent(t, tag, "springsunday-held.torrent", "held")
+	seedTorrent(t, db, heldHash, false, 0)
+	require.NoError(t, os.Chtimes(heldPath, old, old))
+	pushedPath, pushedHash := writeTorrent(t, tag, "springsunday-done.torrent", "done")
+	seedTorrent(t, db, pushedHash, true, 0)
+	var asked []string
+	SetStagedHold(func(rec *models.TorrentInfo, hash string, retainHours int) bool {
+		asked = append(asked, hash)
+		assert.Equal(t, 24, retainHours)
+		return true
+	})
+	t.Cleanup(func() { SetStagedHold(nil) })
+	assert.False(t, ShouldSweepStaging(db, heldPath, testSite, 24, 3), "推送前辅种还要用")
+
+	c := NewCleaner(home, db, defaultZap())
+	_, err := c.Clean(context.Background(), CleanOptions{Categories: []CleanCategory{CategoryStaging}, DryRun: false})
+	require.NoError(t, err)
+	assert.FileExists(t, heldPath, "推送前辅种还要用：留着")
+	assert.NoFileExists(t, pushedPath, "已推送的照常删")
+	assert.NotContains(t, asked, pushedHash, "已推送的不用问")
+
+	SetStagedHold(nil)
+	assert.True(t, ShouldSweepStaging(db, heldPath, testSite, 24, 3), "没接上时照旧")
+}

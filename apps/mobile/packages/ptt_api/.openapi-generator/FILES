@@ -26,7 +26,9 @@ lib/model/app_assistant_status.dart
 lib/model/app_assistant_tool_call.dart
 lib/model/app_assistant_usage.dart
 lib/model/app_brush_config.dart
+lib/model/app_brush_date_range.dart
 lib/model/app_brush_input.dart
+lib/model/app_brush_low_yield_rule.dart
 lib/model/app_brush_period.dart
 lib/model/app_brush_run.dart
 lib/model/app_brush_run_page.dart
@@ -36,6 +38,7 @@ lib/model/app_brush_stats.dart
 lib/model/app_brush_status.dart
 lib/model/app_brush_task.dart
 lib/model/app_brush_task_periods.dart
+lib/model/app_brush_window.dart
 lib/model/app_config_catalog.dart
 lib/model/app_config_change.dart
 lib/model/app_config_diff.dart
@@ -57,7 +60,20 @@ lib/model/app_episode_unlock.dart
 lib/model/app_error.dart
 lib/model/app_explore_item.dart
 lib/model/app_explore_page.dart
+lib/model/app_free_watch.dart
+lib/model/app_free_watch_batch_item.dart
+lib/model/app_free_watch_batch_item_result.dart
+lib/model/app_free_watch_batch_request.dart
+lib/model/app_free_watch_batch_result.dart
+lib/model/app_free_watch_cancel.dart
+lib/model/app_free_watch_page.dart
 lib/model/app_from_torrent.dart
+lib/model/app_guard_check.dart
+lib/model/app_guard_metrics.dart
+lib/model/app_guard_resume.dart
+lib/model/app_guard_resume_result.dart
+lib/model/app_guard_site.dart
+lib/model/app_guard_status.dart
 lib/model/app_library_ref.dart
 lib/model/app_media_history.dart
 lib/model/app_media_history_page.dart
@@ -159,5 +175,6 @@ lib/model/app_torrent_file.dart
 lib/model/app_torrent_page.dart
 lib/model/app_torrent_target.dart
 lib/model/app_totals.dart
+lib/model/app_transcript.dart
 lib/model/app_updates.dart
 pubspec.yaml

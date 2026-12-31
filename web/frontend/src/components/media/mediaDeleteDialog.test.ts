@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   deleteItem: vi.fn(),
   startLinkScan: vi.fn(),
   linkScan: vi.fn(),
+  remove: vi.fn(),
 }));
 const ui = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 
@@ -237,6 +238,7 @@ describe("删除弹窗", () => {
       tmdb_id: 100088,
       season: 2,
       history_ids: [1, 2, 3, 4, 5, 6],
+      expected_subscription_ids: [5],
       allow_existing: false,
       torrents: [
         { downloader_id: 1, hash: "aaa", delete_data: true },
@@ -577,6 +579,7 @@ describe("删除方式", () => {
         tmdb_id: 100088,
         season: 2,
         history_ids: [1, 2, 3, 4, 5, 6, 7],
+        expected_subscription_ids: [5],
         allow_existing: true,
         torrents: [
           { downloader_id: 1, hash: "aaa", delete_data: true },
@@ -741,10 +744,334 @@ describe("删除方式", () => {
     );
   });
 
+  it("从追剧与订阅打开：默认「只删订阅」，什么都不勾、种子不能勾，只删订阅；换成彻底删除照样查找，订阅仍是删除", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { done } = await mountDialog(itemTarget({ preset: { kind: "item", subscription: 5 } }));
+      expect(
+        qa("delete-mode")[0]!.querySelectorAll(".el-segmented__item").item(0).textContent?.trim(),
+      ).toBe("只删订阅");
+      expect(segment("只删订阅").classList.contains("is-selected")).toBe(true);
+      expect(text("delete-mode-desc")).toBe(
+        "只删除订阅，以后不再找；下载器里的种子和库里的文件都留着",
+      );
+      expect(box(q("delete-files-check")!).checked).toBe(false);
+      expect(box(q("delete-files-check")!).disabled).toBe(true);
+      expect(text("delete-files-kept")).toBe("只删订阅不动库里的文件：要腾出空间，用「彻底删除」");
+      const checks = qa("delete-torrent-check").map(box);
+      expect(checks.map((c) => c.checked)).toEqual([false, false, false]);
+      expect(
+        checks.every((c) => c.disabled),
+        "只删订阅时种子不能勾",
+      ).toBe(true);
+      expect(q("delete-torrent-force"), "也没有「仍然删除」").toBeNull();
+      expect(q("delete-torrent-how")).toBeNull();
+      expect(box(q("delete-sub-delete")!).checked).toBe(true);
+      expect(text("delete-summary")).toBe("只删除订阅");
+
+      // 换成彻底删除：库里的文件与能删的种子都勾上，开始查找，订阅仍是删除
+      api.startLinkScan.mockResolvedValue(scanOf({ status: "running" }));
+      segment("彻底删除").click();
+      await flush();
+      expect(api.startLinkScan).toHaveBeenCalledTimes(1);
+      expect(box(q("delete-files-check")!).checked).toBe(true);
+      expect(box(q("delete-sub-delete")!).checked).toBe(true);
+      expect(box(qa("delete-torrent-check")[0]!).disabled).toBe(false);
+
+      segment("只删订阅").click();
+      await flush();
+      api.deleteItem.mockResolvedValue({
+        steps: [
+          {
+            kind: "subscription",
+            target: "长夜将尽 第 2 季",
+            id: 5,
+            ok: true,
+            message: "删除了订阅",
+          },
+        ],
+        failed: 0,
+      });
+      q("delete-run")!.click();
+      await vi.waitFor(() => expect(q("delete-steps")).not.toBeNull());
+      expect(api.deleteItem).toHaveBeenCalledWith({
+        media_type: "tv",
+        tmdb_id: 100088,
+        season: 2,
+        history_ids: [],
+        expected_subscription_ids: [5],
+        allow_existing: false,
+        torrents: [],
+        confirm_protected: [],
+        subscription: "delete",
+      });
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("从追剧与订阅打开、预览读不到时：还能只删这个订阅", async () => {
+    api.deletePreview.mockRejectedValue(new Error("整理入库服务没有启动"));
+    api.remove.mockResolvedValue({ ok: true });
+    const Dialog = (await import("./MediaDeleteDialog.vue")).default;
+    const done = vi.fn();
+    const open = ref(true);
+    view = mountView(
+      defineComponent({
+        setup: () => () =>
+          h(Dialog, {
+            modelValue: open.value,
+            "onUpdate:modelValue": (v: boolean) => (open.value = v),
+            target: itemTarget({ preset: { kind: "item", subscription: 5 } }),
+            onDone: done,
+          }),
+      }),
+    );
+    await vi.waitFor(() => expect(q("delete-error")).not.toBeNull());
+    q("delete-sub-only")!.click();
+    await vi.waitFor(() => expect(api.remove).toHaveBeenCalledWith(5));
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    expect(ui.success).toHaveBeenCalledWith("已删除订阅");
+    expect(open.value).toBe(false);
+  });
+
+  it("别处打开、预览读不到时没有「只删除订阅」", async () => {
+    api.deletePreview.mockRejectedValue(new Error("整理入库服务没有启动"));
+    const Dialog = (await import("./MediaDeleteDialog.vue")).default;
+    view = mountView(
+      defineComponent({ setup: () => () => h(Dialog, { modelValue: true, target: itemTarget() }) }),
+    );
+    await vi.waitFor(() => expect(q("delete-error")).not.toBeNull());
+    expect(q("delete-sub-only")).toBeNull();
+  });
+
+  it("会删掉这些位置的内容：跟着删除方式写库里的目录、种子的数据路径、辅种与其他位置的链接；不删的写进这次留着", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const preview: DeletePreview = {
+        ...board,
+        torrents: board.torrents.map((t, i) => ({ ...t, path: `/downloads/t${i}` })),
+      };
+      const rows = (id: string) =>
+        qa(id).map((el) =>
+          [".md-row__title", ".md-file__meta", ".md-file__path"]
+            .map((c) => (el.querySelector(c)?.textContent ?? "").trim())
+            .join(" "),
+        );
+      await mountDialog(itemTarget({ preset: { kind: "item", subscription: 5 } }), preview);
+      // 只删订阅：不删文件，库里的文件留着
+      expect(text("delete-where-none")).toBe("不删任何文件");
+      expect(rows("delete-where-keep")).toEqual([
+        "库里的文件 6 个文件 · 41.2 GB /media/tv/长夜将尽 (2025)/Season 02",
+      ]);
+
+      segment("下载器删除").click();
+      await flush();
+      expect(rows("delete-where-row")).toEqual(["种子的数据 · OurBits · qb 27.3 GB /downloads/t0"]);
+      expect(rows("delete-where-keep")).toHaveLength(1);
+
+      segment("自定义").click();
+      await flush();
+      expect(rows("delete-where-row")).toEqual([
+        "库里的文件（连字幕、NFO 与图片） 6 个文件 · 41.2 GB /media/tv/长夜将尽 (2025)/Season 02",
+        "种子的数据 · OurBits · qb 27.3 GB /downloads/t0",
+      ]);
+      expect(q("delete-where-keep")).toBeNull();
+
+      // 彻底删除：查找完以前写明还要等，找完以后加上辅种的数据与其他位置的链接
+      api.startLinkScan.mockResolvedValue(scanOf({ status: "running", targets: [] }));
+      api.linkScan.mockResolvedValue(scanOf());
+      segment("彻底删除").click();
+      await vi.waitFor(() => expect(api.startLinkScan).toHaveBeenCalled());
+      await flush();
+      expect(text("delete-where-pending")).toBe("其他位置的硬链接：查找完才知道");
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+      await flush();
+      expect(q("delete-where-pending")).toBeNull();
+      expect(rows("delete-where-row")).toEqual([
+        "库里的文件（连字幕、NFO 与图片） 6 个文件 · 41.2 GB /media/tv/长夜将尽 (2025)/Season 02",
+        "种子的数据 · OurBits · qb 27.3 GB /downloads/t0",
+        "辅种的数据 · The.Long.Night.S02E01.Other · qb 1 个文件 /downloads/copies",
+        "其他位置的硬链接 1 个链接 /media/backup",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("「删除这个种子」与「处理」打开时没有删除方式", async () => {
     await mountDialog(
       itemTarget({ preset: { kind: "torrent", key: { downloader_id: 1, hash: "aaa" } } }),
     );
     expect(q("delete-modes")).toBeNull();
   });
+});
+
+it("主视频已缺失仍会清理字幕，确认区列出字幕，不承诺不删文件", async () => {
+  await mountDialog(itemTarget(), {
+    ...board,
+    torrents: [],
+    subscriptions: [],
+    files: [
+      file(1, {
+        state: "missing",
+        related_files: [{ path: "/library/episode.zh.ass", kind: "subtitle", state: "ours" }],
+      }),
+    ],
+  });
+  expect(q("delete-where-none")).toBeNull();
+  expect(text("delete-where")).toContain("/library/episode.zh.ass");
+  expect(text("delete-summary")).toContain("1 个附属文件");
+});
+
+describe("彻底删除按实际可删路径预览", () => {
+  it("停用目录里的额外链接不计入待删清单，展开后单独标明保留", async () => {
+    api.startLinkScan.mockResolvedValue(
+      scanOf({
+        retained_paths: [{ path: "/media/backup/e01.mkv", reason: "停用的下载器目录，保留" }],
+        notes: ["停用的下载器目录里的链接不删"],
+      }),
+    );
+    await mountDialog(itemTarget());
+    segment("彻底删除").click();
+    await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+    expect(text("delete-links-found")).toContain("删其中 1 个");
+    expect(text("delete-summary")).toContain("其他位置的 1 个硬链接");
+    expect(
+      qa("delete-where-row")
+        .map((el) => el.textContent)
+        .join(""),
+    ).not.toContain("/media/backup");
+    expect(text("delete-where-keep")).toContain("/media/backup");
+    q("delete-links-more")!.click();
+    await flush();
+    expect(text("delete-link-list")).toContain("保留");
+  });
+
+  it("跨下载器同一路径的受保护辅种，逐次勾选后主种子和其他辅种的去留、摘要、请求同步", async () => {
+    const protectedSeed = {
+      ...scanOf().linked_torrents[0]!,
+      downloader_id: 2,
+      hash: "y1",
+      deletable: false,
+      why: "受保护",
+    };
+    const own = { downloader_id: 1, hash: "aaa" };
+    const sibling = { downloader_id: 1, hash: "x9" };
+    api.startLinkScan.mockResolvedValue(
+      scanOf({
+        linked_torrents: [scanOf().linked_torrents[0]!, protectedSeed],
+        shared_data: [[own, sibling, { downloader_id: 2, hash: "y1" }]],
+      }),
+    );
+    const p = { ...board, torrents: [torrent({ path: "/downloads/aaa" })] };
+    await mountDialog(itemTarget(), p);
+    segment("彻底删除").click();
+    await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+    const assertHeld = () => {
+      expect(text("delete-torrent-how")).toContain("只删种子");
+      expect(qa("delete-linked")[0]!.textContent).toContain("只删种子");
+      expect(text("delete-summary")).toContain("2 个种子（只删种子）");
+      expect(text("delete-summary")).toContain("其他位置的 1 个硬链接");
+      const removing = qa("delete-where-row")
+        .map((el) => el.textContent)
+        .join("");
+      expect(removing).not.toContain("/downloads/aaa");
+      expect(removing).not.toContain("/downloads/copies");
+      const keeping = qa("delete-where-keep")
+        .map((el) => el.textContent)
+        .join("");
+      expect(keeping).toContain("/downloads/aaa");
+      expect(keeping).toContain("/downloads/copies");
+    };
+    assertHeld();
+    box(q("delete-linked-force")!).click();
+    await flush();
+    expect(text("delete-summary")).toContain("3 个种子（连数据）");
+    expect(text("delete-summary")).toContain("其他位置的 2 个硬链接");
+    expect(text("delete-torrent-how")).toContain("连数据一起删");
+    expect(qa("delete-linked")[0]!.textContent).toContain("连数据一起删");
+    box(q("delete-linked-force")!).click();
+    await flush();
+    assertHeld();
+    api.deleteItem.mockResolvedValue({ steps: [], failed: 0 });
+    q("delete-run")!.click();
+    await vi.waitFor(() => expect(api.deleteItem).toHaveBeenCalled());
+    expect(api.deleteItem.mock.calls[0]![0].torrents).toEqual([
+      { ...own, delete_data: false },
+      { ...sibling, delete_data: false },
+    ]);
+  });
+
+  it("只删任务的辅种不再显示连数据删除，取消勾选时也不声称会删任务", async () => {
+    api.startLinkScan.mockResolvedValue(
+      scanOf({
+        keep_data: [{ downloader_id: 1, hash: "x9", reason: "数据在停用下载器目录里" }],
+      }),
+    );
+    await mountDialog(itemTarget());
+    segment("彻底删除").click();
+    await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+    expect(text("delete-linked")).toContain("只删种子");
+    expect(text("delete-linked")).not.toContain("连数据一起删");
+    expect(text("delete-summary")).toContain("其他位置的 1 个硬链接");
+    box(q("delete-linked-check")!).click();
+    await flush();
+    expect(text("delete-linked")).not.toContain("只删种子");
+    expect(text("delete-links")).not.toContain("只删种子、数据留着");
+    expect(text("delete-where-keep")).toContain("/downloads/copies");
+  });
+});
+
+it("文件列表未核实时不报会删除的位置，仍能切回只删订阅", async () => {
+  api.startLinkScan.mockResolvedValue(scanOf({ unreachable: ["文件列表未核实"] }));
+  await mountDialog(itemTarget({ preset: { kind: "item", subscription: 5 } }));
+  segment("彻底删除").click();
+  await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+  expect(text("delete-links")).toContain("文件列表未核实");
+  expect(text("delete-summary")).not.toContain("将删除");
+  expect(qa("delete-where-row")).toHaveLength(0);
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+  segment("只删订阅").click();
+  await flush();
+  expect(text("delete-summary")).toBe("只删除订阅");
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("库内做种的辅种必须与同一位置的库文件同时确认，不同路径的硬链接仍能独立删除", async () => {
+  const location = file(1).path;
+  const linked = {
+    ...scanOf().linked_torrents[0]!,
+    paths: [location],
+    deletable: false,
+    why: "受保护",
+  };
+  api.startLinkScan.mockResolvedValue(scanOf({ linked_torrents: [linked] }));
+  await mountDialog(itemTarget(), { ...board, torrents: [] });
+  segment("彻底删除").click();
+  await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+  expect(text("delete-summary")).toContain("同一位置");
+  expect(q("delete-path-conflict")).not.toBeNull();
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+  box(q("delete-linked-force")!).click();
+  await flush();
+  expect(q("delete-path-conflict")).toBeNull();
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(false);
+  box(q("delete-linked-check")!).click();
+  await flush();
+  expect(q("delete-path-conflict")).not.toBeNull();
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("停用目录里直接在用的库文件也受保护", async () => {
+  api.startLinkScan.mockResolvedValue(
+    scanOf({ retained_paths: [{ path: file(1).path, reason: "停用的下载器目录" }] }),
+  );
+  await mountDialog(itemTarget(), { ...board, torrents: [] });
+  segment("彻底删除").click();
+  await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+  expect(q("delete-path-conflict")).not.toBeNull();
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
 });

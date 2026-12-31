@@ -498,6 +498,8 @@ export function todoIcon(kind: HomeTodoItem["kind"]): string {
       return "folder-open";
     case "backup":
       return "archive";
+    case "ratio_guard":
+      return "shield";
     default:
       return "activity";
   }

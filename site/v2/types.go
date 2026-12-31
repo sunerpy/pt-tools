@@ -68,6 +68,12 @@ const (
 	SiteRousi SiteKind = "rousi"
 	// SiteIPTorrents 是 IPTorrents 自己写的站点程序（网页 + Cookie）
 	SiteIPTorrents SiteKind = "iptorrents"
+	// SiteFireFly 是 Star-space 自己写的站点程序 FireFly（网页 + Cookie）
+	SiteFireFly SiteKind = "firefly"
+	// SitePigGo 是猪猪（piggo.me）自己写的站点程序（实验室接口 + 存取令牌）
+	SitePigGo SiteKind = "piggo"
+	// SiteTTG 是 TTG（totheglory.im）自己的站点程序（网页 + Cookie）
+	SiteTTG SiteKind = "ttg"
 )
 
 // AuthMethod represents the authentication method for a site
@@ -118,12 +124,23 @@ const (
 	// SchemaIPTorrents 是 IPTorrents（iptorrents.com）自己写的站点程序：不是 NexusPHP、Gazelle 或 Unit3D，
 	// 没有给第三方用的 API，用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/iptorrents.go）
 	SchemaIPTorrents Schema = "IPTorrents"
+	// SchemaFireFly 是 Star-space（star-space.net）自己写的站点程序 FireFly（页脚「Powered by FireFly.」）：
+	// 站点从 NexusPHP 换过来，页面与地址都和 NexusPHP 不同（/p_torrent/video_list_t.php 这类），没有给第三方用的 API，
+	// 用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/starspace.go）
+	SchemaFireFly Schema = "FireFly"
+	// SchemaPigGo 是猪猪（piggo.me）2026-11 换上的站点自己写的程序：不再是 NexusPHP，给程序用的是「实验室接口」
+	// （/v1/api，存取令牌放在 Authorization: Bearer 里）；驱动由站点定义的 CreateDriver 提供（definitions/piggo.go）
+	SchemaPigGo Schema = "PigGo"
+	// SchemaTTG 是 TTG（totheglory.im）自己的站点程序：页面像早年的 TBSource（browse.php、userdetails.php），
+	// 地址与写法都和 NexusPHP 不同（种子页 /t/{id}/、下载 /dl/{id}/…、签到 signed.php），没有给第三方用的 API，
+	// 用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/ttg.go）
+	SchemaTTG Schema = "TTG"
 )
 
 // IsValid checks if the schema is a known valid value
 func (s Schema) IsValid() bool {
 	switch s {
-	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents:
+	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG:
 		return true
 	default:
 		return false
@@ -152,6 +169,12 @@ func (s Schema) ToSiteKind() SiteKind {
 		return SiteRousi
 	case SchemaIPTorrents:
 		return SiteIPTorrents
+	case SchemaFireFly:
+		return SiteFireFly
+	case SchemaPigGo:
+		return SitePigGo
+	case SchemaTTG:
+		return SiteTTG
 	default:
 		return SiteNexusPHP // Default fallback
 	}
@@ -160,7 +183,7 @@ func (s Schema) ToSiteKind() SiteKind {
 // DefaultAuthMethod returns the default auth method for this schema
 func (s Schema) DefaultAuthMethod() AuthMethod {
 	switch s {
-	case SchemaMTorrent, SchemaUnit3D:
+	case SchemaMTorrent, SchemaUnit3D, SchemaPigGo:
 		return AuthMethodAPIKey
 	case SchemaRousi:
 		return AuthMethodPasskey
@@ -214,6 +237,7 @@ const (
 // PromotionSnapshot 是一次读取站点得到的优惠快照。不变量：free_until 一定有晚于 VerifiedAt 的 EndsAt；
 // free_permanent 只来自站点明确语义；unknown 不是免费放行的凭据。EndsAt 一律是绝对时间。
 type PromotionSnapshot struct {
+	HRMarked   bool // 同一次详情读取还看到了单种 H&R 标记；false 不代表能解除已有保护
 	Level      DiscountLevel
 	Validity   FreeValidity
 	EndsAt     *time.Time
@@ -235,7 +259,7 @@ func (s PromotionSnapshot) FreeFor(now time.Time, margin time.Duration) bool {
 
 // Promotion 把驱动给出的优惠字段整理成规范快照。verifiedAt 是读到这份数据的时间。
 func (t *TorrentItem) Promotion(verifiedAt time.Time) PromotionSnapshot {
-	s := PromotionSnapshot{Level: t.DiscountLevel, VerifiedAt: verifiedAt, Source: t.DiscountSource, Err: t.DiscountErr}
+	s := PromotionSnapshot{HRMarked: t.HasHR, Level: t.DiscountLevel, VerifiedAt: verifiedAt, Source: t.DiscountSource, Err: t.DiscountErr}
 	if !t.DiscountEndTime.IsZero() {
 		end := t.DiscountEndTime.UTC()
 		s.EndsAt = &end
@@ -329,7 +353,15 @@ type SearchQuery struct {
 	// BrushList.DiscountFilters 换成 spstate，优先于 FreeOnly；站点定义里没有这一类时不加筛选。别的驱动不看它，
 	// 也不从接口的 JSON 里读。
 	BrushDiscount DiscountLevel `json:"-"`
+	// Filters 是这个站点自己的分类筛选（网页搜索的「分类筛选」）：筛选项的 key 到选中的值。多站点搜索时由
+	// MultiSiteSearchQuery.SiteFilters 按站点给出，编排器把每个站点那一份放到这里；接口层已经按分类配置校验过。
+	// 驱动只认自己的 key，别的忽略；几个站点并发搜索时可能共用同一份 map 和切片，驱动不能改它们。
+	// 要写进 JSON：缓存键是整个查询，漏掉它，筛选过与没筛选的搜索会共用缓存。
+	Filters SearchFilters `json:"filters,omitempty"`
 }
+
+// SearchFilters 是一个站点的分类筛选：筛选项的 key（站点分类配置里的 key）到选中的值，组内的几个值是「或」。
+type SearchFilters map[string][]string
 
 // Validate validates the search query
 func (q *SearchQuery) Validate() error {
@@ -377,7 +409,8 @@ type TorrentItem struct {
 	// DiscountValidity 是站点驱动按原始响应给出的免费有效性（见 Promotion）。为空时按保守规则推导：
 	// 免费但没有结束时间为 unknown（零时间不等于永久），结束时间已过为 not_free。只有站点明确表示长期有效才写 free_permanent。
 	DiscountValidity FreeValidity `json:"discountValidity,omitempty"`
-	// DiscountSource 是优惠来自哪里：base、promotion_rule、mall_single_free，或适配层（adapter）
+	// DiscountSource 是优惠来自哪里：base、promotion_rule、mall_single_free、free_list（结束时间是从免费列表补的，见 free_end_list.go），
+	// 或适配层（adapter）
 	DiscountSource string `json:"discountSource,omitempty"`
 	// DiscountErr 是读取优惠时遇到的问题（例如结束时间无法解析），只写字段名与错误类型，不放原始响应
 	DiscountErr string `json:"discountErr,omitempty"`

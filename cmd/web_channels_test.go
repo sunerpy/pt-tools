@@ -68,7 +68,7 @@ func TestInitEnabledChannels_Success_DecryptAndInbound(t *testing.T) {
 	inboundCalled := false
 	inbound := func(context.Context, notify.InboundMessage) error { inboundCalled = true; return nil }
 
-	out, err := initEnabledChannels(context.Background(), db, reg, inbound, nopLogger{})
+	out, err := newLiveNotifyManager(nil).initEnabledChannels(context.Background(), db, reg, inbound, nopLogger{}, nil)
 	require.NoError(t, err)
 	require.Len(t, out, 1)
 	assert.True(t, stub.inboundSet, "SupportsInbound channel should get OnInbound wired")
@@ -82,7 +82,7 @@ func TestInitEnabledChannels_UnknownFactory_Skipped(t *testing.T) {
 		ChannelType: "nope", Name: "n", Enabled: true,
 	}).Error)
 	reg := notify.NewRegistry()
-	out, err := initEnabledChannels(context.Background(), db, reg, nil, nopLogger{})
+	out, err := newLiveNotifyManager(nil).initEnabledChannels(context.Background(), db, reg, nil, nopLogger{}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, out, "unknown channel type should be skipped, not fatal")
 }
@@ -96,7 +96,7 @@ func TestInitEnabledChannels_InitError_Skipped(t *testing.T) {
 	reg.Register("stubbad", func() notify.Channel {
 		return &inboundStubChannel{initErr: errors.New("boom")}
 	})
-	out, err := initEnabledChannels(context.Background(), db, reg, nil, nopLogger{})
+	out, err := newLiveNotifyManager(nil).initEnabledChannels(context.Background(), db, reg, nil, nopLogger{}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, out, "channel whose Init fails must be skipped")
 }
@@ -109,7 +109,7 @@ func TestInitEnabledChannels_DecryptError_Skipped(t *testing.T) {
 	}).Error)
 	reg := notify.NewRegistry()
 	reg.Register("stubok", func() notify.Channel { return &inboundStubChannel{} })
-	out, err := initEnabledChannels(context.Background(), db, reg, nil, nopLogger{})
+	out, err := newLiveNotifyManager(nil).initEnabledChannels(context.Background(), db, reg, nil, nopLogger{}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, out, "undecryptable config should skip the channel")
 }
@@ -141,4 +141,27 @@ func TestLiveNotifyManager_Reply_NilManager(t *testing.T) {
 	var m *liveNotifyManager
 	err := m.Reply(context.Background(), notify.InboundMessage{}, chatops.Reply{Text: "x"})
 	require.Error(t, err)
+}
+
+// Telegram 和 QQ 在 Init 就监听消息。下一条通道的 Init 不能让前一个等待入站接线。
+func TestInitEnabledChannelsFirstListenerReadyWhileLoadingNext(t *testing.T) {
+	db := newReloadDB(t)
+	for _, n := range []string{"a", "b"} {
+		require.NoError(t, db.Create(&models.NotificationConf{ChannelType: "listener", Name: n, Enabled: true}).Error)
+	}
+	reg := notify.NewRegistry()
+	var first *inboundStubChannel
+	manager := newLiveNotifyManager(nil)
+	reg.Register("listener", func() notify.Channel {
+		if first == nil {
+			first = &inboundStubChannel{}
+			return first
+		}
+		assert.True(t, first.inboundSet, "下一通道可能初始化较慢，先前已开始监听的通道需要能接收消息")
+		assert.Equal(t, app.ChannelStateRunning, manager.ChannelState(1), "入站接通前必须能回复")
+		return &inboundStubChannel{}
+	})
+	out, err := manager.initEnabledChannels(t.Context(), db, reg, func(context.Context, notify.InboundMessage) error { return nil }, nopLogger{}, nil)
+	require.NoError(t, err)
+	assert.Len(t, out, 2)
 }

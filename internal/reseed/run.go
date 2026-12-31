@@ -74,6 +74,10 @@ const (
 	SkipActive      = "已有进行中的任务"
 	// SkipNoSource 是重试时原种子已经不在下载器里了（或者还没下完）
 	SkipNoSource = "原种子不在下载器里"
+	// SkipSourceGone 是核对完、建任务以前原种子被删了（以后的轮次照常再试）
+	SkipSourceGone = "原种子刚从下载器里删掉了"
+	// SkipSourceUnknown 是建任务以前确认不了原种子还在（问不了下载器、等删除锁超时）：以后的轮次照常再试
+	SkipSourceUnknown = "确认不了原种子还在下载器里"
 )
 
 func (r *RunResult) skip(why string) {
@@ -327,20 +331,26 @@ func (s *Service) Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	return res, nil
 }
 
-// collect 读出范围内各下载器里已经下完的种子（按小写 info hash），以及全部下载器里已经有的 info hash。
+// collect 读出范围内各下载器里已经下完的种子（按小写 info hash），以及全部启用的下载器里已经有的 info hash：
+// 范围外的下载器里已经有同一个种子时也不辅种（见 addOutOfScope）。
 func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunResult) (map[string]source, map[string]bool) {
+	var rows []models.DownloaderSetting
+	if err := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&rows).Error; err != nil {
+		res.addError("读取下载器失败: " + err.Error())
+	}
 	ids := decodeUints(r.DownloaderIDs)
 	if len(ids) == 0 {
-		var rows []models.DownloaderSetting
-		if err := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&rows).Error; err != nil {
-			res.addError("读取下载器失败: " + err.Error())
-		}
 		for _, d := range rows {
 			ids = append(ids, d.ID)
 		}
 	}
 	sources := map[string]source{}
 	present := map[string]bool{}
+	moving, err := s.transferring(ctx)
+	if err != nil {
+		res.addError(err.Error())
+		return sources, present
+	}
 	for _, id := range ids {
 		dl, set, err := s.downloader(ctx, id)
 		if err != nil {
@@ -353,10 +363,83 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 			continue
 		}
 		res.Downloaders++
-		done := addTorrents(id, dl, torrents, sources, present)
-		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完", set.Name, len(torrents), done)
+		done, busy := addTorrents(id, dl, torrents, sources, present, moving)
+		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	}
+	s.addOutOfScope(ctx, rows, ids, present, res, "不在辅种范围里，只看里面已经有哪些种子", nil)
 	return sources, present
+}
+
+// addOutOfScope 把不在辅种范围里、启用着的下载器里的种子记进 present：只用来跳过已经有的种子，不拿来当原种子。
+// 辅种收尾时按站点与站内编号写种子记录，同一个种子推到了范围外的下载器时会接管那边的记录（那边还没下完时就没了
+// 免费结束的监控，过了免费期接着下）。读不到的写进这一轮的步骤，不算出错：收尾时也不接管别的下载器里还没下完的记录
+// （见 transfer 的 recordReseed）。
+// note 是写进步骤里、下载器名字后面括号里的说明；lists 不为 nil 时把读到的种子列表按下载器编号记进去。
+func (s *Service) addOutOfScope(ctx context.Context, rows []models.DownloaderSetting, scope []uint, present map[string]bool, res *RunResult,
+	note string, lists map[uint][]downloader.Torrent,
+) {
+	in := make(map[uint]bool, len(scope))
+	for _, id := range scope {
+		in[id] = true
+	}
+	for _, d := range rows {
+		if in[d.ID] || ctx.Err() != nil {
+			continue
+		}
+		dl, set, err := s.downloader(ctx, d.ID)
+		if err == nil {
+			var torrents []downloader.Torrent
+			if torrents, err = dl.GetAllTorrents(); err == nil {
+				if lists != nil {
+					lists[d.ID] = torrents
+				}
+				for _, t := range torrents {
+					if h := strings.ToLower(t.InfoHash); h != "" {
+						present[h] = true
+					}
+				}
+				res.log.add(stepList, "读取下载器 %s（%s）：%d 个种子", set.Name, note, len(torrents))
+				continue
+			}
+		}
+		res.log.add(stepList, "读不到下载器 %s 的种子（%s），这一轮不知道它里面有什么: %v", d.Name, note, err)
+	}
+}
+
+// transferKey 是一台下载器里的一个种子（小写 info hash）。
+type transferKey struct {
+	dlID uint
+	hash string
+}
+
+// transferring 是进行中的转移任务涉及的种子（源下载器与目标下载器里的都算）：转移途中不拿它们当原种子辅种。
+// 目标里那份在收尾以前一直暂停，转移回滚时会被移除；源里那份收尾时会被移除；拿它们辅种，新种子会和转走或撤回的那份
+// 跨下载器共用数据（#933）。转移结束以后的轮次照常用它们。源或目标下载器已经删掉了的任务收不了尾，不算（不然这些种子
+// 永远不辅种）。一轮途中才建的转移任务，建辅种任务时在同一个事务里再查一次（transfer.CheckSourceNotTransferring）。
+func (s *Service) transferring(ctx context.Context) (map[transferKey]bool, error) {
+	var jobs []models.TorrentTransferJob
+	if err := s.cfg.DB.WithContext(ctx).Select("source_downloader_id", "target_downloader_id", "info_hash").
+		Where("kind = ? AND state IN ?", models.JobKindTransfer, models.TransferActiveStates).
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.source_downloader_id)").
+		Where("EXISTS (SELECT 1 FROM downloader_settings d WHERE d.id = torrent_transfer_jobs.target_downloader_id)").
+		Find(&jobs).Error; err != nil {
+		return nil, fmt.Errorf("读取进行中的转移任务失败，这一轮不辅种: %w", err)
+	}
+	out := make(map[transferKey]bool, 2*len(jobs))
+	for _, j := range jobs {
+		h := strings.ToLower(j.InfoHash)
+		out[transferKey{j.SourceDownloaderID, h}] = true
+		out[transferKey{j.TargetDownloaderID, h}] = true
+	}
+	return out, nil
+}
+
+// movingNote 是读下载器那一步里写的「转移中的不作原种子」。
+func movingNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("（其中 %d 个在转移，这一轮不拿来辅种）", n)
 }
 
 // downloader 取一台下载器；没有配置下载器来源时（测试里）返回错误。
@@ -368,9 +451,10 @@ func (s *Service) downloader(ctx context.Context, id uint) (downloader.Downloade
 }
 
 // addTorrents 把一台下载器里的种子记进 present（全部）与 sources（已经下完的，按小写 info hash，先读到的为准），
-// 返回新记进 sources 的个数。
-func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torrent, sources map[string]source, present map[string]bool) int {
-	done := 0
+// 返回新记进 sources 的个数，与已经下完、但在转移（moving）所以没记进 sources 的个数。
+func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torrent, sources map[string]source, present map[string]bool,
+	moving map[transferKey]bool,
+) (done, busy int) {
 	for _, t := range torrents {
 		h := strings.ToLower(t.InfoHash)
 		if h == "" {
@@ -380,12 +464,16 @@ func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torren
 		if !(t.IsCompleted || t.Progress >= 1) || t.State == downloader.TorrentError || t.State == downloader.TorrentChecking {
 			continue
 		}
+		if moving[transferKey{id, h}] {
+			busy++
+			continue
+		}
 		if _, ok := sources[h]; !ok {
 			sources[h] = source{dlID: id, dl: dl, torrent: t}
 			done++
 		}
 	}
-	return done
+	return done, busy
 }
 
 // sidSha1 返回查询要带的站点哈希：报告的站点没变、7 天之内就用缓存的；force 时重新报告。
@@ -514,7 +602,7 @@ func (s *Service) handle(ctx context.Context, p *pass, found map[string][]iyuu.C
 				continue
 			}
 			present[c.InfoHash] = true
-			s.attempt(ctx, p, src, c, site)
+			s.attempt(ctx, p, src, c, site, "")
 			p.progress()
 		}
 	}
@@ -535,8 +623,9 @@ func (s *Service) tried(ctx context.Context, hash, site string) bool {
 }
 
 // attempt 下载一个可辅种的种子，核对 info hash 与文件列表，通过就建任务。开始时写一行尝试（占今天这个站点的名额），
-// 结束时写结局；结果也记进 ReseedRecord（被打断时不改记录）。
-func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candidate, site string) {
+// 结束时写结局；结果也记进 ReseedRecord（被打断时不改记录）。origin 不为空时是重试推送前辅种的记录（#933）：
+// 任务的来源是 push，收尾时改入口建的那条种子记录。
+func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candidate, site, origin string) {
 	res := p.res
 	db := s.cfg.DB.WithContext(context.WithoutCancel(ctx))
 	att := models.ReseedAttempt{
@@ -625,17 +714,34 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 		retryLater("读取原种子的文件列表失败: " + err.Error())
 		return
 	}
-	if same, why := SameFiles(newFiles, DownloaderFiles(oldFiles)); !same {
+	// 原种子可能被 qBittorrent 按「Torrent 内容布局」套了子文件夹或去掉了顶层文件夹：认出来，辅种照同样的布局加入。
+	// 只有 qBittorrent 认这项设置；Transmission 一律按种子原样放，结构不同的候选加进去也校验不到 100%，照旧记为不一致
+	onDisk := DownloaderFiles(oldFiles)
+	layout, same, why := MatchLayout(newFiles, onDisk)
+	if same && layout != downloader.ContentLayoutOriginal && src.dl.GetType() != downloader.DownloaderQBittorrent {
+		_, why = SameFiles(newFiles, onDisk)
+		same = false
+	}
+	if !same {
 		fail("文件列表与原种子不一致：" + why)
 		return
 	}
 	job := models.TorrentTransferJob{
 		TargetDownloaderID: src.dlID, InfoHash: c.InfoHash, Name: src.torrent.Name, TotalSize: src.torrent.TotalSize,
 		SiteName: site, TorrentID: c.TorrentID, SourceSavePath: src.torrent.SavePath, TargetSavePath: src.torrent.SavePath,
-		Category: src.torrent.Category, Tags: site, TorrentData: data,
+		Category: src.torrent.Category, Tags: site, TorrentData: data, ContentLayout: layout,
+		// 跳过校验只在原种子每个文件都下完时（上面只看了种子整体的进度：qBittorrent 只按要下载的文件算）
+		SkipCheck: s.skipCheck(ctx, src.dl, oldFiles),
 	}
-	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」
-	err = s.cfg.Transfer.EnqueueReseed(ctx, &job, func(tx *gorm.DB) error {
+	if origin != "" {
+		job.Origin, job.TorrentID = models.JobOriginPush, s.entryTorrentID(ctx, site, c.InfoHash, c.TorrentID)
+	}
+	// 任务、辅种记录与尝试的结局在同一个事务里提交：不会出现「任务建成了、记录或尝试没写上」。
+	// 这一轮读完下载器以后原种子才开始转移的，在这里再挡一次（建转移任务时也在事务里查排队的辅种任务）
+	err = s.enqueueHeld(ctx, src.dl, src.torrent.InfoHash, &job, func(tx *gorm.DB) error {
+		if terr := transfer.CheckSourceNotTransferring(tx, src.dlID, src.torrent.InfoHash); terr != nil {
+			return terr
+		}
 		created := rec
 		created.State, created.JobID = models.ReseedQueued, &job.ID
 		if uerr := upsertRecord(tx, &created, s.cfg.Now()); uerr != nil {
@@ -651,8 +757,24 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 			// 种子已经下载、核对过了：名额照占，统计里算跳过，不算失败
 			res.skip(SkipActive)
 			finish(models.ReseedAttemptActive, SkipActive)
+		case errors.Is(err, transfer.ErrSourceTransferring):
+			// 同上，不写记录：转移结束以后的轮次再试
+			res.skip(SkipTransferring)
+			finish(models.ReseedAttemptActive, SkipTransferring)
+			res.log.add(stepSkip, "%s：%s", label, SkipTransferring)
 		case errors.Is(err, transfer.ErrInvalid):
 			fail(err.Error())
+		case errors.Is(err, errSourceGone), errors.Is(err, errSourceUnknown):
+			// 原种子这时用不了（核对完以后被删了、问不了下载器）：同转移中，不写记录，名额照占，以后的轮次照常再试
+			// （那时还有文件相同的种子就拿它辅种）。记成失败的话 7 天里拿别的原种子也不试了；这一轮不换别的原种子再试，
+			// 免得同一个种子文件一轮里下好几次
+			why := SkipSourceGone
+			if errors.Is(err, errSourceUnknown) {
+				why = SkipSourceUnknown
+			}
+			res.skip(why)
+			finish(models.ReseedAttemptActive, err.Error())
+			res.log.add(stepSkip, "%s：%v", label, err)
 		default:
 			retryLater("建辅种任务失败: " + err.Error()) // 写库失败等暂时的问题
 		}

@@ -204,7 +204,7 @@ const skipRows = computed<BreakdownRow[]>(() => {
     { key: "tried", label: "已经尝试过", value: t.skip_tried, tone: "mute" },
     { key: "limit", label: "今天这个站点已经加满", value: t.skip_daily_limit, tone: "warn" },
     { key: "scope", label: "站点不在辅种范围", value: t.skip_not_selected, tone: "mute" },
-    { key: "active", label: "已有进行中的任务", value: t.active, tone: "info" },
+    { key: "active", label: "核对以后跳过", value: t.active, tone: "info" },
   ];
 });
 
@@ -349,7 +349,7 @@ const iyuuRange = computed(() => reseedIYUUCallsText(stats.value?.iyuu ?? []));
         <PtPanel title="跳过的原因" icon="skip-forward" data-testid="rs-stats-skips">
           <PtBreakdown
             :rows="skipRows"
-            foot="每一轮都会重新查一遍，同一个种子在每一轮都算一次跳过；「已有进行中的任务」是下载、核对以后才发现的。" />
+            foot="每一轮都会重新查一遍，同一个种子在每一轮都算一次跳过；「核对以后跳过」是下载、核对以后才发现的：已有进行中的任务，或者原种子正在转移、刚删掉、确认不了还在。" />
         </PtPanel>
 
         <PtPanel title="IYUU 请求" icon="send" data-testid="rs-stats-iyuu">

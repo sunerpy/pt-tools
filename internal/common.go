@@ -218,8 +218,9 @@ func ProcessTorrentsWithDownloaderByRSS(
 	}
 	result := runPushLoop(ctx, sp, dirPath, filePaths, gl.RetainHours)
 
-	sLogger().Infof("[种子推送完成] 站点=%s, RSS=%s, 总数=%d, 成功=%d, 失败=%d, 暂不推送=%d, 其他 RSS 的=%d, 跳过(过大)=%d, 磁盘满=%v",
-		siteName, rssCfg.Name, len(filePaths), result.success, result.failed, result.held, result.others, result.skippedTooLarge, result.diskFull)
+	sLogger().Infof("[种子推送完成] 站点=%s, RSS=%s, 总数=%d, 成功=%d, 失败=%d, 暂不推送=%d, 其他 RSS 的=%d, 跳过(过大)=%d, 磁盘满=%v, 分享率保护=%v",
+		siteName, rssCfg.Name, len(filePaths), result.success, result.failed, result.held, result.others, result.skippedTooLarge, result.diskFull,
+		result.guardBlocked)
 	return nil
 }
 
@@ -232,10 +233,12 @@ type pushLoopResult struct {
 	skippedTooLarge int
 	diskFull        bool
 	capacityFull    bool
+	// guardBlocked：站点的分享率保护已触发，这一轮停下了（文件都留着）
+	guardBlocked bool
 }
 
 // runPushLoop 遍历暂存目录中的 .torrent 逐个推送，并按磁盘保护语义分类处理：
-// 磁盘整体不足则停止本轮（break），单个种子过大则跳过继续，其余错误计入 failed。
+// 磁盘整体不足、站点容量满了、站点的分享率保护已触发则停止本轮（break），单个种子过大则跳过继续，其余错误计入 failed。
 // defer 的暂存清理注册在循环前，确保正常结束/磁盘满 break/过大 continue
 // 三种退出路径都执行暂存目录兜底清理（只清理本 RSS 的文件）。
 func runPushLoop(ctx context.Context, sp *stagedPush, dirPath string, filePaths []string, retainHours int) pushLoopResult {
@@ -264,6 +267,11 @@ LOOP:
 			// 站点容量满了，同一站点后面的种子也推不进去；文件留在暂存目录，下一轮再试
 			sLogger().Warnf("[站点容量] %s: 已达容量上限，停止本轮推送剩余 %d 个种子", sp.siteName, len(filePaths)-i-1)
 			result.capacityFull = true
+			break LOOP
+		case IsGuardBlocked(err):
+			// 站点的分享率保护已触发：同一站点后面的种子同样会被拦；文件都留在暂存目录，不算失败，恢复保护以后的轮次再推
+			sLogger().Warnf("[分享率保护] %s: 已停止新增下载，停止本轮推送剩余 %d 个种子，暂存文件保留", sp.siteName, len(filePaths)-i-1)
+			result.guardBlocked = true
 			break LOOP
 		default:
 			sLogger().Errorf("处理种子失败: %s, %v", file, err)
@@ -490,12 +498,8 @@ func downloadWorkerUnified(
 	}
 
 	siteID := string(siteName)
-	var siteHR bool
-	var siteDef *v2.SiteDefinition
-	if def := v2.GetDefinitionRegistry().GetOrDefault(siteID); def != nil {
-		siteDef = def
-		siteHR = def.HREnabled
-	}
+	siteDef := v2.GetDefinitionRegistry().GetOrDefault(siteID)
+	hrPolicy := HRPolicyFor(nil, siteID, siteDef)
 	// 站点定义里没有 H&R 做种时长时用站点设置里填的（#727），这一轮读一次
 	siteHRSettingH := SiteHRSeedTimeH(siteID)
 
@@ -699,7 +703,8 @@ func downloadWorkerUnified(
 					RequireFree:    requireFree,
 					DetailID:       detailRef,
 					TorrentSize:    detail.SizeBytes,
-					HasHR:          detail.HasHR || siteHR,
+					HRSource:       hrPolicy.Source(detail.HasHR),
+					HasHR:          detail.HasHR || hrPolicy.SiteApplies(),
 					HRSeedTimeH:    v2.ResolveHRSeedTimeH(siteDef, detail.SizeBytes, siteHRSettingH),
 					IMDbID:         detail.IMDbID,
 					DoubanID:       detail.DoubanID,
@@ -1425,29 +1430,87 @@ func downloadWorker[T models.ResType](
 // rssItemGUID 是 RSS 条目在种子记录（TorrentID）与暂存文件名（<站点>-<编号>.torrent）里用的编号，一般就是条目的 guid。
 // IPTorrents 的 guid 是详情页地址（https://iptorrents.com/t/{id}，2026-11 的 t.rss），早先的订阅没有 guid：原样用时
 // 暂存文件名里的「: / .」被去掉、记录与暂存文件对不上，下好的种子被当成孤立文件删掉；没有 guid 的条目又都挤在同一条记录上。
-// 这两种情况换成下载链接（<link> 或附件）里的种子编号；认不出时照旧。别的站点不动。
+// 这两种情况换成下载链接（<link> 或附件）里的种子编号；认不出时照旧。
+// FireFly（Star-space）的 RSS 条目格式没有核实（站点要提交表单才建得出订阅）。guid 不是纯数字的种子编号时（网址、空着，
+// 或者像 NexusPHP 那样写 40 位 info hash），依次从 guid、<link>、附件里站点上的地址取 tid（下载链接与两个区的详情页都认），
+// 认不出时照旧。info hash 原样当编号时，记录里没有站点的种子编号（FireFly 的链接是 tid=，DetailID 也取不到），推送前重新
+// 验证资格、通知里的下载按钮都没法按编号回站点取。
+// 猪猪的订阅格式也没有核实（订阅页提到 24 小时有效的短链），guid 同样可能是详情页地址或者没有：这两种情况依次从 <link>、
+// 附件、guid 里取种子编号（下载地址，另认种子页面，见 v2.ParseTorrentPageURL）；认不出时照旧。
+// TTG 的订阅格式没有核实（rsstools.php 要提交表单才建得出订阅）：guid 不是纯数字的种子编号时，依次从 guid、<link>、
+// 附件里取种子编号（种子页 /t/{id}/、details.php?id= 与下载地址 /dl/{id}/…），认不出时照旧。
+// 改过路由的 NexusPHP 站点（HDCiTY，订阅格式没有核实）：guid 不是纯数字的种子编号时，依次从 <link>、附件、guid 里按定义的
+// 路由取（种子页 /t-{id}、下载地址 /download?id=），认不出时照旧。别的站点不动。
 func rssItemGUID(def *v2.SiteDefinition, item *gofeed.Item) string {
 	if item == nil {
 		return ""
 	}
-	if def == nil || def.Schema != v2.SchemaIPTorrents {
+	if def == nil {
 		return item.GUID
 	}
-	if guid := strings.TrimSpace(item.GUID); guid != "" && !strings.Contains(guid, "://") {
-		return item.GUID
+	guid := strings.TrimSpace(item.GUID)
+	switch def.Schema {
+	case v2.SchemaIPTorrents:
+		if guid != "" && !strings.Contains(guid, "://") {
+			return item.GUID
+		}
+		for _, link := range rssItemLinks(item) {
+			if id, ok := v2.ParseDownloadURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaFireFly:
+		if rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaPigGo:
+		if guid != "" && !strings.Contains(guid, "://") {
+			return item.GUID
+		}
+		for _, link := range append(rssItemLinks(item), guid) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaTTG:
+		if rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append([]string{guid}, rssItemLinks(item)...) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
+	case v2.SchemaNexusPHP:
+		if def.NexusRoutes == nil || rssNumericGUID.MatchString(guid) {
+			return item.GUID
+		}
+		for _, link := range append(rssItemLinks(item), guid) {
+			if id, ok := v2.ParseTorrentPageURL(def, link); ok {
+				return id
+			}
+		}
 	}
+	return item.GUID
+}
+
+// rssNumericGUID 认纯数字的 guid（已经是站点的种子编号）。
+var rssNumericGUID = regexp.MustCompile(`^\d+$`)
+
+// rssItemLinks 是 RSS 条目里的地址：<link> 与各个附件。
+func rssItemLinks(item *gofeed.Item) []string {
 	links := []string{item.Link}
 	for _, e := range item.Enclosures {
 		if e != nil {
 			links = append(links, e.URL)
 		}
 	}
-	for _, link := range links {
-		if id, ok := v2.ParseDownloadURL(def, link); ok {
-			return id
-		}
-	}
-	return item.GUID
+	return links
 }
 
 func extractTorrentRef(item *gofeed.Item) (siteName, torrentID string) {

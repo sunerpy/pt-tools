@@ -5,11 +5,23 @@ import type {
   MediaSearchMember,
   MediaSearchResult,
   MediaSearchVerdict,
+  SearchTorrentItem,
 } from "@/api";
 
+import { recordHRLabel } from "./hr";
 import { applyFacets, type FacetRecord, type FacetSelection, facetLabel } from "./searchFacets";
 
 /** 按条目搜索（画板 06、09）结果的写法与排法：只用接口给的数据，不重新搜。 */
+
+export const COLAPT_READ_ONLY_TIP =
+  "ColaPT 原生会话只支持搜索和统计。请在站点设置切回兼容接口后重新搜索。";
+
+/** 原生会话的版本没有种子下载链接，不能按兼容接口的种子编号推送。 */
+export function isReadOnlyColaPT(t: SearchTorrentItem | MediaSearchMember): boolean {
+  return "sourceSite" in t
+    ? t.sourceSite?.toLowerCase() === "colapt" && !t.downloadUrl
+    : t.site?.toLowerCase() === "colapt" && !t.download_url;
+}
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -156,8 +168,8 @@ export function discountText(m: MediaSearchMember): Pill {
 }
 
 export function hrText(m: MediaSearchMember): { text: string; warn: boolean } {
-  if (!m.hr) return { text: "无 H&R", warn: false };
-  return { text: m.hr_hours ? `H&R ${m.hr_hours} 时` : "有 H&R", warn: true };
+  const text = recordHRLabel(m, m.hr, m.hr_hours);
+  return { text: text === "H&R" ? "有 H&R" : text || "无 H&R", warn: m.hr };
 }
 
 export interface ParsedTag {

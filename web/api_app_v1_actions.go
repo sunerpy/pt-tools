@@ -15,7 +15,6 @@ import (
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
-	"github.com/sunerpy/pt-tools/thirdpart/downloader/qbit"
 	"github.com/sunerpy/pt-tools/web/middleware"
 )
 
@@ -30,6 +29,8 @@ type AppSearchRequest struct {
 	Category   string   `json:"category"`
 	FreeOnly   bool     `json:"free_only"`
 	MinSeeders int      `json:"min_seeders"`
+	// Section 只对 M-Team：normal 综合区、adult 成人区，空着等于 normal；别的站点忽略（#935）
+	Section string `json:"section"`
 }
 
 // AppSearchItem 是一个搜索结果：只有站点与种子编号，不含详情、下载与磁力链接；推送用 POST /push。
@@ -88,6 +89,12 @@ func (s *Server) appSearch(w http.ResponseWriter, r *http.Request) {
 		appError(w, http.StatusBadRequest, "invalid_argument", "sites 最多 100 个，min_seeders 不能是负数，category 最多 64 个字符")
 		return
 	}
+	switch req.Section {
+	case "", v2.MTeamSectionNormal, v2.MTeamSectionAdult:
+	default:
+		appError(w, http.StatusBadRequest, "invalid_argument", "section 只能是 normal（综合区）或 adult（成人区）")
+		return
+	}
 	orch := GetSearchOrchestrator()
 	if orch == nil {
 		appError(w, http.StatusServiceUnavailable, "unavailable", "搜索服务没有启动")
@@ -104,7 +111,7 @@ func (s *Server) appSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), appSearchTimeout)
 	defer cancel()
 	res, err := orch.Search(ctx, v2.MultiSiteSearchQuery{
-		SearchQuery: v2.SearchQuery{Keyword: req.Keyword, Category: req.Category, FreeOnly: req.FreeOnly},
+		SearchQuery: v2.SearchQuery{Keyword: req.Keyword, Category: req.Category, FreeOnly: req.FreeOnly, Section: req.Section},
 		Sites:       sites, Timeout: appSearchTimeout, MinSeeders: req.MinSeeders,
 	})
 	if err != nil {
@@ -211,20 +218,17 @@ func pushMeta(site, id string, data []byte) *internal.PushTorrentMeta {
 		return nil
 	}
 	size := h.size
-	if size <= 0 {
-		if n, err := qbit.ComputeTorrentSize(data); err == nil {
-			size = n
-		}
-	}
 	hasHR, hours := h.hasHR, 0
 	def, _ := v2.GetDefinitionRegistry().Get(site)
-	if def != nil {
-		hasHR = hasHR || def.HREnabled
+	hrPolicy := internal.HRPolicyFor(nil, site, def)
+	hasHR = hasHR || hrPolicy.SiteApplies()
+	if hasHR || size <= 0 {
+		size = pushTorrentSize(data, h.size)
 	}
 	if hasHR {
 		hours = internal.HRSeedTimeH(site, def, size)
 	}
-	meta := &internal.PushTorrentMeta{SizeBytes: size, HasHR: hasHR, HRSeedTimeH: hours, IsFree: h.free, FreeLevel: h.level}
+	meta := &internal.PushTorrentMeta{HRSource: hrPolicy.Source(h.hasHR), SizeBytes: size, HasHR: hasHR, HRSeedTimeH: hours, IsFree: h.free, FreeLevel: h.level}
 	// 半价、2X 这类优惠也有结束时间，但那不是免费到期：写进去的话，免费到期清理会删掉没下完的种子
 	if h.free && !h.freeEnd.IsZero() {
 		fe := h.freeEnd.UTC()
@@ -351,7 +355,12 @@ func (s *Server) appPush(w http.ResponseWriter, r *http.Request) {
 	default:
 		out.Success, out.Skipped, out.InfoHash, out.Message = true, res.Skipped, res.TorrentHash, appRedactAddr(res.Message)
 	}
-	if !out.Success {
+	switch {
+	case out.Success:
+	case internal.IsGuardBlocked(err) || (res != nil && res.Status == internal.PushStatusBlockedByGuard):
+		// 被分享率保护拦下是拒绝，不是失败：和 qB 兼容入口一样记 denied:ratio_guard
+		appSetOutcome(r, "denied:ratio_guard")
+	default:
 		appSetOutcome(r, "error:push_failed")
 	}
 	appJSON(w, out)

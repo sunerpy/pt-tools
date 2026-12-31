@@ -5,6 +5,7 @@
  * 数据来自 GET /api/home，每块单独给数据或错误，一块取不到不影响别的；服务端缓存 30 秒，「刷新」不用缓存。
  * NAS 概览另外每 30 秒取 GET /api/nas（只读内存）；下载器速度跟着外壳每 30 秒取的 transfer-stats 更新。
  * 打开网页先到这里（/ 重定向到 /home）。
+ * 待处理里分享率保护那一类不在 /api/home 里：按外壳轮询的 GET /api/ratio-guard 补在最前面（withGuardTodo）。
  */
 import { type HomeData, homeApi } from "@/api";
 import PtIcon from "@/components/PtIcon";
@@ -18,9 +19,11 @@ import HomeWeek from "@/components/home/HomeWeek.vue";
 import PtHeadSub from "@/components/ui/PtHeadSub.vue";
 import { useIsMobile } from "@/composables/useIsMobile";
 import { useNasHome } from "@/composables/useNasHome";
+import { ratioGuardTripped, refreshRatioGuardIfStale } from "@/composables/useRatioGuard";
 import { useTmdbImageBase } from "@/composables/useTmdbImageBase";
 import { headline, resumeItems, todoTotal } from "@/utils/home";
 import { NAS_LOCAL_ID } from "@/utils/nas";
+import { withGuardTodo } from "@/utils/ratioGuard";
 import { computed, onMounted, ref } from "vue";
 
 const isMobile = useIsMobile();
@@ -35,7 +38,10 @@ let seq = 0;
 
 async function load(refresh = false) {
   const n = ++seq;
-  if (refresh) refreshes.value += 1;
+  if (refresh) {
+    refreshes.value += 1;
+    refreshRatioGuardIfStale(0);
+  }
   loading.value = true;
   error.value = "";
   try {
@@ -48,7 +54,13 @@ async function load(refresh = false) {
   }
 }
 
-onMounted(() => void load());
+onMounted(() => {
+  void load();
+  refreshRatioGuardIfStale();
+});
+
+/** 待处理：/api/home 给的各类，前面补上分享率保护已触发的站点 */
+const todoBlock = computed(() => withGuardTodo(data.value?.todo ?? null, ratioGuardTripped.value));
 
 const nas = useNasHome(
   () => data.value?.nas ?? null,
@@ -62,7 +74,7 @@ const sub = computed(() => {
   if (!d) return error.value ? "" : "加载中…";
   return headline(
     d.calendar.data?.today ?? null,
-    todoTotal(d.todo.data?.groups ?? null),
+    todoTotal(todoBlock.value?.data?.groups ?? null),
     isMobile.value,
   );
 });
@@ -107,7 +119,7 @@ const resumeServerURL = computed(() => {
       :storage="data?.storage ?? null"
       :downloaders="data?.downloaders ?? null" />
     <HomeToday :block="data?.calendar ?? null" />
-    <HomeTodo :block="data?.todo ?? null" @changed="load(true)" />
+    <HomeTodo :block="todoBlock" @changed="load(true)" />
 
     <div class="hm-cols">
       <div class="hm-main">

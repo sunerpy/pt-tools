@@ -34,6 +34,28 @@ const ENCODED_PARAM =
 const SCRIPT_SECRET =
   /((?:pass|auth|api|rss)key|api_key|torrent_pass|downhash|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|_token|token|secret)(["']?\s*[:=]\s*)(["'])([^"'\n]{1,512})\3/gi;
 
+/**
+ * 表格里一格写着 Passkey、密钥、RSS Key 这类标签，紧挨着的下一格就是值：NexusPHP 的 usercp.php「密钥」、
+ * TTG 的 my.php「Passkey」。标签格里只能是这个词（可以包着 b、span 这类标签），「重置 Passkey」这种不算。
+ */
+const CREDENTIAL_LABEL = String.raw`(?:passkey|pass\s*key|密钥|秘钥|rss\s*key|api\s*key|auth\s*key|torrent[_\s]?pass)`;
+const LABELLED_CELL = new RegExp(
+  String.raw`(<t[dh]\b[^>]*>\s*(?:<(?!\/?t[dhr]\b)[^>]+>\s*)*${CREDENTIAL_LABEL}\s*[:：]?\s*(?:<\/(?!t[dhr]\b)[^>]+>\s*)*<\/t[dh]>\s*<t[dh]\b[^>]*>\s*(?:<(?!\/?t[dhr]\b|input\b)[^>]+>\s*)*)([A-Za-z0-9_-]{16,128})(?![A-Za-z0-9_-])`,
+  "gi",
+);
+
+/** 同一格里写成「Passkey: 值」「密钥：值」的（值没加引号；带引号的归 SCRIPT_SECRET） */
+const LABELLED_TEXT = new RegExp(
+  String.raw`(${CREDENTIAL_LABEL}\s*[:：]\s*)([A-Za-z0-9_-]{16,128})(?![A-Za-z0-9_-])`,
+  "gi",
+);
+
+/** 下载地址把 passkey 放在路径里：TTG 的 /dl/{种子编号}/{passkey}。种子编号留着，后面那段换掉 */
+const DL_PATH_SECRET = /(\/dl\/\d+\/)([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
+
+/** 名字像 passkey 的输入框：不管什么类型都清空值（有的站点把 passkey 放在只读文本框里给人复制） */
+const CREDENTIAL_INPUT_NAME = /passkey|rsskey|apikey|api_key|authkey|torrent_pass/i;
+
 export function isSensitiveName(name: string): boolean {
   const bare = name.replace(/\[.*$/, "");
   return SENSITIVE_NAME.test(bare) || SENSITIVE_NAME_PART.test(bare);
@@ -85,13 +107,18 @@ export function sanitizeHtml(html: string): string {
     value && value !== "REMOVED" && isSensitiveName(name) ? `${sep}${name}%3DREMOVED` : match,
   );
   sanitized = sanitized.replace(SCRIPT_SECRET, "$1$2$3REMOVED$3");
+  sanitized = sanitized.replace(LABELLED_CELL, "$1REMOVED");
+  sanitized = sanitized.replace(LABELLED_TEXT, "$1REMOVED");
+  sanitized = sanitized.replace(DL_PATH_SECRET, "$1REMOVED");
 
   // 服务端回填进表单的秘密：密码框的值，以及名字像 CSRF / 令牌 / 会话的隐藏字段。
   // 普通隐藏字段（如种子 id）保留，适配站点时要用。
   sanitized = sanitized.replace(/<input\b[^>]*>/gi, (tag) => {
     const type = attrValue(tag, "type").toLowerCase();
     const name = attrValue(tag, "name");
-    if (type === "password" || (type === "hidden" && SECRET_FIELD_NAME.test(name))) {
+    const credential =
+      CREDENTIAL_INPUT_NAME.test(name) || CREDENTIAL_INPUT_NAME.test(attrValue(tag, "id"));
+    if (type === "password" || credential || (type === "hidden" && SECRET_FIELD_NAME.test(name))) {
       return redactAttr(tag, "value");
     }
     return tag;
@@ -131,8 +158,9 @@ export function sanitizeUrl(raw: string): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return sanitizeHtml(url.toString());
   }
-  // 查询参数与 # 后面再按正文脱敏（套在参数里的地址、IP、邮箱）；协议、主机、路径原样留着：站点用 IP 访问时主机不能换成 127.0.0.1
-  return `${url.origin}${url.pathname}${sanitizeHtml(url.search + url.hash)}`;
+  // 查询参数与 # 后面再按正文脱敏（套在参数里的地址、IP、邮箱）；协议、主机原样留着：站点用 IP 访问时主机不能换成 127.0.0.1。
+  // 路径只换放在路径里的 passkey（/dl/{编号}/{passkey}）
+  return `${url.origin}${url.pathname.replace(DL_PATH_SECRET, "$1REMOVED")}${sanitizeHtml(url.search + url.hash)}`;
 }
 
 function sanitizeJsonValue(value: unknown): unknown {
@@ -517,7 +545,10 @@ function replaceUserId(text: string, uid: string): string {
   const sample = `$1${EXAMPLE_USER_ID}`;
   return text
     .replace(
-      new RegExp(`(userdetails\\.php\\?(?:[^"'\\s<>]*?&(?:amp;)?)?id=)${id}${end}`, "gi"),
+      new RegExp(
+        `((?:userdetails|invite|user_traffic|userhistory)\\.php\\?(?:[^"'\\s<>]*?&(?:amp;)?)?id=)${id}${end}`,
+        "gi",
+      ),
       sample,
     )
     .replace(new RegExp(`(\\b(?:userid|uid|user_id)\\s*[=:]\\s*["']?)${id}${end}`, "gi"), sample)
@@ -528,7 +559,8 @@ function replaceUserId(text: string, uid: string): string {
 
 /**
  * 把登录用户自己的用户名换成 EXAMPLE_USERNAME、用户 ID 换成 EXAMPLE_USER_ID（用户名是常见词时不换，见 planIdentity）。
- * ID 只在 userdetails.php?id=、userid= / uid= / user_id=（脚本里的 uid = 、属性 data-uid= 也算）、
+ * ID 只在 userdetails.php?id=（invite.php、user_traffic.php、userhistory.php 的 id= 也是本人的）、
+ * userid= / uid= / user_id=（脚本里的 uid = 、属性 data-uid= 也算）、
  * JSON 同名字段与 getusertorrentlistajax('…') 这类上下文里换：
  * 正文里别处一样的数字（大小、别人的 ID）不动。
  */

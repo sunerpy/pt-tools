@@ -17,7 +17,7 @@ var MyPTCCDefinition = &v2.SiteDefinition{
 	RateLimit:       0.5,
 	RateBurst:       2,
 	HREnabled:       true,
-	HRSeedTimeHours: 72,
+	HRSeedTimeHours: 24, // 全站 H&R：168 小时内做种 24 小时（站点公告）
 	UserInfo: &v2.UserInfoConfig{
 		PickLast:     []string{"id"},
 		RequestDelay: 500,

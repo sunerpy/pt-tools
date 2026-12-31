@@ -135,6 +135,7 @@ func TestPreviewDelete(t *testing.T) {
 	assert.Equal(t, "E01", h1.Episodes)
 	assert.False(t, h1.CoversMore)
 	assert.Empty(t, h1.Shares)
+	assert.Equal(t, "/downloads/h1", h1.Path, "种子的数据在下载器里的路径（删除弹窗写明会删哪里）")
 	h2 := got[TorrentKey{1, "h2"}]
 	assert.True(t, h2.Deletable)
 	assert.Equal(t, []ShareRef{{Hash: "x9", Name: "x9"}}, h2.Shares, "和辅种共用数据")
@@ -306,6 +307,75 @@ func TestDeleteItemRechecksAndKeepsSharedData(t *testing.T) {
 	assert.True(t, st.OK)
 	assert.Equal(t, "只删了种子：数据还有别的种子在用，留着", st.Message)
 	assert.Equal(t, []string{"id-h2:false"}, e.dl.removed)
+}
+
+// 平铺的多文件种子（内容路径就是保存路径）读不到文件列表：没法确认共不共用，照样只删种子、留下数据；预览里标成没法确认，
+// 结果写「没法确认」而不是「数据还有别的种子在用」（#933 订阅第三轮评审）。
+func TestDeleteItemUnsureSharing(t *testing.T) {
+	e := newEnv(t)
+	e.delFixture()
+	tors := e.dl.torrents
+	for i := range tors {
+		switch tors[i].InfoHash {
+		case "h2", "x9":
+			tors[i].SavePath, tors[i].ContentPath = "/downloads/S02", "/downloads/S02"
+		}
+	}
+	e.dl.setTorrents(tors...)
+	e.dl.mu.Lock()
+	e.dl.filesErr = map[string]error{"id-h2": errors.New("读不了"), "id-x9": errors.New("读不了")}
+	e.dl.mu.Unlock()
+
+	p, err := e.svc.PreviewDelete(e.ctx, season2())
+	require.NoError(t, err)
+	assert.Equal(t, []ShareRef{{Hash: "x9", Name: "x9", Unsure: true}}, torrentsOf(p)[TorrentKey{1, "h2"}].Shares)
+
+	res, err := e.svc.DeleteItem(e.ctx, DeleteRequest{
+		DeleteSelector: season2(),
+		Torrents:       []DeleteTorrentReq{{TorrentKey: TorrentKey{1, "h2"}, DeleteData: true}},
+		Subscription:   DeleteSubKeep,
+	})
+	require.NoError(t, err)
+	st := torrentStep(t, res, 1, "h2")
+	assert.True(t, st.OK)
+	assert.Equal(t, "只删了种子：读不到文件列表，没法确认数据有没有别的种子在用，留着", st.Message)
+	assert.Equal(t, []string{"id-h2:false"}, e.dl.removed, "数据留着")
+
+	// 和它确实共用数据的种子这次一起删，外面只剩读不到文件列表的：写没法确认，不写共用
+	g := newEnv(t)
+	g.delFixture()
+	h4 := "h4"
+	pushed := true
+	require.NoError(t, g.db.Create(&models.TorrentInfo{
+		SiteName: "ourbits", TorrentID: "42", TorrentHash: &h4, DownloaderID: ptrUint(1), Title: "The.Last.of.Us.S02E02.1080p-HHWEB", IsPushed: &pushed,
+		MediaType: models.MediaKindTV, TMDBID: 100088, MediaSeason: 2,
+	}).Error)
+	tors = g.dl.torrents
+	for i := range tors {
+		if tors[i].InfoHash == "x9" {
+			tors[i].SavePath, tors[i].ContentPath = "/downloads/h2", "/downloads/h2"
+		}
+	}
+	g.dl.setTorrents(append(tors, downloader.Torrent{
+		ID: "id-h4", InfoHash: "h4", Name: "h4", Progress: 1, IsCompleted: true, State: downloader.TorrentSeeding, SeedingTime: 1,
+		DateAdded: time.Now().Unix(), SavePath: "/downloads", ContentPath: "/downloads/h2",
+	})...)
+	g.dl.mu.Lock()
+	g.dl.filesErr = map[string]error{"id-x9": errors.New("读不了")}
+	g.dl.mu.Unlock()
+	res, err = g.svc.DeleteItem(g.ctx, DeleteRequest{
+		DeleteSelector:   season2(2),
+		Torrents:         []DeleteTorrentReq{{TorrentKey: TorrentKey{1, "h2"}, DeleteData: true}, {TorrentKey: TorrentKey{1, "h4"}, DeleteData: true}},
+		ConfirmProtected: []TorrentKey{{1, "h4"}},
+		Subscription:     DeleteSubKeep,
+	})
+	require.NoError(t, err)
+	for _, h := range []string{"h2", "h4"} {
+		st := torrentStep(t, res, 1, h)
+		assert.True(t, st.OK, h)
+		assert.True(t, strings.HasPrefix(st.Message, "只删了种子：读不到文件列表，没法确认数据有没有别的种子在用，留着"), "%s: %s", h, st.Message)
+	}
+	assert.ElementsMatch(t, []string{"id-h2:false", "id-h4:false"}, g.dl.removed)
 }
 
 // 两个要一起删的种子共用数据：都删时连数据删；受保护又没确认的那个不删时，另一个只删种子（不把它在用的数据删掉）。
@@ -635,5 +705,20 @@ func TestDeleteAllSeasons(t *testing.T) {
 	assert.Zero(t, left)
 	for _, p := range []string{target, f.e01.TargetPath, f.e02.TargetPath} {
 		assert.NoFileExists(t, p)
+	}
+}
+
+// 种子的数据路径：有内容路径用内容路径，没有时是保存路径 + 名字，都没有时为空。
+func TestTorrentDataPath(t *testing.T) {
+	for _, c := range []struct {
+		t    downloader.Torrent
+		want string
+	}{
+		{downloader.Torrent{ContentPath: "/medias/initial/Tv/A", SavePath: "/medias/initial/Tv", Name: "A"}, "/medias/initial/Tv/A"},
+		{downloader.Torrent{SavePath: "/medias/initial/Tv/", Name: "B.mkv"}, "/medias/initial/Tv/B.mkv"},
+		{downloader.Torrent{SavePath: `D:\dl\`, Name: "C"}, `D:\dl\C`},
+		{downloader.Torrent{Name: "D"}, ""},
+	} {
+		assert.Equal(t, c.want, torrentDataPath(c.t), "%+v", c.t)
 	}
 }

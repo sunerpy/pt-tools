@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sunerpy/pt-tools/internal/media/epperiod"
 	"github.com/sunerpy/pt-tools/internal/media/meta"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
 	"github.com/sunerpy/pt-tools/internal/media/transfer"
@@ -82,6 +83,15 @@ func (s *Service) planItems(ctx context.Context, p *Plan, subs []transfer.File) 
 		seasons[n] = out
 		return out
 	}
+	periods := map[int]epperiod.Index{}
+	periodIndex := func(n int) epperiod.Index {
+		if ix, ok := periods[n]; ok {
+			return ix
+		}
+		ix := epperiod.New(season(n), p.Match.GenreIDs)
+		periods[n] = ix
+		return ix
+	}
 	videos := make([]transfer.File, 0, len(p.Items))
 	for i := range p.Items {
 		it := &p.Items[i]
@@ -101,12 +111,18 @@ func (s *Service) planItems(ctx context.Context, p *Plan, subs []transfer.File) 
 			if it.Episode == 0 && len(p.Items) == 1 {
 				it.Episode, it.EpisodeEnd = p.meta.Episode, p.meta.EpisodeEnd
 			}
+			// 剧集组换算了的不再按集号偏移跨季；没换算的（剧集组里没有）看别的追剧的跨季规则
+			if it.Episode > 0 && (p.group == nil || !p.regroup(it)) {
+				s.shiftEpisodes(ctx, p, it, fm)
+			}
+			s.mapPart(ctx, p, it, periodIndex)
+			if it.Status == ItemFailed {
+				it.retryable = season(it.Season) == nil
+				continue
+			}
 			if it.Episode == 0 {
 				it.fail(models.MediaFailRecognize, "文件名里没认出集数：可以加识别词，或改文件名后重试")
 				continue
-			}
-			if p.group != nil {
-				p.regroup(it)
 			}
 			if sd := season(it.Season); sd != nil {
 				it.stillFor = sd
@@ -146,6 +162,9 @@ func (s *Service) planItems(ctx context.Context, p *Plan, subs []transfer.File) 
 		}
 		// 先看库里是不是已经有了（有记录时目标换成记录里的），字幕跟着最终的目标走
 		it.Status = s.itemState(ctx, p, it)
+		if it.Status == ItemPending && it.part.number != 0 {
+			it.Message = it.offsetNote
+		}
 		counts := map[string]int{}
 		for _, sub := range matched[i] {
 			lang := transfer.SubtitleLang(sub.Rel) + strings.ToLower(path.Ext(sub.Rel))
@@ -162,12 +181,15 @@ func (s *Service) subtitleKey(ctx context.Context, p *Plan) func(transfer.File) 
 	}
 	return func(f transfer.File) string {
 		m, _ := s.cfg.Recognizer.Parse(ctx, stemOf(f.Rel), "")
-		if m.Episode == 0 {
-			return ""
-		}
 		sn := m.Season
 		if sn == 0 {
 			sn = max(p.meta.Season, 1)
+		}
+		if v := partOf(path.Base(f.Rel)); v.number != 0 {
+			return fmt.Sprintf("%d:%d:%s", sn, v.number, v.part)
+		}
+		if m.Episode == 0 {
+			return ""
 		}
 		return fmt.Sprintf("%d:%d", sn, m.Episode)
 	}
@@ -182,14 +204,39 @@ func (s *Service) itemState(ctx context.Context, p *Plan, it *PlanItem) string {
 				it.Message = "库里的文件已经不是当初整理出的那个（换成了别的文件或改过），不会覆盖"
 				return ItemExists
 			}
+			if p.retryPart(it) {
+				state := s.changeState(ctx, p, it)
+				if state == ItemChange {
+					it.Message = "纠正综艺分集。先放好新的硬链接，再按文件编号清理旧位置，保留下载源文件"
+				} else {
+					keepRowEpisodes(p, it)
+				}
+				return state
+			}
 			if entryChanged(it.row, p) && (p.explicit || p.corrected && !pinnedEntry(*it.row)) {
 				return s.changeState(ctx, p, it)
 			}
 			it.Target = it.row.TargetPath
+			keepRowEpisodes(p, it)
 			return ItemDone
 		}
 	}
 	return s.targetState(ctx, p, it)
+}
+
+// keepRowEpisodes：已整理的文件照旧在记录的位置上，季集也照记录里的。这次按剧集组、集号规则算的不一样时（规则后来改过）不用它，
+// 换算的说明也不写：记录要和库里的文件名对得上。记录就是跨季换算以前的季集时，那时的剧集组说明（剧集组里没有这一集）照旧写。
+func keepRowEpisodes(p *Plan, it *PlanItem) {
+	r := it.row
+	if r.Season == it.Season && r.Episode == it.Episode && r.EpisodeEnd == it.EpisodeEnd {
+		return
+	}
+	it.Season, it.Episode, it.EpisodeEnd = r.Season, r.Episode, r.EpisodeEnd
+	p.dropNote(it)
+	it.offsetNote = ""
+	if it.groupMiss != "" && it.unshifted == [3]int{r.Season, r.Episode, r.EpisodeEnd} {
+		p.noteItem(it, it.groupMiss, path.Base(it.Rel))
+	}
 }
 
 // entryChanged 报告已整理的这条记录的条目和这次的不同。只看条目（类型与 TMDB 编号），不看媒体库：请求里不带媒体库时
@@ -274,6 +321,10 @@ func (s *Service) targetState(ctx context.Context, p *Plan, it *PlanItem) string
 	old := s.occupant(ctx, p, it)
 	if old == nil {
 		it.Message = "目标位置已经有同名文件（不是同一个文件），不会覆盖"
+		return ItemExists
+	}
+	if protectOldPart(it, old) {
+		it.Message = "无法确认目标位置的文件是同一段综艺，不会覆盖。请在整理历史里对原文件点「重新整理」，核对集号后再重试这一段"
 		return ItemExists
 	}
 	if old.Mode == models.MediaModeExisting {

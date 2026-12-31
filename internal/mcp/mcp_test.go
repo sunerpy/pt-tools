@@ -213,6 +213,17 @@ func TestSearchTool(t *testing.T) {
 	assert.True(t, isErr)
 	assert.Contains(t, text, "keyword")
 	assert.Len(t, e.backend.got(), 2)
+
+	// #987：section 原样转发给 App API（只对 M-Team 生效）；不在 normal、adult 里的不调用 App API
+	_, isErr, _ = e.call("search_torrents", map[string]any{"keyword": "2026", "sites": []string{"mteam"}, "section": "adult"})
+	require.False(t, isErr)
+	body, _ = json.Marshal(e.backend.got()[2].Body)
+	assert.JSONEq(t, `{"keyword":"2026","sites":["mteam"],"category":"","free_only":false,"min_seeders":0,"section":"adult"}`, string(body))
+	for _, bad := range []string{"all", "Adult", "成人"} {
+		_, isErr, _ = e.call("search_torrents", map[string]any{"keyword": "2026", "section": bad})
+		assert.True(t, isErr, bad)
+	}
+	assert.Len(t, e.backend.got(), 3, "section 不对的没有调用 App API")
 }
 
 // get_downloader_stats 与 get_site_userinfo 按参数只留那一项

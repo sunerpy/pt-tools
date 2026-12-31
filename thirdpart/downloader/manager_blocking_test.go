@@ -884,3 +884,79 @@ func TestFlightRecoversFactoryPanic(t *testing.T) {
 	require.ErrorContains(t, err, "factory exploded")
 	assert.EqualValues(t, 1, calls.Load(), "冷却期内不应再次调用工厂")
 }
+
+// slowCloseDownloader 的 Close 要等 release 关上才返回，模拟 qBittorrent 关闭时退出登录、下载器回得慢。
+type slowCloseDownloader struct {
+	MockDownloader
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *slowCloseDownloader) Close() error {
+	d.entered <- struct{}{}
+	<-d.release
+	return nil
+}
+
+// 关闭实例可能要做网络请求（qBittorrent 退出登录最多等几秒）：CloseAll、RemoveDownloader、SyncFromDB
+// 关掉的实例都在锁外关，关的时候别的调用照常返回；关完了这些方法才返回。
+func TestManagerClosesInstancesOutsideLock(t *testing.T) {
+	ops := map[string]func(dm *DownloaderManager){
+		"CloseAll":         func(dm *DownloaderManager) { dm.CloseAll() },
+		"RemoveDownloader": func(dm *DownloaderManager) { _ = dm.RemoveDownloader("slow") },
+		"SyncFromDB 删除":    func(dm *DownloaderManager) { dm.SyncFromDB(nil) },
+		"SyncFromDB 改配置": func(dm *DownloaderManager) {
+			dm.SyncFromDB([]DownloaderDBRecord{{
+				Name: "slow", Type: DownloaderQBittorrent, URL: "http://changed:8080", Enabled: true, IsDefault: true,
+			}})
+		},
+	}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			d := &slowCloseDownloader{
+				MockDownloader: MockDownloader{name: "slow", dlType: DownloaderQBittorrent, healthy: true},
+				entered:        make(chan struct{}, 1),
+				release:        make(chan struct{}),
+			}
+			dm := managerWithFactory(t, "slow", func(DownloaderConfig, string) (Downloader, error) { return d, nil })
+			_, err := dm.GetDownloader("slow")
+			require.NoError(t, err)
+
+			done := make(chan struct{})
+			go func() {
+				op(dm)
+				close(done)
+			}()
+			select {
+			case <-d.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("没有关闭实例")
+			}
+
+			listed := make(chan struct{})
+			go func() {
+				_ = dm.ListDownloaders()
+				_ = dm.GetAllDownloaderStatus()
+				close(listed)
+			}()
+			select {
+			case <-listed:
+			case <-time.After(time.Second):
+				close(d.release)
+				t.Fatal("关闭实例期间管理器的锁被占着")
+			}
+
+			select {
+			case <-done:
+				t.Fatal("实例还没关完就返回了")
+			default:
+			}
+			close(d.release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("关完实例后没有返回")
+			}
+		})
+	}
+}

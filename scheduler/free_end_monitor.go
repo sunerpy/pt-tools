@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,11 +12,13 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/sunerpy/pt-tools/core"
 	"github.com/sunerpy/pt-tools/global"
 	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/internal/events"
 	"github.com/sunerpy/pt-tools/internal/notify"
 	"github.com/sunerpy/pt-tools/internal/redact"
+	"github.com/sunerpy/pt-tools/internal/taskrecord"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -47,6 +50,8 @@ type FreeEndMonitor struct {
 	inFlight map[uint]struct{}
 	wg       sync.WaitGroup
 	running  bool
+	// 每小时最多记录一条缺少时区的示例，避免启动加载和周期巡检重复提醒。
+	zoneWarnedAt time.Time
 	// pauseConfirmWait 是暂停以后回读状态的间隔（测试里改短）
 	pauseConfirmWait time.Duration
 	notifier         *MonitorNotifier
@@ -86,11 +91,23 @@ func freeEndBackoff(n int) time.Duration {
 	return min(d, maxRetryDelay)
 }
 
-// freeEndMonitored 报告这条记录现在还归免费结束监控管：开着到期暂停、没暂停也没完成、有任务编号，
+// freeEndMonitored 报告这条记录现在还归免费结束监控管：开着到期暂停、没有手动恢复过、没暂停也没完成、有任务编号，
 // 而且有处理时刻（计划暂停时间，或者免费的结束时间）。
 func freeEndMonitored(t models.TorrentInfo) bool {
-	return t.PauseOnFreeEnd && !t.IsPausedBySystem && !t.IsCompleted && t.DownloaderTaskID != "" &&
+	return t.PauseOnFreeEnd && !t.FreeEndPauseOverridden && !t.IsPausedBySystem && !t.IsCompleted && t.DownloaderTaskID != "" &&
 		(t.PausePlannedAt != nil || (t.IsFree && t.FreeEndTime != nil))
+}
+
+// 免费结束处理写下的暂停原因的开头（见 markPaused、markAutoDeleted）
+const (
+	freeEndedReasonPrefix  = "免费期结束"
+	freeEndingReasonPrefix = "免费期临近结束"
+)
+
+// IsFreeEndPause 报告暂停原因是免费结束处理写下的（到期暂停、提前暂停、受保护改成的暂停）。
+// 「暂停任务」页手动恢复这样的种子时记下 FreeEndPauseOverridden，免费结束的处理不再暂停它。
+func IsFreeEndPause(reason string) bool {
+	return strings.HasPrefix(reason, freeEndedReasonPrefix) || strings.HasPrefix(reason, freeEndingReasonPrefix)
 }
 
 // pauseDeadline 是这条记录该处理（暂停或删除）的时刻：计划暂停时间与「免费结束时间减提前量」里更早的那个，
@@ -112,7 +129,8 @@ func pauseDeadline(t models.TorrentInfo, advance time.Duration) time.Time {
 func dbTime(t time.Time) time.Time { return t.In(time.Local) }
 
 // 归免费结束监控管的记录（与 freeEndMonitored 同一个条件）
-const monitoredWhere = "pause_on_free_end = ? AND is_paused_by_system = ? AND is_completed = ? AND downloader_task_id != '' AND " +
+const monitoredWhere = "pause_on_free_end = ? AND free_end_pause_overridden = ? AND is_paused_by_system = ? AND is_completed = ? AND " +
+	"downloader_task_id != '' AND " +
 	"(pause_planned_at IS NOT NULL OR (is_free = ? AND free_end_time IS NOT NULL))"
 
 // 到了处理时刻的记录：计划暂停时间已到，或者免费结束时间减提前量已到
@@ -120,6 +138,54 @@ const monitoredWhere = "pause_on_free_end = ? AND is_paused_by_system = ? AND is
 // 时间按时刻比较（julianday），不按文本：SQLite 按文本存时间，旧记录与新记录的时区可能不一样。
 const dueWhere = "((pause_planned_at IS NOT NULL AND julianday(pause_planned_at) <= julianday(?)) OR " +
 	"(is_free = ? AND free_end_time IS NOT NULL AND julianday(free_end_time) <= julianday(?)))"
+
+// SQLite 和驱动都把没写时区的时间当成 UTC。转成 time.Time 后已经无法区分裸时间与明确的 UTC，
+// 所以在原有查询里一并读出文本。只用它做诊断，不猜时区、不改变暂停或删除的时刻（#1062）。
+type freeEndRow struct {
+	models.TorrentInfo
+	EndText  string
+	PlanText string
+}
+
+func (m *FreeEndMonitor) monitoredRows(query *gorm.DB) ([]freeEndRow, error) {
+	var rows []freeEndRow
+	err := query.Model(&models.TorrentInfo{}).
+		Select("*, CAST(free_end_time AS TEXT) AS end_text, CAST(pause_planned_at AS TEXT) AS plan_text").
+		Where(monitoredWhere, true, false, false, false, true).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.IsFree && row.FreeEndTime != nil && missingTimeZone(row.EndText) {
+			m.warnMissingTimeZone(row.ID, "free_end_time", *row.FreeEndTime)
+			break
+		}
+		if row.PausePlannedAt != nil && missingTimeZone(row.PlanText) {
+			m.warnMissingTimeZone(row.ID, "pause_planned_at", *row.PausePlannedAt)
+			break
+		}
+	}
+	return rows, nil
+}
+
+func missingTimeZone(raw string) bool {
+	// 跳过日期中的两个减号。带时区的值在日期后面有 Z、正偏移或负偏移。
+	return len(raw) >= len(time.DateOnly) && !strings.ContainsAny(raw[len(time.DateOnly):], "Zz+-")
+}
+
+func (m *FreeEndMonitor) warnMissingTimeZone(id uint, field string, value time.Time) {
+	m.mu.Lock()
+	if time.Since(m.zoneWarnedAt) < time.Hour {
+		m.mu.Unlock()
+		return
+	}
+	m.zoneWarnedAt = time.Now()
+	m.mu.Unlock()
+
+	global.GetSlogger().Warnf("[FreeEndMonitor] 检测到缺少时区的时间，按 UTC 读取（例如种子记录 ID=%d 的 %s 对应本机时间 %s）。"+
+		"请核对同批任务的免费结束时间，有偏差请先在下载器暂停。新任务请用「批量等免费」，不要手动改库。", id, field, value.Local().Format(time.RFC3339))
+}
 
 type monitorTask struct {
 	torrentID uint
@@ -216,34 +282,21 @@ func (m *FreeEndMonitor) Stop() {
 	m.running = false
 	m.mu.Unlock()
 
-	m.cancel()
-
-	m.mu.Lock()
-	for _, task := range m.pendingTasks {
-		if task.timer != nil {
-			task.timer.Stop()
-		}
-		if task.cancel != nil {
-			task.cancel()
-		}
-	}
-	m.pendingTasks = make(map[uint]*monitorTask)
-	m.mu.Unlock()
-
+	m.stopTimers()
 	m.wg.Wait()
 	global.GetSlogger().Info("免费结束监控器已停止")
 }
 
 func (m *FreeEndMonitor) loadPendingTasksFromDB() error {
-	var torrents []models.TorrentInfo
-	err := m.db.Where(monitoredWhere, true, false, false, true).Find(&torrents).Error
+	torrents, err := m.monitoredRows(m.db)
 	if err != nil {
 		return fmt.Errorf("查询待监控种子失败: %w", err)
 	}
 
 	now := time.Now()
 	adv := m.advanceDuration()
-	for _, t := range torrents {
+	for i := range torrents {
+		t := torrents[i].TorrentInfo
 		if pauseDeadline(t, adv).Before(now) {
 			m.wg.Add(1)
 			go func(torrent models.TorrentInfo) {
@@ -262,7 +315,7 @@ func (m *FreeEndMonitor) loadPendingTasksFromDB() error {
 // ScheduleTorrent 按记录预约到期处理。已经预约过、处理时刻没变的不重复预约；时刻变了（RSS 读到免费缩短、取消或延长）就换掉旧的。
 func (m *FreeEndMonitor) ScheduleTorrent(torrent models.TorrentInfo) {
 	// 只管免费的种子：半价、2X 这类优惠结束时不暂停也不删（以前 RSS 把它们的结束时间也记成了免费到期）
-	if !torrent.PauseOnFreeEnd {
+	if !torrent.PauseOnFreeEnd || torrent.FreeEndPauseOverridden {
 		return
 	}
 	if torrent.PausePlannedAt == nil && (!torrent.IsFree || torrent.FreeEndTime == nil) {
@@ -293,6 +346,19 @@ func (m *FreeEndMonitor) ScheduleTorrent(torrent models.TorrentInfo) {
 	m.scheduleAtLocked(torrent, deadline)
 	global.GetSlogger().Infof("[FreeEndMonitor] 已调度种子 %s (ID:%d) 的免费结束监控，将在 %v 后检查",
 		torrent.Title, torrent.ID, time.Until(deadline))
+}
+
+// stopTimers 取消监控器的上下文并停掉全部预约，都在 mu 里做。到点的计时器回调也在 mu 里先看上下文、再登记到 wg，
+// 所以 stopTimers 之后的 wg.Wait 要么等到已经开始的处理，要么那次回调看到已取消、不再开始；不然回调在 wg.Wait
+// 返回以后才 Add，处理在停止以后接着跑（读已经关掉的库、和别的代码同时改全局状态）。
+func (m *FreeEndMonitor) stopTimers() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancel()
+	for _, task := range m.pendingTasks {
+		stopTask(task)
+	}
+	m.pendingTasks = make(map[uint]*monitorTask)
 }
 
 func stopTask(task *monitorTask) {
@@ -331,16 +397,18 @@ func (m *FreeEndMonitor) scheduleAtLocked(torrent models.TorrentInfo, deadline t
 	}
 
 	task.timer = time.AfterFunc(delay, func() {
-		select {
-		case <-ctx.Done():
+		// 在 mu 里看上下文、登记到 wg（见 stopTimers）：停止与取消也在 mu 里做，两边不会交错
+		m.mu.Lock()
+		if ctx.Err() != nil {
+			m.mu.Unlock()
 			return
-		default:
-			m.wg.Add(1)
-			go func() {
-				defer m.wg.Done()
-				m.handleFreeEndedTorrent(torrent)
-			}()
 		}
+		m.wg.Add(1)
+		m.mu.Unlock()
+		go func() {
+			defer m.wg.Done()
+			m.handleFreeEndedTorrent(torrent)
+		}()
 	})
 
 	m.pendingTasks[torrent.ID] = task
@@ -504,12 +572,10 @@ func isTorrentTrulyCompleted(info downloader.Torrent) bool {
 }
 
 func (m *FreeEndMonitor) checkAndProcessExpiredTorrents() {
-	var torrents []models.TorrentInfo
 	now := time.Now()
 	cutoff := now.Add(m.advanceDuration())
 
-	err := m.db.Where(monitoredWhere, true, false, false, true).
-		Where(dueWhere, now, true, cutoff).Find(&torrents).Error
+	torrents, err := m.monitoredRows(m.db.Where(dueWhere, now, true, cutoff))
 	if err != nil {
 		global.GetSlogger().Errorf("查询已过期种子失败: %v", err)
 		return
@@ -519,12 +585,12 @@ func (m *FreeEndMonitor) checkAndProcessExpiredTorrents() {
 		global.GetSlogger().Infof("发现 %d 个免费期已结束的种子，开始处理", len(torrents))
 	}
 
-	for _, t := range torrents {
+	for i := range torrents {
 		m.wg.Add(1)
 		go func(torrent models.TorrentInfo) {
 			defer m.wg.Done()
 			m.handleFreeEndedTorrent(torrent)
-		}(t)
+		}(torrents[i].TorrentInfo)
 	}
 
 	m.rescheduleMissingFutureTorrents(cutoff)
@@ -543,16 +609,15 @@ func (m *FreeEndMonitor) checkAndProcessExpiredTorrents() {
 // the torrent is already in pendingTasks), so this is a cheap reconcile.
 func (m *FreeEndMonitor) rescheduleMissingFutureTorrents(cutoff time.Time) {
 	now := time.Now()
-	var torrents []models.TorrentInfo
 	// Cap the scan like updateAllMonitoredProgress: rows beyond the batch are
 	// reconciled by the next 5-min periodicCheck (idempotent), so capping here
 	// bounds a restart-time mass load without dropping any torrent permanently.
 	// 已在内存里预约过的种子在 SQL 里排除：否则前 50 条都已预约时，每一批都只拿到它们，后面的永远补不上。
-	query := m.db.Where(monitoredWhere, true, false, false, true).Where("NOT "+dueWhere, now, true, cutoff)
+	query := m.db.Where("NOT "+dueWhere, now, true, cutoff)
 	if pending := m.pendingTaskIDs(); len(pending) > 0 {
 		query = query.Where("id NOT IN ?", pending)
 	}
-	err := query.Order("COALESCE(pause_planned_at, free_end_time) ASC, id ASC").Limit(progressUpdateBatchSize).Find(&torrents).Error
+	torrents, err := m.monitoredRows(query.Order("COALESCE(pause_planned_at, free_end_time) ASC, id ASC").Limit(progressUpdateBatchSize))
 	if err != nil {
 		global.GetSlogger().Errorf("查询待补预约种子失败: %v", err)
 		return
@@ -563,7 +628,8 @@ func (m *FreeEndMonitor) rescheduleMissingFutureTorrents(cutoff time.Time) {
 	adv := m.advanceDuration()
 	rescheduled := 0
 	m.mu.Lock()
-	for _, t := range torrents {
+	for i := range torrents {
+		t := torrents[i].TorrentInfo
 		if _, exists := m.pendingTasks[t.ID]; exists {
 			continue
 		}
@@ -906,14 +972,14 @@ func publishCompleted(t models.TorrentInfo, hash string) {
 // markPaused 记下免费结束暂停了这个种子。protectedWhy 不为空时是推送时选了删除、但种子受保护而改成暂停的原因。
 func (m *FreeEndMonitor) markPaused(torrent models.TorrentInfo, progress float64, totalSize int64, advanced bool, protectedWhy string) {
 	now := time.Now()
-	reason := "免费期结束，下载未完成"
+	reason := freeEndedReasonPrefix + "，下载未完成"
 	switch {
 	case advanced && protectedWhy != "":
-		reason = "免费期临近结束，已暂停（未完成；受保护，没有删除：" + protectedWhy + "）"
+		reason = freeEndingReasonPrefix + "，已暂停（未完成；受保护，没有删除：" + protectedWhy + "）"
 	case advanced:
-		reason = "免费期临近结束，已暂停（未完成）"
+		reason = freeEndingReasonPrefix + "，已暂停（未完成）"
 	case protectedWhy != "":
-		reason = "免费期结束，下载未完成（受保护，没有删除：" + protectedWhy + "）"
+		reason = freeEndedReasonPrefix + "，下载未完成（受保护，没有删除：" + protectedWhy + "）"
 	}
 	updates := map[string]any{
 		"is_paused_by_system": true,
@@ -1036,7 +1102,8 @@ func (m *FreeEndMonitor) reconcilePendingPushes() {
 }
 
 func (m *FreeEndMonitor) finishPendingPush(row models.TorrentInfo, info downloader.Torrent) {
-	taskID := info.ID
+	// 任务编号记 info hash（同推送记账）：Transmission 的任务编号是会话里的数字，按它查不到种子，进度巡检会当成已删除
+	taskID := strings.ToLower(info.InfoHash)
 	if taskID == "" {
 		taskID = *row.TorrentHash
 	}
@@ -1047,6 +1114,18 @@ func (m *FreeEndMonitor) finishPendingPush(row models.TorrentInfo, info download
 		"downloader_task_id": taskID,
 		"push_pending_at":    nil,
 		"last_error":         "加入下载器以后的记账由对账补上：任务保持暂停，需要时请手动开始",
+	}
+	// 任务的加入时间不早于推送标记所在的那一秒：是这一次推送加进去的（标记在确认下载器里没有以后才写），还没下完、
+	// 不算系统暂停（见 internal.FreshAddColumns），用户手动开始以后免费结束的监控照常看它；到期处理的计划与告警按这一次
+	// 重新算（同推送记账），以前那一份留下的免费结束时间不再用（见 internal.StaleFreeColumns）。
+	// 更早加入的、下载器没给加入时间的按下载器里本来就有的算：它的计划暂停与告警都不动
+	if row.PushPendingAt != nil && info.DateAdded > 0 && info.DateAdded >= row.PushPendingAt.Unix() {
+		maps.Copy(cols, ptinternal.FreshAddColumns())
+		cols["pause_planned_at"], cols["free_end_failures"], cols["free_end_alerted_at"] = nil, 0, nil
+		if stale := ptinternal.StaleFreeColumns(row); stale != nil {
+			maps.Copy(cols, stale)
+			row.IsFree, row.FreeEndTime = false, nil
+		}
 	}
 	if row.PauseOnFreeEnd && row.IsFree && row.FreeEndTime != nil {
 		cols["pause_planned_at"] = dbTime(row.FreeEndTime.Add(-m.advanceDuration()))
@@ -1086,9 +1165,9 @@ func (m *FreeEndMonitor) markRemovedFromDownloader(torrent models.TorrentInfo) {
 
 func (m *FreeEndMonitor) markAutoDeleted(torrent models.TorrentInfo, progress float64, totalSize int64, advanced bool) {
 	now := time.Now()
-	reason := "免费期结束，自动删除（未完成）"
+	reason := freeEndedReasonPrefix + "，自动删除（未完成）"
 	if advanced {
-		reason = "免费期临近结束，自动删除（未完成）"
+		reason = freeEndingReasonPrefix + "，自动删除（未完成）"
 	}
 	updates := map[string]any{
 		"is_paused_by_system": true,
@@ -1110,6 +1189,7 @@ func (m *FreeEndMonitor) periodicArchive() {
 	defer m.wg.Done()
 
 	m.archiveOldTorrents()
+	m.cleanTaskRecords()
 
 	ticker := time.NewTicker(archiveCheckInterval)
 	defer ticker.Stop()
@@ -1120,7 +1200,44 @@ func (m *FreeEndMonitor) periodicArchive() {
 			return
 		case <-ticker.C:
 			m.archiveOldTorrents()
+			m.cleanTaskRecords()
 		}
+	}
+}
+
+// cleanTaskRecords 是任务记录的自动清理（任务列表与归档，规则见 internal/taskrecord）：没推送过的、种子已经不在任何启用的
+// 下载器里的记录，最后一次变动早于全局设置的保留天数就删掉；保留天数为 0 时不清。删掉的记录还排着的免费结束计时一并取消。
+func (m *FreeEndMonitor) cleanTaskRecords() {
+	settings, err := core.NewConfigStore(&models.TorrentDB{DB: m.db}).TaskCleanupSettings()
+	if err != nil {
+		global.GetSlogger().Warnf("[任务记录清理] 读取保留天数失败，这次不清理: %v", err)
+		return
+	}
+	if settings.RetentionDays <= 0 {
+		return
+	}
+	var dls taskrecord.Downloaders
+	if m.downloaderMgr != nil {
+		dls = m.downloaderMgr
+	}
+	cleaner := taskrecord.New(taskrecord.Config{DB: m.db, Presence: taskrecord.DownloaderPresence(m.db, dls)})
+	started := time.Now()
+	rep, err := cleaner.Run(m.ctx, taskrecord.Options{
+		OlderThan: time.Duration(settings.RetentionDays) * 24 * time.Hour,
+		Archive:   true,
+	})
+	if rep != nil {
+		for _, id := range rep.DeletedActiveIDs {
+			m.CancelTorrent(id)
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return // 停止时被打断：不当成一次结果
+	}
+	// 网页「清理记录」里写明上次自动清理的时间与条数
+	taskrecord.SetLastAutoRun(taskrecord.AutoRunOf(started, settings.RetentionDays, rep, err))
+	if err != nil {
+		global.GetSlogger().Errorf("[任务记录清理] 自动清理失败: %v", err)
 	}
 }
 
@@ -1133,11 +1250,18 @@ func (m *FreeEndMonitor) archiveOldTorrents() {
 	// 2. 被系统暂停的任务
 	// 3. 被跳过且未下载的任务
 	// 4. 已推送但无法追踪的任务（downloader_task_id 为空）
-	// 以上都需要超过保留期
-	err := m.db.Where(
+	// 以上都需要超过保留期。分享率保护暂停着的（暂停表里是 pausing、paused、resuming）不归档：那是没下完、恢复保护时
+	// 要接着下的种子，归档以后免费结束监控与「暂停任务」页都看不到它了
+	q := m.db.Where(
 		"(is_completed = ? OR is_paused_by_system = ? OR (is_skipped = ? AND is_downloaded = ?) OR (is_pushed = ? AND downloader_task_id = '')) AND created_at < ?",
 		true, true, true, false, true, cutoff,
-	).Find(&torrentsToArchive).Error
+	)
+	if m.db.Migrator().HasTable(&models.RatioGuardPaused{}) {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM ratio_guard_paused AS p WHERE p.downloader_id = torrent_infos.downloader_id "+
+			"AND p.info_hash = LOWER(torrent_infos.torrent_hash) AND p.state IN ?)",
+			[]string{models.RatioGuardRowPausing, models.RatioGuardRowPaused, models.RatioGuardRowResuming})
+	}
+	err := q.Find(&torrentsToArchive).Error
 	if err != nil {
 		global.GetSlogger().Errorf("查询待归档种子失败: %v", err)
 		return
@@ -1182,7 +1306,9 @@ func (m *FreeEndMonitor) archiveOldTorrents() {
 			IsCompleted:        t.IsCompleted,
 			Progress:           t.Progress,
 			TorrentSize:        t.TorrentSize,
+			HRSource:           t.HRSource,
 			HasHR:              t.HasHR,
+			HRUnverified:       t.HRUnverified,
 			HRSeedTimeH:        t.HRSeedTimeH,
 			DownloaderTaskID:   t.DownloaderTaskID,
 			CheckCount:         t.CheckCount,
@@ -1207,17 +1333,24 @@ func (m *FreeEndMonitor) archiveOldTorrents() {
 			PushedFilterRuleID: t.PushedFilterRuleID,
 		}
 
+		var moved bool
 		err := m.db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(&archive).Error; err != nil {
-				return err
+			// 查询候选与归档不在同一事务。期间有人核实或补写了 H&R 时跳过，下一轮按新记录归档。
+			del := tx.Where("torrent_hash IS ? AND COALESCE(has_hr, 0) = ? AND hr_unverified = ? AND COALESCE(hr_seed_time_h, 0) = ? AND hr_site = ? AND hr_marked IS ?",
+				t.TorrentHash, t.HasHR, t.HRUnverified, t.HRSeedTimeH, t.HRSite, t.HRMarked).Delete(&t)
+			if del.Error != nil || del.RowsAffected == 0 {
+				return del.Error
 			}
-			return tx.Delete(&t).Error
+			moved = true
+			return tx.Create(&archive).Error
 		})
 		if err != nil {
 			global.GetSlogger().Errorf("归档种子失败 (ID:%d, %s): %v", t.ID, t.Title, err)
 			continue
 		}
-		archived++
+		if moved {
+			archived++
+		}
 	}
 
 	if archived > 0 {

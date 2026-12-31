@@ -9,8 +9,8 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/sunerpy/pt-tools/issues</Support>
   <Project>https://github.com/sunerpy/pt-tools</Project>
-  <Overview>Automation for private tracker (PT) sites: download free torrents from RSS feeds, multi-site search and statistics, check-in, login keep-alive reminders, seed boosting (brush tasks), qBittorrent and Transmission management, and QQ / Telegram ChatOps.&#xD;
-PT 站点自动化管理：RSS 自动下载、多站点搜索与数据统计、签到、登录保号提醒、刷流，统一管理 qBittorrent 和 Transmission，支持 QQ 与 Telegram ChatOps。&#xD;
+  <Overview>Automation for private tracker (PT) sites: seed boosting (brush tasks) straight from a site's torrent list with no RSS needed, download free torrents from RSS feeds, multi-site search and statistics, check-in, login keep-alive reminders, qBittorrent and Transmission management, and QQ / Telegram ChatOps.&#xD;
+PT 站点自动化管理：刷流（直接读站点的种子列表，不用配置 RSS）、RSS 自动下载、多站点搜索与数据统计、签到、登录保号提醒，统一管理 qBittorrent 和 Transmission，支持 QQ 与 Telegram ChatOps。&#xD;
 Default login: admin / adminadmin. Back up secret.key in the appdata folder. Needs image 1.0.0 or later for the default PGID 100 (0.48.0 and earlier exit on start).</Overview>
   <Category>Downloaders: Tools:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>

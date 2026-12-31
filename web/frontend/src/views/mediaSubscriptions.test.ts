@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /*
  * 钉子：追剧与订阅页。列表写明进度与最近一次的结果，总开关关着时写明；追剧画每一集的格子、写明定时与版本锁；
- * 立即搜索、暂停、确认、删除；详情列出分集与种子，点一集可以跳过、换版本，集号规则与运行记录；修改追剧只发接口认的字段；
+ * 立即搜索、暂停、确认；删除（列表与详情）打开条目的删除弹窗，默认只删订阅，也能彻底删除；详情列出分集与种子，点一集可以跳过、换版本，集号规则与运行记录；修改追剧只发接口认的字段；
  * 设置、质量档案、豆瓣来源只发接口认的字段（严格解析）；豆瓣立即拉取写明建了几个订阅。
  */
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -43,6 +43,10 @@ const api = vi.hoisted(() => ({
   blocks: vi.fn(async (): Promise<{ items: unknown[] }> => ({ items: [] })),
   removeBlock: vi.fn(),
   blockTorrent: vi.fn(),
+  deletePreview: vi.fn(),
+  deleteItem: vi.fn(),
+  startLinkScan: vi.fn(),
+  linkScan: vi.fn(),
 }));
 const dlt = vi.hoisted(() => ({ batchAction: vi.fn() }));
 const organize = vi.hoisted(() => ({
@@ -181,6 +185,7 @@ const profile = {
   hdr: "prefer",
   chinese_subs: "",
   free: "",
+  dolby_vision: "",
   groups: [],
   min_size_gb: 0,
   max_size_gb: 0,
@@ -241,6 +246,7 @@ async function mountPage(
     settingsFail?: boolean;
     keepSettings?: boolean;
     subs?: unknown[];
+    profiles?: unknown[];
     path?: string;
   } = {},
 ) {
@@ -249,7 +255,7 @@ async function mountPage(
   if (opts.listFail) api.list.mockRejectedValue(new Error("读取订阅失败"));
   else api.list.mockResolvedValue(opts.subs ?? [movie, tv]);
   api.profiles.mockResolvedValue({
-    items: [profile],
+    items: opts.profiles ?? [profile],
     resolutions: ["2160p", "1080p"],
     sources: ["BluRay"],
     codecs: ["H.265"],
@@ -346,7 +352,7 @@ describe("订阅", () => {
     ]);
   });
 
-  it("立即搜索、暂停、确认、删除", async () => {
+  it("立即搜索、暂停、确认", async () => {
     await mountPage();
     api.search.mockResolvedValue({ message: "下载了 Dune.Part.Two.2024.2160p" });
     q("ms-search-1")!.click();
@@ -363,12 +369,71 @@ describe("订阅", () => {
     q("ms-confirm-2")!.click();
     await vi.waitFor(() => expect(api.setStatus).toHaveBeenCalledWith(2, "active"));
     await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已确认，开始找资源"));
+  });
 
-    ui.confirm.mockResolvedValue("confirm");
-    api.remove.mockResolvedValue({ ok: true });
+  // 以前列表的「删除」只删订阅（确认框写「库里的文件不动」），要删文件与硬链接得去条目详情。现在打开条目的删除弹窗：
+  // 范围是这部电影（剧集是这一季），默认「只删订阅」，也能选下载器删除、彻底删除
+  it("删除：打开删除弹窗，默认只删订阅；删完重新读列表", async () => {
+    await mountPage();
+    api.deletePreview.mockResolvedValue({
+      files: [],
+      torrents: [],
+      subscriptions: [{ id: 1, status: "active", season: 0, follow: false }],
+      issues: [],
+      errors: [],
+    });
     q("ms-del-1")!.click();
-    await vi.waitFor(() => expect(api.remove).toHaveBeenCalledWith(1));
-    expect(ui.confirm.mock.calls[0]![0]).toContain("库里的文件不动");
+    await vi.waitFor(() =>
+      expect(api.deletePreview).toHaveBeenCalledWith({
+        media_type: "movie",
+        tmdb_id: 1,
+        season: 0,
+      }),
+    );
+    expect(ui.confirm, "不再是只删订阅的确认框").not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(q("delete-summary")?.textContent).toBe("只删除订阅"));
+    expect(q("delete-modes")!.textContent).toContain("彻底删除");
+
+    const before = api.list.mock.calls.length;
+    api.deleteItem.mockResolvedValue({
+      steps: [{ kind: "subscription", target: "沙丘2", id: 1, ok: true, message: "删除了订阅" }],
+      failed: 0,
+    });
+    q("delete-run")!.click();
+    await vi.waitFor(() =>
+      expect(api.deleteItem).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subscription: "delete",
+          expected_subscription_ids: [1],
+          history_ids: [],
+          torrents: [],
+        }),
+      ),
+    );
+    await vi.waitFor(() => expect(api.list.mock.calls.length).toBeGreaterThan(before));
+    expect(api.remove).not.toHaveBeenCalled();
+  });
+
+  it("详情：「删除」关掉详情、打开这一季的删除弹窗", async () => {
+    await mountPage();
+    api.get.mockResolvedValue({ ...tv, torrent_list: [] });
+    api.deletePreview.mockResolvedValue({
+      files: [],
+      torrents: [],
+      subscriptions: [{ id: 2, status: "pending", season: 2, follow: false }],
+      issues: [],
+      errors: [],
+    });
+    q("ms-detail-2")!.click();
+    await vi.waitFor(() => expect(q("sub-detail-delete")).not.toBeNull());
+    q("sub-detail-delete")!.click();
+    await vi.waitFor(() =>
+      expect(api.deletePreview).toHaveBeenCalledWith({ media_type: "tv", tmdb_id: 1, season: 2 }),
+    );
+    await vi.waitFor(() => expect(q("delete-summary")?.textContent).toBe("只删除订阅"));
+    expect(document.querySelector("[data-testid=delete-dialog]")!.textContent).toContain(
+      "删除《最后生还者》第 2 季",
+    );
   });
 
   it("详情：分集与下载过的种子", async () => {
@@ -403,12 +468,14 @@ describe("订阅", () => {
           adopted: false,
           status: "downloading",
           message: "",
+          slow_note: "下载停了 32 分钟",
           created_at: "2026-10-08T10:00:00Z",
         },
       ],
     });
     q("ms-detail-2")!.click();
     await vi.waitFor(() => expect(q("sub-detail-episodes")).not.toBeNull());
+    expect(q("sub-torrent-slow-7")!.textContent).toContain("下载停了 32 分钟");
     const eps = q("sub-detail-episodes")!.textContent ?? "";
     expect(eps, "图例写明各种状态的集数").toContain("已入库 1");
     expect(eps).toContain("还没播 1");
@@ -417,6 +484,104 @@ describe("订阅", () => {
     expect(ts).toContain("The.Last.of.Us.S02E02.2160p");
     expect(ts).toContain("第 2 集");
     expect(ts).toContain("5300 分");
+  });
+
+  // #1046：种子在下载器里下完了、还没整理入库。列表写「下载中 n（已下完 m，等整理入库）」、格子同色加标记；
+  // 详情的种子写「已下完 · 等整理入库」与原因，有「整理入库」按钮；这一集的格子与标签写明
+  it("下完、等整理入库：列表的进度与格子，详情的种子、按钮与这一集", async () => {
+    const waiting = {
+      ...follow,
+      message: "缺的集都在下载",
+      progress: {
+        ...follow.progress,
+        downloading: 2,
+        downloaded: 1,
+        downloaded_episodes: [4],
+        missing: [5],
+        states: ["library", "library", "downloading", "downloading", "waiting_version", "upcoming"],
+      },
+    };
+    await mountPage({ subs: [waiting] });
+    const table = q("ms-table")!.textContent ?? "";
+    expect(table).toContain("已入库 2/6 · 下载中 2（已下完 1，等整理入库） · 缺 1（等版本 1）");
+    const cells = q("ms-strip-3")!.querySelectorAll<HTMLElement>(".ms-strip__cell");
+    expect(cells).toHaveLength(6);
+    expect(cells[2]!.classList.contains("ms-strip__cell--downloading")).toBe(true);
+    expect(cells[2]!.classList.contains("is-downloaded"), "只下载中的不加标记").toBe(false);
+    expect(cells[3]!.classList.contains("ms-strip__cell--downloading"), "同一个颜色").toBe(true);
+    expect(cells[3]!.classList.contains("is-downloaded")).toBe(true);
+    expect(cells[3]!.getAttribute("title")).toBe("第 4 集 · 已下完 · 等整理入库");
+
+    api.get.mockResolvedValue({
+      ...waiting,
+      progress: {
+        ...waiting.progress,
+        episodes: [
+          { number: 3, name: "第2期上", air_date: "2026-10-08", state: "downloading" },
+          {
+            number: 4,
+            name: "第2期下",
+            air_date: "2026-10-08",
+            state: "downloading",
+            downloaded: true,
+          },
+        ],
+      },
+      torrent_list: [
+        {
+          id: 9,
+          subscription_id: 3,
+          site_name: "hdsky",
+          torrent_id: "9",
+          info_hash: "h9",
+          title: "Natural.High.S04E04.1080p.WEB-DL-HHWEB",
+          subtitle: "",
+          score: 5000,
+          episode: 4,
+          episode_end: 4,
+          complete: false,
+          size_bytes: 1,
+          downloader_id: 1,
+          has_hr: false,
+          adopted: false,
+          status: "downloading",
+          message: "已下完，整理入库没有成功：没有启用的剧集媒体库：先在「媒体库」里添加",
+          downloaded_at: "2026-10-20T11:00:00Z",
+          created_at: "2026-10-20T10:00:00Z",
+          files: [],
+          can_organize: true,
+          can_rescrape: false,
+        },
+      ],
+    });
+    api.organizeTorrent.mockResolvedValue({
+      created: 1,
+      done: 0,
+      skipped: 0,
+      failed: 0,
+      changed: 0,
+    });
+    q("ms-detail-3")!.click();
+    await vi.waitFor(() => expect(q("sub-detail-torrents")).not.toBeNull());
+    const ts = q("sub-detail-torrents")!.textContent ?? "";
+    expect(ts).toContain("已下完 · 等整理入库");
+    expect(ts).toContain("没有启用的剧集媒体库");
+    const btn = q("sub-torrent-organize-9")!;
+    expect(btn.textContent?.trim(), "还没有整理记录：按钮写「整理入库」").toBe("整理入库");
+    expect(q("sub-ep-3")!.classList.contains("is-downloaded")).toBe(false);
+    expect(q("sub-ep-4")!.classList.contains("sdd__cell--downloading")).toBe(true);
+    expect(q("sub-ep-4")!.classList.contains("is-downloaded")).toBe(true);
+    expect(q("sub-ep-4")!.getAttribute("aria-label")).toBe(
+      "E04 · 第2期下 · 2026-10-08 · 已下完 · 等整理入库",
+    );
+    expect(q("sub-detail-episodes")!.textContent, "图例数出下完、等整理的集").toContain(
+      "已下完、等整理入库 1",
+    );
+    q("sub-ep-4")!.click();
+    await flush();
+    expect(q("sub-ep-detail")!.textContent).toContain("已下完 · 等整理入库");
+    btn.click();
+    await vi.waitFor(() => expect(api.organizeTorrent).toHaveBeenCalledWith(3, 9));
   });
 
   it("详情：整理没成的种子重新整理、整理好的重新刮削，上次没成时重新搜索", async () => {
@@ -456,6 +621,7 @@ describe("订阅", () => {
             {
               id: 31,
               name: "E01.mkv",
+              probe: "2160p · HEVC · HDR Vivid",
               episode: 1,
               status: "done",
               scrape_status: "partial",
@@ -505,6 +671,7 @@ describe("订阅", () => {
     expect(files).toContain("E01.mkv");
     expect(files).toContain("S04E01");
     expect(files).toContain("部分刮削");
+    expect(files).toContain("2160p · HEVC · HDR Vivid");
     expect(files).toContain("豆瓣没取到");
     expect(files).toContain("目标已有同名文件");
     expect(files).toContain("正在自动重试");
@@ -908,12 +1075,25 @@ describe("订阅", () => {
       hdr: "",
       chinese_subs: "",
       free: "",
+      dolby_vision: "",
       groups: [],
       min_size_gb: 0,
       max_size_gb: 0,
       min_seeders: 0,
       exclude_hr: false,
     });
+  });
+
+  it("质量档案的杜比视界：列表写明不要 P5，修改时原样带回去", async () => {
+    await mountPage({ profiles: [{ ...profile, dolby_vision: "no_p5" }] });
+    expect(q("ms-profiles")!.textContent).toContain("2160p · HDR优先 · 不要 P5 杜比视界");
+    api.updateProfile.mockResolvedValue({ ...profile, dolby_vision: "no_p5" });
+    q("ms-profile-edit-3")!.click();
+    await vi.waitFor(() => expect(q("profile-dialog")).not.toBeNull());
+    expect(q("profile-dialog")!.textContent).toContain("P5 只有杜比视界、没有 HDR10");
+    q("qp-save")!.click();
+    await vi.waitFor(() => expect(api.updateProfile).toHaveBeenCalledTimes(1));
+    expect(api.updateProfile.mock.calls[0]![1]).toMatchObject({ dolby_vision: "no_p5" });
   });
 
   it("豆瓣想看：异常写明原因，立即拉取写明建了几个订阅，条目列表", async () => {
@@ -969,6 +1149,15 @@ describe("订阅", () => {
     expect(q("douban-items")!.textContent).toContain("订阅已删除");
   });
 
+  it("追剧设置说明缺集提醒和缺少日期时的搜索方式", async () => {
+    await mountPage({ subs: [follow] });
+    expect(document.body.textContent).toContain("连续缺集 14 天");
+    q("ms-edit-3")!.click();
+    await vi.waitFor(() => expect(q("subscribe-dialog")).not.toBeNull());
+    expect(q("subscribe-dialog")!.textContent).toContain("没有播出日期");
+    expect(q("subscribe-dialog")!.textContent).toContain("发布预测");
+  });
+
   it("追剧：列表画每一集的格子，写明定时与版本锁", async () => {
     await mountPage({ subs: [follow, movie] });
     const strip = q("ms-strip-3")!;
@@ -1003,6 +1192,7 @@ describe("订阅", () => {
         ],
       },
       torrent_list: [],
+      forecast: [{ day_index: 0, from_minutes: 40, to_minutes: 70, samples: 4, probe_minutes: 10 }],
     });
     api.episodeRules.mockResolvedValue([
       {
@@ -1037,6 +1227,9 @@ describe("订阅", () => {
     await vi.waitFor(() => expect(q("sub-ep-5")).not.toBeNull());
     expect(q("sub-detail-follow")!.textContent).toContain("版本锁 HHWEB 1080p");
     expect(q("sub-detail-follow")!.textContent).toContain("追完以后追下一季");
+    expect(q("sub-detail-forecast-0")!.textContent).toContain(
+      "前几集一般在播出后 40 分钟到 1 小时 10 分钟出现（4 集），那段时间每 10 分钟搜一次",
+    );
 
     // 在等锁住的版本的那一集：可以跳过，也可以换版本
     q("sub-ep-5")!.click();
@@ -1077,7 +1270,40 @@ describe("订阅", () => {
         group: "XX",
         mode: "period_part",
         offset: 0,
+        cross_season: false,
         note: "第几期分上下",
+      }),
+    );
+    expect(q("sub-rule-cross"), "不是集号偏移时没有跨季").toBeNull();
+    // 集号偏移（追第 4 季）：可以勾跨季接着编号
+    (
+      q("sub-rule-mode")!.querySelector<HTMLElement>(".el-select__wrapper") ?? q("sub-rule-mode")!
+    ).click();
+    await flush();
+    const offsetItem = [
+      ...document.querySelectorAll<HTMLElement>(".el-select-dropdown__item"),
+    ].find((el) => el.textContent?.trim() === "集号偏移");
+    expect(offsetItem).toBeTruthy();
+    offsetItem!.click();
+    await flush();
+    expect(q("sub-detail-rules")!.textContent).toContain(
+      "跨季接着编号：有的组把这一季接着前面的季往下编",
+    );
+    const offsetInput = q("sub-rule-offset")!.querySelector("input")!;
+    offsetInput.value = "-170";
+    offsetInput.dispatchEvent(new Event("input"));
+    offsetInput.dispatchEvent(new Event("change"));
+    q("sub-rule-cross")!.querySelector("input")!.click();
+    fill("sub-rule-group", "GRP");
+    await flush();
+    q("sub-rule-save")!.click();
+    await vi.waitFor(() =>
+      expect(api.saveEpisodeRule).toHaveBeenLastCalledWith(3, {
+        group: "GRP",
+        mode: "offset",
+        offset: -170,
+        cross_season: true,
+        note: "",
       }),
     );
 
@@ -1091,6 +1317,48 @@ describe("订阅", () => {
     q("sub-runs-more")!.click();
     await vi.waitFor(() => expect(api.runs).toHaveBeenLastCalledWith(3, { limit: 20, offset: 1 }));
     await vi.waitFor(() => expect(q("sub-detail-runs")!.textContent).toContain("没有新的"));
+  });
+
+  it("选了剧集组的追剧：集号偏移没有跨季接着编号的勾选项", async () => {
+    await mountPage({ subs: [follow] });
+    api.get.mockResolvedValue({
+      ...follow,
+      episode_group_id: "5b11ba820e0a265a53000ce9",
+      progress: { ...follow.progress, episodes: [] },
+      torrent_list: [],
+    });
+    api.episodeRules.mockResolvedValue([]);
+    api.runs.mockResolvedValue({ items: [], total: 0 });
+    q("ms-detail-3")!.click();
+    await vi.waitFor(() => expect(q("sub-detail-rules")).not.toBeNull());
+    (
+      q("sub-rule-mode")!.querySelector<HTMLElement>(".el-select__wrapper") ?? q("sub-rule-mode")!
+    ).click();
+    await flush();
+    [...document.querySelectorAll<HTMLElement>(".el-select-dropdown__item")]
+      .find((el) => el.textContent?.trim() === "集号偏移")!
+      .click();
+    await flush();
+    expect(q("sub-rule-offset")).not.toBeNull();
+    expect(q("sub-rule-cross")).toBeNull();
+    expect(q("sub-detail-rules")!.textContent).not.toContain("跨季接着编号：");
+    const offsetInput = q("sub-rule-offset")!.querySelector("input")!;
+    offsetInput.value = "-1";
+    offsetInput.dispatchEvent(new Event("input"));
+    offsetInput.dispatchEvent(new Event("change"));
+    fill("sub-rule-group", "GRP");
+    await flush();
+    api.saveEpisodeRule.mockResolvedValue([]);
+    q("sub-rule-save")!.click();
+    await vi.waitFor(() =>
+      expect(api.saveEpisodeRule).toHaveBeenCalledWith(3, {
+        group: "GRP",
+        mode: "offset",
+        offset: -1,
+        cross_season: false,
+        note: "",
+      }),
+    );
   });
 
   it("修改追剧：只发接口认的字段；清掉锁住的版本", async () => {

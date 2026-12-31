@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
+	"github.com/sunerpy/pt-tools/internal/schedule"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/scheduler"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -63,6 +64,28 @@ type BrushTaskRequest struct {
 	RemoveInactiveH             float64 `json:"remove_inactive_h"`
 	RemoveFreeExpiredIncomplete bool    `json:"remove_free_expired_incomplete"`
 	RemoveWithData              bool    `json:"remove_with_data"`
+	// RunWindows、RunWindowMode 是运行时段（#932，按服务器时区）；没带（nil）时保留原来的：
+	// 旧页面、旧 App 整份保存时不会把时段清掉，带了空数组才清空。模式 inside 时段内加种（空值同）、outside 时段内不加种
+	RunWindows    *[]schedule.Window `json:"run_windows,omitempty"`
+	RunWindowMode *string            `json:"run_window_mode,omitempty"`
+	// LowYieldRules 是低收益规则组（#934）；和运行时段一样没带（nil）时保留原来的，带了空数组才清空
+	LowYieldRules *[]models.BrushLowYieldRule `json:"low_yield_rules,omitempty"`
+	// PauseDates 是停刷日期（#932 P1，含首尾两天）、OffHoursIncomplete 是不加种的时段里没下完的种子怎么办
+	// （空继续下载、remove 删除）；没带时保留原来的，停刷日期带空数组才清空
+	PauseDates         *[]schedule.DateRange `json:"pause_dates,omitempty"`
+	OffHoursIncomplete *string               `json:"off_hours_incomplete,omitempty"`
+	// SmartReplace、SmartMinKeepH、SmartMaxMBPerGBH 是择优刷流（见 models.BrushTask.SmartReplace）；没带时保留原来的。
+	// 打开时两个数没填（0）的按默认值（24 小时、50 MB/GB·h）存
+	SmartReplace     *bool    `json:"smart_replace,omitempty"`
+	SmartMinKeepH    *float64 `json:"smart_min_keep_h,omitempty"`
+	SmartMaxMBPerGBH *float64 `json:"smart_max_mb_per_gb_h,omitempty"`
+}
+
+// BrushWindowState 是运行时段的当前状态（只读）：现在能不能加种、不能时的原因、下次能否加种的状态变化的时刻。
+type BrushWindowState struct {
+	CanAdd     bool       `json:"can_add"`
+	Reason     string     `json:"reason,omitempty"`
+	NextChange *time.Time `json:"next_change,omitempty"`
 }
 
 // BrushStatView 是一段时间的收益。
@@ -83,6 +106,8 @@ type BrushTaskView struct {
 	ActiveSizeBytes  int64         `json:"active_size_bytes"`
 	Today            BrushStatView `json:"today"`
 	Total            BrushStatView `json:"total"`
+	// RunWindowState 是运行时段与停刷日期决定的当前状态，两样都没有时不给
+	RunWindowState *BrushWindowState `json:"run_window_state,omitempty"`
 }
 
 // BrushRunResponse 是「立即运行」的结果；Error 不为空表示这一轮没跑完（站点或下载器出错）。
@@ -162,6 +187,31 @@ func (s *Server) registerBrushRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/brush/tasks", s.auth(s.apiBrushTasks))
 	mux.HandleFunc("/api/brush/tasks/", s.auth(s.apiBrushTaskDetail))
 	mux.HandleFunc("/api/brush/stats", s.auth(s.apiBrushStats))
+	mux.HandleFunc("/api/brush/calendar", s.auth(s.apiBrushCalendar))
+}
+
+// BrushCalendarView 是内置的中国法定节假日日历（#932 P2）：哪几年有放假安排、出自哪份通知。
+// 没有数据的年份，运行时段按周一到周五是工作日、周六周日是周末算。
+type BrushCalendarView struct {
+	Years   []int                     `json:"years"`
+	Notices []schedule.CalendarNotice `json:"notices"`
+}
+
+// brushCalendarHint 写明内置的节假日日历覆盖哪几年（配置网关的说明里用）。
+func brushCalendarHint() string {
+	years := schedule.CalendarYears()
+	if len(years) == 0 {
+		return "没有内置节假日数据，按周一到周五是工作日算"
+	}
+	return fmt.Sprintf("节假日数据内置 %d–%d 年（国务院办公厅的放假通知），没有数据的年份按周一到周五是工作日算", years[0], years[len(years)-1])
+}
+
+func (s *Server) apiBrushCalendar(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, BrushCalendarView{Years: schedule.CalendarYears(), Notices: schedule.CalendarNotices()})
 }
 
 func brushRepo(w http.ResponseWriter) (*models.BrushRepository, bool) {
@@ -296,17 +346,20 @@ func (s *Server) brushTaskCRUD(w http.ResponseWriter, r *http.Request, repo *mod
 			if keep {
 				return s.keepBrushTorrentsAndDelete(r.Context(), repo, id, &resp)
 			}
-			return repo.DeleteTask(id)
+			return s.resumePausedAndDelete(r.Context(), repo, id, &resp)
 		})
 		switch {
 		case errors.Is(err, scheduler.ErrBrushBusy):
 			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, models.ErrBrushTaskNotFound):
 			http.Error(w, err.Error(), http.StatusNotFound)
-		case errors.Is(err, errBrushKeepIncomplete):
-			// 下载器连不上或标签加不上：任务没删，回 502，正文列出保留失败的种子
+		case errors.Is(err, errBrushKeepIncomplete), errors.Is(err, errBrushResumeIncomplete):
+			// 下载器连不上、标签加不上或者恢复不了刷流暂停的种子：任务没删，回 502，正文列出是哪几个
 			resp.Success = false
 			resp.Error = fmt.Sprintf("有 %d 个种子保留失败，任务没有删除", len(resp.Failed))
+			if errors.Is(err, errBrushResumeIncomplete) {
+				resp.Error = fmt.Sprintf("有 %d 个刷流暂停的种子没能恢复下载，任务没有删除", len(resp.Failed))
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(resp)
@@ -539,7 +592,8 @@ func brushTaskViews(tasks []models.BrushTask) ([]BrushTaskView, error) {
 	if err != nil {
 		return nil, err
 	}
-	today := time.Now().Format("2006-01-02")
+	now := time.Now()
+	today := now.Format("2006-01-02")
 	todayStats, err := repo.DailyStats(0, today, today)
 	if err != nil {
 		return nil, err
@@ -567,6 +621,7 @@ func brushTaskViews(tasks []models.BrushTask) ([]BrushTaskView, error) {
 	out := make([]BrushTaskView, 0, len(tasks))
 	for _, t := range tasks {
 		v := BrushTaskView{BrushTask: t, DownloaderName: dlNames[t.DownloaderID], SiteEnabled: siteOn[t.SiteName]}
+		v.RunWindowState = brushWindowState(t, now)
 		active, err := repo.ActiveTorrents(t.ID)
 		if err != nil {
 			return nil, err
@@ -609,7 +664,60 @@ func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask
 	t.RemoveSeedTimeH, t.RemoveRatio = req.RemoveSeedTimeH, req.RemoveRatio
 	t.RemoveLowSpeedKBs, t.RemoveLowSpeedWindowMin, t.RemoveInactiveH = req.RemoveLowSpeedKBs, req.RemoveLowSpeedWindowMin, req.RemoveInactiveH
 	t.RemoveFreeExpiredIncomplete, t.RemoveWithData = req.RemoveFreeExpiredIncomplete, req.RemoveWithData
+	if req.RunWindows != nil {
+		t.RunWindows = models.BrushRunWindows(schedule.NormalizeWindows(*req.RunWindows))
+	}
+	if req.RunWindowMode != nil {
+		t.RunWindowMode = *req.RunWindowMode
+	}
+	if req.LowYieldRules != nil {
+		t.LowYieldRules = models.BrushLowYieldRules(*req.LowYieldRules)
+		if len(t.LowYieldRules) == 0 {
+			t.LowYieldRules = nil
+		}
+	}
+	if req.PauseDates != nil {
+		t.PauseDates = models.BrushPauseDates(schedule.NormalizeDateRanges(*req.PauseDates))
+	}
+	if req.OffHoursIncomplete != nil {
+		t.OffHoursIncomplete = *req.OffHoursIncomplete
+	}
+	if req.SmartReplace != nil {
+		t.SmartReplace = *req.SmartReplace
+	}
+	if req.SmartMinKeepH != nil {
+		t.SmartMinKeepH = *req.SmartMinKeepH
+	}
+	if req.SmartMaxMBPerGBH != nil {
+		t.SmartMaxMBPerGBH = *req.SmartMaxMBPerGBH
+	}
+	if t.SmartReplace {
+		// 择优刷流只在任务总体积到上限时换：没有上限就不会换
+		if t.MaxTotalSizeGB <= 0 {
+			return nil, http.StatusBadRequest, errors.New("择优刷流要先设「任务总体积」上限")
+		}
+		if t.SmartMinKeepH <= 0 {
+			t.SmartMinKeepH = models.DefaultBrushSmartMinKeepH
+		}
+		if t.SmartMaxMBPerGBH <= 0 {
+			t.SmartMaxMBPerGBH = models.DefaultBrushSmartMaxMBPerGBH
+		}
+	}
 	return t, 0, nil
+}
+
+// brushWindowState 是任务运行时段与停刷日期的当前状态（与刷流监控同一个判断、同一个时区）；两样都没有时为 nil。
+func brushWindowState(t models.BrushTask, now time.Time) *BrushWindowState {
+	if len(t.RunWindows) == 0 && len(t.PauseDates) == 0 {
+		return nil
+	}
+	ok, reason, next := scheduler.BrushAddGate(t, now, time.Local)
+	st := &BrushWindowState{CanAdd: ok, Reason: reason}
+	if !next.IsZero() {
+		n := next.UTC()
+		st.NextChange = &n
+	}
+	return st
 }
 
 // validateBrushTask 校验并规整请求（去空白、把优惠类型写成大写、窗口缺省 30 分钟）。
@@ -715,6 +823,47 @@ func validateBrushTask(req *BrushTaskRequest) (int, error) {
 	}
 	if utf8.RuneCountInString(req.Tags) > 200 || utf8.RuneCountInString(req.Category) > 120 || utf8.RuneCountInString(req.SavePath) > 500 {
 		return bad("标签、分类或保存路径太长")
+	}
+	if req.RunWindows != nil {
+		if err := schedule.ValidateWindows(*req.RunWindows); err != nil {
+			return bad("%v", err)
+		}
+	}
+	if req.RunWindowMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.RunWindowMode))
+		switch mode {
+		case "", models.BrushWindowInside, models.BrushWindowOutside:
+		default:
+			return bad("不认识的运行时段模式 %s（inside 时段内加种、outside 时段内不加种）", mode)
+		}
+		req.RunWindowMode = &mode
+	}
+	if req.LowYieldRules != nil {
+		rules, err := models.NormalizeLowYieldRules(*req.LowYieldRules)
+		if err != nil {
+			return bad("%v", err)
+		}
+		req.LowYieldRules = &rules
+	}
+	if req.PauseDates != nil {
+		if err := schedule.ValidateDateRanges(*req.PauseDates); err != nil {
+			return bad("%v", err)
+		}
+	}
+	if req.SmartMinKeepH != nil && (*req.SmartMinKeepH < 0 || *req.SmartMinKeepH > 720) {
+		return bad("择优刷流的最少做种时长应为 0–720 小时（0 按 24 小时）")
+	}
+	if req.SmartMaxMBPerGBH != nil && (*req.SmartMaxMBPerGBH < 0 || *req.SmartMaxMBPerGBH > 100000) {
+		return bad("择优刷流的上传效率阈值应为 0–100000 MB/GB·h（0 按 50）")
+	}
+	if req.OffHoursIncomplete != nil {
+		v := strings.ToLower(strings.TrimSpace(*req.OffHoursIncomplete))
+		switch v {
+		case "", models.BrushOffHoursRemove, models.BrushOffHoursPause:
+		default:
+			return bad("不认识的处理方式 %s（空是继续下载、remove 是删除、pause 是暂停）", v)
+		}
+		req.OffHoursIncomplete = &v
 	}
 	return 0, nil
 }

@@ -198,22 +198,19 @@ func (s *filterService) matchRulesWithInputForPurpose(input MatchInput, siteID, 
 
 // matchesInput checks if the input matches the rule based on match_field configuration.
 func (s *filterService) matchesInput(matcher PatternMatcher, rule *models.FilterRule, input MatchInput) bool {
-	matchField := rule.MatchField
-	if matchField == "" {
-		matchField = models.MatchFieldBoth // Default to both
-	}
+	return MatchFields(matcher, rule.MatchField, input)
+}
 
-	switch matchField {
+// MatchFields 按 field 匹配标题与副标题（Tag）：title 只看标题，tag 只看副标题，both、空与不认识的两个都看（任一命中就算）。
+// RSS 的过滤规则与等免费的搜索订阅（#935 P3）共用。
+func MatchFields(matcher PatternMatcher, field models.MatchField, input MatchInput) bool {
+	switch field {
 	case models.MatchFieldTitle:
 		return matcher.Match(input.Title)
 	case models.MatchFieldTag:
 		return matcher.Match(input.Tag)
-	case models.MatchFieldBoth:
-		return matcher.Match(input.Title) || matcher.Match(input.Tag)
-	default:
-		// Default to both for unknown values
-		return matcher.Match(input.Title) || matcher.Match(input.Tag)
 	}
+	return matcher.Match(input.Title) || matcher.Match(input.Tag)
 }
 
 // MatchRulesForRSS checks if a torrent title matches any filter rule associated with the RSS.

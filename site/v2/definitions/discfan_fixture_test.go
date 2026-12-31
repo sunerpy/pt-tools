@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -137,6 +138,18 @@ const discfanUserdetailsFixture = `<html><body>
 </table>
 </body></html>`
 
+// mybonus.php 说明时魔的一段（数值虚构）。issue #1076 的样本是简体界面，表格里官种加成、后宫加成都是 0，合计与那句话一样
+var discfanBonusFixture = nexusphpBonusPage(false, "45.678", "45.678",
+	`<td>基本奖励</td><td>21</td><td>600.00 GB</td><td>345.678</td><td>45.678</td><td>1</td><td>45.678</td>`,
+	`<td>官种加成</td><td>0</td><td>0.00 KB</td><td>0.000</td><td>0.000</td><td>0.500</td><td>0.000</td>`,
+	`<td>后宫加成</td><td>--</td><td>--</td><td>--</td><td>0.000</td><td>0.100</td><td>0.000</td>`)
+
+// 站点默认是繁体界面（表头写「合計」）；这一页再加一行官种加成，合计比那句话里的基础魔力大，取合计
+var discfanBonusCHTFixture = nexusphpBonusPage(true, "45.678", "50.123",
+	`<td>基本獎勵</td><td>21</td><td>600.00 GB</td><td>345.678</td><td>45.678</td><td>1</td><td>45.678</td>`,
+	`<td>官種加成</td><td>3</td><td>80.00 GB</td><td>40.123</td><td>8.890</td><td>0.500</td><td>4.445</td>`,
+	`<td>後宮加成</td><td>--</td><td>--</td><td>--</td><td>0.000</td><td>0.100</td><td>0.000</td>`)
+
 // --- Helpers ---
 
 func getDiscfanDef(t *testing.T) *v2.SiteDefinition {
@@ -184,7 +197,7 @@ func testDiscfanSearch(t *testing.T) {
 	assert.Equal(t, 0, free.Leechers)
 	assert.Equal(t, 23, free.Snatched)
 	assert.Equal(t, "剧集", free.Category)
-	assert.Equal(t, int64(1612881739), free.UploadedAt)
+	assert.Equal(t, time.Date(2021, 2, 9, 14, 42, 19, 0, v2.CSTLocation).Unix(), free.UploadedAt)
 
 	twoXFree := items[1]
 	assert.Equal(t, "10002", twoXFree.ID)
@@ -285,6 +298,14 @@ func testDiscfanUserInfo(t *testing.T) {
 			})
 		}
 	})
+
+	// 时魔取「每小时获得的合计魔力值」表格的合计一格，简体、繁体界面都认
+	t.Run("BonusPage", func(t *testing.T) {
+		sel, ok := def.UserInfo.Selectors["bonusPerHour"]
+		require.True(t, ok, "selector bonusPerHour not found")
+		assert.Equal(t, "45.678", driver.ExtractFieldValuePublic(FixtureDoc(t, "discfan_mybonus", discfanBonusFixture), sel))
+		assert.Equal(t, "50.123", driver.ExtractFieldValuePublic(FixtureDoc(t, "discfan_mybonus_cht", discfanBonusCHTFixture), sel))
+	})
 }
 
 // --- Standalone Tests ---
@@ -304,10 +325,11 @@ func TestDiscfan_UserInfo_LastAccessParsed(t *testing.T) {
 	assert.Greater(t, ts, int64(0), "lastAccessAt must be > 0")
 }
 
-// 走真实的 GetUserInfo：首页取顶栏（含 H&R 未達標数），再按顶栏里的用户 ID 取用户详情页的「傳送」一行。
+// 走真实的 GetUserInfo：首页取顶栏（含 H&R 未達標数），再按顶栏里的用户 ID 取用户详情页的「傳送」一行，魔力值页取时魔。
 func TestDiscfan_GetUserInfo(t *testing.T) {
 	def := getDiscfanDef(t)
 	var detailQuery string
+	var bonusCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		switch r.URL.Path {
@@ -316,6 +338,9 @@ func TestDiscfan_GetUserInfo(t *testing.T) {
 		case "/userdetails.php":
 			detailQuery = r.URL.RawQuery
 			_, _ = w.Write([]byte(discfanUserdetailsFixture))
+		case "/mybonus.php":
+			bonusCalls++
+			_, _ = w.Write([]byte(discfanBonusCHTFixture))
 		case "/getusertorrentlistajax.php":
 			_, _ = w.Write([]byte(`<b>42</b> 條記錄 | 總大小：1.000 TB<table><tr><td>大小</td></tr><tr><td>1.000<br />TB</td></tr></table>`))
 		default:
@@ -340,6 +365,8 @@ func TestDiscfan_GetUserInfo(t *testing.T) {
 	assert.Equal(t, 2, info.HnRUnsatisfied)
 	assert.Equal(t, "Power User", info.LevelName)
 	assert.Equal(t, int64(1785100544), info.LastAccess)
+	assert.Equal(t, 1, bonusCalls)
+	assert.InDelta(t, 50.123, info.BonusPerHour, 1e-9)
 }
 
 // DiscFan 是繁体界面，签到插件的回执是繁体字（NexusPHP lang/cht/lang_attendance.php）：

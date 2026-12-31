@@ -751,23 +751,33 @@ func (dm *DownloaderManager) CalculateBackoff(attempt int) time.Duration {
 	return time.Duration(backoff)
 }
 
-// CloseAll 关闭所有下载器实例
-func (dm *DownloaderManager) CloseAll() {
-	dm.mu.Lock()
-	defer dm.mu.Unlock()
-
-	for name, dl := range dm.downloaders {
+// closeInstances 在锁外关闭已经从实例表里摘下的实例：Close 可能要做网络请求（qBittorrent 退出登录最多等几秒），
+// 不能占着 dm.mu 让别的调用方等。
+func closeInstances(stale map[string]Downloader) {
+	for name, dl := range stale {
 		if err := dl.Close(); err != nil {
 			sLogger().Errorf("Failed to close downloader %s: %v", name, err)
 		}
 	}
+}
+
+// CloseAll 关闭所有下载器实例；实例在锁外关，全部关完才返回。
+func (dm *DownloaderManager) CloseAll() {
+	var stale map[string]Downloader
+	defer func() { // 先登记，最后执行：在下面的 Unlock 之后
+		closeInstances(stale)
+		sLogger().Info("All downloaders closed")
+	}()
+	dm.mu.Lock()
+	defer dm.mu.Unlock()
+
+	stale = dm.downloaders
 	dm.downloaders = make(map[string]Downloader)
 	dm.instanceGen = make(map[string]uint64)
 	// 全部换代：关停期间仍在飞的建连即使成功，也不会把实例塞回刚清空的表里
 	for name := range dm.configs {
 		dm.bumpConfigGenLocked(name)
 	}
-	sLogger().Info("All downloaders closed")
 }
 
 // RemoveDownloader 移除下载器配置和实例
@@ -782,14 +792,14 @@ func (dm *DownloaderManager) RemoveDownloader(name string) error {
 }
 
 func (dm *DownloaderManager) removeState(name string) error {
+	stale := map[string]Downloader{}
+	defer func() { closeInstances(stale) }() // 在 Unlock 之后关闭实例
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
 
-	// 关闭实例
+	// 摘下实例，锁外关闭
 	if dl, exists := dm.downloaders[name]; exists {
-		if err := dl.Close(); err != nil {
-			sLogger().Errorf("Failed to close downloader %s: %v", name, err)
-		}
+		stale[name] = dl
 		delete(dm.downloaders, name)
 	}
 	delete(dm.instanceGen, name)
@@ -858,6 +868,8 @@ func (dm *DownloaderManager) SyncFromDB(records []DownloaderDBRecord) {
 }
 
 func (dm *DownloaderManager) applySyncFromDB(records []DownloaderDBRecord) {
+	stale := map[string]Downloader{}
+	defer func() { closeInstances(stale) }() // 删掉或换掉的实例在 Unlock 之后关闭
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
 
@@ -878,7 +890,7 @@ func (dm *DownloaderManager) applySyncFromDB(records []DownloaderDBRecord) {
 		dbRecord, existsInDB := dbConfigs[name]
 		if !existsInDB {
 			sLogger().Infof("[SyncFromDB] 删除下载器: %s (已从数据库移除或禁用)", name)
-			dl.Close()
+			stale[name] = dl
 			delete(dm.downloaders, name)
 			delete(dm.instanceGen, name)
 			delete(dm.configs, name)
@@ -891,7 +903,7 @@ func (dm *DownloaderManager) applySyncFromDB(records []DownloaderDBRecord) {
 		oldConfig, hasOldConfig := dm.configs[name]
 		if hasOldConfig && dm.configChanged(oldConfig, dbRecord) {
 			sLogger().Infof("[SyncFromDB] 更新下载器: %s (配置已变更)", name)
-			dl.Close()
+			stale[name] = dl
 			delete(dm.downloaders, name)
 			delete(dm.instanceGen, name)
 		}

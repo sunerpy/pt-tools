@@ -9,7 +9,7 @@
 - [pt-tools 是什么](guide/what-is-pt-tools.md)：工作方式、界面各页的用途与适用场景。
 - [1.0 新功能](guide/whats-new-1.0.md)：1.0 相对 0.48.0 加入的功能与重要修复。
 - [安装](guide/install.md)：Docker、Linux 与 Windows 的安装方式、环境变量和首次登录。
-- [快速开始](guide/quick-start.md)：添加下载器、站点和 RSS 订阅，确认第一次自动下载。
+- [快速开始](guide/quick-start.md)：添加下载器和站点，新建第一个刷流任务（不用配置 RSS），需要时再添加 RSS 订阅。
 - [首页与系统体检](guide/home-and-health.md)：打开网页先到的首页：NAS 概览、今天播出、待处理、继续观看、最近入库、这周还要播，以及下载器、存储与状态；系统体检一次检查 TMDB、站点、下载器、媒体库、磁盘、NAS、时间、备份与密钥，写明怎么修。
 - [NAS 监控](guide/nas-monitor.md)：首页 NAS 概览的数据从哪来：本机来源读 pt-tools 所在主机的 CPU、内存与负载，TrueNAS 用只读 API Key 读主机、存储池、硬盘、告警与应用，群晖、飞牛等 NAS 上用 Docker 跑的 Glances 读主机、网络、存储、硬盘温度与容器，实验性的群晖、飞牛来源用 DSM 或飞牛的账号读主机、存储空间与硬盘（支持两步验证），选首页显示哪个来源，各来源的状态与重试。
 - [配置说明](configuration.md)：环境变量、代理、全局设置、下载器、持久化、日志和备份。
@@ -20,20 +20,21 @@
 
 ### 站点与认证
 
-- [支持站点](sites.md)：当前 74 个内置站点、认证方式与适配备注。
+- [支持站点](sites.md)：当前 82 个内置站点、认证方式与适配备注。
 - [获取 Cookie / API Key](guide/get-cookie-apikey.md)：浏览器扩展同步与手动获取认证信息。
 - [浏览器扩展](guide/browser-extension.md)：PT Tools Helper 的安装、Cookie 同步与站点采集。
 - [站点登录状态与密钥备份](guide/site-login-monitoring.md)：登录状态监控、提醒策略、`secret.key` 备份与合规边界。
 - [CookieCloud 导入](guide/cookiecloud.md)：从自建的 CookieCloud 服务取回 Cookie，在本机解密后写进站点，可选定时同步。
 - [请求新增站点](guide/request-new-site.md)：采集、脱敏并提交新站点适配资料。
 
-### RSS 与下载
+### 刷流与下载
 
+- [刷流任务](guide/brush.md)：不需要 RSS 链接，从站点的种子列表里按条件挑免费的新种做种、按规则删种，限额与收益统计，以及从 Vertex 迁移。
 - [种子搜索](guide/torrent-search.md)：关键字搜索与按条目搜索：选一部电影或剧集搜各站点，按质量档案打分、合并同一资源、写明能补上哪几集，按解析信息筛选。
-- [RSS 订阅配置](guide/rss-subscription.md)：订阅地址、选项、下载模式与故障排查。
+- [RSS 订阅配置](guide/rss-subscription.md)：可选。订阅地址、选项、下载模式与故障排查，也可以用 RSS 刷流。
 - [过滤规则与追剧](guide/filter-rules-tv-series.md)：关键词、通配符、正则和组合规则。
-- [自动删种与磁盘保护](guide/auto-cleanup.md)：清理范围、H&R 保护、磁盘门禁和工作目录清理。
-- [刷流任务](guide/brush.md)：从站点的种子列表里按条件挑免费的新种做种、按规则删种，限额与收益统计，以及从 Vertex 迁移。
+- [自动删种与磁盘保护](guide/auto-cleanup.md)：清理范围、H&R 保护、磁盘门禁、工作目录清理和任务记录清理。
+- [分享率保护](guide/ratio-guard.md)：站点的计费下载量比 pt-tools 预计的多出很多、或分享率异常下降时，停止这个站点的新增下载并暂停它在下载的种子：两种信号与默认阈值、停了哪些入口、怎么恢复、怎么调与限制。
 - [数据统计与每日战报](guide/user-stats.md)：每日快照、增量口径、走势图与每日战报。
 - [下载器助手](guide/downloader-assistant.md)：失效种子、补站点标签、替换 tracker 与失效种子定时扫描。
 - [转移做种](guide/torrent-transfer.md)：把种子搬到另一台下载器继续做种，路径映射与定时规则。
@@ -53,7 +54,7 @@
 - [Telegram Bot](guide/chatops-telegram.md)：BotFather、代理、绑定与排障。
 - [飞书应用机器人](guide/chatops-feishu.md)：扫码一键创建，或者手动创建企业自建应用（权限、长连接订阅、发布版本）；open_id 名单、绑定、群里 @ 机器人与排障。
 - [RSS 上新通知](guide/chatops-rss-notify.md)：通知模式、静默时段、digest、重试和配额。
-- [更多通知通道](guide/notify-channels.md)：企业微信、钉钉、飞书群机器人，以及 Bark、Server 酱、ntfy；按事件自定义通知的标题与正文，以及 ChatOps 命令回复与 AI 助手回复的文字（消息模板）；通用 Webhook 的请求方法、请求体与预设（自定义 Webhook）。
+- [更多通知通道](guide/notify-channels.md)：企业微信自建应用（发通知，打开接收消息以后也能收命令）、企业微信智能机器人（经长连接收命令、发通知，不需要公网地址），企业微信、钉钉、飞书群机器人，以及 Bark、Server 酱、ntfy；按事件自定义通知的标题与正文，以及 ChatOps 命令回复与 AI 助手回复的文字（消息模板）；通用 Webhook 的请求方法、请求体与预设（自定义 Webhook）。
 - [AI 助手](guide/assistant.md)：pt-tools 内置的 AI 助手：接哪家大模型、怎么对话、改动类操作怎么确认、数据会发给谁。
 
 ## App 与接口
@@ -82,6 +83,7 @@
 - [远程访问协议](design/remote-access.md)：App 与 pt-tools 之间的配对链接、Noise 握手、隧道帧与 relay 的 v1 规范（用法见[远程访问](guide/remote-access.md)）。
 - [AI Agent 设计](design/phase5-agent.md)：内置 AI 助手实现以前的 Agent 设计草稿，写了 Agent 模式、接入路径与非目标；1.0.0 的做法见 [AI 助手](guide/assistant.md)。
 - [免费资格与到期处理全局安全方案](design/free-expiry-safety.md)：免费资格、延迟重推、到期暂停与多 RSS 归属的方案与实施记录，已随 1.0.0 发布。
+- [低分享率提示自动确认](design/low-ratio-notice.md)：NexusPHP 低分享率提示页的调研结论与按站点自动确认的设计，未实施。
 
 > [!NOTE]
 > `docs/design/` 记录设计契约和设计时的取舍：有的已经实现（例如 MCP Server、远程访问协议），有的没有按原设计实施（例如 AI Agent 设计）。当前用户可用能力以文档站、Web UI 与 Release 说明为准。
@@ -96,14 +98,14 @@
 
 下表的站点路径都相对于 `https://firlab.app/pt-tools/`，例如 `/en/` 就是 `https://firlab.app/pt-tools/en/`。
 
-| 本目录中的路径                                                                                                                                                                                                                | 站点路径                      | 说明                                                                                 |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------ |
-| `index.md`、`en/index.md`                                                                                                                                                                                                     | `/`、`/en/`                   | 首页，文字在 frontmatter 里，见下文「首页数据」                                      |
-| `guide/`、`reference/`、`configuration.md`、`faq.md`、`sites.md`                                                                                                                                                              | `/guide/*`、`/reference/*` 等 | 用户文档；`en/` 下同一路径是英文版，两种语言必须同时存在                             |
-| `development.md`、`design/chatops-mcp-agent.md`、`design/phase4-mcp.md`、`design/phase5-agent.md`                                                                                                                             | `/development`、`/design/*`   | 只有中文；英文站同一路径是同步脚本生成的指引页（不收录）                             |
-| `public/screens/`                                                                                                                                                                                                             | `/screens/*.webp`             | 首页与 README 的截图，见下文「截图」                                                 |
-| `guide/images/`                                                                                                                                                                                                               | 随页面发布                    | 页面引用的图片                                                                       |
-| `README.md`、`brand.md`、`design/webui-board-spec.md`、`design/media-hub-board-spec.md`、`design/home-nas-spec.md`、`design/remote-access.md`、`design/free-expiry-safety.md`、`guide/chatops-mcp-agent-design.md`、`readme/` | 不发布                        | 仓库内资料；`readme/` 是根目录 README 的英文版；协议规范从用户文档以 GitHub 链接引用 |
+| 本目录中的路径                                                                                                                                                                                                                                              | 站点路径                      | 说明                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------ |
+| `index.md`、`en/index.md`                                                                                                                                                                                                                                   | `/`、`/en/`                   | 首页，文字在 frontmatter 里，见下文「首页数据」                                      |
+| `guide/`、`reference/`、`configuration.md`、`faq.md`、`sites.md`                                                                                                                                                                                            | `/guide/*`、`/reference/*` 等 | 用户文档；`en/` 下同一路径是英文版，两种语言必须同时存在                             |
+| `development.md`、`design/chatops-mcp-agent.md`、`design/phase4-mcp.md`、`design/phase5-agent.md`                                                                                                                                                           | `/development`、`/design/*`   | 只有中文；英文站同一路径是同步脚本生成的指引页（不收录）                             |
+| `public/screens/`                                                                                                                                                                                                                                           | `/screens/*.webp`             | 首页与 README 的截图，见下文「截图」                                                 |
+| `guide/images/`                                                                                                                                                                                                                                             | 随页面发布                    | 页面引用的图片                                                                       |
+| `README.md`、`brand.md`、`design/webui-board-spec.md`、`design/media-hub-board-spec.md`、`design/home-nas-spec.md`、`design/remote-access.md`、`design/free-expiry-safety.md`、`design/low-ratio-notice.md`、`guide/chatops-mcp-agent-design.md`、`readme/` | 不发布                        | 仓库内资料；`readme/` 是根目录 README 的英文版；协议规范从用户文档以 GitHub 链接引用 |
 
 `web/frontend/public/logo.svg` 与 `web/frontend/public/logo-dark.svg` 也会同步过去：`logo.svg` 是站点图标和浅色主题导航栏里的标志，`logo-dark.svg` 是深色主题导航栏里的标志。只改这两个文件的 PR 同样会触发下面的检查与发布。
 
@@ -131,6 +133,7 @@ cd ../firlab/pt-tools && pnpm install --frozen-lockfile && pnpm dev    # http://
 - **链接用相对路径**：页面之间写 `../faq.md` 这样的 `.md` 相对链接，GitHub 和文档站都能打开；英文页链接只有中文的页面时，要跳出 `en/`（如 `../../development.md`）。
 - **界面文字以 Web UI 为准**：写之前对照 `web/frontend/src/config/navigation.ts`、路由和页面里的实际文字，不凭记忆写。Web UI 只有中文，英文页写成「English name (中文)」，如 `Downloader settings (下载器设置)`。
 - **行为以代码为准**：默认值、选项和限制要能在代码里找到出处；与代码不符时改文档，不要沿用旧说法。
+- **开头一段要能单独读懂**：文档站用标题和第一个小节标题之间的正文生成页面描述，也就是搜索结果和分享卡片里的摘要，中文取约 120 字、英文约 160 个字符的整句。开头只写「有两种做法：」这类引出列表的话，摘要就只剩这一句。
 - **规范书面语**：中文页不用口语（还没、没能、免得、搭的、咋、啥、搞定、折腾），英文页不用 just、gonna、stuff。中文与英文、数字之间留空格。
 - **用户页不写内部实现**：不出现 `UnifiedPTSite`、`ConfigStore`、`DiskBudget`、`MessageChain` 之类的代码名和 `§` 符号；`reference/developers.md` 例外。同步脚本会拒绝这些词。
 - **未发布的能力单独说明**：实验性、开发中和计划中的功能用 `<StatusTag>` 标出，不能写成已经可用。

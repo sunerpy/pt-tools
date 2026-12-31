@@ -156,6 +156,14 @@ func testMyptccUserInfo(t *testing.T) {
 	assert.Equal(t, "1750516163", driver.ExtractFieldValuePublic(userDoc, def.UserInfo.Selectors["joinTime"]))
 }
 
+// 全站 H&R：站点公告写「全站H&R，168小时内完成24小时保种」（列表页、详情页与用户页的公告都是这一句，
+// 2026-03 采集），做种要求按 24 小时，不是以前写的 72 小时
+func TestMyptcc_HRDefinition(t *testing.T) {
+	def := getMyptccDef(t)
+	assert.True(t, def.HREnabled, "全站 H&R")
+	assert.Equal(t, 24, def.HRSeedTimeHours)
+}
+
 func TestMyptcc_Fixtures_NoSecrets(t *testing.T) {
 	fixtures := map[string]string{
 		"search":      myptccSearchFixture,

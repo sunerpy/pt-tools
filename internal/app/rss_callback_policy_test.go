@@ -58,6 +58,10 @@ func (b *buttonDL) mock(t *testing.T, name string) downloader.Downloader {
 		b.resumes = append(b.resumes, id)
 		return nil
 	}).AnyTimes()
+	// 开始以后读回状态，确认真的开始了（#1000）
+	m.EXPECT().GetTorrent(gomock.Any()).DoAndReturn(func(id string) (downloader.Torrent, error) {
+		return downloader.Torrent{ID: id, State: downloader.TorrentDownloading}, nil
+	}).AnyTimes()
 	return m
 }
 

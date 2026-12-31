@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,7 +22,7 @@ type ChatOpsReplier interface {
 }
 
 // ChatOpsHandler 把通知渠道里绑定用户的非命令消息交给助手（实现 chatops.AssistantHandler 与 /newchat 的 AssistantService）：
-//   - 每个绑定一个滚动会话（属主 chatops:<绑定编号>），/newchat 开新的；
+//   - 每个绑定一个滚动会话，企业微信智能机器人还按聊天区分，/newchat 只重开当前会话；
 //   - 有待确认的操作时，下一条非命令消息由这里解读：「确认」经条件更新批准，别的内容一律拒绝；
 //   - 只登记、立即返回，回答、确认提示、超时提示都由后台运行经 Replier 发出；
 //   - 不是管理员的绑定拿不到改动类工具。
@@ -63,7 +64,21 @@ func (h *ChatOpsHandler) Enabled(ctx context.Context) bool {
 	return err == nil && set.chatOps
 }
 
-func chatopsOwner(src chatops.Source) string { return fmt.Sprintf("chatops:%d", src.BindingID) }
+func chatopsOwner(src chatops.Source) string {
+	owner := fmt.Sprintf("chatops:%d", src.BindingID)
+	if src.ChannelType != "wecom_aibot" {
+		return owner
+	}
+	// 同一个成员可能在单聊和多个群里使用机器人。旧会话没有聊天来源，不能由任一聊天继承。
+	if src.BindingID == 0 || src.ChannelConfID == 0 || src.ChannelUserID == "" || src.ChatID == "" ||
+		(src.MessageType != "private" && src.MessageType != "group") {
+		return ""
+	}
+	// 属主最多 64 字节，也会写入审计。保留绑定编号，使用摘要区分聊天，不记录原始群号。
+	scope := fmt.Sprintf("%d:%q:%q:%q", src.ChannelConfID, src.ChannelUserID, src.MessageType, src.ChatID)
+	sum := sha256.Sum256([]byte(scope))
+	return fmt.Sprintf("%s:%x", owner, sum[:16])
+}
 
 func (h *ChatOpsHandler) actor(msg notify.InboundMessage, src chatops.Source) Actor {
 	name := src.Username
@@ -140,7 +155,7 @@ func (h *ChatOpsHandler) Handle(ctx context.Context, in chatops.InboundAssistant
 	l := h.ownerLock(a.Owner)
 	l.Lock()
 	defer l.Unlock()
-	// 一个绑定同时只有一次运行（不管哪个会话）：通知渠道里回「确认」认的是最近那一个待确认，
+	// 一个属主同时只有一次运行（包括 /newchat 以前的会话）：回「确认」认的是这个属主最近一个待确认，
 	// 两次运行各挂一个待确认时会认错
 	if h.svc.ownerBusy(a.Owner) {
 		return chatReply(tr(lang, "上一个问题还在回答，等它说完再问。", "Still answering the previous question.")), "denied:busy"
@@ -168,7 +183,7 @@ func (h *ChatOpsHandler) Handle(ctx context.Context, in chatops.InboundAssistant
 	return chatReply(tr(lang, "AI 助手出错了，稍后再试", "the AI assistant failed, try again later")), "error:assistant"
 }
 
-// NewChat 给这个绑定开一个新会话（/newchat）。
+// NewChat 给当前聊天对应的属主开一个新会话（/newchat）。
 func (h *ChatOpsHandler) NewChat(ctx context.Context, src chatops.Source) error {
 	if !h.Enabled(ctx) {
 		return errors.New(tr(src.ReplyLang, "AI 助手没有启用，或者没有接到通知渠道", "the AI assistant is not enabled for notification channels"))

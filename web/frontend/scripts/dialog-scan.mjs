@@ -173,6 +173,9 @@ const NOT_ON_BOARD = {
     "豆瓣想看来源的添加与修改（路线图 M11）晚于画板 40 定稿",
   "components/downloader/TransferDialog.vue":
     "「转移到其他下载器」（路线图 M5）晚于画板 40 定稿：下载器 Web UI 与任务列表的批量操作共用这个弹窗",
+  "components/tasks/TaskCleanupDialog.vue":
+    "任务列表的「清理任务记录」（2026-12-04）晚于画板 40 定稿：自动清理的保留天数，与按天数预览、确认后清理任务记录；" +
+    "样式沿用自动删种页的「清理工作目录」，规则见 docs/guide/auto-cleanup.md 的「任务记录清理」",
   "views/DynamicSiteSettings.vue":
     "动态站点两个弹窗：路由在 router/index.ts 里已注释掉，画板刻意不画（design-system.md 的说明）",
   "views/AutoCleanup.vue#cpTitle":
@@ -191,6 +194,16 @@ const NOT_ON_BOARD = {
     "「不要这个种子」（媒体中心 M2b）晚于画板 40 定稿：按条目搜索、关键字搜索与订阅详情共用，写原因、作用范围，订阅详情里还能顺手删种",
   "views/FreeWatches.vue":
     "等免费页（媒体中心 M2b）晚于画板 40 定稿：改到期时间的弹窗不在那张清点图里",
+  "components/search/BatchWatchDialog.vue":
+    "「批量等免费」（#935）晚于画板 40 定稿：关键字搜索多选后一次登记等免费，先试算会登记几条、跳过几条；表单沿用推送弹窗，见 docs/guide/torrent-search.md",
+  "components/freewatch/FreeWatchSearchEditor.vue":
+    "「新建 / 编辑搜索订阅」（#935 P3）晚于画板 40 定稿：等免费页的搜索订阅与关键字搜索的「定时登记等免费…」共用，" +
+    "底部「试运行」按还没保存的表单搜一次；表单沿用批量等免费弹窗，见 docs/guide/torrent-search.md",
+  "components/search/PushReseedDialog.vue":
+    "「推送前辅种」（#933 P2）晚于画板 40 定稿：关键字搜索推送一个种子时，下载器里已有同一个种子或文件完全相同的种子，" +
+    "先问改为辅种、照常下载还是取消；样式沿用「不要这个种子」弹窗，见 docs/guide/torrent-search.md",
+  "components/freewatch/FreeWatchSearchList.vue":
+    "搜索订阅列表（#935 P3）晚于画板 40 定稿：按存着的条件试运行的结果弹窗，与删除订阅的弹窗（可勾选一起取消它登记、还在等的）",
   "components/media/ImportLibraryDialog.vue":
     "「导入已有文件」（媒体中心 M5）晚于画板 40 定稿：媒体库页每个库的导入弹窗，以及它里面在库目录里浏览的「选一个文件夹」",
   "components/media/MediaDeleteDialog.vue":
@@ -202,6 +215,9 @@ const NOT_ON_BOARD = {
   "mobile/SubscriptionPreview.vue":
     "手机 App 追剧编辑页的「试搜索」（追剧方案 F3）晚于画板 40 定稿：占满屏的结果弹层与点一组弹出的操作列表，" +
     "只在 App 内嵌的编辑页里出现；三栏与操作同网页的试搜索抽屉，见 docs/guide/mobile-app.md",
+  "components/settings/RatioGuardResumeDialog.vue":
+    "「恢复分享率保护」（1.5.0）晚于画板 40 定稿：顶部提示条、站点详情横条与全局设置的各站点状态共用，" +
+    "写明触发原因与停了哪些入口，可选是否同时开始保护暂停的种子；样式沿用「推送前辅种」弹窗",
   "components/home/HomeTodo.vue#drawerTitle":
     "首页「待处理」的抽屉（媒体中心 M8）晚于画板 40 定稿：「全部」与抽屉类的标签打开它，一件事一行；规格在画板 02、07（docs/design/media-hub-board-spec.md）",
   "components/search/EntrySearch.vue#(drawer 无 title)":

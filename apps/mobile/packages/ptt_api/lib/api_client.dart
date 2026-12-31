@@ -217,8 +217,12 @@ class ApiClient {
           return AppAssistantUsage.fromJson(value);
         case 'AppBrushConfig':
           return AppBrushConfig.fromJson(value);
+        case 'AppBrushDateRange':
+          return AppBrushDateRange.fromJson(value);
         case 'AppBrushInput':
           return AppBrushInput.fromJson(value);
+        case 'AppBrushLowYieldRule':
+          return AppBrushLowYieldRule.fromJson(value);
         case 'AppBrushPeriod':
           return AppBrushPeriod.fromJson(value);
         case 'AppBrushRun':
@@ -237,6 +241,8 @@ class ApiClient {
           return AppBrushTask.fromJson(value);
         case 'AppBrushTaskPeriods':
           return AppBrushTaskPeriods.fromJson(value);
+        case 'AppBrushWindow':
+          return AppBrushWindow.fromJson(value);
         case 'AppConfigCatalog':
           return AppConfigCatalog.fromJson(value);
         case 'AppConfigChange':
@@ -279,8 +285,34 @@ class ApiClient {
           return AppExploreItem.fromJson(value);
         case 'AppExplorePage':
           return AppExplorePage.fromJson(value);
+        case 'AppFreeWatch':
+          return AppFreeWatch.fromJson(value);
+        case 'AppFreeWatchBatchItem':
+          return AppFreeWatchBatchItem.fromJson(value);
+        case 'AppFreeWatchBatchItemResult':
+          return AppFreeWatchBatchItemResult.fromJson(value);
+        case 'AppFreeWatchBatchRequest':
+          return AppFreeWatchBatchRequest.fromJson(value);
+        case 'AppFreeWatchBatchResult':
+          return AppFreeWatchBatchResult.fromJson(value);
+        case 'AppFreeWatchCancel':
+          return AppFreeWatchCancel.fromJson(value);
+        case 'AppFreeWatchPage':
+          return AppFreeWatchPage.fromJson(value);
         case 'AppFromTorrent':
           return AppFromTorrent.fromJson(value);
+        case 'AppGuardCheck':
+          return AppGuardCheck.fromJson(value);
+        case 'AppGuardMetrics':
+          return AppGuardMetrics.fromJson(value);
+        case 'AppGuardResume':
+          return AppGuardResume.fromJson(value);
+        case 'AppGuardResumeResult':
+          return AppGuardResumeResult.fromJson(value);
+        case 'AppGuardSite':
+          return AppGuardSite.fromJson(value);
+        case 'AppGuardStatus':
+          return AppGuardStatus.fromJson(value);
         case 'AppLibraryRef':
           return AppLibraryRef.fromJson(value);
         case 'AppMediaHistory':
@@ -483,6 +515,8 @@ class ApiClient {
           return AppTorrentTarget.fromJson(value);
         case 'AppTotals':
           return AppTotals.fromJson(value);
+        case 'AppTranscript':
+          return AppTranscript.fromJson(value);
         case 'AppUpdates':
           return AppUpdates.fromJson(value);
         default:

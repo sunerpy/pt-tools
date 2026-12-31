@@ -301,9 +301,39 @@ func testRailgunptUserInfo(t *testing.T) {
 		assert.Regexp(t, `^\d+$`, got)
 		assert.Greater(t, got, "0")
 	})
+
+	// 有勋章加成时，「你当前每小时能获取」那句只算基本奖励的基础魔力（issue #1076 的样本：106.06），
+	// 合计一格才是每小时实际得到的（111.013 = 106.060 + 勋章加成 4.953），取合计
+	t.Run("BonusPage", func(t *testing.T) {
+		doc := FixtureDoc(t, "railgunpt_mybonus", railgunptBonusFixture)
+		assert.Equal(t, "73.465", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["bonusPerHour"]))
+	})
 }
 
+// mybonus.php 说明时魔的一段（数值虚构）：照 issue #1076 的样本，基本奖励、勋章加成、后宫加成三行，合计一格跨三行
+var railgunptBonusFixture = nexusphpBonusPage(false, "70.000", "73.465",
+	`<td>基本奖励</td><td>14</td><td>8.000 TB</td><td>9,876.500</td><td>70.000</td><td>1</td><td>70.000</td>`,
+	`<td>勋章加成</td><td>14</td><td>8.000 TB</td><td>9,876.500</td><td>69.300</td><td>0.050</td><td>3.465</td>`,
+	`<td>后宫加成</td><td>--</td><td>--</td><td>--</td><td>0.000</td><td>0.020</td><td>0.000</td>`)
+
 // --- Standalone Tests ---
+
+// 走真实的 GetUserInfo：首页取 ID、做种数与魔力值，个人页按 ID 取流量，魔力值页取时魔（issue #1076：以前没取，一直是 0）
+func TestRailgunpt_GetUserInfo(t *testing.T) {
+	info, queries, err := userInfoFromPages(t, getRailgunptDef(t), map[string]string{
+		"/index.php":       railgunptIndexFixture,
+		"/userdetails.php": railgunptUserdetailsFixture,
+		"/mybonus.php":     railgunptBonusFixture,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id=90001"}, queries["/userdetails.php"])
+	assert.Equal(t, []string{""}, queries["/mybonus.php"])
+	assert.Equal(t, "90001", info.UserID)
+	assert.Equal(t, 14, info.Seeding)
+	assert.Equal(t, int64(143368619680595), info.Uploaded)
+	assert.InDelta(t, 64077.7, info.Bonus, 1e-6)
+	assert.InDelta(t, 73.465, info.BonusPerHour, 1e-9)
+}
 
 func TestRailgunpt_Fixtures_NoSecrets(t *testing.T) {
 	fixtures := map[string]string{

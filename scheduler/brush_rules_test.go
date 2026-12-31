@@ -39,7 +39,29 @@ func TestAdmitBrushItem(t *testing.T) {
 		{name: "默认只收免费：FREE 通过", ok: true},
 		{name: "2XFREE 也算免费", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.Discount2xFree }, ok: true},
 		// M-Team 的搜索忽略 FreeOnly，列表里会混入非免费种：在客户端按优惠类型拦下
-		{name: "M-Team 混入的普通种被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountNone }, reason: "优惠类型 NONE 不在允许范围"},
+		{name: "M-Team 混入的普通种被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountNone }, reason: "优惠类型 无优惠 不在允许范围"},
+		// #941：勾了「无优惠」才收普通种；没写优惠的种子也按普通种算
+		{
+			name: "勾了无优惠时收普通种", task: func(t *models.BrushTask) { t.Discounts = "FREE,2XFREE,NONE" },
+			item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountNone; i.DiscountEndTime = time.Time{} }, ok: true,
+		},
+		{
+			name: "勾了无优惠时没写优惠的种子也收", task: func(t *models.BrushTask) { t.Discounts = "NONE" },
+			item: func(i *v2.TorrentItem) { i.DiscountLevel = ""; i.DiscountEndTime = time.Time{} }, ok: true,
+		},
+		// 有的驱动（如 Rousi）对映射成无优惠的促销也给结束时间：普通种没有优惠，不按它拒收
+		{
+			name: "普通种带着结束时间：不算优惠剩余不足", task: func(t *models.BrushTask) { t.Discounts = "FREE,2XFREE,NONE"; t.MinFreeRemainMin = 60 },
+			item: func(i *v2.TorrentItem) {
+				i.DiscountLevel = v2.DiscountNone
+				i.DiscountEndTime = brushNow.Add(30 * time.Minute)
+			}, ok: true,
+		},
+		{
+			name: "普通种带着过去的结束时间：不算优惠已到期", task: func(t *models.BrushTask) { t.Discounts = "NONE" },
+			item: func(i *v2.TorrentItem) { i.DiscountLevel = ""; i.DiscountEndTime = brushNow.Add(-time.Hour) }, ok: true,
+		},
+		{name: "空值仍只收免费：没写优惠的种子被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = "" }, reason: "优惠类型 无优惠 不在允许范围"},
 		{name: "M-Team 混入的 50% 被拦", item: func(i *v2.TorrentItem) { i.DiscountLevel = v2.DiscountPercent50 }, reason: "不在允许范围"},
 		{
 			name: "配置了 50% 时放行", task: func(t *models.BrushTask) { t.Discounts = "FREE, percent_50" },
@@ -139,13 +161,72 @@ func TestBrushRemoval(t *testing.T) {
 		{
 			name: "最近 30 分钟平均上传太慢", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
 			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 60},
-			samples: []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Uploaded: 1024 * 1024 * 50}},
+			samples: lySamples(1024 * 1024 * 50),
 			remove:  true, reason: "最近 30 分钟平均上传",
+		},
+		{
+			// 速度往下取到一位小数：0.96 不写成「1.0 KB/s，低于 1.0 KB/s」
+			name: "删除原因里的速度往下取整", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 1; t.RemoveLowSpeedWindowMin = 30 },
+			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1828454},
+			samples: lySamples(0),
+			remove:  true, reason: "最近 30 分钟平均上传 0.9 KB/s，低于 1.0 KB/s",
+		},
+		{
+			// 排队、暂停时上传不涨：这段时间算进平均会把刚开始传的种子删掉（#967 评审）
+			name: "窗口里有一次采样时在排队：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 50)
+				out[2].Active = activePtr(false)
+				return out
+			}(),
+		},
+		{
+			name: "升级前的采样不知道在不在传：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 50)
+				out[0].Active = nil
+				return out
+			}(),
+		},
+		{
+			// 下载器连不上的那段没有采样：按整段算平均会偏低
+			name: "中间隔了很久没采到：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3 * 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: []models.BrushTorrentSample{
+				{At: brushNow.Add(-3 * time.Hour), Uploaded: 1024 * 1024 * 50, Active: activePtr(true)},
+				{At: brushNow.Add(-1 * time.Minute), Uploaded: 1024 * 1024 * 59, Active: activePtr(true)},
+			},
+		},
+		{
+			name: "最后一次采样离现在太久：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3 * 3600, TotalUploaded: 1024 * 1024 * 60},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 50)
+				for i := range out {
+					out[i].At = out[i].At.Add(-30 * time.Minute)
+				}
+				return out
+			}(),
+		},
+		{
+			// 下载器非正常退出后计数退回上次保存的值，又涨回起点以上：退掉的那段会被当成没上传
+			// 实际约 2 MiB/s；只拿起点和现在比是 (1080-600) MiB / 31 分钟 ≈ 264 KB/s，低于 300 就会被误删
+			name: "窗口中间累计上传退回去：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 300; t.RemoveLowSpeedWindowMin = 30 },
+			tor: downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 1080},
+			samples: func() []models.BrushTorrentSample {
+				out := lySamples(1024 * 1024 * 600)
+				out[1].Uploaded = 1024 * 1024 * 1800
+				out[2].Uploaded = 1024 * 1024 * 3000
+				out[3].Uploaded = 1024 * 1024 * 480
+				return out
+			}(),
 		},
 		{
 			name: "上传够快", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
 			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 1024 * 1024 * 500},
-			samples: []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Uploaded: 0}},
+			samples: lySamples(0),
 		},
 		{
 			name: "采样还没覆盖整个窗口：不判", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
@@ -200,7 +281,7 @@ func TestBrushRemoval(t *testing.T) {
 		{
 			name: "累计上传比窗口起点小（计数清零）：这一轮不按低速删", task: func(t *models.BrushTask) { t.RemoveLowSpeedKBs = 100; t.RemoveLowSpeedWindowMin = 30 },
 			tor:     downloader.Torrent{Progress: 1, SeedingTime: 3600, TotalUploaded: 10},
-			samples: []models.BrushTorrentSample{{At: brushNow.Add(-31 * time.Minute), Uploaded: 1 << 30}},
+			samples: lySamples(1 << 30),
 		},
 		{
 			name: "进度 100% 但还在校验：不当成已完成，免费到期照样删", bt: models.BrushTorrent{FreeEndAt: &freeEnd},
@@ -217,7 +298,7 @@ func TestBrushRemoval(t *testing.T) {
 			if tc.task != nil {
 				tc.task(&tk)
 			}
-			remove, reason := brushRemoval(tk, tc.bt, tc.tor, tc.samples, tc.hrRatio, brushNow)
+			remove, reason := brushRemoval(tk, tc.bt, tc.tor, tc.samples, tc.hrRatio, false, brushNow)
 			assert.Equal(t, tc.remove, remove, reason)
 			if tc.remove {
 				assert.Contains(t, reason, tc.reason)
@@ -247,7 +328,7 @@ func TestBrushRemoval_InactiveUsesDownloaderLastActivity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			remove, reason := brushRemoval(task, tc.bt, downloader.Torrent{Progress: 1, LastActivity: tc.last}, nil, 0, brushNow)
+			remove, reason := brushRemoval(task, tc.bt, downloader.Torrent{Progress: 1, LastActivity: tc.last}, nil, 0, false, brushNow)
 			assert.Equal(t, tc.remove, remove, reason)
 			if tc.remove {
 				assert.Equal(t, "已 7.0 小时没有上传或下载", reason, "文案不变")
@@ -268,4 +349,12 @@ func TestHasTag(t *testing.T) {
 	assert.True(t, hasTag(downloader.Torrent{Tags: "hdsky, PT-Brush-3"}, "pt-brush-3"))
 	assert.True(t, hasTag(downloader.Torrent{Label: "pt-brush-3"}, "pt-brush-3"))
 	assert.False(t, hasTag(downloader.Torrent{Tags: "pt-brush-30"}, "pt-brush-3"), "不能前缀匹配")
+}
+
+// #941：允许集合里有「无优惠」时推送不要求免费；空值和只勾免费类型时要求免费。
+func TestBrushRequiresFreeWithNone(t *testing.T) {
+	assert.True(t, brushRequiresFree(models.BrushTask{}), "空值只收免费")
+	assert.True(t, brushRequiresFree(models.BrushTask{Discounts: "FREE,2XFREE"}))
+	assert.False(t, brushRequiresFree(models.BrushTask{Discounts: "FREE,2XFREE,NONE"}))
+	assert.False(t, brushRequiresFree(models.BrushTask{Discounts: "NONE"}))
 }

@@ -22,6 +22,7 @@ import {
   ENTRY_SORTS,
   type EntrySort,
   episodeNote,
+  isReadOnlyColaPT,
   spanText,
   summaryText,
 } from "@/utils/entrySearch";
@@ -301,7 +302,9 @@ function push(m: MediaSearchMember) {
 
 /** 卡上能等免费的成员：没拉黑、站点读得了种子详情；首选在前 */
 function watchable(c: EntryCard): MediaSearchMember | undefined {
-  return c.members.find((m) => !m.block && watchSites.value.has(m.site.toLowerCase()));
+  return c.members.find(
+    (m) => !m.block && !isReadOnlyColaPT(m) && watchSites.value.has(m.site.toLowerCase()),
+  );
 }
 
 function watchFree(c: EntryCard) {

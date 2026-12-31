@@ -155,6 +155,7 @@ type MediaSearchMember struct {
 	Discount        string `json:"discount"`
 	Free            bool   `json:"free"`
 	FreeLeftSeconds int64  `json:"free_left_seconds,omitempty"`
+	models.HRSource
 	// HR 是有 H&R 要求（种子自己有，或者站点整站有）；HRHours 是要做种多少小时，不知道时为 0
 	HR          bool   `json:"hr"`
 	HRHours     int    `json:"hr_hours,omitempty"`
@@ -334,7 +335,7 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 		mt = mt.withMapper(s.mapperFor(ctx, sub, season))
 	}
 
-	res.Keywords = keywords(sub)
+	res.Keywords = keywords(sub, mt.mapper.crossRule())
 	items, errs, err := s.searchKeywords(ctx, res.Keywords, in.Sites, in.Deadline)
 	if err != nil {
 		return nil, err
@@ -351,13 +352,17 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 	}
 	now := s.cfg.Now()
 	var hits []searchHit
+	policies := ptinternal.HRPolicies(s.cfg.DB)
 	var unmatched []MediaSearchMember
 	for _, it := range items {
-		hr, def := siteHR(it.SourceSite)
+		hr := policies(it.SourceSite).SiteApplies()
+		def, _ := v2.GetDefinitionRegistry().Get(it.SourceSite)
 		cand := Candidate{Site: it.SourceSite, Item: it, Meta: s.parse(ctx, it.Title, it.Subtitle), From: fromSearch, SiteHR: hr, SeenAt: now}
 		m := memberOf(cand, def, now)
-		sp, ok, why := mt.matchMapped(cand.Meta, it)
-		if !ok {
+		cand.Meta = s.crossView(ctx, mt, cand.Meta, it)
+		mo := mt.matchOffer(cand.Meta, it)
+		sp, why := mo.sp, mo.why
+		if !mo.ok {
 			if why == "" {
 				why = "名字或季对不上这个条目"
 			}
@@ -368,7 +373,7 @@ func (s *Service) SearchMedia(ctx context.Context, in MediaSearchInput) (*MediaS
 		m.ByIMDb = mt.byIMDb(it)
 		h := searchHit{c: cand, sp: sp, scored: scored}
 		if scored {
-			h.reasons = profile.rejects(cand, sp.count(total), false)
+			h.reasons = profile.rejects(cand, mo.count(total), false)
 			h.v = Verdict{Score: profile.points(cand.Meta)}
 		}
 		if why := keywordReject(judge, it); why != "" {
@@ -472,6 +477,25 @@ func (s *Service) searchKeywords(ctx context.Context, kws, sites []string, deadl
 	var items []v2.TorrentItem
 	var errs []MediaSearchError
 	seen, seenErr := map[string]bool{}, map[string]bool{}
+	// errSites[i] 是第 i 个关键字出了错（包括没搜）的站点：站点要求搜索间隔时几个关键字同时搜，只有一个能在时限里发出去，
+	// 别的关键字在这个站点上没搜（Throttled）；有一个关键字在这个站点上搜成了，就不把没搜的当错误给页面看
+	errSites := make([]map[string]bool, len(outs))
+	for i, o := range outs {
+		if o.err == nil {
+			errSites[i] = map[string]bool{}
+			for _, e := range o.res.Errors {
+				errSites[i][strings.ToLower(e.Site)] = true
+			}
+		}
+	}
+	searchedElsewhere := func(i int, site string) bool {
+		for j, o := range outs {
+			if j != i && o.err == nil && !errSites[j][strings.ToLower(site)] {
+				return true
+			}
+		}
+		return false
+	}
 	failed := 0
 	for i, o := range outs {
 		if o.err != nil {
@@ -480,6 +504,9 @@ func (s *Service) searchKeywords(ctx context.Context, kws, sites []string, deadl
 			continue
 		}
 		for _, e := range o.res.Errors {
+			if e.Throttled && searchedElsewhere(i, e.Site) {
+				continue
+			}
 			if !seenErr[e.Site] {
 				seenErr[e.Site] = true
 				timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && strings.Contains(e.Error, context.DeadlineExceeded.Error())
@@ -506,7 +533,7 @@ func memberOf(c Candidate, def *v2.SiteDefinition, now time.Time) MediaSearchMem
 	m := MediaSearchMember{
 		Site: it.SourceSite, TorrentID: it.ID, Title: it.Title, Subtitle: it.Subtitle, InfoHash: strings.ToLower(it.InfoHash),
 		SizeBytes: it.SizeBytes, UploadedAt: it.UploadedAt, Seeders: it.Seeders, Leechers: it.Leechers, Snatched: it.Snatched,
-		Discount: string(it.DiscountLevel), Free: it.IsFree(), HR: it.HasHR || c.SiteHR, URL: it.URL, DownloadURL: it.DownloadURL,
+		Discount: string(it.DiscountLevel), Free: it.IsFree(), HRSource: models.NewHRSource(def != nil && def.HREnabled, it.HasHR), HR: it.HasHR || c.SiteHR, URL: it.URL, DownloadURL: it.DownloadURL,
 		Category: it.Category, Meta: c.Meta,
 	}
 	if m.Free && !it.DiscountEndTime.IsZero() {
@@ -574,17 +601,41 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		}
 	}
 	waiting := map[int]bool{}
+	// 同一个种子也有推送记录。它的标题可能只写了季号、也可能写了没勾选的集。
+	// 订阅记录有实际选集和最终状态，已经结束的也不能让旧推送记录重新算成下载中。
+	type link struct {
+		key TorrentKey
+		end time.Time // 零值是正在下载，不能被推送标题覆盖
+	}
+	linkedKeys := map[TorrentKey]link{}
+	bySite := map[[2]string]link{}
 	if subscribed {
-		linked, terr := s.torrents(ctx, sub.ID, models.MediaSubTorrentDownloading)
+		linked, terr := s.torrents(ctx, sub.ID)
 		if terr != nil {
 			return nil, terr
 		}
 		for _, t := range linked {
+			key := TorrentKey{DownloaderID: t.DownloaderID, Hash: t.InfoHash}.normalized()
+			l := link{key: key}
+			if t.Status != models.MediaSubTorrentDownloading {
+				l.end = laterOf(t.CreatedAt, t.UpdatedAt)
+			}
+			if key.DownloaderID != 0 && key.Hash != "" {
+				if old, ok := linkedKeys[key]; !ok || l.end.IsZero() || l.end.After(old.end) && !old.end.IsZero() {
+					linkedKeys[key] = l
+				}
+			}
+			if t.SiteName != "" && t.TorrentID != "" {
+				bySite[[2]string{t.SiteName, t.TorrentID}] = l
+			}
+			if t.Status != models.MediaSubTorrentDownloading || unconfirmedPack(t) {
+				continue
+			}
 			site := t.SiteName
 			if strings.HasPrefix(site, models.MediaAdoptedSitePrefix) {
 				site = ""
 			}
-			mark(covered(t), site, dlRef{downloaderID: t.DownloaderID, hash: t.InfoHash, seen: t.CreatedAt})
+			mark(covered(t), site, dlRef{downloaderID: key.DownloaderID, hash: key.Hash, seen: t.CreatedAt})
 		}
 		var rows []models.MediaSubscriptionEpisode
 		if qerr := s.cfg.DB.WithContext(ctx).Select("episode", "state").Where("subscription_id = ? AND state = ?", sub.ID, models.MediaEpisodeWaitingVersion).
@@ -600,6 +651,26 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		return nil, err
 	}
 	for _, t := range pushed {
+		var key TorrentKey
+		if t.DownloaderID != nil {
+			key.DownloaderID = *t.DownloaderID
+		}
+		if t.TorrentHash != nil {
+			key.Hash = *t.TorrentHash
+			key = key.normalized()
+		}
+		prev, matched := linkedKeys[key]
+		// 旧记录可能缺下载器或哈希，按同站编号补认；两个已知值不同时仍是另一份。
+		if !matched {
+			prev, matched = bySite[[2]string{t.SiteName, t.TorrentID}]
+			matched = matched &&
+				(prev.key.DownloaderID == 0 || key.DownloaderID == 0 || prev.key.DownloaderID == key.DownloaderID) &&
+				(prev.key.Hash == "" || key.Hash == "" || prev.key.Hash == key.Hash)
+		}
+		// 结束后又手动加了同一份，推送时间严格晚于订阅种子最后一次更新时，才按新任务认集。
+		if matched && (prev.end.IsZero() || t.PushTime == nil || !t.PushTime.After(prev.end)) {
+			continue
+		}
 		m := s.parse(ctx, t.Title, "")
 		if mp.grouped() {
 			out, r := mp.regroup(m)
@@ -612,14 +683,14 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		if m.Episode > 0 {
 			sp = span{Start: m.Episode, End: max(m.EpisodeEnd, m.Episode)}
 		}
-		if mapped, ok, _ := mp.mapEpisodes(m, t.Title, "", sp); ok {
-			sp = mapped
+		// 按现在的集号规则对集（跨季接着编号的也算，同对种子、按文件认集）；对不出这一季的集的不算：标题里的集号不是 TMDB 的
+		// 集号，照它标会标错集
+		mapped, ok := mp.fileSpan(m, t.Title, sp)
+		// 先按期号、日期等规则认集。仍然没有集号时，只有写明整季的推送才占这一季的全部集。
+		if !ok || (mapped.Whole && !meta.ExplicitComplete(t.Title, "")) {
+			continue
 		}
-		var ref dlRef
-		if t.DownloaderID != nil && t.TorrentHash != nil {
-			ref = dlRef{downloaderID: *t.DownloaderID, hash: *t.TorrentHash, seen: recordSeen(t.CreatedAt, t.PushTime)}
-		}
-		mark(sp.covers, t.SiteName, ref)
+		mark(mapped.covers, t.SiteName, dlRef{downloaderID: key.DownloaderID, hash: key.Hash, seen: recordSeen(t.CreatedAt, t.PushTime)})
 	}
 	today := s.cfg.Now().In(time.Local).Format(time.DateOnly)
 	out := make([]episodeState, 0, total)
@@ -628,7 +699,7 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 		if ep := season.Episode(n); ep != nil {
 			e.AirDate, e.Name = ep.AirDate, ep.Name
 		}
-		aired := e.AirDate != "" && e.AirDate <= today
+		aired := airedOn(e.AirDate, today)
 		d, isDown := down[n]
 		h, inLib := lib[n]
 		hit, inServer := onServer[n]
@@ -659,8 +730,10 @@ func (s *Service) episodeStates(ctx context.Context, sub *models.MediaSubscripti
 // pushedTorrents 是推送时说明了这个条目（剧集是这一季）、还没下完的种子记录。
 func (s *Service) pushedTorrents(ctx context.Context, sub *models.MediaSubscription) ([]models.TorrentInfo, error) {
 	var rows []models.TorrentInfo
-	if err := s.cfg.DB.WithContext(ctx).Select("site_name", "title", "torrent_hash", "downloader_id", "push_time", "created_at").
+	if err := s.cfg.DB.WithContext(ctx).Select("site_name", "torrent_id", "title", "torrent_hash", "downloader_id", "push_time", "created_at").
 		Where("media_type = ? AND tmdb_id = ? AND media_season = ? AND is_pushed = ? AND is_completed = ?", sub.MediaType, sub.TMDBID, sub.Season, true, false).
+		// 已删除的任务不算。单凭 is_expired 不能断定：免费过期也会写它，重新推送时也没有清掉它。
+		Where("COALESCE(downloader_task_id, '') <> '' OR (COALESCE(is_expired, 0) = 0 AND COALESCE(is_paused_by_system, 0) = 0)").
 		Order("id").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("读取种子记录失败: %w", err)
 	}
@@ -815,6 +888,11 @@ func groupHits(hits []searchHit, p Profile, total int, states map[int]MediaSearc
 				switch states[n].State {
 				case models.MediaEpisodeMissing, models.MediaEpisodeWaitingVersion:
 					g.Covers = append(g.Covers, n)
+				case models.MediaEpisodeUpcoming:
+					// TMDB 还没写播出日期、站点上已经有了：追剧会一起补（见 addReleasedEarly），整季包不算
+					if states[n].AirDate == "" && !best.sp.Whole {
+						g.Covers = append(g.Covers, n)
+					}
 				case models.MediaEpisodeDownloading:
 					g.Downloading = append(g.Downloading, n)
 				}

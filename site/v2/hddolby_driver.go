@@ -279,6 +279,11 @@ func (d *HDDolbyDriver) PrepareSearch(query SearchQuery) (HDDolbyRequest, error)
 		PageSize:   100,
 		Visible:    1,
 	}
+	// 网页搜索在分类筛选里选的类别（可以几个）：接口的 categories 是数字数组。Category 仍然不看，App 接口的搜索不变
+	for _, v := range filterDigits(query.Filters["cat"]) {
+		n, _ := strconv.Atoi(v)
+		searchReq.Categories = append(searchReq.Categories, n)
+	}
 
 	return HDDolbyRequest{
 		Endpoint:    "/api/v1/torrent/search",

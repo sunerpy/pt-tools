@@ -78,12 +78,19 @@ func NewTempDBDir(dir string) (*models.TorrentDB, error) {
 		&models.BackupSetting{},
 		// 自动删种、做种竞争度、免费结束监控与下载器页的「保留」按刷流记录认刷流任务的种子
 		&models.BrushTask{},
-		// 站点做种容量按辅种记录认出和原种子共用数据的种子（internal.siteSeedingUsage）
+		// 站点做种容量按辅种记录认出和原种子共用数据的种子（internal.siteSeedingUsage），记录还没结束时看任务
 		&models.ReseedRecord{},
+		&models.TorrentTransferJob{},
 		&models.BrushTorrent{},
 		&models.BrushTorrentSample{},
 		&models.BrushDailyStat{},
 		&models.BrushRun{},
+		// 分享率保护：推送、刷流等入口经 internal/guard 查状态，测试里装上保护时要用这几张表
+		&models.RatioGuardState{},
+		&models.RatioGuardSample{},
+		&models.RatioGuardTorrentMark{},
+		&models.RatioGuardCum{},
+		&models.RatioGuardPaused{},
 	); err != nil {
 		return nil, err
 	}

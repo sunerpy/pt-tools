@@ -184,6 +184,64 @@ class AppApi {
     return null;
   }
 
+  /// 取消一条在等的；已经不在等了回 409
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [int] id (required):
+  ///
+  /// * [AppFreeWatchCancel] appFreeWatchCancel:
+  Future<Response> cancelFreeWatchWithHttpInfo(int id, { AppFreeWatchCancel? appFreeWatchCancel, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/free-watches/{id}/cancel'
+      .replaceAll('{id}', id.toString());
+
+    // ignore: prefer_final_locals
+    Object? postBody = appFreeWatchCancel;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 取消一条在等的；已经不在等了回 409
+  ///
+  /// Parameters:
+  ///
+  /// * [int] id (required):
+  ///
+  /// * [AppFreeWatchCancel] appFreeWatchCancel:
+  Future<AppFreeWatch?> cancelFreeWatch(int id, { AppFreeWatchCancel? appFreeWatchCancel, Future<void>? abortTrigger, }) async {
+    final response = await cancelFreeWatchWithHttpInfo(id, appFreeWatchCancel: appFreeWatchCancel, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppFreeWatch',) as AppFreeWatch;
+
+    }
+    return null;
+  }
+
   /// 新建会话；带了 message 时接着发这一条（回 202 与这次运行）
   ///
   /// Note: This method returns the HTTP [Response].
@@ -280,6 +338,59 @@ class AppApi {
     // FormatException when trying to decode an empty string.
     if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
       return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppBrushConfig',) as AppBrushConfig;
+
+    }
+    return null;
+  }
+
+  /// 批量登记等免费（dry_run 只算不写）：只写记录，从不推送，免费了由后台检查照常过免费门禁与推送闸门再推
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [AppFreeWatchBatchRequest] appFreeWatchBatchRequest (required):
+  Future<Response> createFreeWatchBatchWithHttpInfo(AppFreeWatchBatchRequest appFreeWatchBatchRequest, { Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/free-watches/batch';
+
+    // ignore: prefer_final_locals
+    Object? postBody = appFreeWatchBatchRequest;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 批量登记等免费（dry_run 只算不写）：只写记录，从不推送，免费了由后台检查照常过免费门禁与推送闸门再推
+  ///
+  /// Parameters:
+  ///
+  /// * [AppFreeWatchBatchRequest] appFreeWatchBatchRequest (required):
+  Future<AppFreeWatchBatchResult?> createFreeWatchBatch(AppFreeWatchBatchRequest appFreeWatchBatchRequest, { Future<void>? abortTrigger, }) async {
+    final response = await createFreeWatchBatchWithHttpInfo(appFreeWatchBatchRequest, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppFreeWatchBatchResult',) as AppFreeWatchBatchResult;
 
     }
     return null;
@@ -1342,6 +1453,51 @@ class AppApi {
     return null;
   }
 
+  /// 分享率保护：各站点的状态（已触发的在前）；`/meta` 的 features 含 ratio_guard 时才有
+  ///
+  /// Note: This method returns the HTTP [Response].
+  Future<Response> getRatioGuardWithHttpInfo({ Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/guard';
+
+    // ignore: prefer_final_locals
+    Object? postBody;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>[];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'GET',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 分享率保护：各站点的状态（已触发的在前）；`/meta` 的 features 含 ratio_guard 时才有
+  Future<AppGuardStatus?> getRatioGuard({ Future<void>? abortTrigger, }) async {
+    final response = await getRatioGuardWithHttpInfo(abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppGuardStatus',) as AppGuardStatus;
+
+    }
+    return null;
+  }
+
   /// Performs an HTTP 'GET /stats/aggregated' operation and returns the [Response].
   Future<Response> getStatsAggregatedWithHttpInfo({ Future<void>? abortTrigger, }) async {
     // ignore: prefer_const_declarations
@@ -1985,6 +2141,109 @@ class AppApi {
       return (await apiClient.deserializeAsync(responseBody, 'List<AppEpisodeRule>') as List)
         .cast<AppEpisodeRule>()
         .toList(growable: false);
+
+    }
+    return null;
+  }
+
+  /// 等免费的记录（新建的在前）与各状态的条数；`/meta` 的 features 含 free_watch 时才有
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [String] status:
+  ///
+  /// * [String] source_:
+  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API、search 搜索订阅
+  ///
+  /// * [String] site:
+  ///   站点（不分大小写）
+  ///
+  /// * [String] torrentId:
+  ///
+  /// * [String] q:
+  ///
+  /// * [int] page:
+  ///
+  /// * [int] pageSize:
+  Future<Response> listFreeWatchesWithHttpInfo({ String? status, String? source_, String? site, String? torrentId, String? q, int? page, int? pageSize, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/free-watches';
+
+    // ignore: prefer_final_locals
+    Object? postBody;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    if (status != null) {
+      queryParams.addAll(_queryParams('', 'status', status));
+    }
+    if (source_ != null) {
+      queryParams.addAll(_queryParams('', 'source', source_));
+    }
+    if (site != null) {
+      queryParams.addAll(_queryParams('', 'site', site));
+    }
+    if (torrentId != null) {
+      queryParams.addAll(_queryParams('', 'torrent_id', torrentId));
+    }
+    if (q != null) {
+      queryParams.addAll(_queryParams('', 'q', q));
+    }
+    if (page != null) {
+      queryParams.addAll(_queryParams('', 'page', page));
+    }
+    if (pageSize != null) {
+      queryParams.addAll(_queryParams('', 'page_size', pageSize));
+    }
+
+    const contentTypes = <String>[];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'GET',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 等免费的记录（新建的在前）与各状态的条数；`/meta` 的 features 含 free_watch 时才有
+  ///
+  /// Parameters:
+  ///
+  /// * [String] status:
+  ///
+  /// * [String] source_:
+  ///   登记来源：manual 网页单条（含以前没有来源的记录）、batch 网页多选、app App API、search 搜索订阅
+  ///
+  /// * [String] site:
+  ///   站点（不分大小写）
+  ///
+  /// * [String] torrentId:
+  ///
+  /// * [String] q:
+  ///
+  /// * [int] page:
+  ///
+  /// * [int] pageSize:
+  Future<AppFreeWatchPage?> listFreeWatches({ String? status, String? source_, String? site, String? torrentId, String? q, int? page, int? pageSize, Future<void>? abortTrigger, }) async {
+    final response = await listFreeWatchesWithHttpInfo(status: status, source_: source_, site: site, torrentId: torrentId, q: q, page: page, pageSize: pageSize, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppFreeWatchPage',) as AppFreeWatchPage;
 
     }
     return null;
@@ -3380,6 +3639,64 @@ class AppApi {
     return null;
   }
 
+  /// 手动恢复一个已触发的站点（可选同时开始保护暂停的种子）；没触发回 409
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [String] site (required):
+  ///
+  /// * [AppGuardResume] appGuardResume:
+  Future<Response> resumeRatioGuardWithHttpInfo(String site, { AppGuardResume? appGuardResume, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/guard/{site}/resume'
+      .replaceAll('{site}', site);
+
+    // ignore: prefer_final_locals
+    Object? postBody = appGuardResume;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    const contentTypes = <String>['application/json'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 手动恢复一个已触发的站点（可选同时开始保护暂停的种子）；没触发回 409
+  ///
+  /// Parameters:
+  ///
+  /// * [String] site (required):
+  ///
+  /// * [AppGuardResume] appGuardResume:
+  Future<AppGuardResumeResult?> resumeRatioGuard(String site, { AppGuardResume? appGuardResume, Future<void>? abortTrigger, }) async {
+    final response = await resumeRatioGuardWithHttpInfo(site, appGuardResume: appGuardResume, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppGuardResumeResult',) as AppGuardResumeResult;
+
+    }
+    return null;
+  }
+
   /// 重新整理一条整理记录对应的种子（多半是失败的那条）
   ///
   /// Note: This method returns the HTTP [Response].
@@ -4121,6 +4438,73 @@ class AppApi {
     // FormatException when trying to decode an empty string.
     if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
       return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppPurgeScan',) as AppPurgeScan;
+
+    }
+    return null;
+  }
+
+  /// 把一段录音交给服务端配的 Voltip 识别成文字（状态里 voice 为真时才有用；Voltip 的地址与令牌只在服务端）
+  ///
+  /// 请求体是 16 kHz 单声道 16 位的 WAV，最多 20 MB；经远程中继时一次请求最多 16 MB，App 最长录 5 分钟（约 9.6 MB）。 没配语音输入回 409 voice_disabled；不是 WAV 或识别语言不对回 400；太大回 413 too_large；Voltip 连不上或出错回 502 upstream。
+  ///
+  /// Note: This method returns the HTTP [Response].
+  ///
+  /// Parameters:
+  ///
+  /// * [MultipartFile] body (required):
+  ///
+  /// * [String] language:
+  ///   识别语言（zh、en 这样的代码，或者 auto）；不给时用服务端设置里的
+  Future<Response> transcribeAssistantVoiceWithHttpInfo(MultipartFile body, { String? language, Future<void>? abortTrigger, }) async {
+    // ignore: prefer_const_declarations
+    final path = r'/assistant/transcribe';
+
+    // ignore: prefer_final_locals
+    Object? postBody = body;
+
+    final queryParams = <QueryParam>[];
+    final headerParams = <String, String>{};
+    final formParams = <String, String>{};
+
+    if (language != null) {
+      queryParams.addAll(_queryParams('', 'language', language));
+    }
+
+    const contentTypes = <String>['audio/wav'];
+
+
+    return apiClient.invokeAPI(
+      path,
+      'POST',
+      queryParams,
+      postBody,
+      headerParams,
+      formParams,
+      contentTypes.isEmpty ? null : contentTypes.first,
+      abortTrigger: abortTrigger,
+    );
+  }
+
+  /// 把一段录音交给服务端配的 Voltip 识别成文字（状态里 voice 为真时才有用；Voltip 的地址与令牌只在服务端）
+  ///
+  /// 请求体是 16 kHz 单声道 16 位的 WAV，最多 20 MB；经远程中继时一次请求最多 16 MB，App 最长录 5 分钟（约 9.6 MB）。 没配语音输入回 409 voice_disabled；不是 WAV 或识别语言不对回 400；太大回 413 too_large；Voltip 连不上或出错回 502 upstream。
+  ///
+  /// Parameters:
+  ///
+  /// * [MultipartFile] body (required):
+  ///
+  /// * [String] language:
+  ///   识别语言（zh、en 这样的代码，或者 auto）；不给时用服务端设置里的
+  Future<AppTranscript?> transcribeAssistantVoice(MultipartFile body, { String? language, Future<void>? abortTrigger, }) async {
+    final response = await transcribeAssistantVoiceWithHttpInfo(body, language: language, abortTrigger: abortTrigger,);
+    if (response.statusCode >= HttpStatus.badRequest) {
+      throw ApiException(response.statusCode, await _decodeBodyBytes(response));
+    }
+    // When a remote server returns no body with a status of 204, we shall not decode it.
+    // At the time of writing this, `dart:convert` will throw an "Unexpected end of input"
+    // FormatException when trying to decode an empty string.
+    if (response.body.isNotEmpty && response.statusCode != HttpStatus.noContent) {
+      return await apiClient.deserializeAsync(await _decodeBodyBytes(response), 'AppTranscript',) as AppTranscript;
 
     }
     return null;

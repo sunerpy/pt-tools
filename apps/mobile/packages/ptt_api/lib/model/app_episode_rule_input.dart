@@ -16,6 +16,7 @@ class AppEpisodeRuleInput {
     this.group,
     required this.mode,
     this.offset,
+    this.crossSeason,
     this.note,
   });
 
@@ -41,6 +42,15 @@ class AppEpisodeRuleInput {
   ///
   int? offset;
 
+  /// mode 是 offset 时用：这个组跨季接着编号（例如第 2 季第 1 集写成 S01E171），offset 要小于 0，追第 1 季、选了剧集组的追剧不能用；不给是否
+  ///
+  /// Please note: This property should have been non-nullable! Since the specification file
+  /// does not include a default value (using the "default:" property), however, the generated
+  /// source code must fall back to having a nullable type.
+  /// Consider adding a "default:" property in the specification file to hide this note.
+  ///
+  bool? crossSeason;
+
   ///
   /// Please note: This property should have been non-nullable! Since the specification file
   /// does not include a default value (using the "default:" property), however, the generated
@@ -54,6 +64,7 @@ class AppEpisodeRuleInput {
     other.group == group &&
     other.mode == mode &&
     other.offset == offset &&
+    other.crossSeason == crossSeason &&
     other.note == note;
 
   @override
@@ -62,10 +73,11 @@ class AppEpisodeRuleInput {
     (group == null ? 0 : group!.hashCode) +
     (mode.hashCode) +
     (offset == null ? 0 : offset!.hashCode) +
+    (crossSeason == null ? 0 : crossSeason!.hashCode) +
     (note == null ? 0 : note!.hashCode);
 
   @override
-  String toString() => 'AppEpisodeRuleInput[group=$group, mode=$mode, offset=$offset, note=$note]';
+  String toString() => 'AppEpisodeRuleInput[group=$group, mode=$mode, offset=$offset, crossSeason=$crossSeason, note=$note]';
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{};
@@ -79,6 +91,11 @@ class AppEpisodeRuleInput {
       json[r'offset'] = this.offset;
     } else {
       json[r'offset'] = null;
+    }
+    if (this.crossSeason != null) {
+      json[r'cross_season'] = this.crossSeason;
+    } else {
+      json[r'cross_season'] = null;
     }
     if (this.note != null) {
       json[r'note'] = this.note;
@@ -108,6 +125,7 @@ class AppEpisodeRuleInput {
         group: mapValueOfType<String>(json, r'group'),
         mode: AppEpisodeRuleInputModeEnum.fromJson(json[r'mode'])!,
         offset: mapValueOfType<int>(json, r'offset'),
+        crossSeason: mapValueOfType<bool>(json, r'cross_season'),
         note: mapValueOfType<String>(json, r'note'),
       );
     }

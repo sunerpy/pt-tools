@@ -41,33 +41,44 @@ var AudiencesDefinition = &v2.SiteDefinition{
 			"name": {
 				Selector: []string{"a[href*='userdetails.php'][class*='Name']", "#info_block a[href*='userdetails.php']", "h1 .nowrap b"},
 			},
+			// #1065：新版按整行标签取相邻的数值，旧版在同一个「传输」单元格里按标签取值。
 			"uploaded": {
-				Selector: []string{"td.rowhead:contains('传输') + td", "td.rowhead:contains('Transfer') + td"},
-				Attr:     "html",
+				Selector: []string{
+					`.ud-row__label:matches(^\s*上传量\s*$) + .ud-row__value`,
+					"td.rowhead:contains('传输') + td", "td.rowhead:contains('Transfer') + td",
+				},
+				Attr: "html",
 				Filters: []v2.Filter{
-					{Name: "regex", Args: []any{`<strong>上传量</strong>[：:\s]*([\d.,]+\s*[KMGTP]?i?B)`}},
+					{Name: "regex", Args: []any{`(?:^|<strong>上传量</strong>)[：:\s]*([\d.,]+\s*[KMGTP]?i?B)`}},
 					{Name: "parseSize"},
 				},
 			},
 			"downloaded": {
-				Selector: []string{"td.rowhead:contains('传输') + td", "td.rowhead:contains('Transfer') + td"},
-				Attr:     "html",
+				Selector: []string{
+					`.ud-row__label:matches(^\s*下载量\s*$) + .ud-row__value`,
+					"td.rowhead:contains('传输') + td", "td.rowhead:contains('Transfer') + td",
+				},
+				Attr: "html",
 				Filters: []v2.Filter{
-					{Name: "regex", Args: []any{`<strong>下载量</strong>[：:\s]*([\d.,]+\s*[KMGTP]?i?B)`}},
+					{Name: "regex", Args: []any{`(?:^|<strong>下载量</strong>)[：:\s]*([\d.,]+\s*[KMGTP]?i?B)`}},
 					{Name: "parseSize"},
 				},
 			},
 			"ratio": {
-				Selector: []string{"td.rowhead:contains('传输') + td", "#info_block"},
-				Attr:     "html",
+				Selector: []string{
+					`.ud-row:has(.ud-row__label:matches(^\s*分享率\s*$))`,
+					"td.rowhead:contains('传输') + td", "#info_block",
+				},
 				Filters: []v2.Filter{
-					{Name: "regex", Args: []any{`(?:分享率|Ratio)(?:</strong>)?[：:\s]*(?:<font[^>]*>)?([\d.,]+|∞|Inf)`}},
+					{Name: "regex", Args: []any{`(?:分享率|Ratio)[：:\s]*([\d.,]+|∞|Inf|无限|無限)`}},
+					{Name: "regexReplace", Args: []any{`^(?:∞|Inf|无限|無限)$`, v2.InfiniteRatio}},
 					{Name: "parseNumber"},
 				},
 			},
 			"levelName": {
-				Selector: []string{"td.rowhead:contains('等级') + td img", "td.rowhead:contains('Class') + td img"},
-				Attr:     "title",
+				Selector: []string{".ud-class", "td.rowhead:contains('等级') + td", "td.rowhead:contains('Class') + td"},
+				Attr:     "html",
+				Filters:  []v2.Filter{{Name: "regex", Args: []any{`(?:<b\b[^>]*>|<img\b[^>]*\btitle=")([^<"]+)`}}},
 			},
 			"bonus": {
 				Selector: []string{"#info_block"},
@@ -78,8 +89,8 @@ var AudiencesDefinition = &v2.SiteDefinition{
 				},
 			},
 			"joinTime": {
-				Selector: []string{"td.rowhead:contains('加入日期') + td", "td.rowhead:contains('Join') + td"},
-				Filters:  []v2.Filter{{Name: "split", Args: []any{" (", 0}}, {Name: "parseTime"}},
+				Selector: []string{".ud-hero__meta > span:contains('加入日期')", "td.rowhead:contains('加入日期') + td", "td.rowhead:contains('Join') + td"},
+				Filters:  []v2.Filter{{Name: "regex", Args: []any{`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`}}, {Name: "parseTime"}},
 			},
 			"seeding": {
 				Selector: []string{"#info_block"},

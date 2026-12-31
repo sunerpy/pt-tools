@@ -73,7 +73,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
   { name: "list_tasks", write: false, desc: "推送记录：RSS、订阅、App 与 MCP 推过的种子" },
   { name: "list_downloader_torrents", write: false, desc: "下载器里的种子，分页，可以按状态筛选" },
   { name: "get_downloader_stats", write: false, desc: "各台下载器的速度、累计量与剩余空间" },
-  { name: "search_torrents", write: false, desc: "在已启用的站点上搜索种子" },
+  { name: "search_torrents", write: false, desc: "在已启用的站点上搜索种子（M-Team 可搜成人区）" },
   {
     name: "get_site_userinfo",
     write: false,

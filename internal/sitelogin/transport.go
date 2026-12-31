@@ -35,10 +35,12 @@ func (HTTPTransport) FetchUserInfo(ctx context.Context, def *v2.SiteDefinition, 
 		err = v2.IgnorePartial(info, err)
 		result, _ := classifyNexusPHPResult(info, err, clock, ProbeSourceHTTPCookie)
 		return withNexusPHPAccessFallback(result, info, err, clock), nil
-	case v2.SchemaHDDolby, v2.SchemaIPTorrents:
-		// IPTorrents 的驱动从资料页「Last seen」取最近访问时间，取不到就是解析失败，不用 NexusPHP 的按探测时间兜底
+	case v2.SchemaHDDolby, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaTTG:
+		// IPTorrents 的驱动从资料页「Last seen」、FireFly（Star-space）的驱动从用户详情页「最近访问」、TTG 的驱动从
+		// 用户详情页「上次访问」取最近访问时间，取不到就是解析失败，不用 NexusPHP 的按探测时间兜底
 		return ProbeNexusPHP(ctx, site, clock, ProbeSourceHTTPCookie)
-	case v2.SchemaRousi:
+	case v2.SchemaRousi, v2.SchemaPigGo:
+		// 猪猪的驱动用存取令牌读实验室接口的 /me：接口给了最近访问时间才算探测成功，不按探测时间兜底
 		return ProbeNexusPHP(ctx, site, clock, ProbeSourceHTTPAPIKey)
 	case v2.SchemaMTorrent:
 		return ProbeMTorrent(ctx, site, clock)
@@ -61,10 +63,10 @@ func ClassifyUserInfo(def *v2.SiteDefinition, info v2.UserInfo, err error, clock
 	case v2.SchemaNexusPHP:
 		result, _ := classifyNexusPHPResult(info, err, clock, ProbeSourceHTTPCookie)
 		return withNexusPHPAccessFallback(result, info, err, clock)
-	case v2.SchemaHDDolby, v2.SchemaIPTorrents:
+	case v2.SchemaHDDolby, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaTTG:
 		result, _ := classifyNexusPHPResult(info, err, clock, ProbeSourceHTTPCookie)
 		return result
-	case v2.SchemaRousi:
+	case v2.SchemaRousi, v2.SchemaPigGo:
 		result, _ := classifyNexusPHPResult(info, err, clock, ProbeSourceHTTPAPIKey)
 		return result
 	case v2.SchemaMTorrent:

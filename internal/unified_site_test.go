@@ -862,3 +862,21 @@ func TestUnifiedSiteImpl_RateLimiter_ContextCanceled(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+// RSS 取详情访问的地址（#1001）：选了首选地址用它，没选时照旧（站点设置里的地址，再是站点定义的第一个地址）。
+func TestDetailBaseURL_PreferredURL(t *testing.T) {
+	db := setupUnifiedDB(t)
+	store := core.NewConfigStore(db)
+	require.NoError(t, store.UpsertSiteWithRSS("gtkpw", models.SiteConfig{
+		Enabled: boolPtrUS(true), AuthMethod: "cookie", Cookie: "c=1", PreferredURL: "https://t.myaltbox.com",
+	}))
+	cfg, err := store.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "https://t.myaltbox.com/", detailBaseURL("gtkpw", cfg.Sites["gtkpw"]))
+
+	require.NoError(t, store.UpsertSiteWithRSS("gtkpw", models.SiteConfig{Enabled: boolPtrUS(true), AuthMethod: "cookie", Cookie: "c=1"}))
+	cfg, err = store.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "https://pt.gtkpw.xyz/", detailBaseURL("gtkpw", cfg.Sites["gtkpw"]), "没选时用站点定义的第一个地址")
+	assert.Equal(t, "https://api.m-team.cc", detailBaseURL("mteam", models.SiteConfig{APIUrl: "https://api.m-team.cc"}))
+}

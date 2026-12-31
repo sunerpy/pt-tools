@@ -579,38 +579,6 @@ func (m *SessionManager) ResetLoginCount(siteID string) {
 	}
 }
 
-// HandleQBittorrentAuthWithRequests handles QBittorrent 403 responses using requests library
-func HandleQBittorrentAuthWithRequests(ctx context.Context, baseURL, username, password string) (string, error) {
-	// QBittorrent login endpoint
-	loginURL := baseURL + "/api/v2/auth/login"
-
-	opts := []requests.RequestOption{
-		requests.WithContext(ctx),
-		requests.WithQueryParams(map[string]string{
-			"username": username,
-			"password": password,
-		}),
-	}
-
-	resp, err := requests.Post(loginURL, nil, opts...)
-	if err != nil {
-		return "", fmt.Errorf("login request: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("login failed: HTTP %d", resp.StatusCode)
-	}
-
-	// Extract SID cookie from response
-	for _, cookie := range resp.Cookies {
-		if cookie.Name == "SID" {
-			return cookie.Value, nil
-		}
-	}
-
-	return "", fmt.Errorf("no SID cookie in response")
-}
-
 // HandleTransmissionSession handles Transmission 409 responses by extracting session ID
 func HandleTransmissionSession(resp *http.Response) string {
 	return resp.Header.Get("X-Transmission-Session-Id")

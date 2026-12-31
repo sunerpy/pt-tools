@@ -1,13 +1,16 @@
 package subscribe
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/sunerpy/pt-tools/internal/media/organize"
+	"gorm.io/gorm"
+
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/models"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
@@ -16,19 +19,18 @@ import (
 // 也不去找别的种子（2026-11-09 刷流的季包被认领成第 54 集的来源，几小时后删了）。现在连着 vanishGrace 都看不到就判失败，
 // 这几集马上重新算缺的，这个订阅马上搜一次。
 //
-// 再推过一次、还在下载器里的种子（见 repush.go）以前整理过，整理入库的定期补查不再看它，只靠下载完成的事件整理；事件丢了、
-// 或者在下载器算出新的进度以前就发了，这几集就一直不入库。所以这样的种子在下载器里下完了、过了 vanishGrace 还没有新的
-// 整理记录时，订阅自己让整理入库整理一次（每个种子每 reorgEvery 最多一次）。
+// 还在下载器里的种子顺带看下完了没有：下完了、还没整理入库的由订阅自己让整理入库整理（见 downloaded.go）。
 
 // vanishGrace 是下载中的订阅种子在下载器里连着看不到多久才判失败：下载器一时列不全（刚重启、刚推送）的不判。
+// 推送（或再推）以后过了这么久还没有整理记录、在下载器里已经下完的种子，订阅自己让整理入库整理。
 const vanishGrace = 10 * time.Minute
 
-// reorgEvery 是订阅让整理入库整理同一个再推过的种子的最短间隔。
+// reorgEvery 是订阅让整理入库整理同一个下完了的种子的最短间隔。
 const reorgEvery = time.Hour
 
 // dropVanished 把下载器里已经没有了的下载中的订阅种子判成失败（rows 是这一拍刷新以前读到的下载中的种子；
 // 刷新时已经标成入库或失败的，条件更新不会再改）。下载器列不出来、列出来是空的不判；第一次看不到时只记下时间，
-// 连着 vanishGrace 都看不到、记录也已经记下 vanishGrace 以上才判。
+// 连着 vanishGrace 都看不到、记录也已经记下 vanishGrace 以上才判。还在下载器里的看下完了没有（见 watchDownloaded）。
 func (s *Service) dropVanished(ctx context.Context, rows []models.MediaSubscriptionTorrent) {
 	if s.cfg.Downloaders == nil {
 		return
@@ -52,16 +54,26 @@ func (s *Service) dropVanished(ctx context.Context, rows []models.MediaSubscript
 		}
 		if dt, found := have[strings.ToLower(t.InfoHash)]; found {
 			s.forgetGone(t.ID)
-			if t.RepushedAt != nil && dt.Progress >= 1 {
-				s.organizeRepushed(ctx, t, now)
-			}
+			s.watchDownloaded(ctx, t, dt, now)
+			continue
+		}
+		// 推送前辅种（#933）：往这台下载器加它的辅种任务还在排队、校验时下载器里还没有这个种子，不判失败；
+		// 订阅改为辅种的种子辅种没成时说明写辅种（别的入口以前留下的辅种记录不算）
+		st := ptinternal.PushReseedStateOf(ctx, ptinternal.PushReseedKey{Site: t.SiteName, Hash: t.InfoHash})
+		ours := st.DownloaderID == t.DownloaderID
+		if st.Result == "active" && ours {
+			s.forgetGone(t.ID)
 			continue
 		}
 		first := s.noteGone(t.ID, now)
 		if now.Sub(first) < vanishGrace || now.Sub(laterOf(t.CreatedAt, t.UpdatedAt)) < vanishGrace {
 			continue
 		}
-		s.failVanished(ctx, t, now)
+		why := ""
+		if t.Reseeded && st.Result == "failed" && ours {
+			why = cmp.Or(st.Message, "辅种没成") // 也包括借用别的入口进行中的辅种任务的
+		}
+		s.failVanished(ctx, t, now, why)
 	}
 	s.goneMu.Lock()
 	for id := range s.gone {
@@ -90,39 +102,6 @@ func (s *Service) presentHashes(ctx context.Context, dlID uint) map[string]downl
 	return have
 }
 
-// organizeRepushed 让整理入库整理一个再推过一次、在下载器里已经下完的订阅种子：再推以后过了 vanishGrace、
-// 还没有新的整理记录，离订阅上次让它整理也过了 reorgEvery。按订阅的条目与媒体库整理（和「重新整理」一样），
-// 已经整理好的文件不动；整理出新的记录以后，下一拍的刷新把这个种子标成已入库。
-func (s *Service) organizeRepushed(ctx context.Context, t *models.MediaSubscriptionTorrent, now time.Time) {
-	if s.cfg.Organizer == nil || t.InfoHash == "" || now.Sub(*t.RepushedAt) < vanishGrace {
-		return
-	}
-	if hist, err := s.historyFor(ctx, t); err != nil || len(hist) > 0 {
-		return
-	}
-	s.goneMu.Lock()
-	last, tried := s.reorg[t.ID]
-	if tried && now.Sub(last) < reorgEvery {
-		s.goneMu.Unlock()
-		return
-	}
-	s.reorg[t.ID] = now
-	s.goneMu.Unlock()
-	sub, err := s.subRow(ctx, t.SubscriptionID)
-	if err != nil {
-		return
-	}
-	// 自动补整理（Auto）：已整理的文件条目与订阅的不同时也不换，只有用户自己点的整理才换
-	res, err := s.cfg.Organizer.Organize(ctx, organize.Request{
-		DownloaderID: t.DownloaderID, Hash: t.InfoHash, MediaType: sub.MediaType, TMDBID: sub.TMDBID, LibraryID: sub.LibraryID, Auto: true,
-	})
-	if err != nil {
-		s.cfg.Logger.Warnf("[订阅] 再下的「%s」下完了还没整理入库，让整理入库整理没有成功: %v", t.Title, err)
-		return
-	}
-	s.cfg.Logger.Infof("[订阅] 再下的「%s」下完了还没整理入库，让整理入库整理了一次：%s", t.Title, organizeText(res))
-}
-
 // noteGone 记下种子第一次看不到的时间（已经记过的不改），返回第一次看不到的时间。
 func (s *Service) noteGone(id uint, now time.Time) time.Time {
 	s.goneMu.Lock()
@@ -141,17 +120,23 @@ func (s *Service) forgetGone(id uint) {
 }
 
 // failVanished 把一个已经不在下载器里的下载中的订阅种子判成失败；判成了的话订阅马上搜一次（追剧记一条运行记录）。
-func (s *Service) failVanished(ctx context.Context, t *models.MediaSubscriptionTorrent, now time.Time) {
+// reseedWhy 不为空时这个种子是推送前辅种（#933）加的、辅种没成：说明写辅种的原因。
+func (s *Service) failVanished(ctx context.Context, t *models.MediaSubscriptionTorrent, now time.Time, reseedWhy string) {
 	eps := "这些集"
 	if list := rowEpisodes(*t); len(list) > 0 {
 		eps = episodesText(list)
 	}
-	res := s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscriptionTorrent{}).
-		Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDownloading).
-		Updates(map[string]any{
-			"status": models.MediaSubTorrentFailed, "message": truncate("种子已经不在下载器里了（被删掉了），"+eps+"重新算缺的", 1024),
-			"updated_at": now,
+	rowMsg := "种子已经不在下载器里了（被删掉了），" + eps + "重新算缺的"
+	q := s.cfg.DB.WithContext(ctx).Where("id = ? AND status = ?", t.ID, models.MediaSubTorrentDownloading)
+	var res *gorm.DB
+	if reseedWhy != "" {
+		// 辅种没成：这一行删掉，这个种子不再被它挡住，下次搜索照常推送（推送前辅种不再找原种子）；原因写进这次运行
+		res = q.Delete(&models.MediaSubscriptionTorrent{})
+	} else {
+		res = q.Model(&models.MediaSubscriptionTorrent{}).Updates(map[string]any{
+			"status": models.MediaSubTorrentFailed, "message": truncate(rowMsg, 1024), "updated_at": now,
 		})
+	}
 	if res.Error != nil {
 		s.cfg.Logger.Warnf("[订阅] 标记不在下载器里的种子 %s 失败: %v", t.Title, res.Error)
 		return
@@ -165,6 +150,9 @@ func (s *Service) failVanished(ctx context.Context, t *models.MediaSubscriptionT
 		what = "认领的" + what
 	}
 	msg := fmt.Sprintf("%s已经不在下载器里了（可能被刷流或手动删掉），%s重新算缺的，马上重新找", what, eps)
+	if reseedWhy != "" {
+		msg = fmt.Sprintf("%s辅种没成（%s），%s重新算缺的，马上重新找", what, reseedWhy, eps)
+	}
 	s.cfg.Logger.Infof("[订阅] %s", msg)
 	sub, err := s.subRow(ctx, t.SubscriptionID)
 	if err != nil || sub.Status != models.MediaSubActive {

@@ -90,6 +90,7 @@ func TestCmdWeb_StartsWithDisabledChatOps(t *testing.T) {
 	require.NotNil(t, bs, "bootstrap must return non-nil result")
 	require.NotNil(t, bs.Deps(), "ChatOpsDeps must be populated")
 	assert.NotNil(t, bs.Deps().FeishuRegister, "扫码一键创建要接上飞书 SDK（feishuapp.RegisterApp）")
+	assert.NotNil(t, bs.Deps().WeComRegister, "企业微信扫码创建应接上 wecomaibot.RegisterBot")
 
 	// Channels map is empty (no enabled confs).
 	assert.Equal(t, 0, bs.ChannelCount(), "expected zero initialized channels")
@@ -308,4 +309,16 @@ func TestRunChatOpsChannelReloader_ReloadError(t *testing.T) {
 	require.NoError(t, publishNotificationConfigChanged())
 	waitBriefly()
 	cancel()
+}
+
+// 回复带上入站消息的 MessageID（放进 OriginalMessageID）：企业微信智能机器人要用回调的 req_id 发回复帧。
+func TestLiveNotifyManager_Reply_CarriesMessageID(t *testing.T) {
+	global.InitLogger(zap.NewNop())
+	ch := &stubNotifyChannel{}
+	m := newLiveNotifyManager(map[uint]notify.Channel{8: ch})
+	msg := notify.InboundMessage{ChannelType: "wecom_aibot", SourceConfID: 8, ChatID: "zhangsan", ChannelUserID: "zhangsan", MessageType: "private", MessageID: "req-1"}
+
+	require.NoError(t, m.Reply(context.Background(), msg, chatops.Reply{Text: "pong"}))
+	require.Len(t, ch.recorded, 1)
+	assert.Equal(t, "req-1", ch.recorded[0].OriginalMessageID)
 }

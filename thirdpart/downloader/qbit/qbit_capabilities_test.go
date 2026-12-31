@@ -3,6 +3,7 @@ package qbit
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -69,20 +70,110 @@ func TestQbitEditTracker(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/api/v2/torrents/editTracker", r.URL.Path)
 		require.NoError(t, r.ParseForm())
-		form = map[string]string{"hash": r.Form.Get("hash"), "origUrl": r.Form.Get("origUrl"), "newUrl": r.Form.Get("newUrl")}
+		form = map[string]string{"hash": r.Form.Get("hash"), "origUrl": r.Form.Get("origUrl"), "url": r.Form.Get("url"), "newUrl": r.Form.Get("newUrl")}
 		w.WriteHeader(status)
 	}))
 	defer srv.Close()
 
 	c := coverageTestClient(srv.URL, false)
 	require.NoError(t, c.EditTracker(context.Background(), "abc", "https://old/announce", "https://new/announce"))
-	assert.Equal(t, map[string]string{"hash": "abc", "origUrl": "https://old/announce", "newUrl": "https://new/announce"}, form)
+	assert.Equal(t, map[string]string{"hash": "abc", "origUrl": "https://old/announce", "url": "https://old/announce", "newUrl": "https://new/announce"}, form,
+		"原地址两个名字都传：5.1 及以前认 origUrl，5.2 起认 url")
 
 	status = http.StatusConflict
 	err := c.EditTracker(context.Background(), "abc", "https://old/announce", "https://new/announce")
 	assert.ErrorIs(t, err, downloader.ErrTrackerNotFound)
 
+	// 别的不是 2xx 的回应（如参数不对的 400、下载器出错的 500）照常报失败，带上状态码
+	for _, code := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		status = code
+		err = c.EditTracker(context.Background(), "abc", "https://old/announce", "https://new/announce")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), fmt.Sprintf("HTTP %d", code))
+		assert.NotErrorIs(t, err, downloader.ErrTrackerNotFound)
+	}
+
 	assert.Error(t, c.EditTracker(context.Background(), "abc", "", "https://new/announce"), "地址不能为空")
+}
+
+// editTrackerServer 按 qBittorrent 的 torrents/editTracker 回应（照 release-5.1.4 与 release-5.2.0 起的源码）：
+// 5.1 及以前必需参数是 hash、origUrl、newUrl，成功回 200；5.2 起原地址参数改名为 url（WebAPI 2.13.0，#22963），
+// 成功回 204。必需参数缺了回 400。原地址不在种子里、新地址已经在种子里回 409；种子不存在回 404。
+func editTrackerServer(t *testing.T, v52 bool, trackers map[string][]string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v2/torrents/editTracker", r.URL.Path)
+		require.NoError(t, r.ParseForm())
+		origKey, okCode := "origUrl", http.StatusOK
+		required := []string{"hash", "origUrl", "newUrl"}
+		if v52 {
+			origKey, okCode = "url", http.StatusNoContent
+			required = []string{"hash", "url"}
+		}
+		for _, k := range required {
+			if _, has := r.Form[k]; !has {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte("Missing required parameters"))
+				return
+			}
+		}
+		list, ok := trackers[r.Form.Get("hash")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		orig, next := r.Form.Get(origKey), r.Form.Get("newUrl")
+		at := -1
+		for i, u := range list {
+			if u == next {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("New tracker URL already exists"))
+				return
+			}
+			if u == orig {
+				at = i
+			}
+		}
+		if at < 0 {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte("Tracker not found"))
+			return
+		}
+		list[at] = next
+		w.WriteHeader(okCode)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// 批量替换 tracker 在 qBittorrent 5.2 及以后失败（#1004：原地址参数改名为 url，只传 origUrl 回 400）：两个名字都传，
+// 新旧版本都能改；5.2 起成功回 204，版本探测没成（按旧版处理）时也算成功。
+func TestQbitEditTrackerAcrossVersions(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		v52  bool
+		// detected 是客户端探测到了 5.2 以后的版本（没探测成时按旧版处理）
+		detected bool
+	}{
+		{name: "5.1 及以前", v52: false, detected: false},
+		{name: "5.2 及以后", v52: true, detected: true},
+		{name: "5.2 及以后，版本没探测成", v52: true, detected: false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			trackers := map[string][]string{"abc": {"https://old/announce?passkey=x", "udp://other:80/announce"}}
+			cl := coverageTestClient(editTrackerServer(t, c.v52, trackers).URL, c.detected)
+
+			require.NoError(t, cl.EditTracker(context.Background(), "abc", "https://old/announce?passkey=x", "https://new/announce?passkey=x"))
+			assert.Equal(t, []string{"https://new/announce?passkey=x", "udp://other:80/announce"}, trackers["abc"])
+
+			err := cl.EditTracker(context.Background(), "abc", "https://gone/announce", "https://new2/announce")
+			assert.ErrorIs(t, err, downloader.ErrTrackerNotFound, "原地址不在种子里")
+			err = cl.EditTracker(context.Background(), "abc", "udp://other:80/announce", "https://new/announce?passkey=x")
+			assert.ErrorIs(t, err, downloader.ErrTrackerNotFound, "新地址已经在种子里")
+			err = cl.EditTracker(context.Background(), "missing", "https://old/announce", "https://new/announce")
+			assert.ErrorIs(t, err, downloader.ErrTorrentNotFound)
+		})
+	}
 }
 
 func TestQbitGetTorrentTrackersContext(t *testing.T) {

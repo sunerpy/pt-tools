@@ -17,6 +17,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/recognize"
 	"github.com/sunerpy/pt-tools/internal/media/subscribe"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 	"github.com/sunerpy/pt-tools/internal/reseed"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
@@ -55,7 +56,7 @@ var globalFields = []string{
 	"max_retry", "cleanup_enabled", "cleanup_interval_min", "cleanup_scope", "cleanup_scope_tags", "cleanup_remove_data",
 	"cleanup_condition_mode", "cleanup_max_seed_time_h", "cleanup_min_ratio", "cleanup_max_inactive_h",
 	"cleanup_slow_seed_time_h", "cleanup_slow_max_ratio", "cleanup_del_free_expired", "cleanup_disk_protect",
-	"cleanup_emergency", "cleanup_min_disk_space_gb", "cleanup_protect_dl", "cleanup_protect_hr", "cleanup_min_retain_h",
+	"cleanup_emergency", "cleanup_min_disk_space_gb", "brush_disk_headroom_gb", "cleanup_protect_dl", "cleanup_protect_hr", "cleanup_min_retain_h",
 	"cleanup_protect_tags", "free_end_advance_minutes", "default_filter_mode", "peer_ratio_enabled",
 	"peer_ratio_max_sl", "peer_ratio_remove_data",
 }
@@ -87,7 +88,9 @@ func (s *Server) configResources() []*configResource {
 				"id", "created_at", "updated_at", "attendance_window_start", "attendance_window_end", "attendance_ai_enabled",
 				"attendance_vision_model", "attendance_notify_enabled", "attendance_notify_channel_ids", "daily_report_enabled",
 				"daily_report_time", "daily_report_channel_ids", "daily_report_scope", "dead_torrent_scan_enabled", "dead_torrent_scan_interval_h",
-				"dead_torrent_scan_channel_ids",
+				"dead_torrent_scan_channel_ids", "task_record_retention_days", "ratio_guard_enabled", "ratio_guard_billable_enabled",
+				"ratio_guard_billable_gib", "ratio_guard_ratio_drop_enabled", "ratio_guard_ratio_drop_pct", "ratio_guard_window_h",
+				"ratio_guard_interval_min", "ratio_guard_channel_ids",
 			},
 			Hints: map[string]string{
 				"default_filter_mode":      "auto_free（免费的自动下、命中规则的也下）、filter_only（只下命中规则的）、free_only（只下来得及下完的免费种子）",
@@ -99,6 +102,7 @@ func (s *Server) configResources() []*configResource {
 				"peer_ratio_max_sl":        "做种人数比下载人数的上限（S/L），超过算竞争度过高；最小 1",
 				"peer_ratio_remove_data":   "true 删除（连不连数据跟着 cleanup_remove_data），false 只暂停",
 				"cleanup_emergency":        "剩余空间低于 cleanup_min_disk_space_gb 时按优先级多删种子腾空间；要开着 cleanup_disk_protect",
+				"brush_disk_headroom_gb":   "刷流在 cleanup_min_disk_space_gb 之外再留出的空间（GB，0–10000，默认 30），只给追剧、RSS、手动推送等用；要开着 cleanup_disk_protect",
 			},
 			Labels: map[string]string{
 				// 和网页「全局设置」上的叫法一样
@@ -109,6 +113,7 @@ func (s *Server) configResources() []*configResource {
 				"cleanup_enabled": "自动删种", "cleanup_remove_data": "删种时删数据",
 				"free_end_advance_minutes": "免费期结束前提前处理（分钟）", "default_filter_mode": "默认下载模式", "peer_ratio_enabled": "做种竞争度",
 				"peer_ratio_max_sl": "S/L 上限", "peer_ratio_remove_data": "竞争度超标时删除", "cleanup_emergency": "空间低于下限时紧急清理",
+				"brush_disk_headroom_gb": "刷流额外保留空间（GB）",
 			},
 			Impact: []string{
 				impactReload,
@@ -142,17 +147,52 @@ func (s *Server) configResources() []*configResource {
 			Hints: map[string]string{"interval_hours": "6–168", "channel_ids": "开启时至少一个通知通道"},
 		},
 		{
+			Name: "ratio_guard", Title: "分享率保护", Kind: configObject, Path: "/api/ratio-guard/settings", SetMethod: http.MethodPut,
+			Desc: "站点的计费下载量比 pt-tools 预计的多出阈值（计费下载异常），或扣掉可解释的下载以后分享率异常下降时，" +
+				"停止这个站点的刷流、RSS、等免费、订阅与手动推送等全部新增下载，暂停它在下载器里还在下载的种子并通知；" +
+				"触发以后只能手动恢复（网页、App 或 ChatOps 的 /guard resume），这里改不了已触发的状态。单个站点关掉保护在 sites 的 ratio_guard_disabled。",
+			Fields: jsonFields[core.RatioGuardSettings](), Ops: []string{configOpSet},
+			Hints: map[string]string{
+				"enabled":            "总开关，默认开；关着时不检测、不触发，已经触发的站点照样要手动恢复",
+				"billable_enabled":   "看「计费下载异常」：窗口内站点计费下载量比 pt-tools 预计的多出 billable_gib",
+				"billable_gib":       "计费下载异常的阈值（GiB，1–102400），默认 50",
+				"ratio_drop_enabled": "看「分享率异常下降」：扣掉可解释部分后分享率比窗口开始时低 ratio_drop_pct，且有无法解释的计费下载；只看下降速度，不看分享率本身低不低",
+				"ratio_drop_pct":     "分享率下降的阈值（%，1–90），默认 15",
+				"window_hours":       "比较的窗口（6–72 小时），默认 24",
+				"interval_min":       "有下载入口的站点多久刷新一次用户信息并检测（30–360 分钟），默认 60；走站点自己的限速",
+				"channel_ids":        "触发与恢复的通知发到哪些通道（notify_channels 的 id），空是所有启用的通道；通知不受静默时段限制",
+			},
+			Impact: []string{
+				"开着时有下载入口的站点按 interval_min 多刷新一次用户信息（每次几个页面的请求）",
+				"阈值调小更容易触发：触发以后这个站点停止新增下载、暂停在下载的种子，直到手动恢复；pt-tools 之外的下载（别的客户端）也会算进无法解释的计费",
+			},
+		},
+		{
 			Name: "log_level", Title: "日志级别", Kind: configObject, Path: "/api/log-level", SetMethod: http.MethodPut,
 			Desc: "pt-tools 写日志的详细程度。", Fields: []string{"level"}, Ops: []string{configOpSet},
 			Hints: map[string]string{"level": "debug、info、warn、error"},
 		},
 		{
 			Name: "reseed", Title: "辅种", Kind: configObject, Path: "/api/reseed/settings", SetMethod: http.MethodPut,
-			Desc:   "按 IYUU 的辅种接口，给下载器里已有的种子在别的站点找同一个资源并添加。",
+			Desc:   "按 IYUU 的辅种接口，给下载器里已有的种子在别的站点找同一个资源并添加；另有推送前辅种（RSS、等免费、订阅推送前先在下载器里找相同的种子，刷流只查不辅种，网页推送一个种子时先问）。",
 			Fields: jsonFields[reseed.SettingsUpdate]("token"), Secrets: map[string]string{"token": "has_token"},
-			Ops:    []string{configOpSet},
-			Hints:  map[string]string{"token": "IYUU 的令牌", "site_names": "要辅种的站点（sites 的 name）", "downloader_ids": "要辅种的下载器（downloaders 的 id）"},
-			Impact: []string{"开着、有令牌时按间隔自动辅种：会往下载器里加种子"},
+			Ops: []string{configOpSet},
+			Hints: map[string]string{
+				"token": "IYUU 的令牌", "site_names": "要辅种的站点（sites 的 name）", "downloader_ids": "要辅种的下载器（downloaders 的 id）",
+				"push_enabled":        "推送前辅种的开关，不要 IYUU 令牌",
+				"push_sources":        "推送前辅种参与的入口：rss、free_watch、subscribe、brush（刷流只查不辅种：别处已有这份数据就不收）、manual（网页推送一个种子时先问）",
+				"push_downloader_ids": "推送前辅种在哪些下载器里找（downloaders 的 id），空是全部启用的",
+				"push_incomplete":     "原种子没下完时：wait（等它下完）或 download（照常下载）",
+				"skip_hash_check":     "辅种跳过校验，默认关：只对 qBittorrent、原种子每个文件都下完的辅种生效，转移做种照常校验",
+			},
+			Impact: []string{
+				"开着、有令牌时按间隔自动辅种：会往下载器里加种子",
+				"开着推送前辅种时：选了的入口（RSS、等免费、订阅）推送前先在下载器里找同一个种子或文件完全相同的种子，" +
+					"找到就加进数据所在的下载器辅种、不再下载，种子不进入口选的下载器；选了刷流时只查不辅种，下载器里已有这份数据就不收；" +
+					"选了手动推送时网页推送一个种子以前先问改为辅种还是照常下载",
+				"开着辅种跳过校验时：辅种加进 qBittorrent 不校验、马上开始做种；数据要是和种子对不上，" +
+					"qBittorrent 要到做种时读到坏块才发现，那时会重新校验并去下载缺的部分",
+			},
 		},
 		{
 			Name: "cookiecloud", Title: "CookieCloud 同步", Kind: configObject, Path: "/api/cookiecloud/settings", SetMethod: http.MethodPut,
@@ -276,13 +316,40 @@ func (s *Server) configResources() []*configResource {
 			Fields: jsonFields[BrushTaskRequest](), Required: []string{"name", "site_name", "downloader_id"},
 			Ops: []string{configOpAdd, configOpUpdate, configOpDelete},
 			Hints: map[string]string{
-				"discounts": "逗号分隔的优惠类型，例如 FREE,2XFREE", "remove_with_data": "删种时连数据一起删",
+				"discounts": "逗号分隔的优惠类型：FREE、2XFREE、2X50、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、NONE（没有优惠的普通种）；空着等于 FREE,2XFREE", "remove_with_data": "删种时连数据一起删",
 				"interval_min": "多久挑一轮（分钟）",
 				"section":      "只对 M-Team：normal 综合区、adult 成人区、all 两个都读；空着等于 normal",
+				"run_windows": "运行时段（按服务器时区）：数组，每段 {\"days\": [星期几，0 是星期日，空数组是每天], \"start\": \"17:30\", \"end\": \"02:00\"}；" +
+					"结束不晚于开始表示到次日，开始等于结束是 24 小时；最多 14 段；空数组是全天都能加种。" +
+					"按中国法定节假日选日子时写 \"day_type\"（days 留空）：workday 工作日（含调休上班）、weekend 周末（落在周末的法定假日也算）、" +
+					"holiday 工作日里的法定假日；" + brushCalendarHint(),
+				"run_window_mode": "inside 时段内加种（默认）、outside 时段内不加种",
+				"pause_dates": "停刷日期（按服务器时区，含首尾两天）：数组，每段 {\"from\": \"2026-12-24\", \"to\": \"2026-12-26\"}，最多 20 段；" +
+					"这几天整天不加种，优先于运行时段；空数组是没有停刷日期",
+				"off_hours_incomplete": "不加种的时段（运行时段与停刷日期）里没下完的种子：空是继续下载（默认），remove 是删除（H&R 没做满的、带保留或保护标签的不删），" +
+					"pause 是暂停、可以加种时恢复（只恢复刷流暂停过的）",
+				"low_yield_rules": "低收益规则组：数组，最多 5 组，每组 {\"name\": \"大包慢种\", \"window_min\": 20（5–1440）, \"max_upload_kbs\": 1024（必填，大于 0）, " +
+					"\"min_seeds\": 0（窗口里做种人数的最大值不少于它，0 不看）, \"min_size_gb\": 40, \"max_size_gb\": 0（0 不限）, \"progress\": \"\"（空不限、downloading、completed）}；" +
+					"组内条件都满足才删，组与组之间、和单条删种规则之间任一满足即删；空数组是不按组删",
 			},
 			Impact: []string{
 				"开着的任务会按间隔往下载器里加种子、按条件删种", "任务正在运行一轮时不能保存，稍后再试",
+				"优惠类型里有非免费的（含 NONE）时，推送不要求免费，下载量按种子的优惠计入账号（普通种全额计入）",
 				"删除任务时，留下的种子交给自动删种",
+				"设了运行时段或停刷日期时，不加种的时段里停加种，采样与删种照常，任务开关不变；没下完的种子默认继续下载，off_hours_incomplete 是 remove 时会被删除（已下载的量白费），是 pause 时会暂停、可以加种时恢复",
+				"低收益规则组会删下载中的种子（加入下载器满一个窗口以后）：已下载的量白费，任务允许非免费优惠时这部分下载照样计费；H&R 没做满的不删",
+			},
+			// 接口里这几项没带（null）是保留原值；网关里 null 一律是清空（预览、结果都这样写），这里换成清空的写法，
+			// 免得预览写着清空、保存时却保留了
+			before: func(_ string, _, values map[string]any) error {
+				for k, empty := range map[string]any{
+					"run_windows": []any{}, "run_window_mode": "", "low_yield_rules": []any{}, "pause_dates": []any{}, "off_hours_incomplete": "",
+				} {
+					if v, ok := values[k]; ok && v == nil {
+						values[k] = empty
+					}
+				}
+				return nil
 			},
 		},
 		{
@@ -442,18 +509,22 @@ func configString(field string, v any) (string, error) {
 func (s *Server) configSitesResource() *configResource {
 	return &configResource{
 		Name: "sites", Title: "站点", Kind: configList, IDField: "name", NameField: "display_name",
-		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到。" +
-			"站点本身来自内置的站点定义（不能新增、删除）；认证方式与地址在网页上改。",
-		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled"},
+		Desc: "PT 站点：启用、Cookie / API Key / Passkey、上传下载限速、刷流容量上限、H&R 做种要求与上传量达标、每日自动签到、单站关掉分享率保护、" +
+			"有多个内置地址的站点选首选地址。站点本身来自内置的站点定义（不能新增、删除）；认证方式在网页上改。",
+		Fields:  []string{"enabled", "upload_limit_kbs", "download_limit_kbs", "seeding_capacity_gb", "hr_mark_only", "hr_seed_time_h", "hr_upload_ratio", "attendance_enabled", "ratio_guard_disabled", "preferred_url"},
 		Secrets: map[string]string{"cookie": "has_cookie", "api_key": "", "passkey": ""},
 		Ops:     []string{configOpUpdate},
 		Hints: map[string]string{
 			"enabled":             "启用时要有认证方式要的凭据（auth_method：cookie、api_key、cookie_and_api_key、passkey）",
 			"seeding_capacity_gb": "0 不限", "hr_seed_time_h": "站点定义里没有 H&R 做种时长时按它（小时），0 是没填",
-			"hr_upload_ratio":    "种子下完以后上传量达到体积的几倍也算 H&R 达标（0.1 到 10），0 是不用；只在站点规则写明可以这样达标时填，填错会让 H&R 种子提前被删",
-			"attendance_enabled": "每天自动签到；不支持签到的站点开不了",
+			"hr_mark_only":         "默认 false，整站或单种有 H&R 都保护。true 只按单种标记判断新任务，漏标可能提前删种，请先确认站规",
+			"hr_upload_ratio":      "种子下完以后上传量达到体积的几倍也算 H&R 达标（0.1 到 10），0 是不用；只在站点规则写明可以这样达标时填，填错会让 H&R 种子提前被删",
+			"attendance_enabled":   "每天自动签到；不支持签到的站点开不了",
+			"ratio_guard_disabled": "true 是对这个站点关掉分享率保护（不检测、不触发；已经触发的照样要手动恢复），默认 false",
+			"preferred_url":        "pt-tools 访问站点（用户信息、搜索、下载、签到）与生成种子链接用的地址，只能是 site_urls 里的一个；空串是用第一个。这个地址打不开时不会换用别的地址",
+			"site_urls":            "能选作首选地址的站点内置地址（只读）；为空时这个站点不能设首选地址（M-Team、猪猪这类请求发到接口地址、网页地址另算的站点）",
 		},
-		Impact: []string{"改了凭据或启用状态以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
+		Impact: []string{"改了凭据、启用状态或首选地址以后 pt-tools 刷新站点并检查一次登录状态", impactReload},
 		load:   s.configSitesLoad,
 		save:   s.configSitesSave,
 	}
@@ -485,16 +556,23 @@ func (s *Server) configSitesLoad(ctx context.Context) (any, error) {
 	for _, row := range rows {
 		display := row.DisplayName
 		unavailable := false
-		if def, ok := defs.Get(row.Name); ok {
+		// 站点定义按小写的站点名找，和站点配置（core.siteConfigOf）一样
+		key := strings.ToLower(row.Name)
+		siteURLs := []string{}
+		if def, ok := defs.Get(key); ok {
 			display, unavailable = def.Name, def.Unavailable
+			if def.AllowsPreferredURL() {
+				siteURLs = append(siteURLs, def.URLs...)
+			}
 		}
 		items = append(items, configNormalize(map[string]any{
 			"name": row.Name, "display_name": display, "enabled": row.Enabled, "auth_method": row.AuthMethod,
 			"has_cookie": strings.TrimSpace(row.CookieEncrypted) != "" || strings.TrimSpace(row.Cookie) != "",
 			"api_key":    row.APIKey, "passkey": row.Passkey, "upload_limit_kbs": row.UploadLimitKBs,
 			"download_limit_kbs": row.DownloadLimitKBs, "seeding_capacity_gb": row.SeedingCapacityGB,
-			"hr_seed_time_h": row.HRSeedTimeH, "hr_upload_ratio": row.HRUploadRatio, "attendance_enabled": row.AttendanceEnabled, "rss_count": rssBy[row.ID],
+			"hr_mark_only": row.HRMarkOnly, "hr_seed_time_h": row.HRSeedTimeH, "hr_upload_ratio": row.HRUploadRatio, "attendance_enabled": row.AttendanceEnabled, "ratio_guard_disabled": row.RatioGuardDisabled, "rss_count": rssBy[row.ID],
 			"unavailable": unavailable, "is_builtin": row.IsBuiltin,
+			"preferred_url": v2.ResolvePreferredURL(key, row.PreferredURL), "site_urls": siteURLs,
 		}))
 	}
 	return items, nil
@@ -522,6 +600,10 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 			var f float64
 			f, err = configFloat(k, v)
 			o.SeedingCapacityGB, opts = &f, true
+		case "hr_mark_only":
+			var b bool
+			b, err = configBool(k, v)
+			o.HRMarkOnly, opts = &b, true
 		case "hr_seed_time_h":
 			var n int
 			n, err = configInt(k, v)
@@ -530,6 +612,10 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 			var f float64
 			f, err = configFloat(k, v)
 			o.HRUploadRatio, opts = &f, true
+		case "preferred_url":
+			var str string
+			str, err = configString(k, v)
+			o.PreferredURL, opts, refresh = &str, true, true
 		case "cookie", "api_key", "passkey":
 			var str string
 			str, err = configString(k, v)
@@ -551,6 +637,9 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 		if err := s.store.UpdateSiteOptions(models.SiteGroup(id), o); err != nil {
 			return "", configBad("%v", err)
 		}
+		if o.PreferredURL != nil || o.Enabled != nil {
+			s.refreshPreferredAddress(models.SiteGroup(id), nil)
+		}
 	}
 	if v, ok := changed["attendance_enabled"]; ok {
 		on, err := configBool("attendance_enabled", v)
@@ -565,6 +654,15 @@ func (s *Server) configSitesSave(_ context.Context, _, id string, _, _, changed 
 		}
 		if err := s.store.SetSiteAttendanceEnabled(id, on); err != nil {
 			return "", err
+		}
+	}
+	if v, ok := changed["ratio_guard_disabled"]; ok {
+		off, err := configBool("ratio_guard_disabled", v)
+		if err != nil {
+			return "", err
+		}
+		if err := s.store.SetSiteRatioGuardDisabled(id, off); err != nil {
+			return "", configBad("%v", err)
 		}
 	}
 	if refresh {
@@ -726,7 +824,7 @@ func (s *Server) configNotifyChannelsResource() *configResource {
 	return &configResource{
 		Name: "notify_channels", Title: "通知通道", Kind: configList,
 		Path: "/api/chatops/notifications", ItemPath: "/api/chatops/notifications/{id}",
-		Desc: "Telegram、QQ、飞书应用机器人、企业微信、钉钉、飞书群机器人、Bark、ntfy、Server 酱、Webhook 等通知通道。" +
+		Desc: "Telegram、QQ、飞书应用机器人、企业微信自建应用、企业微信智能机器人、企业微信群机器人、钉钉、飞书群机器人、Bark、ntfy、Server 酱、Webhook 等通知通道。" +
 			"各通道的配置写成 config.<键>（例如 config.default_chat_id）；令牌、密钥、地址这类键只写不读。新增要给 channel_type。",
 		Fields:  []string{"name", "enabled", "quiet_hours_start", "quiet_hours_end"},
 		AddOnly: []string{"channel_type"}, Prefix: notifyPrefix,
@@ -736,8 +834,11 @@ func (s *Server) configNotifyChannelsResource() *configResource {
 		Required: []string{"channel_type", "name"},
 		Ops:      []string{configOpAdd, configOpUpdate, configOpDelete},
 		Hints: map[string]string{
-			"channel_type": "telegram、qq_onebot、feishu_app（飞书应用机器人，能收命令）、wecom_webhook、dingtalk、" +
-				"feishu（飞书群机器人，只发通知）、bark、ntfy、serverchan、webhook",
+			"channel_type": "telegram、qq_onebot、feishu_app（飞书应用机器人，能收命令）、" +
+				"wecom_app（企业微信自建应用，打开接收消息后能收命令；回调地址的随机段由 pt-tools 生成，" +
+				"要换一个新地址时给 config." + wecomapp.RegenerateCallback + "=true，旧地址马上失效）、" +
+				"wecom_aibot（企业微信智能机器人，经长连接收命令；通知只能推送到给机器人发过消息的会话）、" +
+				"wecom_webhook（企业微信群机器人，只发通知）、dingtalk、feishu（飞书群机器人，只发通知）、bark、ntfy、serverchan、webhook",
 			"quiet_hours_start": "HH:MM，免打扰开始；空着不免打扰", "quiet_hours_end": "HH:MM",
 		},
 		Impact: []string{"保存以后通道按新配置重新连接；配置不对时这个通道发不出消息"},

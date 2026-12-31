@@ -217,7 +217,7 @@ func newDB(t *testing.T) *gorm.DB {
 		&models.MediaTransferHistory{}, &models.TorrentInfo{}, &models.DownloaderSetting{},
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{},
 		&models.MediaSubscribeSetting{}, &models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaLibrary{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaLibrary{},
 		&models.MediaTorrentBlock{}, &models.MediaServer{}, &models.MediaServerItem{}, &models.MediaIssue{},
 		&models.TorrentInfoArchive{}, &models.SiteSetting{}, &models.SettingsGlobal{},
 		&models.APIToken{}, &models.ServarrTag{}, &models.ServarrTagLink{},

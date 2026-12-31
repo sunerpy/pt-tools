@@ -9,6 +9,8 @@ import {
   globalApi,
   type GlobalSettings,
   type NotificationConfig,
+  ratioGuardApi,
+  type RatioGuardSettings,
   type SiteProxyInput,
   type SiteProxyMode,
   type SiteProxyOption,
@@ -18,11 +20,20 @@ import {
 } from "@/api";
 import PtIcon from "@/components/PtIcon";
 import BackupFilesPanel from "@/components/settings/BackupFilesPanel.vue";
+import RatioGuardStatusPanel from "@/components/settings/RatioGuardStatusPanel.vue";
 import PtDataState from "@/components/ui/PtDataState.vue";
 import PtHeadSub from "@/components/ui/PtHeadSub.vue";
 import PtPanel from "@/components/ui/PtPanel.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
+import { refreshRatioGuard } from "@/composables/useRatioGuard";
+import {
+  cloneGuardSettings,
+  guardErrorText,
+  guardSettingsError,
+  guardSettingsPatch,
+  RATIO_GUARD_LIMITS,
+} from "@/utils/ratioGuard";
 import { ElMessage } from "element-plus";
 import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
@@ -224,6 +235,31 @@ async function loadBackups(resetForm: boolean) {
   }
 }
 
+/**
+ * 分享率保护（「分享率保护」一节）也走自己的接口：GET /api/ratio-guard/settings 读，和别的设置一起保存，
+ * 保存时只发改了的字段（PUT 只改给了的字段）。读不回来时这一节整段禁用、不参与保存。
+ * 各站点的状态与走势在下面的「分享率保护 · 各站点」面板。
+ */
+const guardForm = ref<RatioGuardSettings>({
+  enabled: true,
+  billable_enabled: true,
+  billable_gib: 50,
+  ratio_drop_enabled: true,
+  ratio_drop_pct: 15,
+  window_hours: 24,
+  interval_min: 60,
+  channel_ids: [],
+});
+const guardSaved = ref<RatioGuardSettings | null>(null);
+const guardLoadFailed = ref(false);
+/** 全部通知通道：分享率保护的下拉给启用的通道，加上已经选了、后来停用的（不然只显示一个编号） */
+const allChannels = ref<NotificationConfig[]>([]);
+const guardChannelOptions = computed(() =>
+  allChannels.value.filter((c) => c.enabled || guardForm.value.channel_ids.includes(c.id)),
+);
+/** 总开关关着时下面几项灰掉（值照样保存，打开时还在） */
+const guardFieldsOff = computed(() => guardLoadFailed.value || !guardForm.value.enabled);
+
 /** short 是给页头摘要用的短名：摘要行是单行截断的，装不下带括号的完整标签 */
 const filterModeOptions = [
   {
@@ -272,6 +308,7 @@ const headSub = computed(() => {
     f.auto_start ? "启动即运行" : "手动启动",
   ].filter(Boolean);
   if (proxySaved.value?.enabled) parts.push(proxySummary(proxySaved.value));
+  if (guardSaved.value && !guardSaved.value.enabled) parts.push("分享率保护已关闭");
   return parts.join(" · ");
 });
 
@@ -290,13 +327,23 @@ async function loadData() {
   savedForm.value = { ...form.value };
   loaded.value = true;
   showWarning.value = !form.value.download_dir;
-  const [report, channels, proxy] = await Promise.all([
+  const [report, channels, proxy, guard] = await Promise.all([
     userInfoApi.getDailyReport().catch(() => null),
     chatopsApi.notifications.list().catch(() => [] as NotificationConfig[]),
     siteProxyApi.get().catch(() => null),
+    ratioGuardApi.settings().catch(() => null),
     loadBackups(true),
   ]);
+  allChannels.value = channels ?? [];
   reportChannels.value = (channels ?? []).filter((c) => c.enabled);
+  if (guard) {
+    guardSaved.value = cloneGuardSettings(guard);
+    guardForm.value = cloneGuardSettings(guard);
+    guardLoadFailed.value = false;
+  } else {
+    guardSaved.value = null;
+    guardLoadFailed.value = true;
+  }
   if (report) {
     const scope = report.scope ?? "previous_day";
     reportForm.value = { ...report, scope, channel_ids: [...(report.channel_ids ?? [])] };
@@ -319,13 +366,21 @@ async function loadData() {
 /* 测试里有的不挂路由：没有时当作没带参数 */
 const route = useRoute() as ReturnType<typeof useRoute> | undefined;
 
-/** 首页的「备份 N 天没成功」带着 ?section=backup 进来：读完设置以后滚到备份那一段 */
+/**
+ * 带着 ?section= 进来时读完设置以后滚到那一段：首页的「备份 N 天没成功」是 backup，
+ * 分享率保护的提示条、首页待处理与站点详情是 ratio-guard（滚到各站点的状态面板）。
+ */
+const SECTION_ANCHORS: Record<string, string> = {
+  backup: '[data-testid="backup-strip"]',
+  "ratio-guard": '[data-testid="ratio-guard-panel"]',
+};
+
 async function scrollToSection() {
-  if (route?.query.section !== "backup") return;
+  const section = route?.query.section;
+  const anchor = typeof section === "string" ? SECTION_ANCHORS[section] : undefined;
+  if (!anchor) return;
   await nextTick();
-  document
-    .querySelector<HTMLElement>('[data-testid="backup-strip"]')
-    ?.scrollIntoView?.({ block: "start" });
+  document.querySelector<HTMLElement>(anchor)?.scrollIntoView?.({ block: "start" });
 }
 
 onMounted(async () => {
@@ -364,6 +419,15 @@ async function save() {
     dir: backupForm.value.dir.trim(),
   };
   const backupChanged = backupSaved.value !== null && !sameBackup(backupSaved.value, backupInput);
+  // 分享率保护读不回来时 guardSaved 是 null：不算改动，不参与保存；只发改了的字段
+  const guardInput = cloneGuardSettings(guardForm.value);
+  const guardPatch = guardSaved.value ? guardSettingsPatch(guardSaved.value, guardInput) : {};
+  const guardChanged = Object.keys(guardPatch).length > 0;
+  const guardErr = guardChanged ? guardSettingsError(guardInput) : "";
+  if (guardErr) {
+    ElMessage.error(guardErr);
+    return;
+  }
 
   saving.value = true;
   try {
@@ -401,6 +465,26 @@ async function save() {
           const v = await backupApi.saveSettings(backupInput);
           // 保存期间没再改过：换成服务端整理过的值（目录去掉多余的 ..、/）
           applyBackupView(v, sameBackup(backupForm.value, backupInput));
+        },
+      });
+    }
+    if (guardChanged) {
+      steps.push({
+        label: "分享率保护设置",
+        run: async () => {
+          let saved: RatioGuardSettings;
+          try {
+            saved = await ratioGuardApi.saveSettings(guardPatch);
+          } catch (e) {
+            throw new Error(guardErrorText(e, "请求失败"));
+          }
+          guardSaved.value = cloneGuardSettings(saved);
+          // 下面的各站点面板也写着总开关与窗口：跟着再读一次
+          void refreshRatioGuard();
+          // 保存期间没再改过：换成服务端存好的值；改过就留着新改动（下次保存再发）
+          if (Object.keys(guardSettingsPatch(guardInput, guardForm.value)).length === 0) {
+            guardForm.value = cloneGuardSettings(saved);
+          }
         },
       });
     }
@@ -575,6 +659,122 @@ async function save() {
                   </div>
                 </el-form-item>
               </div>
+            </div>
+
+            <div class="pt-strip" data-testid="ratio-guard-strip">
+              <PtIcon name="shield" :size="13" />
+              <span>分享率保护</span>
+            </div>
+            <div class="settings-body">
+              <div
+                v-if="guardLoadFailed"
+                class="pt-note pt-note--warn proxy-note"
+                data-testid="ratio-guard-load-failed">
+                <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
+                <span>分享率保护设置读取失败，这一段暂时不能修改；刷新页面重试</span>
+              </div>
+              <el-form-item label="开启分享率保护">
+                <el-switch
+                  v-model="guardForm.enabled"
+                  :disabled="guardLoadFailed"
+                  data-testid="ratio-guard-enabled" />
+                <div class="field-tip">
+                  某个站点记的计费下载量出现 pt-tools
+                  解释不了的增长时，停止这个站点的新增下载（刷流、RSS、等免费、订阅和手动推送），暂停它在下载的种子，并马上通知；确认原因以后手动恢复。辅种和转移照常。关闭以后不再检测，已经触发的站点仍要手动恢复
+                </div>
+              </el-form-item>
+              <div class="field-row">
+                <el-form-item label="计费下载异常">
+                  <el-switch
+                    v-model="guardForm.billable_enabled"
+                    :disabled="guardFieldsOff"
+                    data-testid="ratio-guard-billable-enabled" />
+                  <div class="field-tip">
+                    窗口内站点记的计费下载比 pt-tools 预计的多出下面这么多就触发；pt-tools
+                    之外的下载（别的客户端、手动下载）也算在多出的部分里
+                  </div>
+                </el-form-item>
+                <el-form-item label="多出多少触发（GiB）">
+                  <el-input-number
+                    v-model="guardForm.billable_gib"
+                    :min="RATIO_GUARD_LIMITS.billable_gib.min"
+                    :max="RATIO_GUARD_LIMITS.billable_gib.max"
+                    :step="10"
+                    :disabled="guardFieldsOff || !guardForm.billable_enabled"
+                    data-testid="ratio-guard-billable-gib" />
+                  <div class="field-tip">默认 50；账号小、下载量少时可以调低</div>
+                </el-form-item>
+              </div>
+              <div class="field-row">
+                <el-form-item label="分享率异常下降">
+                  <el-switch
+                    v-model="guardForm.ratio_drop_enabled"
+                    :disabled="guardFieldsOff"
+                    data-testid="ratio-guard-drop-enabled" />
+                  <div class="field-tip">
+                    扣掉 pt-tools
+                    预计的计费下载以后，分享率比窗口开始时低这么多、又有解释不了的计费下载时触发；只看下降的快慢，不看分享率是多少
+                  </div>
+                </el-form-item>
+                <el-form-item label="下降多少触发（%）">
+                  <el-input-number
+                    v-model="guardForm.ratio_drop_pct"
+                    :min="RATIO_GUARD_LIMITS.ratio_drop_pct.min"
+                    :max="RATIO_GUARD_LIMITS.ratio_drop_pct.max"
+                    :step="1"
+                    :disabled="guardFieldsOff || !guardForm.ratio_drop_enabled"
+                    data-testid="ratio-guard-drop-pct" />
+                  <div class="field-tip">默认 15；开着总开关时两种信号至少开一种</div>
+                </el-form-item>
+              </div>
+              <div class="field-row">
+                <el-form-item label="比较窗口（小时）">
+                  <el-input-number
+                    v-model="guardForm.window_hours"
+                    :min="RATIO_GUARD_LIMITS.window_hours.min"
+                    :max="RATIO_GUARD_LIMITS.window_hours.max"
+                    :step="1"
+                    :disabled="guardFieldsOff"
+                    data-testid="ratio-guard-window" />
+                  <div class="field-tip">
+                    和多久以前的数据比；数据不足 6 小时（刚装、刚恢复）时不判断
+                  </div>
+                </el-form-item>
+                <el-form-item label="检测间隔（分钟）">
+                  <el-input-number
+                    v-model="guardForm.interval_min"
+                    :min="RATIO_GUARD_LIMITS.interval_min.min"
+                    :max="RATIO_GUARD_LIMITS.interval_min.max"
+                    :step="10"
+                    :disabled="guardFieldsOff"
+                    data-testid="ratio-guard-interval" />
+                  <div class="field-tip">
+                    有刷流、RSS、等免费或订阅的站点按这个间隔刷新用户信息并检测，会多一些站点请求（按站点自己的限速）；其余站点在同步站点数据时检测
+                  </div>
+                </el-form-item>
+              </div>
+              <el-form-item label="通知通道">
+                <el-select
+                  v-model="guardForm.channel_ids"
+                  :disabled="guardFieldsOff"
+                  multiple
+                  collapse-tags
+                  placeholder="所有启用的通道"
+                  data-testid="ratio-guard-channels">
+                  <el-option
+                    v-for="c in guardChannelOptions"
+                    :key="c.id"
+                    :label="c.enabled ? c.name : `${c.name}（未启用）`"
+                    :value="c.id" />
+                </el-select>
+                <div class="field-tip">
+                  触发与恢复的通知发到这些通道，不选就发到所有启用的通道；触发通知不受静默时段限制
+                </div>
+              </el-form-item>
+              <p class="field-tip proxy-tip">
+                单个站点要关掉保护，在站点详情的「站点配置」里设置；各站点现在的状态与走势在页面下方的「分享率保护
+                · 各站点」
+              </p>
             </div>
 
             <div class="pt-strip" data-testid="backup-strip">
@@ -893,6 +1093,8 @@ async function save() {
         </el-button>
       </template>
     </PtPanel>
+
+    <RatioGuardStatusPanel />
 
     <BackupFilesPanel
       :view="backupView"

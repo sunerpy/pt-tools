@@ -167,7 +167,8 @@ func requestOf(r models.MediaTransferHistory) Request {
 	if r.WatchDirID > 0 {
 		return Request{WatchDirID: r.WatchDirID, Entry: r.TorrentName, Mode: r.ChosenMode}
 	}
-	return Request{DownloaderID: r.DownloaderID, Hash: firstNonEmpty(r.TaskID, r.InfoHash), Mode: r.ChosenMode}
+	// 按 info hash 找种子：任务编号在 Transmission 上是会话里的数字，整理按 hash 找种子，按编号找不到
+	return Request{DownloaderID: r.DownloaderID, Hash: firstNonEmpty(r.InfoHash, r.TaskID), Mode: r.ChosenMode}
 }
 
 // Retry 重新整理这条记录所在的种子（按手动整理处理）。之前手动指定过条目的，沿用那个条目。
@@ -208,6 +209,20 @@ type DeleteOptions struct {
 	Files bool
 	// AllowExisting 为真时导入的已有文件（MediaModeExisting）也删：那是导入时就在库里的文件、不是 pt-tools 放进去的，要另外确认
 	AllowExisting bool
+	// ExpectedRemovalKeys 为 nil 时沿用原有内部调用和旧版请求的行为。
+	ExpectedRemovalKeys map[string]bool
+}
+
+// CheckRemovalKeys 只拒绝超出预览的目标。预览后已经消失的文件无需再删。
+func (opt DeleteOptions) CheckRemovalKeys(current []string) error {
+	if opt.ExpectedRemovalKeys != nil {
+		for _, k := range current {
+			if !opt.ExpectedRemovalKeys[k] {
+				return fmt.Errorf("%w，请重新预览库文件", ErrStale)
+			}
+		}
+	}
+	return nil
 }
 
 // DeleteHistory 删除一条整理记录，files 为真时连库里的文件一起删（导入的已有文件不删，见 DeleteHistoryWith）。
@@ -232,6 +247,12 @@ func (s *Service) DeleteHistoryWith(ctx context.Context, id uint, opt DeleteOpti
 		}
 		if row.Mode == models.MediaModeExisting && !opt.AllowExisting {
 			return nil, fmt.Errorf("%w: %s", ErrInvalid, existingDeleteNote)
+		}
+		if opt.ExpectedRemovalKeys != nil {
+			_, _, current := removalFiles(&row)
+			if err = opt.CheckRemovalKeys(current); err != nil {
+				return nil, err
+			}
 		}
 		if kept, err = s.removeLibraryFiles(ctx, row); err != nil {
 			return nil, err

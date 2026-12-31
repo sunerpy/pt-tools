@@ -46,6 +46,7 @@ type Profile struct {
 	HDR         string   `json:"hdr"`
 	ChineseSubs string   `json:"chinese_subs"`
 	Free        string   `json:"free"`
+	DolbyVision string   `json:"dolby_vision"`
 	Groups      []string `json:"groups"`
 	MinSizeGB   float64  `json:"min_size_gb"`
 	MaxSizeGB   float64  `json:"max_size_gb"`
@@ -82,7 +83,7 @@ func encodeList(v []string) string {
 func profileOf(r models.MediaQualityProfile) Profile {
 	return Profile{
 		ID: r.ID, Name: r.Name, Resolutions: orEmpty(decodeList(r.Resolutions)), Sources: orEmpty(decodeList(r.Sources)), Codecs: orEmpty(decodeList(r.Codecs)),
-		Remux: r.Remux, HDR: r.HDR, ChineseSubs: r.ChineseSubs, Free: r.Free, Groups: orEmpty(decodeList(r.Groups)),
+		Remux: r.Remux, HDR: r.HDR, ChineseSubs: r.ChineseSubs, Free: r.Free, DolbyVision: r.DolbyVision, Groups: orEmpty(decodeList(r.Groups)),
 		MinSizeGB: r.MinSizeGB, MaxSizeGB: r.MaxSizeGB, MinSeeders: r.MinSeeders, ExcludeHR: r.ExcludeHR,
 	}
 }
@@ -156,6 +157,9 @@ func (p Profile) rejects(c Candidate, episodes int, first bool) []string {
 		return out
 	}
 	if add(wanted("Remux", p.Remux, m.Remux)) || add(wanted("HDR", p.HDR, len(m.HDR) > 0)) || add(wanted("中字", p.ChineseSubs, m.ChineseSubs)) {
+		return out
+	}
+	if add(dolbyVisionReject(p.DolbyVision, m)) {
 		return out
 	}
 	if p.Free == models.MediaPrefRequire && !c.Item.IsFree() && add("不是免费") {
@@ -233,6 +237,23 @@ func (p Profile) points(m meta.Meta) int {
 		score += bonusGroup
 	}
 	return score
+}
+
+// dolbyVisionReject 是档案「杜比视界」挡掉这个种子的原因，不挡时为空串。只有杜比视界、没有 HDR10 回退的多半是 P5：
+// 流媒体（WEB-DL、WEBRip）的杜比视界基本是 P5，标题里只写 DV、没有 HDR10、HDR10+、HDR、HLG、HDR Vivid 时这样认；
+// 原盘与 REMUX 的杜比视界是双层（P7、P8），带 HDR10，不算。P5 在不支持杜比视界的电视、手机上和转码时偏紫偏绿。
+func dolbyVisionReject(pref string, m meta.Meta) string {
+	if pref == "" || !slices.Contains(m.HDR, "DV") {
+		return ""
+	}
+	if pref == models.MediaPrefAvoid {
+		return "有杜比视界"
+	}
+	web := m.Source == "WEB-DL" || m.Source == "WEBRip"
+	if pref == models.MediaDVNoP5 && web && !m.Remux && len(m.HDR) == 1 {
+		return "只有杜比视界，没有 HDR10（多半是 P5）"
+	}
+	return ""
 }
 
 // wanted 检查 require（必须有）与 avoid（不要）。

@@ -26,6 +26,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import { formatShortDateTime, formatTimeAgo } from "@/utils/format";
 import { isInteractiveClick, ROW_LINK_CLASS } from "@/utils/rowClick";
+import { siteHomeUrl } from "@/utils/siteUrl";
 import { isProbeSuccess, probeStatusLabel, probeStatusSeverity } from "@/utils/probeStatus";
 import { attendanceChallengeText, attendanceView } from "@/utils/attendanceStatus";
 import { type DataStateKey, useDataState } from "@/composables/useDataState";
@@ -139,7 +140,7 @@ const stateSub = computed(() => {
     case "partial":
       return "站点清单是空的，登录状态也没取到，先重试一次";
     case "empty":
-      return "从「新增站点」里挑一个开始，启用后才会参与 RSS 与统计";
+      return "从「新增站点」里挑一个开始，启用后才会参与刷流、RSS 与统计";
     default:
       return isFiltered.value
         ? "放宽筛选条件（站点名、状态、认证、探测），或切到「全部」看未启用的站点"
@@ -388,18 +389,14 @@ async function probeAllEnabled() {
 }
 
 function openSite(name: string) {
-  const url =
-    sites.value[name]?.web_url ?? sites.value[name]?.urls?.[0] ?? loginState(name)?.base_url;
+  const url = siteHomeUrl(sites.value[name]) ?? loginState(name)?.base_url;
   if (url) window.open(url, "_blank", "noopener");
 }
 
 function openAllEnabled() {
   const urls = allEntries.value
     .filter(([, s]) => s.enabled)
-    .map(
-      ([name]) =>
-        sites.value[name]?.web_url ?? sites.value[name]?.urls?.[0] ?? loginState(name)?.base_url,
-    )
+    .map(([name]) => siteHomeUrl(sites.value[name]) ?? loginState(name)?.base_url)
     .filter((url): url is string => Boolean(url));
 
   if (urls.length === 0) {
@@ -475,7 +472,7 @@ function getRssCount(site: SiteConfig): number {
 
 /* 与 openSite 用同一套取址顺序，否则会出现「按钮可点但打不开」 */
 function siteUrlOf(name: string): string | undefined {
-  return sites.value[name]?.web_url ?? sites.value[name]?.urls?.[0] ?? loginState(name)?.base_url;
+  return siteHomeUrl(sites.value[name]) ?? loginState(name)?.base_url;
 }
 
 const allEntries = computed(() => Object.entries(sites.value));
@@ -1023,7 +1020,10 @@ const configForm = reactive<LoginConfigForm>({
   attendance_enabled: false,
 });
 
-/** 对话框里正在编辑的站点能否开启自动签到；不能时给出原因 */
+/**
+ * 对话框里正在编辑的站点能否开启自动签到；不能时给出原因。不支持签到的站点开关只能关：以前开着、后来站点改成
+ * 不支持的（52PT、Audiences）要能关掉。能不能点按已保存的状态算，在对话框里关了又打开，保存时不发请求
+ */
 const configAttendance = computed(() => attendance.value[configSiteName.value]);
 
 async function loadNotifyChannels() {
@@ -2091,7 +2091,7 @@ async function saveLoginConfig() {
         <el-form-item label="每日自动签到">
           <el-switch
             v-model="configForm.attendance_enabled"
-            :disabled="!configAttendance?.supported"
+            :disabled="!configAttendance?.supported && !configAttendance?.attendance_enabled"
             data-testid="login-config-attendance" />
           <div class="field-tip">
             {{

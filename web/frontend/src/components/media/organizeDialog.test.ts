@@ -260,6 +260,86 @@ describe("整理入库弹窗", () => {
     expect(q("organize-result")!.textContent).toContain("新入库 0 个，换了 1 个文件的条目");
   });
 
+  it("同一剧集纠正分集：预览核对新旧位置并保留源文件，整理后不算换条目", async () => {
+    const item = {
+      rel: "Amazing.Night.S03E02.Part1.mkv",
+      source: "/downloads/Amazing.Night.S03E02.Part1.mkv",
+      size: 1,
+      status: "change",
+      prior_media_type: "tv",
+      prior_tmdb_id: 303333,
+      prior_title: "喜人奇妙夜",
+      prior_target: "/media/tv/喜人奇妙夜/Season 3/S03E02.mkv",
+      target: "/media/tv/喜人奇妙夜/Season 3/S03E03.mkv",
+      season: 3,
+      episode: 3,
+      message: "换条目：先在新位置放好，再删掉旧位置里 pt-tools 放的文件",
+    };
+    const corrected = {
+      ...plan,
+      match: { ...plan.match, id: 303333, media_type: "tv", title: "喜人奇妙夜" },
+      library: { ...library, kind: "tv", name: "综艺", path: "/media/tv" },
+      items: [item],
+    };
+    api.preview.mockResolvedValueOnce(corrected);
+    await mountDialog();
+    const note = q("organize-change-note")!.textContent ?? "";
+    expect(note).toContain("纠正分集");
+    expect(note).toContain("核对");
+    expect(note).toContain("新旧位置");
+    expect(note).toContain("保留源文件");
+    expect(note).not.toContain("条目变了");
+    const files = q("organize-items")!.textContent ?? "";
+    expect(files).toContain("纠正分集");
+    expect(files).toContain("原来：喜人奇妙夜/Season 3/S03E02.mkv");
+    expect(files).toContain("新位置：喜人奇妙夜/Season 3/S03E03.mkv");
+    expect(files).not.toContain("换条目");
+    api.organize.mockResolvedValue({
+      plan: { ...corrected, items: [{ ...item, status: "done", message: "已纠正分集" }] },
+      created: 0,
+      done: 0,
+      skipped: 0,
+      failed: 0,
+      changed: 1,
+    });
+    q("organize-run")!.click();
+    await vi.waitFor(() => expect(q("organize-result")).not.toBeNull());
+    expect(q("organize-result")!.textContent).toContain("纠正了 1 个文件的分集");
+    expect(q("organize-result")!.textContent).not.toContain("换了");
+  });
+
+  it("同批有换条目和纠正分集时按文件区分，新旧条目类型不同也算换条目", async () => {
+    const items = ["tv", "movie"].map((kind, idx) => ({
+      ...plan.items[0],
+      source: `/downloads/${idx}.mkv`,
+      target: `/media/tv/新/${idx}.mkv`,
+      prior_target: `/media/tv/旧/${idx}.mkv`,
+      prior_title: kind === "tv" ? "同一部剧" : "原电影",
+      prior_media_type: kind,
+      prior_tmdb_id: plan.match.id,
+      status: "change",
+    }));
+    const mixed = { ...plan, match: { ...plan.match, media_type: "tv" }, items };
+    api.preview.mockResolvedValueOnce(mixed);
+    await mountDialog();
+    const note = q("organize-change-note")!.textContent ?? "";
+    expect(note).toContain("1 个文件需要纠正分集");
+    expect(note).toContain("1 个文件之前按「原电影」");
+    api.organize.mockResolvedValue({
+      plan: { ...mixed, items: items.map((item) => ({ ...item, status: "done" })) },
+      created: 0,
+      done: 0,
+      skipped: 0,
+      failed: 0,
+      changed: 2,
+    });
+    q("organize-run")!.click();
+    await vi.waitFor(() => expect(q("organize-result")).not.toBeNull());
+    expect(q("organize-result")!.textContent).toContain(
+      "纠正了 1 个文件的分集，换了 1 个文件的条目",
+    );
+  });
+
   it("换条目、位置不变：说明写只改整理记录、重新刮削，不说删旧位置", async () => {
     const same = {
       ...plan,

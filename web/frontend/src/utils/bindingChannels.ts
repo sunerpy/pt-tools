@@ -14,9 +14,14 @@ const NOTIFY_VIA: Record<string, string> = {
   binding: "第一个绑定的账号",
 };
 
-/** 飞书应用机器人的设置项叫「默认会话 ID」（oc_ 开头的群或单聊会话，也可以是个人 open_id） */
+/**
+ * 飞书应用机器人的设置项叫「默认会话 ID」（oc_ 开头的群或单聊会话，也可以是个人 open_id）；
+ * 企业微信自建应用的是「默认收件人」（成员，没有时「部门 …」「标签 …」）；企业微信智能机器人的是「默认会话」
+ */
 const NOTIFY_VIA_BY_TYPE: Record<string, Record<string, string>> = {
   feishu_app: { default_chat_id: "默认会话 ID" },
+  wecom_app: { default_chat_id: "默认收件人" },
+  wecom_aibot: { default_chat_id: "默认会话" },
 };
 
 export function notifyViaText(via: string | undefined, channelType?: string): string {
@@ -83,4 +88,10 @@ export function maskUserId(userId?: string): string {
   if (!userId) return "-";
   if (userId.length <= 6) return userId;
   return userId.slice(0, 2) + "***" + userId.slice(-4);
+}
+
+/** 通知收件人打码：企业微信的默认成员用 | 分开，逐个打码，看得出是几个人 */
+export function maskNotifyTarget(target?: string): string {
+  if (!target) return "-";
+  return target.split("|").map(maskUserId).join("|");
 }

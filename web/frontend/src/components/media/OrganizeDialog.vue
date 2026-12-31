@@ -223,31 +223,51 @@ watch(
   { immediate: true },
 );
 
-/** 要整理的项：待整理的与换条目的 */
+/** 要整理的项：待整理、换条目与纠正分集 */
 const toRun = (i: OrganizePlanItem) => i.status === "pending" || i.status === "change";
 const pending = computed(() => plan.value?.items.filter(toRun).length ?? 0);
 /** 按钮上写的文件数：一张原盘是它放进库的文件数 */
 const pendingFiles = computed(
   () => plan.value?.items.filter(toRun).reduce((n, i) => n + (i.disc ? i.disc.files : 1), 0) ?? 0,
 );
-/** 换条目的项（之前按别的条目整理过）：说明里写之前的条目 */
+/** 同一剧集的硬链接改放到正确的分集。整理成功后状态变为 done，结果仍带着原路径和条目信息。 */
+function episodeCorrection(it: OrganizePlanItem) {
+  const match = plan.value?.match;
+  return (
+    match?.media_type === "tv" &&
+    match.id > 0 &&
+    it.prior_media_type === match.media_type &&
+    it.prior_tmdb_id === match.id &&
+    !!it.prior_target &&
+    !!it.target &&
+    it.prior_target !== it.target
+  );
+}
+
 const changing = computed(() => plan.value?.items.filter((i) => i.status === "change") ?? []);
-/** 换条目的说明：几个文件、之前的条目、整理时怎么换（换位置的先放新的再删旧的；位置不变的只改记录、重新刮削） */
 const changeNote = computed(() => {
-  const moved = changing.value.filter((i) => i.target !== i.prior_target).length;
+  const entries = changing.value.filter((it) => !episodeCorrection(it));
+  const corrections = changing.value.length - entries.length;
+  const note = corrections
+    ? `${corrections} 个文件需要纠正分集，请核对下方的新旧位置。整理时保留源文件，先在新位置建好硬链接，再清理旧位置里 pt-tools 放的文件。`
+    : "";
+  if (!entries.length) return note;
+  const moved = entries.filter((i) => i.target !== i.prior_target).length;
   const how =
     moved === 0
       ? "库里的文件位置不变，整理时只改整理记录、按新条目重新刮削。"
       : "整理时先在新位置放好，再删掉旧位置里 pt-tools 放的文件（复制方式整理的会暂时多占一份空间）" +
-        (moved < changing.value.length ? "；位置不变的只改整理记录、重新刮削。" : "。");
-  return `${changing.value.length} 个文件之前按${priorEntry.value || "别的条目"}整理过，这次的条目变了：${how}`;
+        (moved < entries.length ? "；位置不变的只改整理记录、重新刮削。" : "。");
+  return (
+    note +
+    `${entries.length} 个文件之前按${priorEntry(entries[0]) || "别的条目"}整理过，这次的条目变了：${how}`
+  );
 });
-const priorEntry = computed(() => {
-  const it = changing.value[0];
+function priorEntry(it: OrganizePlanItem) {
   if (!it?.prior_tmdb_id) return "";
   const kind = it.prior_media_type ? mediaKindLabel(it.prior_media_type) : "";
   return `${it.prior_title ? `「${it.prior_title}」` : ""}（${kind} TMDB ${it.prior_tmdb_id}）`;
-});
+}
 /** 指定路径时输入框里的路径改过了、还没重新预览 */
 const pathChanged = computed(
   () => pathMode.value && plan.value !== null && sourcePath.value.trim() !== previewedPath.value,
@@ -461,7 +481,12 @@ const resultText = computed(() => {
   if (!r) return "";
   if (r.queued) return "整理还在后台进行（文件较大时会这样），稍后在「整理历史」里看结果。";
   const parts = [`新入库 ${r.created} 个`];
-  if (r.changed) parts.push(`换了 ${r.changed} 个文件的条目`);
+  if (r.changed) {
+    const corrected =
+      r.plan?.items.filter((it) => it.status === "done" && episodeCorrection(it)).length ?? 0;
+    if (corrected) parts.push(`纠正了 ${corrected} 个文件的分集`);
+    if (r.changed > corrected) parts.push(`换了 ${r.changed - corrected} 个文件的条目`);
+  }
   if (r.done) parts.push(`已在库里 ${r.done} 个`);
   if (r.skipped) parts.push(`跳过 ${r.skipped} 个`);
   if (r.failed) parts.push(`失败 ${r.failed} 个`);
@@ -648,7 +673,9 @@ const resultHint = computed(() =>
           <div v-for="it in plan.items" :key="it.source" class="od__item">
             <div class="od__item-head">
               <PtStatusPill :tone="itemStatus(it.status).tone" size="sm">{{
-                itemStatus(it.status).label
+                it.status === "change" && episodeCorrection(it)
+                  ? "纠正分集"
+                  : itemStatus(it.status).label
               }}</PtStatusPill>
               <span v-if="it.episode" class="od__ep">{{
                 seasonEpisode(it.season, it.episode, it.episode_end)
@@ -667,12 +694,17 @@ const resultHint = computed(() =>
             </div>
             <div v-if="it.target" class="od__target">
               <PtIcon name="corner-down-right" :size="13" />
-              <span :title="it.target">{{ inLibrary(it.target) }}</span>
+              <span :title="it.target"
+                >{{ it.status === "change" && episodeCorrection(it) ? "新位置：" : ""
+                }}{{ inLibrary(it.target) }}</span
+              >
               <span v-if="it.subtitles?.length" class="od__subs"
                 >+ {{ it.subtitles.length }} 个字幕</span
               >
             </div>
-            <div v-if="it.message" class="od__msg">{{ it.message }}</div>
+            <div v-if="it.message" class="od__msg">
+              {{ episodeCorrection(it) ? it.message.replace(/^换条目/, "纠正分集") : it.message }}
+            </div>
           </div>
         </div>
 

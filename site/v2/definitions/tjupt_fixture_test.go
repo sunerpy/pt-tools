@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -143,8 +144,8 @@ func testTJUPTSearch(t *testing.T) {
 	assert.Equal(t, 0, sticky.Leechers)
 	assert.Equal(t, 11, sticky.Snatched)
 	assert.Equal(t, "游戏", sticky.Category)
-	// 时间格是「2026-10-31<br />20:35:49」，取文字时两段连在一起；与别的站一样按 UTC 记
-	assert.Equal(t, int64(1793478949), sticky.UploadedAt)
+	// 时间格是「2026-10-31<br />20:35:49」，取文字时两段连在一起，按站点时区解析
+	assert.Equal(t, time.Date(2026, 10, 31, 20, 35, 49, 0, v2.CSTLocation).Unix(), sticky.UploadedAt)
 
 	reseeded := items[1]
 	assert.Equal(t, "179385", reseeded.ID)

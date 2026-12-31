@@ -480,3 +480,33 @@ func TestProcessTorrentPush_ItemSubdir(t *testing.T) {
 	assert.Contains(t, resp.Results[0].Message, "没有建子目录：订阅服务没有启动")
 	assert.Equal(t, []string{"/data/movies"}, fields["savepath"])
 }
+
+// 手动批量推送不承诺免费到期自动暂停。用户取消立即开始时必须暂停加入，
+// 反过来勾选也不能越过下载器自己的暂停设置。
+func TestBatchPushAutoStart(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name    string
+		client  bool
+		request *bool
+		paused  string
+	}{
+		{"off", true, &off, "true"}, {"default", true, nil, "false"}, {"bothOn", true, &on, "false"}, {"downloaderOff", false, &on, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := global.GlobalDB
+			t.Cleanup(func() { global.GlobalDB = prev })
+			srv, db := newHRPushServer(t)
+			var fields map[string][]string
+			mock := qbitCaptureServer(t, &fields)
+			require.NoError(t, db.Model(&models.DownloaderSetting{}).Where("id = 1").Updates(map[string]any{"url": mock.URL, "auto_start": tc.client}).Error)
+			r := srv.processBatchTorrentPush(httptest.NewRequest(http.MethodPost, "/api/v2/torrents/batch-push", nil), BatchTorrentPushRequest{
+				Torrents:      []TorrentPushItem{{DownloadURL: "/api/site/hdsky/torrent/100/download", TorrentTitle: "test"}},
+				DownloaderIDs: []uint{1}, AutoStart: tc.request,
+			})
+			require.Equal(t, 1, r.SuccessCount, r.Results)
+			assert.Equal(t, []string{tc.paused}, fields["paused"])
+			assert.Equal(t, []string{tc.paused}, fields["stopped"])
+		})
+	}
+}

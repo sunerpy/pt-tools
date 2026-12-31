@@ -21,23 +21,24 @@ const (
 // 追剧不把它们认领成某一集的来源。
 const DownloadSourceBrush = "brush"
 
-// TorrentInfo 表示种子信息
+// TorrentInfo 表示种子信息。CreatedAt、PushTime 有索引：任务列表按入库时间排序分页，计数接口按天数入库与推送，
+// 记录多了以后不再整表排序、整表扫。
 type TorrentInfo struct {
 	ID             uint       `gorm:"primaryKey" json:"id"`
 	SiteName       string     `gorm:"uniqueIndex:idx_site_torrent" json:"siteName"`
 	TorrentID      string     `gorm:"uniqueIndex:idx_site_torrent" json:"torrentId"`
-	TorrentHash    *string    `gorm:"index" json:"torrentHash"`
+	TorrentHash    *string    `gorm:"index;index:idx_torrent_infos_hash_lower,expression:lower(torrent_hash)" json:"torrentHash"`
 	IsFree         bool       `gorm:"default:false" json:"isFree"`
 	IsDownloaded   bool       `gorm:"default:false" json:"isDownloaded"`
 	IsPushed       *bool      `gorm:"default:null" json:"isPushed"`
 	IsSkipped      bool       `gorm:"default:false" json:"isSkipped"`
 	FreeLevel      string     `gorm:"default:'normal'" json:"freeLevel"`
 	FreeEndTime    *time.Time `gorm:"default:null" json:"freeEndTime"`
-	PushTime       *time.Time `gorm:"default:null" json:"pushTime"`
+	PushTime       *time.Time `gorm:"default:null;index" json:"pushTime"`
 	Title          string     `gorm:"default:''" json:"title"`
 	Category       string     `gorm:"default:''" json:"category"`
 	Tag            string     `gorm:"default:''" json:"tag"`
-	CreatedAt      time.Time  `json:"createdAt"`
+	CreatedAt      time.Time  `gorm:"index" json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 	IsExpired      bool       `gorm:"default:false" json:"isExpired"`
 	LastCheckTime  *time.Time `gorm:"default:null" json:"lastCheckTime"`
@@ -62,14 +63,20 @@ type TorrentInfo struct {
 	Progress         float64    `gorm:"default:0" json:"progress"`                // 下载进度 (0-100)
 	TorrentSize      int64      `gorm:"default:0" json:"torrentSize"`             // 种子大小（字节）
 	DownloaderTaskID string     `gorm:"size:128;default:''" json:"downloaderTaskId"`
-	HasHR            bool       `gorm:"default:false" json:"hasHR"`
-	HRSeedTimeH      int        `gorm:"default:0" json:"hrSeedTimeH"` // 下载器中的任务 ID（用于暂停/删除操作）
-	CheckCount       int        `gorm:"default:0" json:"checkCount"`  // 进度检查次数
-	Seeders          int        `gorm:"default:0" json:"seeders"`
-	Leechers         int        `gorm:"default:0" json:"leechers"`
+	HRSource
+	HasHR bool `gorm:"default:false" json:"hasHR"`
+	// HRUnverified 表示旧版漏记了单种 H&R 或推送结果未确认。不是已确认的无 H&R。
+	HRUnverified bool `gorm:"not null;default:false" json:"hr_unverified,omitempty"`
+	HRSeedTimeH  int  `gorm:"default:0" json:"hrSeedTimeH"` // 下载器中的任务 ID（用于暂停/删除操作）
+	CheckCount   int  `gorm:"default:0" json:"checkCount"`  // 进度检查次数
+	Seeders      int  `gorm:"default:0" json:"seeders"`
+	Leechers     int  `gorm:"default:0" json:"leechers"`
 	// PeerPauseOverridden 是做种竞争度暂停过、用户又手动开始了的种子（在下载器里或「暂停任务」页）：
 	// 自动删种的竞争度不再暂停它，其他删除条件照常
 	PeerPauseOverridden bool `gorm:"default:false" json:"peerPauseOverridden"`
+	// FreeEndPauseOverridden 是免费结束暂停过、用户又在「暂停任务」页手动恢复了的种子：免费结束的处理不再暂停或删除它
+	//（PauseOnFreeEnd 与计划暂停时间留着，自动删种据此认出它归免费结束处理，不按「免费过了没下完」删掉）。重新加进下载器时清掉
+	FreeEndPauseOverridden bool `gorm:"default:false" json:"freeEndPauseOverridden"`
 	// IMDbID、DoubanID 是站点给的外部编号（详情页或接口里有时才有），媒体识别优先用它们
 	IMDbID   string `gorm:"column:imdb_id;size:16;default:''" json:"imdbId"`
 	DoubanID string `gorm:"column:douban_id;size:16;default:''" json:"doubanId"`
@@ -112,7 +119,7 @@ type TorrentInfoArchive struct {
 	OriginalID         uint       `gorm:"index" json:"originalId"`
 	SiteName           string     `gorm:"index" json:"siteName"`
 	TorrentID          string     `gorm:"index" json:"torrentId"`
-	TorrentHash        *string    `gorm:"index" json:"torrentHash"`
+	TorrentHash        *string    `gorm:"index;index:idx_torrent_info_archives_hash_lower,expression:lower(torrent_hash)" json:"torrentHash"`
 	IsFree             bool       `json:"isFree"`
 	IsDownloaded       bool       `json:"isDownloaded"`
 	IsPushed           *bool      `json:"isPushed"`
@@ -143,11 +150,13 @@ type TorrentInfoArchive struct {
 	Progress           float64    `json:"progress"`
 	TorrentSize        int64      `json:"torrentSize"`
 	DownloaderTaskID   string     `json:"downloaderTaskId"`
-	HasHR              bool       `json:"hasHR"`
-	HRSeedTimeH        int        `json:"hrSeedTimeH"`
-	CheckCount         int        `json:"checkCount"`
-	IMDbID             string     `gorm:"column:imdb_id;size:16;default:''" json:"imdbId"`
-	DoubanID           string     `gorm:"column:douban_id;size:16;default:''" json:"doubanId"`
+	HRSource
+	HasHR        bool   `json:"hasHR"`
+	HRUnverified bool   `gorm:"not null;default:false" json:"-"`
+	HRSeedTimeH  int    `json:"hrSeedTimeH"`
+	CheckCount   int    `json:"checkCount"`
+	IMDbID       string `gorm:"column:imdb_id;size:16;default:''" json:"imdbId"`
+	DoubanID     string `gorm:"column:douban_id;size:16;default:''" json:"doubanId"`
 	// 推送时说明的条目（同 TorrentInfo）：归档以后种子照样在下载器里做种，整理入库照样按它整理
 	MediaType   string `gorm:"column:media_type;size:8;default:''" json:"mediaType"`
 	TMDBID      int    `gorm:"column:tmdb_id;default:0" json:"tmdbId"`
@@ -280,7 +289,8 @@ func NewDBWithVersionAndHooks(
 			RetainHours:            24,
 			MaxRetry:               3,
 			// 新安装提前 5 分钟暂停，留出 tracker 汇报延迟；已有安装保持原值（gorm 默认值仍是 0，明确设成 0 的不会被改）
-			FreeEndAdvanceMinutes: 5,
+			FreeEndAdvanceMinutes:   5,
+			TaskRecordRetentionDays: DefaultTaskRecordRetentionDays,
 		}
 		if err := db.Create(&def).Error; err != nil {
 			return nil, fmt.Errorf("写入默认全局设置失败: %w", err)

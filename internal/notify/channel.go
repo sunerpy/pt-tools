@@ -31,10 +31,23 @@ type LinkStater interface {
 	LinkState() string
 }
 
+// CallbackRevoker 由提供入站回调的适配器实现。撤销后同一实例不能重新登记，
+// 包括热重载期间更新配置时，已初始化却还未调用 OnInbound 的实例。
+type CallbackRevoker interface {
+	RevokeCallback()
+}
+
 // ConfigChecker 由能在不做任何 I/O 的前提下检查配置的适配器实现，是可选能力：
 // 保存配置前调用，配置有误时直接拒绝保存，不等热重载时才失败。ConfigJSON 是明文。
 type ConfigChecker interface {
 	CheckConfig(conf *models.NotificationConf) error
+}
+
+// ConfigPreparer 由保存前要补全配置的适配器实现，是可选能力：在 ConfigChecker 之前调用，返回要保存的明文配置。
+// prev 是库里原有的明文配置（新建时为空），next 是这次要保存的（已经与原有配置合并）。
+// 例如企业微信自建应用打开「接收消息」时由它生成回调地址的随机段，请求里带来的不认。
+type ConfigPreparer interface {
+	PrepareConfig(prev, next []byte) ([]byte, error)
 }
 
 type Channel interface {

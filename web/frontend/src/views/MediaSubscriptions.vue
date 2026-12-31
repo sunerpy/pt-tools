@@ -3,6 +3,8 @@
  * 追剧与订阅（路线图 M11，追剧见 state 里的方案）：订阅列表（进度、每一集的格子、定时与版本锁、最近一次搜索的结果、
  * 立即搜索、暂停与恢复、确认、修改、删除），订阅设置、质量档案、豆瓣想看来源与拉黑的种子。画板没有这一页，沿用媒体页的样式：
  * 页头 + 面板里的表格，手机是行卡。
+ * 删除（列表与详情里的）打开条目详情同一个删除弹窗：范围是这部电影或这一季，默认「只删订阅」，也能下载器删除、彻底删除
+ * （库里的文件、种子连数据、辅种与其他硬链接一起删）。
  */
 import {
   type DoubanItem,
@@ -21,6 +23,7 @@ import {
 import PtIcon from "@/components/PtIcon";
 import TmdbKeyNotice from "@/components/media/TmdbKeyNotice.vue";
 import DoubanSourceDialog from "@/components/media/DoubanSourceDialog.vue";
+import MediaDeleteDialog from "@/components/media/MediaDeleteDialog.vue";
 import QualityProfileDialog from "@/components/media/QualityProfileDialog.vue";
 import SubscribeDialog from "@/components/media/SubscribeDialog.vue";
 import SubscriptionDetailDialog from "@/components/media/SubscriptionDetailDialog.vue";
@@ -34,17 +37,18 @@ import { useIsMobile } from "@/composables/useIsMobile";
 import { useTmdbImageBase } from "@/composables/useTmdbImageBase";
 import { formatShortDateTime } from "@/utils/format";
 import { posterURL } from "@/utils/media";
+import { type DeleteTarget, subscriptionDeleteTarget } from "@/utils/mediaDelete";
 import { itemLink } from "@/utils/mediaItem";
 import {
   SUB_FILTERS,
   doubanItemState,
-  episodeState,
   isFollow,
   lockText,
   profileSummary,
   progressText,
   scheduleText,
   sourceLabel,
+  stripCells,
   subName,
   subStatus,
 } from "@/utils/subscribe";
@@ -111,27 +115,12 @@ async function setStatus(s: Subscription, next: "active" | "paused") {
   }
 }
 
-async function removeSub(s: Subscription) {
-  try {
-    await ElMessageBox.confirm(
-      `删除订阅「${subName(s)}」？下载器里的种子与库里的文件不动。`,
-      "删除订阅",
-      {
-        type: "warning",
-        confirmButtonText: "删除",
-        cancelButtonText: "取消",
-      },
-    );
-  } catch {
-    return;
-  }
-  try {
-    await subscribeApi.remove(s.id);
-    ElMessage.success("已删除订阅");
-    await loadSubs();
-  } catch (e) {
-    ElMessage.error(errText(e, "删除失败"));
-  }
+const deleteOpen = ref(false);
+const deleteTarget = ref<DeleteTarget | null>(null);
+/** 删除：打开删除弹窗，范围是这部电影或这一季，默认只删订阅（见 MediaDeleteDialog） */
+function removeSub(s: Pick<Subscription, "id" | "media_type" | "tmdb_id" | "season" | "title">) {
+  deleteTarget.value = subscriptionDeleteTarget(s);
+  deleteOpen.value = true;
 }
 
 const editDialog = ref(false);
@@ -148,11 +137,11 @@ function showDetail(s: Subscription) {
   detailDialog.value = true;
 }
 
-// 每一集一个小格子：季太长时不画（行会太高），详情里有完整的
+// 每一集一个小格子：季太长时不画（行会太高），详情里有完整的。下完、等整理入库的集和下载中同色，加斜纹标记
 const MAX_STRIP = 60;
-function strip(s: Subscription): string[] {
-  const states = s.media_type === "tv" ? (s.progress?.states ?? []) : [];
-  return states.length <= MAX_STRIP ? states : [];
+function strip(s: Subscription) {
+  const cells = s.media_type === "tv" ? stripCells(s.progress) : [];
+  return cells.length <= MAX_STRIP ? cells : [];
 }
 
 /** 追剧的定时与版本锁写成一句话（电影与升级以前的订阅为空）。 */
@@ -533,11 +522,11 @@ onBeforeUnmount(() => clearInterval(autoTimer));
               :data-testid="`ms-strip-${row.id}`"
               aria-hidden="true">
               <i
-                v-for="(st, i) in strip(row)"
+                v-for="(c, i) in strip(row)"
                 :key="i"
                 class="ms-strip__cell"
-                :class="`ms-strip__cell--${st}`"
-                :title="`第 ${i + 1} 集 · ${episodeState(st).label}`" />
+                :class="[`ms-strip__cell--${c.state}`, { 'is-downloaded': c.downloaded }]"
+                :title="c.title" />
             </div>
           </template>
         </el-table-column>
@@ -639,10 +628,10 @@ onBeforeUnmount(() => clearInterval(autoTimer));
             <span>{{ progressText(s.media_type, s.progress) }}</span>
             <span v-if="strip(s).length" class="ms-strip ms-full" aria-hidden="true">
               <i
-                v-for="(st, i) in strip(s)"
+                v-for="(c, i) in strip(s)"
                 :key="i"
                 class="ms-strip__cell"
-                :class="`ms-strip__cell--${st}`" />
+                :class="[`ms-strip__cell--${c.state}`, { 'is-downloaded': c.downloaded }]" />
             </span>
             <span
               >{{ sourceLabel(s.source) }} · {{ profileName(s.profile_id)
@@ -771,7 +760,9 @@ onBeforeUnmount(() => clearInterval(autoTimer));
                   data-testid="ms-notify">
                   <el-option v-for="c in channels" :key="c.id" :label="c.name" :value="c.id" />
                 </el-select>
-                <div class="field-tip">下载了订阅的资源、豆瓣想看连续拉取失败时通知</div>
+                <div class="field-tip">
+                  订阅下载、追剧连续缺集 14 天或豆瓣想看连续拉取失败时通知
+                </div>
               </el-form-item>
               <el-form-item label="洗版以后的旧种子">
                 <el-select v-model="sform.upgrade_old" data-testid="ms-upgrade-old">
@@ -1119,7 +1110,12 @@ onBeforeUnmount(() => clearInterval(autoTimer));
     </div>
 
     <SubscribeDialog v-model="editDialog" :sub="editing" @saved="loadSubs" />
-    <SubscriptionDetailDialog v-model="detailDialog" :id="detailID" @changed="onDetailChanged" />
+    <SubscriptionDetailDialog
+      v-model="detailDialog"
+      :id="detailID"
+      @changed="onDetailChanged"
+      @delete="removeSub" />
+    <MediaDeleteDialog v-model="deleteOpen" :target="deleteTarget" @done="loadSubs" />
     <QualityProfileDialog
       v-model="profileDialog"
       :profile="editingProfile"
@@ -1270,6 +1266,15 @@ onBeforeUnmount(() => clearInterval(autoTimer));
 
 .ms-strip__cell--downloading {
   --c: var(--pt-info);
+}
+
+/* 下完、等整理入库：和下载中同色，加斜纹 */
+.ms-strip__cell.is-downloaded {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--c) 0 2px,
+    color-mix(in srgb, var(--c) 35%, transparent) 2px 4px
+  );
 }
 
 .ms-strip__cell--missing {

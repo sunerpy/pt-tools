@@ -15,6 +15,14 @@ describe("downloaderAssistant utils", () => {
       "删除 3 个，其中 1 个的数据还被别的种子用着，只删了种子",
     );
     expect(
+      applySummary("删除", { done: 3, skipped: [], failed: [], kept_data: 3, kept_unsure: 1 }),
+    ).toBe(
+      "删除 3 个，其中 2 个的数据还被别的种子用着，只删了种子，1 个读不到文件列表、没法确认有没有别的种子用着，只删了种子",
+    );
+    expect(
+      applySummary("删除", { done: 1, skipped: [], failed: [], kept_data: 1, kept_unsure: 1 }),
+    ).toBe("删除 1 个，其中 1 个读不到文件列表、没法确认有没有别的种子用着，只删了种子");
+    expect(
       applySummary("替换", {
         done: 1,
         skipped: [{ hash: "a", error: "x" }],

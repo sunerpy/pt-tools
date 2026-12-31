@@ -25,3 +25,47 @@ func TestSiteHRUploadRatio(t *testing.T) {
 	global.GlobalDB = nil
 	assert.Zero(t, SiteHRUploadRatio("hdsky"), "库不可用")
 }
+
+func TestPushHRSourceMonotone(t *testing.T) {
+	prev := global.GlobalDB
+	t.Cleanup(func() { global.GlobalDB = prev })
+	setupTestDB(t)
+	req := PushTorrentRequest{SiteID: "btschool", TorrentID: "123", Meta: &PushTorrentMeta{HRSource: models.NewHRSource(true, false)}}
+	save := func() models.TorrentInfo {
+		t.Helper()
+		require.NoError(t, upsertPushRecord(req, "hash"))
+		var got models.TorrentInfo
+		require.NoError(t, global.GlobalDB.DB.Where("site_name = ? AND torrent_id = ?", req.SiteID, req.TorrentID).First(&got).Error)
+		return got
+	}
+	plain := save()
+	require.Equal(t, models.NewHRSource(true, false), plain.HRSource)
+	require.False(t, plain.HasHR)
+	req.Meta = &PushTorrentMeta{HRSource: models.NewHRSource(true, true), HasHR: true, HRSeedTimeH: 96}
+	require.True(t, save().HasHR)
+	req.Meta = &PushTorrentMeta{HRSource: models.NewHRSource(true, false)}
+	kept := save()
+	require.True(t, kept.HasHR)
+	require.Equal(t, 96, kept.HRSeedTimeH)
+	require.Equal(t, models.NewHRSource(true, true), kept.HRSource)
+}
+
+func TestExistingAppHRMarked(t *testing.T) {
+	prev := global.GlobalDB
+	t.Cleanup(func() { global.GlobalDB = prev })
+	setupTestDB(t)
+	db := global.GlobalDB.DB
+	require.NoError(t, db.AutoMigrate(&models.TorrentInfoArchive{}))
+	source := models.NewHRSource(true, false)
+	for _, hash := range []string{"hash", "other"} {
+		require.NoError(t, db.Create(&models.TorrentInfoArchive{SiteName: "btschool", TorrentID: "123", TorrentHash: &hash, HRSource: source}).Error)
+	}
+	req := PushTorrentRequest{SiteID: "btschool", TorrentID: "123", Meta: &PushTorrentMeta{HRSource: models.NewHRSource(true, true), HasHR: true, HRSeedTimeH: 96}}
+	require.NoError(t, req.verifyExistingHR(t.Context(), "hash"))
+	var rows []models.TorrentInfoArchive
+	require.NoError(t, db.Order("id").Find(&rows).Error)
+	require.True(t, rows[0].HasHR)
+	require.Equal(t, 96, rows[0].HRSeedTimeH)
+	require.Equal(t, models.NewHRSource(true, true), rows[0].HRSource)
+	require.False(t, rows[1].HasHR)
+}

@@ -98,7 +98,11 @@ async function mountPage(fail = false, extra: ReturnType<typeof row>[] = [], pat
     api.history.mockResolvedValue({
       items: [
         ...extra,
-        row({ scrape_status: "partial", scrape_note: "fanart.jpg: boom" }),
+        row({
+          scrape_status: "partial",
+          scrape_note: "fanart.jpg: boom",
+          probe_summary: "2160p · HEVC · 杜比视界 P5（没有 HDR10）",
+        }),
         row({
           id: 2,
           status: "failed",
@@ -288,6 +292,9 @@ describe("整理历史", () => {
     const text = q("mh-table")!.textContent ?? "";
     expect(text).toContain("部分刮削");
     expect(text).toContain("刮削：fanart.jpg: boom");
+    expect(q("mh-probe-1")!.textContent).toContain(
+      "实测：2160p · HEVC · 杜比视界 P5（没有 HDR10）",
+    );
     expect(q("mh-rescrape-1")).not.toBeNull();
     expect(q("mh-rescrape-2"), "失败的不能重新刮削").toBeNull();
 

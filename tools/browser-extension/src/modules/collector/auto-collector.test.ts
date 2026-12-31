@@ -128,9 +128,9 @@ describe("extractOwnUserId", () => {
     // piggo renders info_block as a <table>, which the previous <div>-only
     // regex could never match.
     const html = `<table id="info_block" width="100%"><tr><td>
-      <a href="https://piggo.me/userdetails.php?id=21646" class='User_Name'><b>demo</b></a>
+      <a href="https://piggo.me/userdetails.php?id=990099" class='User_Name'><b>demo</b></a>
     </td></tr></table>`;
-    expect(extractOwnUserId(html)).toBe("21646");
+    expect(extractOwnUserId(html)).toBe("990099");
   });
 
   it("reads the uid from a div-based info_block", () => {

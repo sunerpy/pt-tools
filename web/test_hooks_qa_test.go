@@ -45,3 +45,20 @@ func TestQAFeishuInject(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "42", rec.msgs[1].ChannelUserID, "Telegram 照旧用数字 ID")
 }
+
+// /test/wecom-aibot/inject 按企业微信智能机器人的形状造消息（qa 构建跑 ChatOps 场景用，不经长连接）。
+func TestQAWeComAIBotInject(t *testing.T) {
+	rec := &qaRecorder{}
+	SetQAInboundProcessor(rec)
+	t.Cleanup(func() { SetQAInboundProcessor(nil) })
+	mux := http.NewServeMux()
+	RegisterQATestHooks(mux)
+
+	body := `{"text":"/status","conf_id":5,"chat_id":"ZhangSan","message_type":"private","from":{"user_id":"ZhangSan"}}`
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/test/wecom-aibot/inject", strings.NewReader(body)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Len(t, rec.msgs, 1)
+	assert.Equal(t, "wecom_aibot", rec.msgs[0].ChannelType)
+	assert.Equal(t, "ZhangSan", rec.msgs[0].ChannelUserID)
+}

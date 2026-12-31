@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 
 	"github.com/sunerpy/pt-tools/internal/media/epgroup"
 	"github.com/sunerpy/pt-tools/internal/media/tmdb"
@@ -42,25 +43,38 @@ func (s *Service) loadEpisodeGroup(ctx context.Context, p *Plan) bool {
 
 // regroup 按追剧选的剧集组把一个文件的季集（文件名里的，没写季时是种子标题的）换成 TMDB 默认的。剧集组里没有写的组或集、
 // 换算出的集不在同一季或不连着时照文件名里的季集；换算的结果与没换算的原因写进这个文件的整理记录与这次整理的说明。
-func (p *Plan) regroup(it *PlanItem) {
+func (p *Plan) regroup(it *PlanItem) bool {
 	c := epgroup.Coord{Season: it.Season, Episode: it.Episode, EpisodeEnd: max(it.EpisodeEnd, it.Episode)}
 	name := path.Base(it.Rel)
 	refs, ok := p.group.Convert(c)
 	if !ok {
 		p.noteItem(it, fmt.Sprintf("%s里没有%s，按文件名里的季集整理", p.group.Label(), c), name)
-		return
+		return false
 	}
 	season := refs[0].Season
 	eps := epgroup.Season(refs, season)
 	if len(eps) != len(refs) || !epgroup.Contiguous(eps) {
 		p.noteItem(it, fmt.Sprintf("按%s换算的%s不在同一季或不连着，按文件名里的季集整理", p.group.Label(), c), name)
-		return
+		return false
 	}
 	it.Season, it.Episode, it.EpisodeEnd = season, eps[0], 0
 	if len(eps) > 1 {
 		it.EpisodeEnd = eps[len(eps)-1]
 	}
 	it.groupNote = fmt.Sprintf("%s的%s是 %s", p.group.Label(), c, transfer.SeasonEpisode(it.Season, it.Episode, it.EpisodeEnd))
+	return true
+}
+
+// dropNote 去掉一个文件没按剧集组换算的说明（后来按别的追剧的规则换算了，见 shiftEpisodes）。
+func (p *Plan) dropNote(it *PlanItem) {
+	if it.groupNote == "" {
+		return
+	}
+	note := path.Base(it.Rel) + "：" + it.groupNote
+	if i := slices.Index(p.Notes, note); i >= 0 {
+		p.Notes = slices.Delete(p.Notes, i, i+1)
+	}
+	it.groupNote = ""
 }
 
 // noteItem 记下一个文件没按剧集组换算的原因：写进它的整理记录，也写进这次整理的说明。

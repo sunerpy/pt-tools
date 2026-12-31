@@ -27,6 +27,7 @@ import PtToolbar from "@/components/ui/PtToolbar.vue";
 import { type ReminderTier, useLoginState } from "@/composables/useLoginState";
 import { useSiteLevelsStore } from "@/stores/siteLevels";
 import { isInteractiveClick, ROW_LINK_CLASS } from "@/utils/rowClick";
+import { siteHomeUrl } from "@/utils/siteUrl";
 import {
   formatBytes,
   formatDate,
@@ -931,22 +932,14 @@ async function loadData() {
 }
 
 function openSite(site: string) {
-  const url =
-    sitesByName.value[site]?.web_url ??
-    sitesByName.value[site]?.urls?.[0] ??
-    loginStates.value[site]?.base_url;
+  const url = siteHomeUrl(sitesByName.value[site]) ?? loginStates.value[site]?.base_url;
   if (url) window.open(url, "_blank", "noopener");
 }
 
 function openAllSites() {
   const rows = aggregatedStats.value?.perSiteStats ?? [];
   const urls = rows
-    .map(
-      (row) =>
-        sitesByName.value[row.site]?.web_url ??
-        sitesByName.value[row.site]?.urls?.[0] ??
-        loginStates.value[row.site]?.base_url,
-    )
+    .map((row) => siteHomeUrl(sitesByName.value[row.site]) ?? loginStates.value[row.site]?.base_url)
     .filter((url): url is string => Boolean(url));
 
   if (urls.length === 0) {
@@ -1580,7 +1573,7 @@ onUnmounted(() => {
               <div class="acts">
                 <el-tooltip
                   :content="
-                    sitesByName[row.site]?.urls?.[0] || loginStates[row.site]?.base_url
+                    siteHomeUrl(sitesByName[row.site]) || loginStates[row.site]?.base_url
                       ? '打开站点'
                       : '未配置站点地址'
                   "
@@ -1591,7 +1584,7 @@ onUnmounted(() => {
                       type="primary"
                       :aria-label="`打开 ${row.site}`"
                       :disabled="
-                        !sitesByName[row.site]?.urls?.[0] && !loginStates[row.site]?.base_url
+                        !siteHomeUrl(sitesByName[row.site]) && !loginStates[row.site]?.base_url
                       "
                       :data-testid="`userinfo-open-site-${row.site}`"
                       @click="openSite(row.site)">
@@ -1809,12 +1802,14 @@ onUnmounted(() => {
               <el-tooltip
                 content="未配置站点地址"
                 placement="top"
-                :disabled="!!(sitesByName[row.site]?.urls?.[0] || loginStates[row.site]?.base_url)">
+                :disabled="
+                  !!(siteHomeUrl(sitesByName[row.site]) || loginStates[row.site]?.base_url)
+                ">
                 <span>
                   <el-button
                     size="small"
                     :disabled="
-                      !sitesByName[row.site]?.urls?.[0] && !loginStates[row.site]?.base_url
+                      !siteHomeUrl(sitesByName[row.site]) && !loginStates[row.site]?.base_url
                     "
                     :data-testid="`userinfo-open-site-${row.site}`"
                     @click="openSite(row.site)">

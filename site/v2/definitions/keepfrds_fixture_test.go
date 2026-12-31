@@ -2,9 +2,13 @@ package definitions
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -333,4 +337,72 @@ func TestKeepfrds_Fixtures_NoSecrets(t *testing.T) {
 			RequireNoSecrets(t, name, data)
 		})
 	}
+}
+
+// #989：详情页只写「免费」，结束时间只在列表免费图标的提示里。取详情时到免费列表第一页按 ID 补上，
+// 推送前看到的是「免费到某时」，不是「结束时间未知」。
+func TestKeepFRDSDetailFreeEndFromList(t *testing.T) {
+	def := getKeepFRDSDef(t)
+	require.True(t, def.DetailFreeEndFromList)
+
+	end := time.Now().Add(6 * time.Hour).Truncate(time.Second)
+	cst := time.FixedZone("CST", 8*3600)
+	// 夹具里的结束时间是 2026-07-15，换成几小时以后（北京时间写法），不然按已经过了处理
+	list := strings.Replace(keepfrdsSearchFixture, "2026-07-15 14:03:04", end.In(cst).Format("2006-01-02 15:04:05"), 1)
+	var listReqs int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/details.php":
+			_, _ = w.Write([]byte(keepfrdsDetailFixture))
+		case "/torrents.php":
+			listReqs++
+			assert.Equal(t, "2", r.URL.Query().Get("spstate"))
+			_, _ = w.Write([]byte(list))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	driver := v2.NewNexusPHPDriver(v2.NexusPHPDriverConfig{BaseURL: server.URL, Cookie: "test_cookie=1", Selectors: def.Selectors})
+	driver.SetSiteDefinition(def)
+
+	item, err := driver.GetTorrentDetail(context.Background(), "1000001", "details.php?id=1000001", "")
+	require.NoError(t, err)
+	assert.Equal(t, v2.DiscountFree, item.DiscountLevel)
+	assert.True(t, item.DiscountEndTime.Equal(end), "end=%s", item.DiscountEndTime)
+	assert.Equal(t, v2.FreeUntil, item.Promotion(time.Now()).Validity)
+	assert.Equal(t, 1, listReqs)
+}
+
+// #1025：页面上没有签到入口（首页导航、用户栏、魔力值页的获取方式里都没有），定义标为不支持；
+// 站点实例也报不支持，签到不发请求，不再按 NexusPHP 默认去试 attendance.php。
+func TestKeepFRDS_AttendanceUnsupported(t *testing.T) {
+	def := getKeepFRDSDef(t)
+	ok, reason := v2.AttendanceSupport(def)
+	assert.False(t, ok)
+	assert.Contains(t, reason, "签到入口")
+
+	var attendanceReqs atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/attendance.php" {
+			attendanceReqs.Add(1)
+			_, _ = w.Write([]byte("<html><body>签到成功</body></html>"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	site, err := v2.NewSiteFactory(nil).CreateSite(v2.SiteConfig{
+		ID: "keepfrds", BaseURL: server.URL, Options: json.RawMessage(`{"cookie":"c_secure_uid=demo; c_secure_pass=demo"}`), RateLimit: 100, RateBurst: 10,
+	})
+	require.NoError(t, err)
+	base, ok := site.(*v2.BaseSite[v2.NexusPHPRequest, v2.NexusPHPResponse])
+	require.True(t, ok)
+	assert.False(t, base.SupportsAttendance())
+	_, err = base.Attend(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, v2.ErrAttendanceUnsupported)
+	assert.Zero(t, attendanceReqs.Load(), "不支持时不发签到请求")
 }

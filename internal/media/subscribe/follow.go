@@ -210,9 +210,11 @@ func (s *Service) nextSearch(sub *models.MediaSubscription, set Settings, lg *le
 		return now.Add(time.Duration(set.SearchIntervalHours)*time.Hour + s.cfg.Jitter(searchJitter))
 	}
 	var next time.Time
+	floor := now.Add(minNextSearch)
 	switch sub.ScheduleKind {
 	case models.MediaScheduleAirtime:
-		next = airtimeNext(sub, lg, now)
+		next, _ = airtimeNext(sub, lg, now)
+		return next
 	case models.MediaScheduleInterval:
 		// 间隔从这次搜索算起；随机偏移最多前后各 5 分钟（短间隔按十分之一）
 		every := time.Duration(max(sub.ScheduleIntervalMinutes, minIntervalMinutes)) * time.Minute
@@ -225,43 +227,141 @@ func (s *Service) nextSearch(sub *models.MediaSubscription, set Settings, lg *le
 			next = now.Add(followCheckInterval)
 		}
 	}
-	if floor := now.Add(minNextSearch); next.Before(floor) {
+	if next.Before(floor) {
 		next = floor
 	}
 	return next
 }
 
-// airtimeNext 按播出时间算下次搜索：必需集里还没有的每一集（缺的、等版本的、还没播的）各算一个时间，取最早的——
-// 还没到播出时刻加延迟的是那个时刻；播出以后集中重试的几天里是隔一段再搜；更早的与不知道播出日期的每天一次；
-// 都没有时也每天一次（看 TMDB 有没有新的集）。
-func airtimeNext(sub *models.MediaSubscription, lg *ledger, now time.Time) time.Time {
-	next := now.Add(followCheckInterval)
+// windowNext 是单个预测窗口给出的下次探测时间。日期未知时 at 只表示能确定的最早一天，
+// 过了下界按本地播出钟点反推最近一次窗口（含提前发布、跨午夜和超过一天的偏移）。
+func windowNext(sub *models.MediaSubscription, w releaseWindow, at, now time.Time, dated bool) (time.Time, bool) {
+	if !dated {
+		if !at.IsZero() && now.Before(at.Add(w.From)) {
+			return at.Add(w.From), true
+		}
+		day := now.Add(-w.From).In(time.Local)
+		at, _ = airTime(sub, day.Format(time.DateOnly))
+		if now.Before(at.Add(w.From)) {
+			at = at.AddDate(0, 0, -1)
+		}
+	}
+	start, end := at.Add(w.From), at.Add(w.To)
+	switch {
+	case now.Before(start):
+		return start, true
+	case now.Before(end):
+		return now.Add(w.probeIn()), true
+	}
+	// 默认重试间隔下给延迟发布的版本两次补查机会。相对窗口结束时刻安排，
+	// 自定义间隔不变。已知日期且已过集中重试期的，仍按原来的每日检查。
+	if hoursOr(sub.AirRetryHours, defaultAirRetry) == defaultAirRetry && (!dated || now.Before(at.Add(airWindow(sub)))) {
+		for _, gap := range []time.Duration{time.Hour, 3 * time.Hour} {
+			if t := end.Add(gap); t.After(now) {
+				return t, false
+			}
+		}
+		// 早上的预测窗口结束后，若常规开搜时间在晚上，仍按默认间隔补查。
+		if dated && now.Before(at.Add(hoursOr(sub.AirDelayHours, defaultAirDelay))) {
+			return now.Add(defaultAirRetry), false
+		}
+	}
+	if !dated {
+		return at.AddDate(0, 0, 1).Add(w.From), true
+	}
+	return time.Time{}, false
+}
+
+// airtimeNext 对每个未覆盖的必需集，取正常重试和预测中最早的时刻。没有可用信息时保持每天一次。
+// 先分别应用最短间隔再比较，普通补查的 30 分钟下限不能推迟另一集的预测窗口。
+func airtimeNext(sub *models.MediaSubscription, lg *ledger, now time.Time) (next time.Time, probe bool) {
+	next = now.Add(followCheckInterval)
 	if lg == nil {
-		return next
+		return next, false
 	}
 	delay, retry, window := hoursOr(sub.AirDelayHours, defaultAirDelay), hoursOr(sub.AirRetryHours, defaultAirRetry), airWindow(sub)
+	consider := func(when time.Time, fast bool) {
+		if when.IsZero() {
+			return
+		}
+		gap := minNextSearch
+		if fast {
+			gap = probeFloor
+		}
+		when = laterOf(when, now.Add(gap))
+		if when.Before(next) || (when.Equal(next) && fast) {
+			next, probe = when, fast
+		}
+	}
+	floors := lg.forecastDateFloors()
 	for _, n := range lg.required {
 		row := lg.row(n)
-		if row == nil || row.State == models.MediaEpisodeLibrary || row.State == models.MediaEpisodeDownloading {
+		if row == nil || row.State == models.MediaEpisodeLibrary || row.State == models.MediaEpisodeDownloading || row.State == models.MediaEpisodeSkipped {
 			continue
 		}
-		at, ok := airTime(sub, row.AirDate)
-		var t time.Time
+		at, dated := airTime(sub, row.AirDate)
+		t := now.Add(followCheckInterval)
 		switch {
-		case !ok:
-			t = now.Add(followCheckInterval)
+		case !dated:
+			if earliest := floors[n]; earliest != "" {
+				at, _ = airTime(sub, earliest)
+			}
 		case now.Before(at.Add(delay)):
 			t = at.Add(delay)
 		case now.Before(at.Add(window)):
 			t = now.Add(retry)
-		default:
-			t = now.Add(followCheckInterval)
 		}
-		if t.Before(next) {
-			next = t
+		inWindow := false
+		for _, w := range lg.forecastWindows(n) {
+			p, fast := windowNext(sub, w, at, now, dated)
+			consider(p, fast)
+			if fast && dated && !now.Before(at.Add(w.From)) {
+				// 窗口内碰到原本的「播后加延迟」更早，也按短间隔处理。
+				inWindow = true
+			}
 		}
+		consider(t, inWindow)
 	}
-	return next
+	return next, probe
+}
+
+// replanAirtime 每次后台重建完台账，从上次搜索或用户重新定时的时刻计算应有的排期。
+// 只提前，已经到期的交给同一拍的 searchDue；第一轮尚未搜索的订阅保留创建时的安排（包括 Servarr 延后搜索）。
+func (s *Service) replanAirtime(ctx context.Context, sub *models.MediaSubscription, lg *ledger, set Settings) {
+	now := s.cfg.Now()
+	if sub.MediaType != models.MediaKindTV || sub.ScheduleKind != models.MediaScheduleAirtime || sub.Status != models.MediaSubActive ||
+		lg == nil || sub.NextSearchAt == nil || !sub.NextSearchAt.After(now) || sub.LastSearchAt == nil {
+		return
+	}
+	// 已过开搜时刻才发现的缺集仅在状态改变的这一轮补搜，不等常规重试间隔。
+	next := now
+	if !lg.newlyDue {
+		last := *sub.LastSearchAt
+		if sub.AirtimePlanAt != nil {
+			last = laterOf(last, *sub.AirtimePlanAt)
+		}
+		next = laterOf(now, s.nextSearch(sub, set, s.withForecast(ctx, sub, lg), last))
+	}
+	if next.Before(*sub.NextSearchAt) && s.pullSearch(ctx, sub, next) {
+		sub.NextSearchAt = &next
+	}
+}
+
+// dailyAnchor 让每天一次的复查沿用原定钟点。后台晚一拍或重启错过若干天不会把顺延累积到以后。
+func dailyAnchor(due *time.Time, start, next time.Time) time.Time {
+	if due == nil || due.After(start) || !next.Equal(start.Add(followCheckInterval)) {
+		return next
+	}
+	day, clock := start.In(time.Local), due.In(time.Local)
+	at := time.Date(day.Year(), day.Month(), day.Day(), clock.Hour(), clock.Minute(), clock.Second(), clock.Nanosecond(), time.Local)
+	if !at.After(start) {
+		at = at.AddDate(0, 0, 1)
+	}
+	// 停机后刚补搜过，距离原定时刻不足最短间隔时跳到次日。
+	if at.Before(start.Add(minNextSearch)) {
+		at = at.AddDate(0, 0, 1)
+	}
+	return at
 }
 
 // PreviewMax 是定时预览最多给几次。

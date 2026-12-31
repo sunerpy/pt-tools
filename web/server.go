@@ -33,6 +33,7 @@ import (
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/internal/apitoken"
 	"github.com/sunerpy/pt-tools/internal/assistant"
+	"github.com/sunerpy/pt-tools/internal/guard"
 	"github.com/sunerpy/pt-tools/internal/health"
 	"github.com/sunerpy/pt-tools/internal/media/organize"
 	"github.com/sunerpy/pt-tools/internal/media/recognize"
@@ -74,7 +75,9 @@ type Server struct {
 	remote *remote.Host
 	// assistant 是内置 AI 助手（M19）；为空时接口回 503
 	assistant *assistant.Service
-	qaHook    func(*http.ServeMux) // qa-build-only test hook installer
+	// ratioGuard 是分享率保护（1.5.0）；为空时状态与恢复接口回 503
+	ratioGuard *guard.Guard
+	qaHook     func(*http.ServeMux) // qa-build-only test hook installer
 
 	// nasCollector 是「NAS 监控」的采集器（首页 NAS 概览）；为空时接口回 503、首页的 nas 块写原因。
 	// nasPending 暂存测试连接登录产生的新长期凭据，nasTests 让同一个来源 10 秒只测一次，nasMu 让来源与设置的保存一次只做一个（见 api_nas.go）
@@ -211,6 +214,8 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("/api/filter-rules/hits", s.auth(s.apiFilterRuleHits))
 	mux.HandleFunc("/api/logs/files", s.auth(s.apiLogFiles))
 	mux.HandleFunc("/api/tasks/batch-delete", s.auth(s.apiDeleteTasks))
+	mux.HandleFunc("/api/tasks/cleanup", s.auth(s.apiTaskCleanup))
+	mux.HandleFunc("/api/tasks/cleanup/settings", s.auth(s.apiTaskCleanupSettings))
 	mux.HandleFunc("/api/logs", s.auth(s.apiLogs))
 	mux.HandleFunc("/api/control/stop", s.auth(s.apiStopAll))
 	mux.HandleFunc("/api/control/start", s.auth(s.apiStartAll))
@@ -263,7 +268,9 @@ func (s *Server) buildHandler() http.Handler {
 	s.registerMediaItemRoutes(mux)
 	s.registerHomeRoutes(mux)
 	s.registerNASRoutes(mux)
+	s.registerRatioGuardRoutes(mux)
 	s.registerFreeWatchRoutes(mux)
+	s.registerFreeWatchSearchRoutes(mux)
 	s.registerExtensionActionRoutes(mux)
 	s.registerTokenRoutes(mux)
 	s.registerQbitCompatRoutes(mux)
@@ -274,6 +281,8 @@ func (s *Server) buildHandler() http.Handler {
 	s.registerMCPRoutes(mux)
 	s.registerRemoteRoutes(mux)
 	s.registerAssistantRoutes(mux)
+	// 企业微信自建应用的回调地址：不认会话，凭随机段、签名与加密（api_wecom_callback.go）
+	s.registerWeComCallbackRoutes(mux)
 	// CloakBrowser-Manager 接入配置 + 连接测试（v2 / T10）
 	mux.HandleFunc("/api/cloak/config", s.auth(s.apiCloakConfig))
 	mux.HandleFunc("/api/cloak/test", s.auth(s.apiCloakTest))
@@ -903,6 +912,8 @@ func (s *Server) apiGlobal(w http.ResponseWriter, r *http.Request) {
 			RetainHours            *int    `json:"retain_hours"`
 			MaxRetry               *int    `json:"max_retry"`
 			DefaultConcurrency     *int32  `json:"default_concurrency"`
+			// 刷流额外保留空间（GB）：没带时不改
+			BrushDiskHeadroomGB *float64 `json:"brush_disk_headroom_gb"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -925,6 +936,10 @@ func (s *Server) apiGlobal(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.TorrentMinSizeGB > 0 && req.TorrentSizeGB > 0 && req.TorrentMinSizeGB >= req.TorrentSizeGB {
 			http.Error(w, "最小种子大小必须小于最大种子大小", http.StatusBadRequest)
+			return
+		}
+		if v := req.BrushDiskHeadroomGB; v != nil && (math.IsNaN(*v) || *v < 0 || *v > models.MaxBrushDiskHeadroomGB) {
+			http.Error(w, fmt.Sprintf("刷流额外保留空间要在 0 到 %.0f GB 之间", models.MaxBrushDiskHeadroomGB), http.StatusBadRequest)
 			return
 		}
 		req.FreeEndAdvanceMinutes = max(0, min(req.FreeEndAdvanceMinutes, 60))
@@ -963,10 +978,11 @@ func (s *Server) apiGlobal(w http.ResponseWriter, r *http.Request) {
 			DefaultFilterMode:      models.NormalizeFilterMode(models.FilterMode(req.DefaultFilterMode)),
 		}
 		patch := &core.GlobalSettingsPatch{
-			DefaultEnabled:     req.DefaultEnabled,
-			RetainHours:        req.RetainHours,
-			MaxRetry:           req.MaxRetry,
-			DefaultConcurrency: req.DefaultConcurrency,
+			DefaultEnabled:      req.DefaultEnabled,
+			RetainHours:         req.RetainHours,
+			MaxRetry:            req.MaxRetry,
+			DefaultConcurrency:  req.DefaultConcurrency,
+			BrushDiskHeadroomGB: req.BrushDiskHeadroomGB,
 		}
 		if err := s.store.SaveGlobalSettingsWithPatch(gs, patch); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1063,6 +1079,8 @@ type SiteConfigResponse struct {
 	UploadLimitKBs     int     `json:"upload_limit_kbs"`
 	DownloadLimitKBs   int     `json:"download_limit_kbs"`
 	SeedingCapacityGB  float64 `json:"seeding_capacity_gb"`
+	HRSite             bool    `json:"hr_site"`
+	HRMarkOnly         bool    `json:"hr_mark_only"`
 	HRSeedTimeH        int     `json:"hr_seed_time_h"`
 	// HRUploadRatio 是「H&R 上传量达标」（#542）：下完以后上传量达到体积的这么多倍也算 H&R 达标，0 是不用
 	HRUploadRatio float64 `json:"hr_upload_ratio"`
@@ -1074,6 +1092,8 @@ type SiteConfigResponse struct {
 	Unavailable       bool               `json:"unavailable,omitempty"`
 	UnavailableReason string             `json:"unavailable_reason,omitempty"`
 	IsBuiltin         bool               `json:"is_builtin"`
+	// PreferredURL 是首选地址（#1001）：URLs 里的一个，空串是用第一个
+	PreferredURL string `json:"preferred_url"`
 }
 
 func (s *Server) apiSites(w http.ResponseWriter, r *http.Request) {
@@ -1100,11 +1120,14 @@ func (s *Server) apiSites(w http.ResponseWriter, r *http.Request) {
 				UploadLimitKBs:    sc.UploadLimitKBs,
 				DownloadLimitKBs:  sc.DownloadLimitKBs,
 				SeedingCapacityGB: sc.SeedingCapacityGB,
+				HRMarkOnly:        sc.HRMarkOnly != nil && *sc.HRMarkOnly,
 				HRSeedTimeH:       sc.HRSeedTimeH,
 				HRUploadRatio:     sc.HRUploadRatio,
+				PreferredURL:      sc.PreferredURL,
 				RSS:               sc.RSS,
 			}
 			if def, ok := defRegistry.Get(string(sg)); ok {
+				resp.HRSite = def.HREnabled
 				resp.HRRuleBuiltin = def.HasHRSeedTimeRule()
 				resp.URLs = def.URLs
 				resp.WebURL = def.WebURL
@@ -1224,12 +1247,15 @@ func (s *Server) apiSiteDetail(w http.ResponseWriter, r *http.Request) {
 			UploadLimitKBs:     sc.UploadLimitKBs,
 			DownloadLimitKBs:   sc.DownloadLimitKBs,
 			SeedingCapacityGB:  sc.SeedingCapacityGB,
+			HRMarkOnly:         sc.HRMarkOnly != nil && *sc.HRMarkOnly,
 			HRSeedTimeH:        sc.HRSeedTimeH,
 			HRUploadRatio:      sc.HRUploadRatio,
+			PreferredURL:       sc.PreferredURL,
 			RSS:                sc.RSS,
 		}
 		defRegistry := v2.GetDefinitionRegistry()
 		if def, ok := defRegistry.Get(string(sg)); ok {
+			resp.HRSite = def.HREnabled
 			resp.HRRuleBuiltin = def.HasHRSeedTimeRule()
 			resp.URLs = def.URLs
 			resp.WebURL = def.WebURL
@@ -1254,6 +1280,8 @@ func (s *Server) apiSiteDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		global.GetSlogger().Infof("[RSS] 站点配置保存成功: site=%s", name)
+		address := sc.RequestBaseURL()
+		s.refreshPreferredAddress(sg, &address)
 		// 异步重新加载并触发任务重启，让 API 快速返回（计入后台任务：测试等它结束再清理临时目录）
 		s.goBackground(func() {
 			// 刷新 UserInfoService 站点注册，成功后再请求一次登录探测

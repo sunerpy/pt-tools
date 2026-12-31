@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sunerpy/pt-tools/internal/iyuu"
 	"github.com/sunerpy/pt-tools/internal/transfer"
 	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // ---------- 记录 ----------
@@ -25,7 +27,7 @@ const (
 	RecordDone = "done"
 	// RecordFailed 是失败：下载或核对没通过，或者任务失败
 	RecordFailed = "failed"
-	// RecordRolledBack 是已撤回（校验没到 100%，撤掉了加进去的种子）
+	// RecordRolledBack 是已撤回（校验没到 100%，或者原种子转移到了别的下载器，撤掉了加进去的种子）
 	RecordRolledBack = "rolled_back"
 	// RecordCanceled 是任务被取消
 	RecordCanceled = "canceled"
@@ -33,10 +35,14 @@ const (
 	RecordGone = "gone"
 	// RecordMissing 是记录指向的任务已经不在了（被别的途径删掉，结果不知道）
 	RecordMissing = "missing"
+	// RecordWaiting 是推送前辅种在等文件相同的原种子下完（#933）：不能重试，可以删除
+	RecordWaiting = "waiting"
 )
 
 // recordOwnStates 是记录自己的状态就决定了结果、不用看任务的那几种。
-var recordOwnStates = []string{models.ReseedFailed, models.ReseedGone, models.ReseedDone, models.ReseedRolledBack, models.ReseedCanceled}
+var recordOwnStates = []string{
+	models.ReseedFailed, models.ReseedGone, models.ReseedDone, models.ReseedRolledBack, models.ReseedCanceled, models.ReseedWaiting,
+}
 
 // finalJobStates 是辅种任务结束时的状态。
 var finalJobStates = []string{models.TransferDone, models.TransferRolledBack, models.TransferFailed, models.TransferCanceled}
@@ -61,6 +67,8 @@ const (
 	SkipRecordMissing = "记录已经不在了"
 	SkipNotRetryable  = "结果已经变了，不用重试"
 	SkipNoDownloader  = "下载器不可用"
+	// SkipTransferring 是重试时原种子正在转移（#933：转移途中不拿它辅种）
+	SkipTransferring = "原种子正在转移，转移结束后再试"
 )
 
 // RecordRetryable 报告这个结果的记录能不能重试。
@@ -85,6 +93,8 @@ func recordResult(state string, jobExists bool, jobState string) string {
 		return RecordRolledBack
 	case models.ReseedCanceled:
 		return RecordCanceled
+	case models.ReseedWaiting:
+		return RecordWaiting
 	}
 	if !jobExists {
 		return RecordMissing
@@ -112,6 +122,8 @@ func whereRecordResult(q *gorm.DB, result string) (*gorm.DB, bool) {
 		return q, true
 	case RecordGone:
 		return q.Where("rr.state = ?", models.ReseedGone), true
+	case RecordWaiting:
+		return q.Where("rr.state = ?", models.ReseedWaiting), true
 	case RecordDone:
 		return byJob(models.ReseedDone, models.TransferDone), true
 	case RecordFailed:
@@ -168,7 +180,15 @@ type RecordFilter struct {
 	Result string
 	Site   string
 	Query  string
+	// Origin 是来源：空是全部，iyuu 是 IYUU 辅种，push 是推送前辅种（#933）
+	Origin string
 }
+
+// 记录来源的筛选值（RecordFilter.Origin）。
+const (
+	OriginIYUU = "iyuu"
+	OriginPush = "push"
+)
 
 // RecordPage 是一页记录。Sites 是记录里出现过的站点（筛选用）。
 type RecordPage struct {
@@ -185,6 +205,15 @@ func (s *Service) Records(ctx context.Context, f RecordFilter, page, size int) (
 	q, ok := whereRecordResult(s.recordQuery(ctx), strings.TrimSpace(f.Result))
 	if !ok {
 		return RecordPage{}, fmt.Errorf("%w: 不认识的结果 %q", ErrInvalid, f.Result)
+	}
+	switch strings.TrimSpace(f.Origin) {
+	case "":
+	case OriginIYUU:
+		q = q.Where("rr.origin = ''")
+	case OriginPush:
+		q = q.Where("rr.origin <> ''")
+	default:
+		return RecordPage{}, fmt.Errorf("%w: 不认识的来源 %q（只能是 iyuu 或 push）", ErrInvalid, f.Origin)
 	}
 	if site := strings.TrimSpace(f.Site); site != "" {
 		q = q.Where("rr.site_name = ?", site)
@@ -328,7 +357,13 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 	}
 	res.log.add(stepInfo, "重试 %d 条记录", len(ids))
 	p.progress()
+	moving, err := s.transferring(ctx)
+	if err != nil {
+		return res, err
+	}
 	dls := map[uint]*retryDownloader{}
+	lists := map[uint][]downloader.Torrent{} // presentElsewhere 读到的种子列表：后面的记录在那台下载器上时用它，不再读一次
+	var elsewhere map[string]bool            // 启用的下载器里已经有的种子：第一次要辅种时读（见 presentElsewhere）
 	for _, id := range ids {
 		if p.wait(ctx) != nil {
 			res.endWith(ctx)
@@ -354,7 +389,7 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			continue
 		}
 		res.Candidates++
-		d := s.retryDownloader(ctx, dls, v.DownloaderID, &res)
+		d := s.retryDownloader(ctx, dls, lists, v.DownloaderID, &res, moving)
 		if d == nil {
 			skip(SkipNoDownloader)
 			continue
@@ -362,6 +397,9 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 		hash := strings.ToLower(v.InfoHash)
 		src, ok := d.sources[strings.ToLower(v.SourceHash)]
 		switch {
+		case !ok && moving[transferKey{v.DownloaderID, strings.ToLower(v.SourceHash)}]:
+			skip(SkipTransferring)
+			continue
 		case !ok:
 			skip(SkipNoSource)
 			continue
@@ -372,15 +410,47 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 			skip(SkipDailyLimit)
 			continue
 		}
+		if elsewhere == nil {
+			elsewhere = s.presentElsewhere(ctx, dls, lists, &res)
+		}
+		if elsewhere[hash] {
+			skip(SkipExists)
+			continue
+		}
 		d.present[hash] = true
-		s.attempt(ctx, p, src, iyuu.Candidate{InfoHash: hash, TorrentID: v.TorrentID}, v.SiteName)
+		s.attempt(ctx, p, src, iyuu.Candidate{InfoHash: hash, TorrentID: v.TorrentID}, v.SiteName, v.Origin)
 		p.progress()
 	}
 	return res, nil
 }
 
-// retryDownloader 读出一台下载器里的种子（每轮每台只读一次）；读不到时返回 nil，并在结果里记一次错误。
-func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDownloader, id uint, res *RunResult) *retryDownloader {
+// presentElsewhere 是全部启用的下载器里已经有的种子：重试同普通轮次，别的下载器里已经有同一个种子时也不辅种
+// （辅种收尾按站点与站内编号写种子记录，会接管那边的记录，见 addOutOfScope）。这一轮已经读过的下载器用读到的，别的读一次，
+// 读到的种子列表记进 lists（后面的记录在那台下载器上时 retryDownloader 用它）。
+func (s *Service) presentElsewhere(ctx context.Context, dls map[uint]*retryDownloader, lists map[uint][]downloader.Torrent,
+	res *RunResult,
+) map[string]bool {
+	out := map[string]bool{}
+	read := make([]uint, 0, len(dls))
+	for id, d := range dls {
+		read = append(read, id)
+		if d != nil {
+			maps.Copy(out, d.present)
+		}
+	}
+	var rows []models.DownloaderSetting
+	if err := s.cfg.DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&rows).Error; err != nil {
+		res.addError("读取下载器失败: " + err.Error())
+	}
+	s.addOutOfScope(ctx, rows, read, out, res, "只看里面已经有哪些种子", lists)
+	return out
+}
+
+// retryDownloader 读出一台下载器里的种子（每轮每台只读一次；presentElsewhere 读过的用 lists 里的）；读不到时返回 nil，
+// 并在结果里记一次错误。
+func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDownloader, lists map[uint][]downloader.Torrent,
+	id uint, res *RunResult, moving map[transferKey]bool,
+) *retryDownloader {
 	if d, ok := cache[id]; ok {
 		return d
 	}
@@ -390,15 +460,17 @@ func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDown
 		res.addError(fmt.Sprintf("下载器 %d 不可用: %v", id, err))
 		return nil
 	}
-	torrents, err := dl.GetAllTorrents()
-	if err != nil {
-		res.addError(fmt.Sprintf("读取 %s 的种子失败: %v", set.Name, err))
-		return nil
+	torrents, ok := lists[id]
+	if !ok {
+		if torrents, err = dl.GetAllTorrents(); err != nil {
+			res.addError(fmt.Sprintf("读取 %s 的种子失败: %v", set.Name, err))
+			return nil
+		}
 	}
 	d := &retryDownloader{sources: map[string]source{}, present: map[string]bool{}}
-	done := addTorrents(id, dl, torrents, d.sources, d.present)
+	done, busy := addTorrents(id, dl, torrents, d.sources, d.present, moving)
 	res.Downloaders++
-	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完", set.Name, len(torrents), done)
+	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	cache[id] = d
 	return d
 }

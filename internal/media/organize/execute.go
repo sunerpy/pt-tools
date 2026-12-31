@@ -61,6 +61,9 @@ func rowExtras(r *models.MediaTransferHistory) []extra {
 
 // organize 按计划整理一个种子并写整理记录（调用方持有 s.mu）。
 func (s *Service) organize(ctx context.Context, req Request, trigger string) (*Result, error) {
+	if trigger != models.MediaTriggerManual {
+		req.Auto = true
+	}
 	p, err := s.plan(ctx, req)
 	if err != nil {
 		return nil, err
@@ -95,7 +98,7 @@ func (s *Service) organize(ctx context.Context, req Request, trigger string) (*R
 		switch it.Status {
 		case ItemFailed:
 			res.Failed++
-			s.record(ctx, p, it, trigger, models.MediaTransferFailed, it.Message, false, "", nil)
+			s.record(ctx, p, it, trigger, models.MediaTransferFailed, it.Message, it.retryable, "", nil)
 			continue
 		case ItemExists:
 			res.Skipped++
@@ -361,7 +364,7 @@ func (s *Service) writeRecord(ctx context.Context, p *Plan, it *PlanItem, trigge
 // writeRecordIn 同 writeRecord，写进 db（替换旧版本时是事务）。
 func (s *Service) writeRecordIn(ctx context.Context, db *gorm.DB, p *Plan, it *PlanItem, trigger, status, msg string, retry bool, fileID string, extras []extra) error {
 	now := s.cfg.Now()
-	for _, note := range []string{it.groupNote, p.matchNote} {
+	for _, note := range []string{it.groupNote, it.offsetNote, p.matchNote} {
 		if note != "" {
 			msg = strings.TrimSuffix(note+"；"+msg, "；")
 		}

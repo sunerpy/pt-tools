@@ -1,11 +1,11 @@
 # RSS subscriptions
 
-This page explains how to find a site's RSS link, add a subscription in pt-tools, and what each option does.
+This page explains how to find a site's RSS link, add a subscription in pt-tools, and what each option does. RSS subscriptions are optional: if all you want is to brush, [brush tasks](brush.md) need no RSS link and are the recommended way.
 
 ## What an RSS subscription does
 
 > [!WARNING]
-> **Only freeleech torrents are downloaded by default.** When a subscription has no filter rules attached and its download mode is the default Smart (智能), it **downloads freeleech torrents only** and never downloads torrents that are not free. If all you want is to build ratio, add the subscription without any filter rules. Only when you want to follow a series or download particular releases even when they are not free do you need to create a rule under Filter rules (过滤规则) and turn off its Free only (仅免费) option. See [Filter rules and TV series](filter-rules-tv-series.md).
+> **Only freeleech torrents are downloaded by default.** When a subscription has no filter rules attached and its download mode is the default Smart (智能), it **downloads freeleech torrents only** and never downloads torrents that are not free. To build ratio through RSS, add the subscription without any filter rules (for brushing alone, [brush tasks](brush.md), which need no RSS, are the recommended way). Only when you want to follow a series or download particular releases even when they are not free do you need to create a rule under Filter rules (过滤规则) and turn off its Free only (仅免费) option. See [Filter rules and TV series](filter-rules-tv-series.md).
 
 RSS (Really Simple Syndication) is a feed format for publishing new content. Private trackers use it to publish their latest torrents.
 
@@ -15,7 +15,7 @@ With an RSS subscription, pt-tools can:
 2. Decide whether to download each one from the download mode and the filter rules (title keywords, size, freeleech status and so on)
 3. Push the torrents that qualify to a downloader (qBittorrent, Transmission)
 
-This is the core of fully automatic ratio building and of following series.
+RSS suits downloads that follow a feed and following particular releases with filter rules, and it can be used for brushing too. For brushing, [brush tasks](brush.md) are recommended: they read the site's torrent list directly, need no RSS link, remove torrents by seeding time, ratio and average upload speed, and track the earnings.
 
 ## Getting the RSS link
 
@@ -70,19 +70,19 @@ After saving, the subscription is fetched at its check interval while RSS tasks 
 
 ## Subscription options
 
-| Option                                                | Meaning                                                                                                           | Default            |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------ |
-| **Name (名称)**                                       | A name to recognise the subscription by                                                                           | Required           |
-| **Check interval (检查间隔)**                         | How often the feed is fetched, in minutes, from 5 to 1440                                                         | `10`               |
-| **Link (链接)**                                       | The site's RSS address                                                                                            | Required           |
-| **Category (分类)**                                   | The category set when the torrent is pushed to the downloader                                                     | Empty              |
-| **Tag (标签)**                                        | The tag added when the torrent is pushed to the downloader                                                        | Empty              |
-| **Downloader (下载器)**                               | Which downloader to push to; a downloader that is not enabled cannot be chosen                                    | Default downloader |
-| **Download folder (下载路径)**                        | Pick one of the downloader's preset folders from the list, or type any path; empty means the downloader's default | Empty              |
-| **Filter rules (过滤规则)**                           | The filter rules attached to the subscription; you can choose several                                             | None               |
-| **Download mode (下载模式)**                          | Follow global, Smart, Filter rules only or Free only; see below                                                   | Follow global      |
-| **Unfinished when freeleech ends (免费结束时没下完)** | Do nothing, Pause or Delete; see Freeleech eligibility and pausing below                                          | Pause              |
-| **Notification mode (通知模式)**                      | Whether to send a notification for new torrents; see [New-torrent notifications](chatops-rss-notify.md)           | No notifications   |
+| Option                                                | Meaning                                                                                                                                                                                                                                                       | Default            |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| **Name (名称)**                                       | A name to recognise the subscription by                                                                                                                                                                                                                       | Required           |
+| **Check interval (检查间隔)**                         | How often the feed is fetched, in minutes, from 5 to 1440                                                                                                                                                                                                     | `10`               |
+| **Link (链接)**                                       | The site's RSS address                                                                                                                                                                                                                                        | Required           |
+| **Category (分类)**                                   | The category set when the torrent is pushed to the downloader                                                                                                                                                                                                 | Empty              |
+| **Tag (标签)**                                        | The tag added when the torrent is pushed to the downloader                                                                                                                                                                                                    | Empty              |
+| **Downloader (下载器)**                               | Which downloader to push to; a downloader that is not enabled cannot be chosen. With [reseed before push](reseed.md#reseed-before-push) on, a torrent whose files already exist in a downloader is cross-seeded in the downloader that holds the data instead | Default downloader |
+| **Download folder (下载路径)**                        | Pick one of the downloader's preset folders from the list, or type any path; empty means the downloader's default                                                                                                                                             | Empty              |
+| **Filter rules (过滤规则)**                           | The filter rules attached to the subscription; you can choose several                                                                                                                                                                                         | None               |
+| **Download mode (下载模式)**                          | Follow global, Smart, Filter rules only or Free only; see below                                                                                                                                                                                               | Follow global      |
+| **Unfinished when freeleech ends (免费结束时没下完)** | Do nothing, Pause or Delete; see Freeleech eligibility and pausing below                                                                                                                                                                                      | Pause              |
+| **Notification mode (通知模式)**                      | Whether to send a notification for new torrents; see [New-torrent notifications](chatops-rss-notify.md)                                                                                                                                                       | No notifications   |
 
 ### Download modes
 
@@ -100,7 +100,7 @@ A freeleech torrent is pushed only if it can also finish within its freeleech pe
 The freeleech path (free torrents in Smart and Free only modes) and filter rules with Free only (仅免费) on require freeleech. Before such a torrent is pushed to the downloader, pt-tools must hold freeleech information read in the current round:
 
 - **Free until a given time**: pushed only if more than the safety margin is left. The safety margin is Act early, minutes before freeleech ends (免费期结束前提前处理) in the global settings, and at least 5 minutes.
-- **End time unknown**: the site marks the torrent free but gives no end time, or the end time cannot be parsed. This is not treated as permanently free and the torrent is not pushed. The torrent file stays in the staging directory and is read again next round; once an end time is read, it is pushed. If you do want such torrents, attach a filter rule with Free only off.
+- **End time unknown**: the site marks the torrent free but gives no end time, or the end time cannot be parsed. This is not treated as permanently free and the torrent is not pushed. The torrent file stays in the staging directory and is read again next round; once an end time is read, it is pushed. PT@KEEPFRDS does not show the free end time on the details page, so pt-tools looks the torrent up by ID on the first page of its free list; if it is not on that page, or the promotion there differs from the details page, the end time stays unknown. If you do want such torrents, attach a filter rule with Free only off.
 - **Not free, or free has ended**: not pushed, and the staged torrent file is deleted.
 
 A torrent that was not pushed last round (for example because the disk was full) has its site details read again before this round's push. If the item is no longer in the RSS feed or the details cannot be read, it is not pushed and last round's information is not reused. Filter rules with Free only off, Download now (立即下载) in a notification and manual pushes do not require freeleech; they push torrents that are not free as well.
@@ -112,8 +112,9 @@ Subscriptions of the same site that share a tag share a staging directory. Each 
 For subscriptions where Unfinished when freeleech ends is Pause or Delete:
 
 - With Delete, a torrent still unfinished at the end is deleted with its data (only the torrent, when another torrent still uses the data); torrents with the [keep tag](auto-cleanup.md#keeping-torrents), a protected tag or an H&R requirement not yet met are not deleted but paused, and the Paused tasks page shows why. With Pause it is only paused, and you can resume or delete it on the Paused tasks page.
+- When you resume a torrent on the Paused tasks page that was paused at the end of its free period, it keeps downloading, and whatever it downloads after the free period counts toward your download at the site's promotion of that time. After that, free-end handling no longer pauses or deletes it, and the auto cleanup rule **Delete other free torrents still unfinished after freeleech** does not delete it either. If the same torrent is added to a downloader again later, it is handled again according to the new push.
 - The choice is written to the torrent's record when it is pushed: changing it on the subscription later applies only to torrents pushed after that, and torrents already waiting for the end of freeleech are handled as chosen when they were pushed.
-- The torrent is added to the downloader paused, and starts only after its task ID and the end-of-freeleech handling are recorded (it stays paused if the downloader is set not to start automatically).
+- The torrent is added to the downloader paused, and starts only after its task ID and the end-of-freeleech handling are recorded (it stays paused if the downloader is set not to start automatically). After starting it, pt-tools reads its state back from the downloader: qBittorrent can take a moment after adding a torrent before it can start it, so a start command that did not take effect is sent again within a few seconds; if the torrent is still stopped after several tries, its task record says 已暂停加入，开始命令没有生效（下载器里仍是停止），请在下载器里手动开始 (added paused; the start command did not take effect, so start it in the downloader yourself), and the end-of-freeleech handling is still recorded.
 - If the site gave no freeleech end time, the torrent is only added paused and is not started automatically.
 - If the planned pause time (the freeleech end time minus the Act early minutes) has already passed or is less than a minute away, the torrent is also only added paused and is not started.
 - Download now (立即下载) in a notification uses this subscription's downloader, path and Unfinished when freeleech ends choice.
@@ -121,6 +122,8 @@ For subscriptions where Unfinished when freeleech ends is Pause or Delete:
 - A failed pause or deletion is retried indefinitely (starting at 30 seconds and doubling, at most every 10 minutes). After 3 failures in a row, one Free-end pause failing (免费结束暂停失败) alert is sent to every enabled notification channel.
 
 A subscription set to Do nothing neither pauses nor deletes when freeleech ends; when auto-delete has Delete other free torrents still unfinished after freeleech on, that option handles the torrent, see [Auto-delete](auto-cleanup.md#deletion-conditions).
+
+With [reseed before push](reseed.md#reseed-before-push) on, a matching torrent is not pushed to this feed's downloader but cross-seeded in the downloader that holds the data: the staged file stays until cross-seeding has a result, it is not pushed or rechecked meanwhile, and once cross-seeding succeeds the record becomes pushed to that downloader. When cross-seeding fails, the next round pushes as usual, judging free status again in that round. While waiting for the original to finish, the file does not age by the staged torrent retention: once the wait is over (the original finished, disappeared, or the deadline passed) that round pushes as usual, cross-seeding when the original has finished and downloading otherwise; the retention cleanup only applies once another retention period has passed after the deadline.
 
 In the task list, the Free end (免费结束) column shows End time unknown (结束时间未知) or Permanently free (长期免费); hovering shows when the information was read and when the pause is planned. Tasks needing attention (需要关注的任务) lists torrents held back because the end time is unknown and torrents whose pause keeps failing.
 

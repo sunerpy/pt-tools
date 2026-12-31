@@ -152,7 +152,8 @@ export function leftText(seconds: number): string {
 
 /** 还要多久下完：「12 分钟」「1 小时 5 分钟」「2 天」 */
 export function etaText(seconds?: number): string {
-  if (!seconds || seconds <= 0) return "";
+  // qBittorrent 用 100 天表示未知。
+  if (!seconds || seconds <= 0 || seconds >= 8_640_000) return "";
   if (seconds < 60) return "不到 1 分钟";
   if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟`;
   if (seconds < 86400) {
@@ -406,6 +407,7 @@ export function episodeNote(
       return [ep.version, ep.size ? shortSize(ep.size) : ""].filter(Boolean).join(" · ");
     case "downloading": {
       if (ep.percent === undefined) return ep.site ? `在 ${ep.site} 下载` : "";
+      if (ep.percent >= 100) return "100%";
       const eta = etaText(ep.eta_seconds);
       return eta ? `${Math.floor(ep.percent)}% · 还要 ${eta}` : `${Math.floor(ep.percent)}%`;
     }
@@ -518,6 +520,7 @@ export function torrentLine(t: ItemTorrent, opts: { version?: boolean } = {}): s
 /** 数据那一列：下载中「63% · 还要 12 分钟」，其余「分享率 1.31 · 做种 18 天」 */
 export function torrentData(t: ItemTorrent, short = false): string {
   if (t.state === "downloading") {
+    if (t.percent >= 100) return "100%";
     const eta = etaText(t.eta_seconds);
     return eta ? `${Math.floor(t.percent)}% · 还要 ${eta}` : `${Math.floor(t.percent)}%`;
   }

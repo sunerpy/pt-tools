@@ -274,6 +274,8 @@ func progressText(v *subscribe.SubscriptionView) string {
 		switch {
 		case p.InLibrary > 0:
 			return "已入库"
+		case p.Downloaded > 0:
+			return "已下完，等整理入库"
 		case p.Downloading > 0:
 			return "下载中"
 		}
@@ -281,7 +283,12 @@ func progressText(v *subscribe.SubscriptionView) string {
 	}
 	parts := []string{fmt.Sprintf("已入库 %d/%d", p.InLibrary, p.Total)}
 	if p.Downloading > 0 {
-		parts = append(parts, fmt.Sprintf("下载中 %d", p.Downloading))
+		d := fmt.Sprintf("下载中 %d", p.Downloading)
+		if p.Downloaded > 0 {
+			// 下载器里已经下完、在等整理入库的（#1046）
+			d += fmt.Sprintf("（已下完 %d，等整理入库）", p.Downloaded)
+		}
+		parts = append(parts, d)
 	}
 	if len(p.Missing) > 0 {
 		miss := fmt.Sprintf("缺 %d", len(p.Missing))
@@ -311,10 +318,14 @@ func subscribeNotifier(n *scheduler.MonitorNotifier) subscribe.Notifier {
 		if no.ImageURL != "" {
 			text += "\n" + no.ImageURL
 		}
-		_, err := n.Enqueue(ctx, scheduler.MonitorNotifyEntry{
+		entry := scheduler.MonitorNotifyEntry{
 			Source: "media", Subject: subject, Kind: no.Kind, EventKey: no.EventKey,
 			Title: no.Title, Text: text, ConfIDs: no.Channels, Event: no.Event,
-		})
+		}
+		if no.Kind == subscribe.NoticeFollowMissing {
+			return n.EnqueueRequired(ctx, no.EnqueueTx, entry)
+		}
+		_, err := n.Enqueue(ctx, entry)
 		return err
 	}
 }

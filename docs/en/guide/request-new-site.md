@@ -108,6 +108,8 @@ After collecting, use the **Collection Records** (采集记录) area at the bott
 
 > The collected data is already redacted and safe to submit. If you still have doubts, open the files in the ZIP with a text editor and check them (pages are `.html`, scripts `.js`, RSS `.xml` and recorded requests `.json`; `site-info.json` lists the address behind each file, plus the cookie names, tracker hosts, how the seeding list is requested and so on).
 >
+> If exporting shows “Possible credentials found before export”, the list shows long strings that look like a passkey or key and were not redacted (only the first 4 characters are shown). If one is a credential, reset your passkey on the site first, then delete this collection and collect again; if you are sure it is not (ordinary text or a file name, for example), click “Not credentials, export anyway”.
+>
 > If exporting tells you that your username is a common word and was not replaced, the files in the ZIP still contain your username (the same note is in the `warnings` of `site-info.json`); check them yourself before you submit them.
 
 ---

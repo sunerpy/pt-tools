@@ -1,0 +1,57 @@
+import type { CollectionSession } from "../../core/types";
+import { type ExportFile, buildExportFiles } from "./zipper";
+
+/**
+ * 导出前的兜底检查：脱敏以后的文件里还像凭据的地方。脱敏规则认不出的写法（新站点、新页面）由这里拦下，
+ * 列给用户看，用户确认不是凭据才导出。种子的 info hash、图片地址里的 md5 这类长串很常见，
+ * 所以只看紧跟在 passkey、密钥这类词后面的长串、放在 /dl/ 路径里的长串，以及凭证参数里没清掉的值。
+ */
+export type LeakKind = "labelled" | "dl_path" | "param";
+
+export interface LeakFinding {
+  file: string;
+  kind: LeakKind;
+  /** 打了码的样子：只留前 4 个字符，不把整串显示出来 */
+  masked: string;
+  /** 整串有几个字符 */
+  length: number;
+}
+
+/** 词和长串之间只隔着标点、空白、汉字和整个的标签（不隔着别的英文、数字）：「Passkey</td><td …>长串」也算 */
+const LABELLED =
+  /(?:passkey|pass_key|authkey|rsskey|torrent_?pass|密钥|秘钥)(?:[^A-Za-z0-9<]|<[^<>]{0,200}>){1,40}?([A-Za-z0-9]{16,128})(?![A-Za-z0-9])/gi;
+const DL_PATH = /\/dl\/\d+\/([A-Za-z0-9]{16,})(?![A-Za-z0-9])/g;
+const PARAM = /[?&](?:amp;)?(?:passkey|authkey|rsskey|torrent_pass|downhash)=([^&#"'\s<>\\]{8,})/gi;
+
+/** 我们自己换上的占位值和测试夹具里的假值 */
+const PLACEHOLDER = /^(?:REMOVED|FAKE[_A-Z0-9]*|x+)$/i;
+
+/** 同一个文件里最多列几处：一页里同一个 passkey 常出现几十次 */
+const MAX_PER_FILE = 5;
+
+export function maskSecret(value: string): string {
+  return `${value.slice(0, 4)}…`;
+}
+
+export function scanTextForLeaks(file: string, text: string): LeakFinding[] {
+  const found: LeakFinding[] = [];
+  const seen = new Set<string>();
+  const add = (kind: LeakKind, value: string): void => {
+    if (PLACEHOLDER.test(value) || /^\d+$/.test(value) || seen.has(value)) return;
+    seen.add(value);
+    found.push({ file, kind, masked: maskSecret(value), length: value.length });
+  };
+  for (const m of text.matchAll(LABELLED)) add("labelled", m[1]);
+  for (const m of text.matchAll(DL_PATH)) add("dl_path", m[1]);
+  for (const m of text.matchAll(PARAM)) add("param", m[1]);
+  return found.slice(0, MAX_PER_FILE);
+}
+
+export function scanFilesForLeaks(files: readonly ExportFile[]): LeakFinding[] {
+  return files.flatMap((file) => scanTextForLeaks(file.name, file.content));
+}
+
+/** 这次导出（按 buildExportFiles 生成的内容）里还像凭据的地方；空数组表示没发现 */
+export function scanExportForLeaks(session: CollectionSession): LeakFinding[] {
+  return scanFilesForLeaks(buildExportFiles(session));
+}

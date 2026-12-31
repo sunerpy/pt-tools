@@ -151,9 +151,9 @@ const block = (id: number, site: string, torrentID: string, over: Partial<Torren
     ...over,
   }) as TorrentBlock;
 
-async function mountEntry(result = searchResult()) {
+async function mountEntry(result = searchResult(), watchSites = ["OurBits"]) {
   api.searchMedia.mockResolvedValue(result);
-  api.watchSites.mockResolvedValue({ sites: ["OurBits"] });
+  api.watchSites.mockResolvedValue({ sites: watchSites });
   api.multiSite.mockResolvedValue({
     items: [],
     totalResults: 0,
@@ -298,6 +298,38 @@ describe("按条目搜索：不要", () => {
 });
 
 describe("等免费", () => {
+  it.each(["wide", "mobile"] as const)("按条目 %s：只读 ColaPT 不能推送或等免费", async (kind) => {
+    viewport(kind);
+    const res = searchResult();
+    res.groups[0]!.members = [member("ColaPT", "version-2", { download_url: undefined })];
+    await mountEntry(res, ["colapt"]);
+    const root =
+      kind === "wide"
+        ? card("h:aaa")!
+        : document.querySelector<HTMLElement>("[data-testid='es-mcard-h:aaa']")!;
+    const push = root.querySelector<HTMLButtonElement>(".es-member__push, .es-mmember__push")!;
+    expect(push.disabled).toBe(true);
+    expect(push.textContent).toContain("只读");
+    expect(push.title).toContain("切回兼容接口");
+    expect(root.querySelector<HTMLButtonElement>("[data-testid=es-act-watch]")!.disabled).toBe(
+      true,
+    );
+  });
+
+  it("整站要求不冒充单种标记，等免费仍带上做种时长", async () => {
+    viewport("wide");
+    const res = searchResult();
+    Object.assign(res.groups[0]!.members[0]!, { hr_site: true, hr_marked: false });
+    await mountEntry(res);
+    expect(card("h:aaa")!.textContent).toContain("整站 H&R 72 时");
+    card("h:aaa")!.querySelector<HTMLButtonElement>("[data-testid='es-act-watch']")!.click();
+    await vi.waitFor(() => expect(dialog("等免费再下载")).toBeDefined());
+    api.watchCreate.mockResolvedValue({ id: 1 });
+    buttonByText("开始等", dialog("等免费再下载")!).click();
+    await vi.waitFor(() => expect(api.watchCreate).toHaveBeenCalledTimes(1));
+    expect(api.watchCreate.mock.calls[0]![0]).toMatchObject({ has_hr: false, hr_seed_time_h: 72 });
+  });
+
   it("卡片脚注的「等免费」打开推送弹窗的等免费模式：下载器单选、等多久，建好带上条目与 H&R", async () => {
     viewport("wide");
     await mountEntry();
@@ -379,6 +411,28 @@ describe("关键字搜索的「更多」", () => {
       expect(document.querySelectorAll(".el-table__body tbody tr")).toHaveLength(items.length),
     );
   }
+
+  it("桌面关键词：只读 ColaPT 禁推且不可全选，兼容模式及别的站点仍可选", async () => {
+    viewport("wide");
+    await mountKeyword([
+      { ...hit("1", "colapt"), downloadUrl: "" },
+      hit("2", "colapt"),
+      { ...hit("3", "ourbits"), downloadUrl: "" },
+    ]);
+    const rows = [...document.querySelectorAll<HTMLElement>(".el-table__body tbody tr")];
+    const row = (id: number) => rows.find((r) => r.textContent?.includes(`S01E0${id}`))!;
+    expect(row(1).textContent).toContain("只读");
+    for (const id of [1, 2, 3]) {
+      expect(
+        row(id).querySelector<HTMLButtonElement>("button[aria-label='推送到下载器']")!.disabled,
+      ).toBe(id === 1);
+      expect(row(id).querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(
+        id === 1,
+      );
+    }
+    document.querySelector<HTMLInputElement>(".el-table__header input[type=checkbox]")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("已选 2 个种子"));
+  });
 
   /** 点开一行的「更多」，点里面的一项（下拉被 teleport 到 body） */
   async function rowMenu(key: string, item: string) {

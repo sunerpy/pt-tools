@@ -83,7 +83,7 @@ func (d *SiteDefinition) Validate() error {
 	}
 
 	if !d.Schema.IsValid() {
-		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents", d.Schema))
+		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, FireFly, PigGo, TTG", d.Schema))
 	}
 
 	if len(d.URLs) == 0 {
@@ -120,6 +120,10 @@ func (d *SiteDefinition) Validate() error {
 		addErr("RateBurst", "InvalidValue", "must be ≥ 0")
 	}
 
+	if d.SearchInterval < 0 {
+		addErr("SearchInterval", "InvalidValue", "must be ≥ 0")
+	}
+
 	if d.TimezoneOffset != "" && !timezonePattern.MatchString(d.TimezoneOffset) {
 		addErr("TimezoneOffset", "Format", fmt.Sprintf("%q must match format like \"+0800\" or \"-0500\"", d.TimezoneOffset))
 	}
@@ -137,6 +141,21 @@ func (d *SiteDefinition) Validate() error {
 		}
 	}
 
+	if r := d.NexusRoutes; r != nil {
+		if d.Schema != SchemaNexusPHP {
+			addErr("NexusRoutes", "SchemaUnsupported", "only the NexusPHP driver uses NexusRoutes")
+		}
+		if r.DetailPath != "" && (!strings.HasPrefix(r.DetailPath, "/") || strings.Count(r.DetailPath, "{id}") != 1 || strings.Contains(r.DetailPath, "?")) {
+			addErr("NexusRoutes.DetailPath", "Format", fmt.Sprintf("%q must be a site path with exactly one {id} and no query", r.DetailPath))
+		}
+		for name, path := range map[string]string{
+			"DownloadPath": r.DownloadPath, "SeedingListPath": r.SeedingListPath,
+		} {
+			if path != "" && (!strings.HasPrefix(path, "/") || strings.Contains(path, "?")) {
+				addErr("NexusRoutes."+name, "Format", fmt.Sprintf("%q must be a site path starting with \"/\" and no query", path))
+			}
+		}
+	}
 	if d.BrushList != nil {
 		d.validateBrushList(addErr)
 	}
@@ -207,6 +226,24 @@ func (d *SiteDefinition) validateSchemaSpecific(addErr func(field, rule, detail 
 		// 没有按架构注册的通用驱动：站点定义自己给驱动
 		if d.CreateDriver == nil {
 			addErr("CreateDriver", "SchemaRequired", "IPTorrents schema requires a custom CreateDriver function")
+		}
+
+	case SchemaFireFly:
+		// 同上：FireFly 只有 Star-space 一个站点在用，驱动在站点定义里
+		if d.CreateDriver == nil {
+			addErr("CreateDriver", "SchemaRequired", "FireFly schema requires a custom CreateDriver function")
+		}
+
+	case SchemaPigGo:
+		// 同上：猪猪的实验室接口只有这一个站点用，驱动在站点定义里
+		if d.CreateDriver == nil {
+			addErr("CreateDriver", "SchemaRequired", "PigGo schema requires a custom CreateDriver function")
+		}
+
+	case SchemaTTG:
+		// 同上：TTG 的程序只有这一个站点用，驱动在站点定义里
+		if d.CreateDriver == nil {
+			addErr("CreateDriver", "SchemaRequired", "TTG schema requires a custom CreateDriver function")
 		}
 	}
 }
@@ -369,18 +406,21 @@ type SiteDefinition struct {
 	WebURL      string   `json:"webUrl,omitempty"`
 	LegacyURLs  []string `json:"legacyUrls,omitempty"`
 	// TrackerHosts 是 tracker 用的主机名或可注册域，只在它们与站点地址的可注册域不同时才需要写。
-	TrackerHosts      []string         `json:"trackerHosts,omitempty"`
-	FaviconURL        string           `json:"faviconUrl,omitempty"`
-	Unavailable       bool             `json:"unavailable,omitempty"`
-	UnavailableReason string           `json:"unavailableReason,omitempty"`
-	AuthMethod        AuthMethod       `json:"authMethod,omitempty"`
-	RateLimit         float64          `json:"rateLimit,omitempty"`
-	RateBurst         int              `json:"rateBurst,omitempty"`
-	RateWindow        time.Duration    `json:"-"`
-	RateWindowLimit   int              `json:"rateWindowLimit,omitempty"`
-	HREnabled         bool             `json:"hrEnabled,omitempty"`
-	HRSeedTimeHours   int              `json:"hrSeedTimeHours,omitempty"`
-	HRSeedTimeRules   []HRSeedTimeRule `json:"hrSeedTimeRules,omitempty"`
+	TrackerHosts      []string      `json:"trackerHosts,omitempty"`
+	FaviconURL        string        `json:"faviconUrl,omitempty"`
+	Unavailable       bool          `json:"unavailable,omitempty"`
+	UnavailableReason string        `json:"unavailableReason,omitempty"`
+	AuthMethod        AuthMethod    `json:"authMethod,omitempty"`
+	RateLimit         float64       `json:"rateLimit,omitempty"`
+	RateBurst         int           `json:"rateBurst,omitempty"`
+	RateWindow        time.Duration `json:"-"`
+	RateWindowLimit   int           `json:"rateWindowLimit,omitempty"`
+	// SearchInterval 是站点要求的两次搜索（打开种子列表或搜索）的最短间隔：同一个站点实例的每一次搜索按它排队，
+	// 轮到的时刻超出调用方的时限时不发请求（见 search_gate.go）。只在站点自己限制搜索频率时写（HDSky 60 秒一次，写 61 秒）；0 是不限
+	SearchInterval  time.Duration    `json:"-"`
+	HREnabled       bool             `json:"hrEnabled,omitempty"`
+	HRSeedTimeHours int              `json:"hrSeedTimeHours,omitempty"`
+	HRSeedTimeRules []HRSeedTimeRule `json:"hrSeedTimeRules,omitempty"`
 
 	// HRCalcSeedTime is an optional custom function that calculates the required
 	// HR seed time (in hours) for a torrent based on its size in bytes.
@@ -395,6 +435,10 @@ type SiteDefinition struct {
 	// Attendance 是每日签到配置；为空时 NexusPHP 站点用 DefaultNexusPHPAttendance，其他架构不支持签到。
 	Attendance *AttendanceConfig `json:"attendance,omitempty"`
 
+	// ManualCookie 非空表示填入 Cookie 会切换认证模式，只允许在设置中手动配置。
+	// 只处理非空的输入，返回可加密保存的部分，错误不得带凭据。其他站点沿用原有同步和保存方式。
+	ManualCookie func(raw string) (string, error) `json:"-"`
+
 	// SessionCookies 是站点会续期换发的登录 Cookie（BYR：auth_token 15 分钟过期，过期后站点用 refresh_token 换发一对新的，
 	// refresh_token 也换）。写了的 NexusPHP 站点：同一个实例的请求排队发，响应里换了这些 Cookie 就用新值接着请求，
 	// 并经 SessionCookieSink 存回站点设置（见 session_cookies.go）。没写的站点照旧只用存着的那组。
@@ -404,14 +448,69 @@ type SiteDefinition struct {
 	// 照页面脚本补上优惠图标与结束时间再解析（见 promotion_ajax.go）。没写的站点不受影响。
 	PromotionAJAX *PromotionAJAXConfig `json:"promotionAjax,omitempty"`
 
+	// DetailFreeEndFromList：详情页只写「免费」、不写结束时间，结束时间只在种子列表上的站点（PT@KEEPFRDS，#989）。
+	// 写了的站点取详情时，免费、没有结束时间的种子到免费列表第一页按 ID 补结束时间（见 free_end_list.go）；
+	// 补不到仍是结束时间未知。只对 NexusPHP 驱动有效。
+	DetailFreeEndFromList bool `json:"detailFreeEndFromList,omitempty"`
+
 	// BrushList 是核实过的刷流读列表能力：按优惠类型筛选列表的参数、能不能补读第 2 页、两次读列表至少隔多久（见 brush_list.go）。
 	// 没写的站点刷流照旧只读第 1 页。
 	BrushList *BrushListConfig `json:"brushList,omitempty"`
+
+	// NexusRoutes 是改过地址写法的 NexusPHP 站点（HDCiTY：详情页 /t-<id>、下载 /download、做种列表不带 .php）的地址。
+	// 没写的项、没写这一项的站点照上游 NexusPHP 的写法。只对 NexusPHP 驱动与 tracker 地址识别有效。
+	NexusRoutes *NexusPHPRoutes `json:"nexusRoutes,omitempty"`
 
 	// CreateDriver is an optional custom driver factory for this site.
 	// If nil, the driver is created based on Schema field.
 	// This allows sites with unique APIs to provide custom driver logic.
 	CreateDriver DriverFactory `json:"-"`
+}
+
+// NexusPHPRoutes 是 NexusPHP 站点不同于上游写法的地址（见 SiteDefinition.NexusRoutes）。空的项照上游的写法。
+type NexusPHPRoutes struct {
+	// DetailPath 是种子详情页的路径，"{id}" 换成种子编号（HDCiTY 是 "/t-{id}"）；空时是 /details.php?id={id}&hit=1。
+	// 也按它从列表的标题链接、RSS 的链接与贴进来的种子页地址里认出种子编号
+	DetailPath string `json:"detailPath,omitempty"`
+	// DownloadPath 是下载地址的路径（HDCiTY 是 "/download"，参数 id 与 cuhash）；空时是 /download.php。
+	// 只用来认出贴进来的下载地址（qB 兼容入口、MCP、助手），下载照旧先取详情页再按页面上的链接下
+	DownloadPath string `json:"downloadPath,omitempty"`
+	// SearchKeyword 是搜索关键字的参数名（HDCiTY 是 iwannaseethis）；空时是 search
+	SearchKeyword string `json:"searchKeyword,omitempty"`
+	// SearchParams 是搜索时另加的固定参数（HDCiTY 的 notnewword=1：关键字不记进站点的热门搜索）
+	SearchParams map[string]string `json:"searchParams,omitempty"`
+	// SeedingListPath 是做种列表（个人页「当前做种」由页面脚本另取的那一段）的路径；空时是 /getusertorrentlistajax.php
+	SeedingListPath string `json:"seedingListPath,omitempty"`
+}
+
+// DetailURLPath 是种子 id 的详情页路径与参数（见 NexusPHPRoutes.DetailPath）。
+func (r *NexusPHPRoutes) DetailURLPath(id string) (string, url.Values) {
+	if r == nil || !strings.Contains(r.DetailPath, "{id}") {
+		return "/details.php", url.Values{"id": {id}, "hit": {"1"}}
+	}
+	return strings.ReplaceAll(r.DetailPath, "{id}", url.PathEscape(id)), nil
+}
+
+// TorrentIDFromPath 按 DetailPath 从链接的路径里认出种子编号（"t-69265"、"/t-69265"、完整地址都认）；
+// 没写 DetailPath、认不出时为空。
+func (r *NexusPHPRoutes) TorrentIDFromPath(link string) string {
+	if r == nil || !strings.Contains(r.DetailPath, "{id}") {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil {
+		return ""
+	}
+	prefix, suffix, _ := strings.Cut(strings.TrimPrefix(r.DetailPath, "/"), "{id}")
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(u.EscapedPath(), "/"), prefix)
+	if !ok {
+		return ""
+	}
+	id, ok := strings.CutSuffix(rest, suffix)
+	if !ok || !numericID.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 // UserInfoConfig defines how to fetch and parse user info

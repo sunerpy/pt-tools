@@ -261,7 +261,10 @@ func (l *brushLister) readPage(ctx context.Context, st *brushListState, why stri
 // 时限不超过读列表剩下的时间（brushListBudget 减去已经读掉的，等的不算），也不超过整轮剩下的时间减去等的与留给加种的
 // （brushAdmitReserve）；不到 brushListMinRead 就不读。第一次读不用等，时限与以前每轮读一次一样。
 func (l *brushLister) ready(ctx context.Context, st *brushListState, page int) (time.Duration, bool) {
-	if l.reads == 0 {
+	// 站点按搜索间隔排队时（HDSky），别的搜索（追剧、按条目搜索、网页搜索）刚用过这个站点，先等到轮到再读：
+	// 不等的话这次读列表在站点实例里也要排队，读列表的时限可能不够等
+	shared := l.sharedGap()
+	if l.reads == 0 && shared == 0 {
 		return min(brushSearchTimeout, brushListBudget), true
 	}
 	if ctx.Err() != nil {
@@ -269,9 +272,11 @@ func (l *brushLister) ready(ctx context.Context, st *brushListState, page int) (
 	}
 	now := l.m.cfg.Clock.Now()
 	var gap time.Duration
-	if l.interval > 0 {
+	if l.reads > 0 && l.interval > 0 {
 		gap = max(l.interval-now.Sub(l.lastRead), 0)
 	}
+	byShared := shared > gap
+	gap = max(gap, shared)
 	timeout := min(brushSearchTimeout, brushListBudget-(now.Sub(l.start)-l.waited))
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, time.Until(deadline)-gap-brushAdmitReserve)
@@ -286,9 +291,27 @@ func (l *brushLister) ready(ctx context.Context, st *brushListState, page int) (
 			return 0, false
 		}
 		l.waited += l.m.cfg.Clock.Now().Sub(before)
-		l.res.step(brushStepInfo, "等 %d 秒再读（%s 两次读列表至少隔 %d 秒）", ceilSeconds(gap), l.siteName, ceilSeconds(l.interval))
+		if byShared {
+			l.res.step(brushStepInfo, "等 %d 秒再读（%s 两次读列表或搜索至少隔一段时间，刚有别的搜索用过这个站点）", ceilSeconds(gap), l.siteName)
+		} else {
+			l.res.step(brushStepInfo, "等 %d 秒再读（%s 两次读列表至少隔 %d 秒）", ceilSeconds(gap), l.siteName, ceilSeconds(l.interval))
+		}
 	}
 	return timeout, true
+}
+
+// sharedGap 是站点实例按搜索间隔排队时（v2.SearchPacer）还要等多久才轮到下一次搜索；站点不排队、或者现在就能搜时是 0。
+// 按刷流的时钟算（生产都是真实时间；测试里排队与刷流用同一个假时钟，见 v2.SetSearchGateClockForTest）。
+func (l *brushLister) sharedGap() time.Duration {
+	p, ok := l.site.(v2.SearchPacer)
+	if !ok {
+		return 0
+	}
+	next := p.NextSearch()
+	if next.IsZero() {
+		return 0
+	}
+	return max(next.Sub(l.m.cfg.Clock.Now()), 0)
 }
 
 func ceilSeconds(d time.Duration) int {

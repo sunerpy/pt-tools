@@ -751,12 +751,16 @@ func TestApiDeleteTasks(t *testing.T) {
 			request: &DeleteTasksRequest{IDs: []uint{1, 2}},
 			checkResp: func(t *testing.T, resp *http.Response, body *DeleteTasksResponse) {
 				assert.Equal(t, http.StatusOK, resp.StatusCode)
-				// Query filters is_pushed != true, so pushed record (ID:2) is not returned
-				// Only unpushed record (ID:1) is deleted
+				// 已推送的记录要先确认种子已经不在下载器里；这里没有下载器管理器，确认不了：留着，写明原因
 				assert.Equal(t, 1, body.Success)
-				assert.Equal(t, 0, body.Failed)
-				assert.Empty(t, body.FailedIDs)
-				assert.Empty(t, body.FailedErrors)
+				assert.Equal(t, 1, body.Failed)
+				assert.Equal(t, []uint{2}, body.FailedIDs)
+				require.Len(t, body.FailedErrors, 1)
+				assert.Contains(t, body.FailedErrors[0], "Pushed Torrent: ")
+				assert.Contains(t, body.FailedErrors[0], "没法确认")
+				require.Len(t, body.Kept, 1)
+				assert.Equal(t, "unverified", string(body.Kept[0].Reason))
+				require.Len(t, body.DownloaderErrors, 1)
 
 				// Verify pushed record still exists
 				var count int64

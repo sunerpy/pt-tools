@@ -104,6 +104,13 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				{"file_path":"/opp-none.jpg","iso_639_1":null,"vote_average":5}],"backdrops":[{"file_path":"/opp-bd-none.jpg","iso_639_1":null,"vote_average":5}],
 				"logos":[{"file_path":"/opp-logo.svg","iso_639_1":"en","vote_average":9},{"file_path":"/opp-logo-en.png","iso_639_1":"en","vote_average":5},
 				{"file_path":"/opp-logo-zh.png","iso_639_1":"zh","vote_average":4}]}`))
+		case r.URL.Path == "/3/tv/303333":
+			_, _ = w.Write([]byte(`{"id":303333,"name":"喜人奇妙夜","first_air_date":"2024-06-28","genres":[{"id":10764,"name":"真人秀"}]}`))
+		case r.URL.Path == "/3/tv/303333/season/3":
+			_, _ = w.Write([]byte(`{"season_number":3,"episodes":[
+				{"episode_number":1,"name":"第1期上"},{"episode_number":2,"name":"第1期下"},
+				{"episode_number":3,"name":"第2期（上）"},{"episode_number":4,"name":"第2期（下）"},
+				{"episode_number":5,"name":"第3期上"},{"episode_number":6,"name":"第3期中"},{"episode_number":7,"name":"第3期下"}]}`))
 		case r.URL.Path == "/3/tv/100088/images":
 			_, _ = w.Write([]byte(`{"posters":[],"backdrops":[],"logos":[{"file_path":"/tlou-logo.png","iso_639_1":"en","vote_average":5}]}`))
 		case r.URL.Path == "/3/search/tv" && (strings.Contains(q, "Last of Us") || strings.Contains(q, "最后生还者")):
@@ -114,7 +121,8 @@ func newFakeTMDB(t *testing.T) *fakeTMDB {
 				ext = fmt.Sprintf(`{"imdb_id":"tt3581920","tvdb_id":%d}`, tvdbID)
 			}
 			_, _ = w.Write([]byte(`{"id":100088,"name":"最后生还者","original_name":"The Last of Us","first_air_date":"2023-01-15","overview":"末日之后。",
-				"poster_path":"/tlou.jpg","backdrop_path":"/tlou-bd.jpg","number_of_seasons":2,"genres":[{"id":18,"name":"剧情"}],"origin_country":["US"],"external_ids":` + ext + `}`))
+				"poster_path":"/tlou.jpg","backdrop_path":"/tlou-bd.jpg","number_of_seasons":2,"genres":[{"id":18,"name":"剧情"}],"origin_country":["US"],
+				"seasons":[{"season_number":0,"episode_count":2},{"season_number":1,"episode_count":9},{"season_number":2,"episode_count":3}],"external_ids":` + ext + `}`))
 		case r.URL.Path == "/3/tv/100088/season/1" && bare:
 			_, _ = w.Write([]byte(`{"season_number":1,"name":"第 1 季","poster_path":"/tlou-s1.jpg","air_date":"2023-01-15",
 				"episodes":[{"id":11,"episode_number":1,"name":"","air_date":"2023-01-15"},{"id":12,"episode_number":2,"name":"","air_date":"2023-01-22"}]}`))
@@ -167,6 +175,8 @@ type fakeDL struct {
 	files    map[string][]downloader.TorrentFile
 	listErr  error
 	getErr   error
+	// hashOnly 为真时 GetTorrent 只认 info hash（同 Transmission：任务编号是会话里的数字，按它找不到）
+	hashOnly bool
 	// diskPath 是 GetDiskInfo 回的默认保存路径；diskBlock 让它等着
 	diskPath  string
 	diskBlock chan struct{}
@@ -189,24 +199,30 @@ func (f *fakeDL) GetDiskInfo() (downloader.DiskInfo, error) {
 func (f *fakeDL) GetTorrent(id string) (downloader.Torrent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.findLocked(id, !f.hashOnly)
+}
+
+// findLocked 按 info hash 找种子，byID 为真时也认任务编号。
+func (f *fakeDL) findLocked(id string, byID bool) (downloader.Torrent, error) {
 	if f.getErr != nil {
 		return downloader.Torrent{}, f.getErr
 	}
 	for _, t := range f.torrents {
-		if t.ID == id || strings.EqualFold(t.InfoHash, id) {
+		if (byID && t.ID == id) || strings.EqualFold(t.InfoHash, id) {
 			return t, nil
 		}
 	}
 	return downloader.Torrent{}, downloader.ErrTorrentNotFound
 }
 
+// GetTorrentFiles 任务编号与 info hash 都认（Transmission 的 torrent-get 两种都认，hashOnly 也一样）。
 func (f *fakeDL) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
-	t, err := f.GetTorrent(id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, err := f.findLocked(id, true)
 	if err != nil {
 		return nil, err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	return f.files[t.InfoHash], nil
 }
 

@@ -17,7 +17,7 @@ When a site deletes or replaces a torrent, the downloader can no longer announce
 
 Replies that mention the passkey, the user, the account, the ratio, a ban or the client do not count. They point to an account problem: the torrent still exists, and deleting it would lose its seeding history.
 
-Tick the torrents and click Delete selected (删除选中). By default the torrent is removed from the downloader and its data files stay on disk; tick Also delete data files (同时删除数据文件) to remove the files too, which cannot be undone. When another torrent still uses the data (the same files [cross-seeded](reseed.md) on another site, for example), only the torrent is removed and the data stays; the result message says how many. pt-tools reads the tracker status of each torrent again before deleting it and keeps the ones that work again.
+Tick the torrents and click Delete selected (删除选中). By default the torrent is removed from the downloader and its data files stay on disk; tick Also delete data files (同时删除数据文件) to remove the files too, which cannot be undone. When a torrent you are not deleting still uses the data (the same files [cross-seeded](reseed.md) on another site, for example), only the torrent is removed and the data stays; the result message says how many. Torrents that share the data and are deleted together have their data deleted as usual. When the file lists cannot be read and pt-tools cannot tell whether another torrent uses the data (a qBittorrent multi-file torrent without its own folder), only the torrent is removed too, and the message counts these separately. pt-tools reads the tracker status of each torrent again before deleting it and keeps the ones that work again.
 
 qBittorrent is asked for the tracker status of each torrent in turn, so a scan can take tens of seconds when there are many torrents; Transmission returns all of them at once.
 
@@ -36,7 +36,7 @@ After a site moves its tracker to a new domain or you reset your passkey, the tr
 - After you edit either field, preview again before running the replacement, so it never uses text you have not previewed.
 - The addresses of a torrent are changed one at a time. When one fails, the result says how many addresses of that torrent were already changed.
 
-Both qBittorrent and Transmission can edit trackers. Transmission 4.0 and later update the whole tracker list (tiers stay as they are); older versions replace each address. When a downloader cannot edit trackers, the page says the preview is all it can do.
+Both qBittorrent and Transmission can edit trackers. qBittorrent 5.2 renamed a parameter of its tracker-editing API, and pt-tools works with both the old and the new versions. Transmission 4.0 and later update the whole tracker list (tiers stay as they are); older versions replace each address. When a downloader cannot edit trackers, the page says the preview is all it can do.
 
 ## Scheduled scan
 

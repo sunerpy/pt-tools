@@ -51,12 +51,13 @@ vi.mock("element-plus", async (orig) => {
   };
 });
 
-function item(id: string, title: string, category: string, isFree: boolean) {
+function item(id: string, title: string, category: string, isFree: boolean, hasHR = false) {
   return {
     id,
     title,
     category,
     isFree,
+    ...(hasHR ? { hasHR } : {}),
     sizeBytes: 1024 ** 3,
     seeders: 5,
     leechers: 1,
@@ -86,16 +87,19 @@ function mobileViewport() {
 }
 
 /** 搜索页挂载时会从 sessionStorage 恢复上一次的结果，借它铺数据，不用真的去搜 */
-async function mountWithResults() {
+async function mountWithResults(hrIds: string[] = [], readOnly = false) {
   mobileViewport();
   sessionStorage.setItem(
     "pt-tools-search-cache",
     JSON.stringify({
       keyword: "测试",
       results: [
-        item("1", "电影甲", "电影/HD", true),
-        item("2", "电影乙", "电影/HD", false),
-        item("3", "剧集丙", "影剧/综艺/HD", true),
+        {
+          ...item("1", "电影甲", "电影/HD", true, hrIds.includes("1")),
+          ...(readOnly ? { sourceSite: "colapt", downloadUrl: undefined } : {}),
+        },
+        item("2", "电影乙", "电影/HD", false, hrIds.includes("2")),
+        item("3", "剧集丙", "影剧/综艺/HD", true, hrIds.includes("3")),
       ],
       siteResultCounts: { mteam: 3 },
       errors: [],
@@ -149,6 +153,18 @@ afterEach(() => {
 });
 
 describe("移动端：筛选之后按当前结果修剪已选", () => {
+  it("只读 ColaPT 不可单推和批推，其他站点仍可批推", async () => {
+    await mountWithResults([], true);
+    const box = checkbox("电影甲")!;
+    expect(box.disabled).toBe(true);
+    const card = box.closest(".pt-rowcard")!;
+    expect(card.textContent).toContain("只读");
+    expect(buttonByText("推送", card).disabled).toBe(true);
+    box.click();
+    await pick("电影乙");
+    expect(await batchPushTitles()).toEqual(["电影乙"]);
+  });
+
   it("打开「仅免费」：不免费的那条从已选里剪掉，批量推送只推看得见的", async () => {
     await mountWithResults();
     await pick("电影甲", "电影乙");
@@ -185,5 +201,34 @@ describe("移动端：筛选之后按当前结果修剪已选", () => {
     expect(document.body.textContent).toContain("已选 1 个种子");
     expect(checkbox("电影甲")!.checked).toBe(true);
     expect(checkbox("电影乙")!.checked).toBe(false);
+  });
+});
+
+describe("批量推送的免费期提示（#1062）", () => {
+  it("只选免费种子也要在确认前提示到期风险，并指出批量等免费入口", async () => {
+    await mountWithResults();
+    await pick("电影甲", "剧集丙");
+    buttonByText("批量推送").click();
+    await vi.waitFor(() => expect(document.querySelector(".el-dialog")).not.toBeNull());
+    const text = document.querySelector(".el-dialog")!.textContent;
+    expect(text).toContain("不会在免费期结束时自动暂停");
+    expect(text).toContain("批量等免费");
+    expect(api.batchPush).not.toHaveBeenCalled();
+  });
+});
+
+describe("批量推送带上 H&R 标记（#936）", () => {
+  it("每个种子带自己的 H&R 标记，没标的不带", async () => {
+    await mountWithResults(["1"]);
+    await pick("电影甲", "剧集丙");
+    await batchPushTitles();
+    const torrents = api.batchPush.mock.calls[0]![0].torrents as {
+      torrentTitle: string;
+      hasHR?: boolean;
+    }[];
+    expect(torrents.map((t) => [t.torrentTitle, t.hasHR])).toEqual([
+      ["电影甲", true],
+      ["剧集丙", undefined],
+    ]);
   });
 });

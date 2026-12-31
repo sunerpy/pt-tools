@@ -59,6 +59,9 @@ func mergeSelectors(dst, src *SiteSelectors) {
 		// 只写了 SubtitleSelector：不沿用默认的 Subtitle，否则 ParseSearch 先看 Subtitle，用不上它
 		dst.Subtitle = ""
 	}
+	if src.CountIgnore != "" {
+		dst.CountIgnore = src.CountIgnore
+	}
 	if src.SubtitleSelector != nil {
 		dst.SubtitleSelector = src.SubtitleSelector
 	}
@@ -132,6 +135,21 @@ type IPTorrentsOptions struct {
 	Cookie string `json:"cookie"`
 }
 
+// FireFlyOptions 是 FireFly 站点（Star-space）实例的凭据：登录后浏览器里的整串 Cookie（ffid、ff1、ff2 与 PHPSESSID）。
+type FireFlyOptions struct {
+	Cookie string `json:"cookie"`
+}
+
+// PigGoOptions 是猪猪站点实例的凭据：「个人中心 → 安全设定 → 存取令牌」建立的个人令牌（32 位小写十六进制）。
+type PigGoOptions struct {
+	APIKey string `json:"apiKey"`
+}
+
+// TTGOptions 是 TTG 站点实例的凭据：登录后浏览器里的整串 Cookie。
+type TTGOptions struct {
+	Cookie string `json:"cookie"`
+}
+
 type SiteFactory struct {
 	logger *zap.Logger
 }
@@ -151,6 +169,9 @@ var typeToSchemaMap = map[string]Schema{
 	"hddolby":    SchemaHDDolby,
 	"rousi":      SchemaRousi,
 	"iptorrents": SchemaIPTorrents,
+	"firefly":    SchemaFireFly,
+	"piggo":      SchemaPigGo,
+	"ttg":        SchemaTTG,
 }
 
 func typeToSchema(t string) Schema {

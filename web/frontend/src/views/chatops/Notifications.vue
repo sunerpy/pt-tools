@@ -2,8 +2,8 @@
 import {
   ApiError,
   chatopsApi,
-  type FeishuRegisterStart,
-  type FeishuRegisterStatus,
+  type BotRegisterStart,
+  type BotRegisterStatus,
   type NotificationConfig,
   type NotifyStatsView,
   type RecentNotification,
@@ -27,7 +27,8 @@ import {
   OUTBOUND_CHANNELS,
   apiErrorDetail,
   outboundChannel,
-  outboundFieldKeys,
+  outboundFieldShown,
+  outboundPayload,
   outboundProblem,
 } from "@/utils/notifyChannels";
 
@@ -329,43 +330,68 @@ function blankChannel(type = "telegram", name = ""): Partial<NotificationConfig>
 
 const newChannel = ref<Partial<NotificationConfig>>(blankChannel());
 
-/*
- * 飞书应用机器人的两种建法：扫码一键创建（默认）在扫码人的企业里建好应用，后端直接建通道并把扫码人绑定；
- * 手动填写 App ID 与 App Secret 和以前一样。
- */
-const FEISHU_MODES = [
+/** 两种机器人都可以扫码建通道。飞书还能用扫码人的 open_id 直接绑定，企业微信需要另行绑定。 */
+const REG_PROVIDERS = {
+  feishu: {
+    api: chatopsApi.feishuRegister,
+    name: "飞书应用机器人",
+    manual: "填写 App ID 与 App Secret",
+    platform: "飞书",
+    minutes: 10,
+  },
+  wecom: {
+    api: chatopsApi.wecomRegister,
+    name: "企业微信智能机器人",
+    manual: "填写 Bot ID 与 Secret",
+    platform: "企业微信",
+    minutes: 5,
+  },
+};
+type Provider = keyof typeof REG_PROVIDERS;
+function providerFor(type?: string): Provider | undefined {
+  if (type === "feishu_app") return "feishu";
+  if (type === "wecom_aibot") return "wecom";
+}
+const provider = computed(() => providerFor(newChannel.value.channel_type));
+const createMode = ref<"scan" | "manual">("scan");
+const scanProvider = computed(() => (createMode.value === "scan" ? provider.value : undefined));
+const createModes = computed(() => [
   { label: "扫码一键创建（推荐）", value: "scan" },
-  { label: "填写 App ID 与 App Secret", value: "manual" },
-];
-const FEISHU_REG_DEFAULT_NAME = "飞书应用机器人";
-const feishuMode = ref<"scan" | "manual">("scan");
-const isFeishuScan = computed(
-  () => newChannel.value.channel_type === "feishu_app" && feishuMode.value === "scan",
-);
+  { label: provider.value ? REG_PROVIDERS[provider.value].manual : "", value: "manual" },
+]);
 
 /*
  * 换类型时清掉上一个类型填的字段（只留名称）：钉钉和飞书都有 webhook_url，留着会带着错的地址创建。
- * 选飞书应用机器人时名称没填就给默认的「飞书应用机器人」，换走时把这个默认名去掉。
+ * 选扫码机器人时名称没填就用默认名称，换走时只去掉这个默认名。
  */
 watch(
   () => newChannel.value.channel_type,
   (type, prev) => {
     if (type === prev) return;
     let name = newChannel.value.name ?? "";
-    if (type === "feishu_app" && !name) name = FEISHU_REG_DEFAULT_NAME;
-    else if (prev === "feishu_app" && name === FEISHU_REG_DEFAULT_NAME) name = "";
+    const old = providerFor(prev);
+    const next = providerFor(type);
+    if (old && name === REG_PROVIDERS[old].name) name = "";
+    if (next && !name) name = REG_PROVIDERS[next].name;
+    createMode.value = "scan";
     newChannel.value = blankChannel(type, name);
   },
 );
 
 /*
- * 扫码一键创建的这一次。编号只放在组件的内存里，不进地址栏与浏览器存储：页面刷新或关掉对话框以后
- * 不接着原来的二维码（后端那一个留在等扫码，直到过期或被新开的取代），要重新点「生成二维码」。
+ * 每次扫码都记住发起时的平台，关闭以后仍按原来的平台查状态与取消。
+ * 编号只放在组件的内存里，不进地址栏与浏览器存储。
  */
-const reg = ref<FeishuRegisterStart | null>(null);
-const regStatus = ref<FeishuRegisterStatus | null>(null);
-/** 查状态回 404：被别处新开的取代，或者结束太久已经清掉 */
-const regGone = ref(false);
+interface Registration extends BotRegisterStart {
+  provider: Provider;
+  polling: boolean;
+  deadline: number;
+}
+const reg = ref<Registration | null>(null);
+/** gone 和 unknown 只用于网页，无法取得结果时不把它当作明确的失败。 */
+const regStatus = ref<BotRegisterStatus | { state: "gone" | "unknown"; message: string } | null>(
+  null,
+);
 const regStarting = ref(false);
 /** 这次对话框里生成过几次二维码：第二次起写明之前的已经作废 */
 const regRounds = ref(0);
@@ -375,7 +401,6 @@ const regRounds = ref(0);
  */
 let regSession = 0;
 let regTimer: ReturnType<typeof setInterval> | undefined;
-let regPolling = false;
 const REG_POLL_MS = 2000;
 /** 关掉对话框以后最多再问多少次（保存通道最多 30 秒） */
 const REG_FOLLOW_ROUNDS = 30;
@@ -386,25 +411,25 @@ const REG_STATES: Record<string, { label: string; tone: "ok" | "warn" | "dang" |
   pending: { label: "等待扫码与确认", tone: "info" },
   saving: { label: "正在保存通道", tone: "info" },
   done: { label: "已建好", tone: "ok" },
-  denied: { label: "已在飞书里取消", tone: "warn" },
+  denied: { label: "已拒绝授权", tone: "warn" },
   expired: { label: "已过期", tone: "warn" },
   canceled: { label: "已取消", tone: "warn" },
   failed: { label: "没有建成", tone: "dang" },
   gone: { label: "已作废", tone: "dang" },
+  unknown: { label: "创建结果未知", tone: "warn" },
 };
 
-const regState = computed(() => (regGone.value ? "gone" : (regStatus.value?.state ?? "pending")));
-/** 还在等飞书或正在保存：这时不换类型、不改名称（名称在开始时就发出去了），点遮罩也不关对话框 */
+const regState = computed(() => regStatus.value?.state ?? "pending");
+/** 还在等扫码或正在保存：这时不换类型、不改名称（名称在开始时就发出去了），点遮罩也不关对话框 */
 const regBusy = computed(
   () => !!reg.value && (regState.value === "pending" || regState.value === "saving"),
 );
 /** 生成二维码的请求还在路上，或者已经开始了：类型、创建方式与名称都不能改 */
 const regLocked = computed(() => regBusy.value || regStarting.value);
-/** 结束了但没建成：按钮换成「重新生成」 */
+/** 已停止轮询，允许重新生成 */
 const regEnded = computed(() => !!reg.value && !regBusy.value);
 const regReason = computed(() => {
   if (!reg.value || regBusy.value) return "";
-  if (regGone.value) return "这个一键创建已经被新的取代或过期";
   return regStatus.value?.message ?? "";
 });
 const regQrSrc = computed(() =>
@@ -413,8 +438,7 @@ const regQrSrc = computed(() =>
 /** 「N 分钟内有效」：按开始时给的过期时间算一次 */
 const regMinutes = computed(() => {
   if (!reg.value) return 0;
-  const ms = new Date(reg.value.expires_at).getTime() - Date.now();
-  return Number.isFinite(ms) ? Math.max(1, Math.round(ms / 60_000)) : 10;
+  return Math.max(1, Math.round((reg.value.deadline - Date.now()) / 60_000));
 });
 
 function stopRegPoll() {
@@ -422,21 +446,26 @@ function stopRegPoll() {
   regTimer = undefined;
 }
 
-async function startFeishuRegister() {
-  const name = (newChannel.value.name ?? "").trim() || FEISHU_REG_DEFAULT_NAME;
+async function startRegister() {
+  const kind = scanProvider.value;
+  if (!kind || regLocked.value) return;
+  const { api, name: defaultName } = REG_PROVIDERS[kind];
+  const name = (newChannel.value.name ?? "").trim() || defaultName;
   const session = ++regSession;
   stopRegPoll();
   regStarting.value = true;
   try {
-    const started = await chatopsApi.feishuRegister.start(name);
+    const started = await api.start(name);
     if (session !== regSession) {
       // 等二维码的时候对话框关了：没人扫得到它，取消
-      await chatopsApi.feishuRegister.cancel(started.id).catch(() => undefined);
+      await api.cancel(started.id).catch(() => undefined);
       return;
     }
-    reg.value = started;
+    const expires = Date.parse(started.expires_at);
+    const limit = Date.now() + REG_PROVIDERS[kind].minutes * 60_000;
+    const deadline = Number.isFinite(expires) ? Math.min(expires, limit) : limit;
+    reg.value = { ...started, provider: kind, polling: false, deadline };
     regStatus.value = { id: started.id, state: started.state, expires_at: started.expires_at };
-    regGone.value = false;
     regRounds.value += 1;
     regTimer = setInterval(() => void pollRegister(), REG_POLL_MS);
   } catch (e: unknown) {
@@ -447,32 +476,46 @@ async function startFeishuRegister() {
   }
 }
 
+const REG_AUTH_UNKNOWN = "登录已失效或无权查看创建结果。请重新登录，先核对通道列表，避免重复创建。";
+const REG_NETWORK_UNKNOWN =
+  "未能在二维码有效期内取得创建结果。网络恢复后请先核对通道列表，避免重复创建。";
+
+function regAuthError(e: unknown) {
+  return e instanceof ApiError && (e.status === 401 || e.status === 403);
+}
+
 /** 每 2 秒按编号问一次（上一次还没回来就跳过） */
 async function pollRegister() {
   const cur = reg.value;
-  if (!cur || regPolling) return;
-  regPolling = true;
+  if (!cur || cur.polling) return;
+  cur.polling = true;
   try {
-    const st = await chatopsApi.feishuRegister.status(cur.id);
-    if (reg.value?.id !== cur.id) return; // 关掉了，或者已经换成新的一个
+    const st = await REG_PROVIDERS[cur.provider].api.status(cur.id);
+    if (reg.value !== cur) return; // 关掉了，或者已经换成新的一个
     regStatus.value = st;
     if (st.state === "done") {
       stopRegPoll();
-      await finishRegister(st);
+      await finishRegister(cur, st);
     } else if (st.state !== "pending" && st.state !== "saving") {
       stopRegPoll();
     }
   } catch (e: unknown) {
-    if (reg.value?.id !== cur.id) return;
+    if (reg.value !== cur) return;
     if (e instanceof ApiError && e.status === 404) {
       // 被别处新开的取代时，这一个可能已经建好了：刷新列表，提示里写明先看列表
-      regGone.value = true;
+      regStatus.value = { state: "gone", message: "这个一键创建已经被新的取代或过期" };
       stopRegPoll();
       void loadNotifications();
+    } else if (regAuthError(e) || Date.now() >= cur.deadline) {
+      regStatus.value = {
+        state: "unknown",
+        message: regAuthError(e) ? REG_AUTH_UNKNOWN : REG_NETWORK_UNKNOWN,
+      };
+      stopRegPoll();
     }
     // 别的错误（网络抖动）：下一次再问
   } finally {
-    regPolling = false;
+    cur.polling = false;
   }
 }
 
@@ -480,14 +523,23 @@ async function pollRegister() {
  * 建好了：提示、关掉对话框、刷新列表并打开这个通道的详情页。关掉对话框以后才知道建好的（见 settleDropped），
  * 对话框又打开了时不关它、不跳走。
  */
-async function finishRegister(st: FeishuRegisterStatus) {
-  if (st.message) {
+async function finishRegister(cur: Registration, st: BotRegisterStatus) {
+  if (cur.provider === "wecom") {
+    ElMessage({
+      type: "success",
+      message:
+        st.message ||
+        "通道已建好。还需设置管理员，请私聊机器人发送 /help，按详情页的核对码确认本人。",
+      duration: 10_000,
+      showClose: true,
+    });
+  } else if (st.message) {
     // 带提示时是绑定没成之类：原文写明要去绑定页手动绑定，多留一会儿
     ElMessage({ type: "warning", message: st.message, duration: 10_000, showClose: true });
   } else {
     ElMessage.success("已经建好通道，正在连接飞书");
   }
-  if (reg.value?.id === st.id) {
+  if (reg.value === cur) {
     // 先清掉：关对话框时不取消已经建好的这一个
     reg.value = null;
     regStatus.value = null;
@@ -501,7 +553,7 @@ async function finishRegister(st: FeishuRegisterStatus) {
 
 /**
  * 不再看这一个（关掉对话框、离开页面、换走扫码模式）：停止轮询；还在等的按编号取消。取消回的是后端定下来的结果：
- * 那一刻飞书正好已经给了应用时取消不起作用，回 saving 或 done，这时不能说二维码作废了（会叫人删掉通道正用着的应用），
+ * 那一刻平台正好已经给了凭据时取消不起作用，回 saving 或 done，这时不能说二维码作废了（会叫人删掉通道正用着的应用），
  * 接着问到结果再提示。notify 为假（离开页面）时只取消、不提示。
  */
 async function dropRegister(notify: boolean) {
@@ -511,19 +563,24 @@ async function dropRegister(notify: boolean) {
   const busy = regBusy.value;
   reg.value = null;
   regStatus.value = null;
-  regGone.value = false;
   regRounds.value = 0;
   // 在路上的「开始」属于这一轮：放下 regStarting，新打开的对话框不被它锁住（它回来时发现换了一轮，自己取消）
   regStarting.value = false;
   if (!cur || !busy) return;
-  const st = await cancelRegister(cur.id);
+  const st = await cancelRegister(cur);
   if (!notify) return;
+  if (st === "unauthorized") {
+    if (!regStale(gen)) ElMessage.warning(REG_AUTH_UNKNOWN);
+    return;
+  }
   if (st === "gone") {
     // 已经被别处新开的取代或过期：那一个可能已经建好了，刷新列表，提示先看列表
     if (!regStale(gen)) {
       void loadNotifications();
       ElMessage.info(
-        "这个二维码已经被新的取代或过期：扫过的话，先看通道列表里有没有刚建好的通道，没有再到开发者后台删掉多出来的应用（按 App ID 认，通道详情里填着的不要删）",
+        cur.provider === "wecom"
+          ? "企业微信二维码已被替换或已过期。若已扫码，请先核对通道列表，避免重复创建机器人。"
+          : "这个二维码已经被新的取代或过期：扫过的话，先看通道列表里有没有刚建好的通道，没有再到开发者后台删掉多出来的应用（按 App ID 认，通道详情里填着的不要删）",
       );
     }
     return;
@@ -537,16 +594,19 @@ async function dropRegister(notify: boolean) {
     }
     return;
   }
-  await settleDropped(st, gen);
+  await settleDropped(cur, st, gen);
 }
 
-/** 按编号取消；网络出错时隔 2 秒再试一次。回定下来的状态；404 时回 "gone"，两次都失败时回 null */
-async function cancelRegister(id: string): Promise<FeishuRegisterStatus | "gone" | null> {
+/** 按编号取消；网络出错时隔 2 秒再试一次。登录失效和 404 不重试。 */
+async function cancelRegister(
+  cur: Registration,
+): Promise<BotRegisterStatus | "gone" | "unauthorized" | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, REG_POLL_MS));
     try {
-      return await chatopsApi.feishuRegister.cancel(id);
+      return await REG_PROVIDERS[cur.provider].api.cancel(cur.id);
     } catch (e: unknown) {
+      if (regAuthError(e)) return "unauthorized";
       if (e instanceof ApiError && e.status === 404) return "gone";
     }
   }
@@ -565,17 +625,22 @@ function regStale(gen: number) {
 /**
  * 关掉对话框以后这一个的结果：还没定下来（正在保存，或者取消还没生效）就每 2 秒再问，最多一分钟（离开页面就不问了）。
  * 定下来以后：作废只在没有过时（见 regStale）时说；建好了照常提示、刷新列表（对话框又打开了不关它、不跳走）；
- * 保存失败且飞书那边已经建好应用时提示原文
+ * 保存失败且平台已经建好机器人时提示原文
  */
-async function settleDropped(first: FeishuRegisterStatus, gen: number) {
+async function settleDropped(cur: Registration, first: BotRegisterStatus, gen: number) {
   let st = first;
   for (let round = 0; st.state === "pending" || st.state === "saving"; round++) {
     if (round >= REG_FOLLOW_ROUNDS || unmounted) return;
     await new Promise((r) => setTimeout(r, REG_POLL_MS));
     if (unmounted) return;
     try {
-      st = await chatopsApi.feishuRegister.status(st.id);
+      st = await REG_PROVIDERS[cur.provider].api.status(cur.id);
     } catch (e: unknown) {
+      if (regAuthError(e) || Date.now() >= cur.deadline) {
+        if (!regStale(gen))
+          ElMessage.warning(regAuthError(e) ? REG_AUTH_UNKNOWN : REG_NETWORK_UNKNOWN);
+        return;
+      }
       if (e instanceof ApiError && e.status === 404) {
         // 查状态的请求在路上时离开了页面：不再刷新
         if (!unmounted) await loadNotifications();
@@ -588,19 +653,21 @@ async function settleDropped(first: FeishuRegisterStatus, gen: number) {
   if (st.state === "canceled") {
     if (!regStale(gen)) {
       ElMessage.info(
-        "二维码已经作废，不要再扫；已经扫了的话，请到飞书开发者后台删掉多出来的应用（按 App ID 认，通道详情里填着的不要删）",
+        cur.provider === "wecom"
+          ? "已停止等待企业微信扫码。若已在手机上确认，请到企业微信检查机器人是否已创建。"
+          : "二维码已经作废，不要再扫；已经扫了的话，请到飞书开发者后台删掉多出来的应用（按 App ID 认，通道详情里填着的不要删）",
       );
     }
   } else if (st.state === "done") {
-    await finishRegister(st);
-  } else if (st.state === "failed" && st.app_id && st.message) {
-    // 飞书那边已经建好应用、保存通道没成：原文写了 App ID 与怎么手动补建，留到用户关掉
+    await finishRegister(cur, st);
+  } else if (st.state === "failed" && (st.app_id || cur.provider === "wecom") && st.message) {
+    // 保存通道没成时保留后端的补建指引
     ElMessage({ type: "warning", message: st.message, duration: 0, showClose: true });
   }
 }
 
-watch(isFeishuScan, (on) => {
-  if (!on && reg.value) void dropRegister(true);
+watch(scanProvider, () => {
+  if (reg.value || regStarting.value) void dropRegister(true);
 });
 
 onBeforeUnmount(() => {
@@ -633,9 +700,9 @@ function setNewField(key: string, v: unknown) {
 }
 
 function openAddDialog() {
-  if (reg.value) void dropRegister(true);
+  if (reg.value || regStarting.value) void dropRegister(true);
   newChannel.value = blankChannel();
-  feishuMode.value = "scan";
+  createMode.value = "scan";
   addDialogVisible.value = true;
 }
 
@@ -656,8 +723,15 @@ function createBody(): Omit<NotificationConfig, "id"> {
     name: newChannel.value.name,
     enabled: newChannel.value.enabled,
   };
-  const keys = outboundChannel(type) ? outboundFieldKeys(type) : (CREATE_FIELDS[type] ?? []);
-  for (const k of keys) {
+  if (outboundChannel(type)) {
+    // 按字段渲染的通道：没填的不发（后端按默认值处理），名单拆成数组
+    for (const [k, v] of Object.entries(outboundPayload(type, c))) {
+      if (v === "" || (Array.isArray(v) && v.length === 0)) continue;
+      body[k] = v;
+    }
+    return body as unknown as Omit<NotificationConfig, "id">;
+  }
+  for (const k of CREATE_FIELDS[type] ?? []) {
     const v = typeof c[k] === "string" ? (c[k] as string).trim() : c[k];
     if (v !== undefined && v !== "") body[k] = v;
   }
@@ -731,12 +805,21 @@ function handleEdit(row: NotificationConfig) {
   router.push(`/chatops/notifications/${row.id}`);
 }
 
+// 发送失败的下一步留在对应通道卡上，避免短暂提示消失后找不到要修改哪个通道。
+const testErrors = ref<Record<number, string>>({});
+const testing = ref(new Set<number>());
 async function handleTest(row: NotificationConfig) {
+  if (testing.value.has(row.id)) return;
+  testing.value.add(row.id);
+  delete testErrors.value[row.id];
   try {
-    await chatopsApi.notifications.test(row.id);
-    ElMessage.success("测试消息已触发");
+    const result = await chatopsApi.notifications.test(row.id);
+    if (result?.success) ElMessage.success("测试消息发送成功");
+    else testErrors.value[row.id] = "未能确认投递结果，请先查看收件会话。";
   } catch (e: unknown) {
-    ElMessage.error((e as Error).message || "测试失败");
+    testErrors.value[row.id] = apiErrorDetail(e, "发送失败，请检查通道设置。");
+  } finally {
+    testing.value.delete(row.id);
   }
 }
 
@@ -926,11 +1009,19 @@ function getChannelLabel(type: string) {
           </PtStatusPill>
         </div>
 
+        <div v-if="testErrors[item.id]" class="pt-note pt-note--dang" role="alert">
+          <PtIcon name="circle-x" :size="14" class="pt-note__icon" />
+          <span class="ch-card__error">{{ testErrors[item.id] }}</span>
+        </div>
         <footer class="ch-card__acts">
           <el-button size="small" @click="handleEdit(item)">
             <PtIcon name="settings" :size="14" /><span>设置</span>
           </el-button>
-          <el-button size="small" :disabled="!item.enabled" @click="handleTest(item)">
+          <el-button
+            size="small"
+            :loading="testing.has(item.id)"
+            :disabled="!item.enabled"
+            @click="handleTest(item)">
             <PtIcon name="send" :size="14" /><span>发测试消息</span>
           </el-button>
           <el-button
@@ -1063,7 +1154,7 @@ function getChannelLabel(type: string) {
       </PtPanel>
     </div>
 
-    <!-- 扫码一键创建在等扫码时，点遮罩不关对话框：关掉会让二维码作废 -->
+    <!-- 等扫码时点遮罩不关对话框，防止误触导致取消 -->
     <el-dialog
       v-model="addDialogVisible"
       class="pt-dialog"
@@ -1085,15 +1176,15 @@ function getChannelLabel(type: string) {
           </el-select>
         </el-form-item>
 
-        <el-form-item v-if="newChannel.channel_type === 'feishu_app'" label="创建方式">
+        <el-form-item v-if="provider" label="创建方式">
           <el-segmented
-            v-model="feishuMode"
+            v-model="createMode"
             class="pt-seg fsmode"
-            :options="FEISHU_MODES"
+            :options="createModes"
             :props="{ label: 'label', value: 'value' }"
             :disabled="regLocked"
             :block="isMobile"
-            data-testid="feishu-mode" />
+            :data-testid="`${provider}-mode`" />
         </el-form-item>
 
         <el-form-item label="通道名称" required>
@@ -1130,27 +1221,33 @@ function getChannelLabel(type: string) {
           <div class="field-tip">群机器人地址里 <code>key=</code> 后面那一段</div>
         </el-form-item>
 
-        <!-- 扫码一键创建：二维码、在浏览器里打开、有效期与状态；链接与二维码只在开始时给一次 -->
-        <template v-if="isFeishuScan">
-          <div v-if="reg" class="fsreg" data-testid="feishu-reg-qr">
+        <!-- 扫码一键创建，只有飞书支持在浏览器打开 -->
+        <template v-if="scanProvider">
+          <div v-if="reg" class="fsreg" :data-testid="`${scanProvider}-reg-qr`">
             <img
+              v-if="regState !== 'unknown'"
               class="fsreg__qr"
-              :class="{ 'fsreg__qr--used': !regBusy }"
+              :class="{ 'fsreg__qr--used': regState !== 'pending' }"
               :src="regQrSrc"
-              alt="一键创建飞书应用机器人的二维码，用飞书扫描"
+              :alt="`一键创建${REG_PROVIDERS[scanProvider].name}的二维码，用${REG_PROVIDERS[scanProvider].platform}扫描`"
               width="240"
               height="240" />
             <div class="fsreg__state">
-              <PtStatusPill :tone="REG_STATES[regState]!.tone" dot data-testid="feishu-reg-state">{{
-                REG_STATES[regState]!.label
-              }}</PtStatusPill>
-              <span v-if="regBusy" class="fsreg__sub">二维码 {{ regMinutes }} 分钟内有效</span>
+              <PtStatusPill
+                :tone="REG_STATES[regState]!.tone"
+                dot
+                :data-testid="`${scanProvider}-reg-state`"
+                >{{ REG_STATES[regState]!.label }}</PtStatusPill
+              >
+              <span v-if="regState === 'pending'" class="fsreg__sub"
+                >二维码 {{ regMinutes }} 分钟内有效</span
+              >
             </div>
-            <p v-if="regReason" class="fsreg__reason" data-testid="feishu-reg-reason">
+            <p v-if="regReason" class="fsreg__reason" :data-testid="`${scanProvider}-reg-reason`">
               {{ regReason }}
             </p>
             <a
-              v-if="regBusy"
+              v-if="scanProvider === 'feishu' && regState === 'pending' && reg.url"
               class="fsreg__open"
               :href="reg.url"
               target="_blank"
@@ -1158,15 +1255,31 @@ function getChannelLabel(type: string) {
               data-testid="feishu-reg-open">
               <PtIcon name="external-link" :size="14" /><span>在浏览器里打开</span>
             </a>
-            <div v-if="regRounds > 1 || regGone" class="pt-note pt-note--warn fsreg__void">
+            <div
+              v-if="regState !== 'unknown' && (regRounds > 1 || regState === 'gone')"
+              class="pt-note pt-note--warn fsreg__void">
               <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
-              <span
+              <span v-if="scanProvider === 'wecom'">
+                只扫最新的二维码。若已在企业微信上确认过，请先核对通道列表，避免重复创建机器人。
+              </span>
+              <span v-else
                 >作废的二维码不要再扫；扫过的话，先看通道列表里有没有刚建好的通道，没有再到开发者后台删掉多出来的应用（按
                 App ID 认，通道详情里填着的不要删）。</span
               >
             </div>
           </div>
-          <div class="pt-note" data-testid="feishu-reg-intro">
+          <div
+            v-if="scanProvider === 'wecom'"
+            class="pt-note pt-note--warn"
+            data-testid="wecom-reg-intro">
+            <PtIcon name="info" :size="14" class="pt-note__icon" />
+            <span>
+              <strong>扫码创建后，还需设置管理员或收件人。</strong><br />
+              用手机企业微信扫码确认，免填 Bot ID 与 Secret。连上后，私聊机器人发送
+              <code>/help</code>，在详情页按核对码添加本人，或手动填写 UserID。
+            </span>
+          </div>
+          <div v-else class="pt-note" data-testid="feishu-reg-intro">
             <PtIcon name="info" :size="14" class="pt-note__icon" />
             <span>
               用要接 pt-tools
@@ -1182,7 +1295,7 @@ function getChannelLabel(type: string) {
           </div>
         </template>
 
-        <template v-if="newChannel.channel_type === 'feishu_app' && feishuMode === 'manual'">
+        <template v-if="provider === 'feishu' && createMode === 'manual'">
           <el-form-item label="App ID" required>
             <el-input v-model="newChannel.app_id" placeholder="cli_…" data-testid="new-app_id" />
             <div class="field-tip">开发者后台「凭证与基础信息」里的 App ID</div>
@@ -1202,11 +1315,17 @@ function getChannelLabel(type: string) {
           </el-form-item>
         </template>
 
-        <!-- 只出站的通道：新建时就填全部字段，自建服务器的地址与鉴权不用等创建后再补 -->
+        <!-- 按字段渲染的通道：新建时就填全部字段，自建服务器的地址与鉴权不用等创建后再补 -->
         <template v-for="f in outboundChannel(newChannel.channel_type)?.fields ?? []" :key="f.key">
-          <el-form-item :label="f.label" :required="f.required">
+          <el-form-item
+            v-if="!scanProvider && outboundFieldShown(f, newChannel as Record<string, unknown>)"
+            :label="f.label"
+            :required="f.required">
+            <span v-if="f.kind === 'callback'" class="field-tip">
+              创建以后到通道详情里复制（随机生成，只有知道它的请求才会被处理）
+            </span>
             <el-switch
-              v-if="f.kind === 'switch'"
+              v-else-if="f.kind === 'switch'"
               :model-value="newField(f.key) === true"
               :data-testid="`new-${f.key}`"
               @update:model-value="
@@ -1246,9 +1365,7 @@ function getChannelLabel(type: string) {
           <PtIcon name="info" :size="14" class="pt-note__icon" />
           <span>OneBot 的连接地址与 token 在通道创建后，到「设置」里补全。</span>
         </div>
-        <div
-          v-if="newChannel.channel_type === 'feishu_app' && feishuMode === 'manual'"
-          class="pt-note">
+        <div v-if="provider === 'feishu' && createMode === 'manual'" class="pt-note">
           <PtIcon name="info" :size="14" class="pt-note__icon" />
           <span>
             创建以后，等通道列表里显示「已连接」，到飞书开发者后台把事件订阅方式改成「使用长连接接收事件」、
@@ -1262,19 +1379,48 @@ function getChannelLabel(type: string) {
             >第 5–7 节。
           </span>
         </div>
+        <div v-if="newChannel.channel_type === 'wecom_app'" class="pt-note">
+          <PtIcon name="info" :size="14" class="pt-note__icon" />
+          <span>
+            先在企业微信管理后台「应用管理」里创建自建应用，把收通知的人加进可见范围，再把 pt-tools
+            的出口 IP
+            加进应用的「企业可信IP」；打开「接收消息」以后，回调地址要经反向代理放到公网上。步骤见
+            <a
+              href="https://github.com/sunerpy/pt-tools/blob/main/docs/guide/notify-channels.md#企业微信自建应用"
+              target="_blank"
+              rel="noopener noreferrer"
+              >企业微信自建应用文档</a
+            >。
+          </span>
+        </div>
+        <div v-if="provider === 'wecom' && createMode === 'manual'" class="pt-note">
+          <PtIcon name="info" :size="14" class="pt-note__icon" />
+          <span>
+            在企业微信客户端「工作台 → 智能机器人」里创建机器人，选「API
+            模式」与「使用长连接」，把显示的 Bot ID 与 Secret 填进来。pt-tools
+            主动连企业微信，不需要公网地址；同一个机器人只能给一个程序用。通知只能推送到给机器人发过消息的会话：
+            创建以后先在企业微信里给机器人发一条消息。步骤见
+            <a
+              href="https://github.com/sunerpy/pt-tools/blob/main/docs/guide/notify-channels.md#企业微信智能机器人"
+              target="_blank"
+              rel="noopener noreferrer"
+              >企业微信智能机器人文档</a
+            >。
+          </span>
+        </div>
       </el-form>
 
       <template #footer>
-        <template v-if="isFeishuScan">
-          <el-button data-testid="feishu-reg-close" @click="addDialogVisible = false">{{
+        <template v-if="scanProvider">
+          <el-button :data-testid="`${scanProvider}-reg-close`" @click="addDialogVisible = false">{{
             reg ? "关闭" : "取消"
           }}</el-button>
           <el-button
             v-if="!regBusy"
             type="primary"
             :loading="regStarting"
-            data-testid="feishu-reg-start"
-            @click="startFeishuRegister">
+            :data-testid="`${scanProvider}-reg-start`"
+            @click="startRegister">
             {{ regEnded ? "重新生成" : "生成二维码" }}
           </el-button>
         </template>
@@ -1700,6 +1846,10 @@ function getChannelLabel(type: string) {
   margin-top: auto;
   padding-top: var(--pt-space-3);
   border-top: 1px solid var(--pt-border);
+}
+
+.ch-card__error {
+  overflow-wrap: anywhere;
 }
 
 .ch-card__del {

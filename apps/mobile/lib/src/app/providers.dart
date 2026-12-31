@@ -165,6 +165,16 @@ final downloaderSeedingProvider =
       return _need(await requireApi(ref).listDownloaderSeeding());
     });
 
+/// 分享率保护的状态（概览的提示卡）；主机的版本没有这个功能时为 null（App API 的 features 里没有 ratio_guard）。
+final ratioGuardProvider = FutureProvider.autoDispose<AppGuardStatus?>((
+  ref,
+) async {
+  ref.watch(onlineEpochProvider);
+  final meta = await ref.watch(metaProvider.future);
+  if (!meta.features.contains('ratio_guard')) return null;
+  return _need(await requireApi(ref).getRatioGuard());
+});
+
 final sitesProvider = FutureProvider.autoDispose<AppSiteList>((ref) async {
   ref.watch(onlineEpochProvider);
   return _need(await requireApi(ref).listSites());

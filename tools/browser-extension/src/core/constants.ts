@@ -57,6 +57,16 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "api_key",
   },
   {
+    id: "colapt",
+    name: "ColaPT",
+    domains: ["www.colapt.com", "api.colapt.com"],
+    schema: "mTorrent",
+    authMethod: "cookie_and_api_key",
+    // 手动填写 API Key。保存 Cookie 会切换到只读模式，因此扩展不同步该会话。
+    cookieNames: [],
+    syncField: "api_key",
+  },
+  {
     id: "hddolby",
     name: "UHDDolby",
     domains: ["www.uhddolby.com"],
@@ -493,13 +503,15 @@ export const KNOWN_SITES: KnownSite[] = [
     syncField: "cookie",
   },
   {
+    // 猪猪 2026-11 换了站点自己写的程序（不再是 NexusPHP）：pt-tools 用「实验室接口」的存取令牌访问，
+    // 令牌在站点「个人中心 → 安全设定 → 存取令牌」建立，扩展读不到，要在 pt-tools 里手动填；网页的登录态不是给程序用的。
     id: "piggo",
     name: "PigGo",
     domains: ["piggo.me"],
-    schema: "NexusPHP",
-    authMethod: "cookie",
-    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
-    syncField: "cookie",
+    schema: "PigGo",
+    authMethod: "api_key",
+    cookieNames: [],
+    syncField: "api_key",
   },
   {
     id: "pthome",
@@ -703,6 +715,83 @@ export const KNOWN_SITES: KnownSite[] = [
     schema: "NexusPHP",
     authMethod: "cookie",
     cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
+    // 高清城市（issue #1078）：改过路由的 NexusPHP，登录 Cookie 照上游的 c_secure_*（采集时浏览器里没有 cf_clearance）
+    id: "hdcity",
+    name: "HDCiTY",
+    domains: ["hdcity.city", "hdcity.leniter.org", "hdcity.work"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
+    // 葡萄（上海交大）是很老的 NexusPHP：issue #931 采集到的 Cookie 是 c_secure_uid、c_secure_pass，另有 c_secure_ssl、
+    // c_secure_login 两个偏好，没有 c_secure_tracker_ssl，所以只要求登录用的这两个
+    id: "sjtu",
+    name: "葡萄",
+    domains: ["pt.sjtu.edu.cn"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass"],
+    syncField: "cookie",
+  },
+  {
+    // 烧包是新版 NexusPHP：issue #995 采集时登录后的浏览器里只有一个 c_secure_pass（新版登录只设这一个），
+    // 没有 c_secure_uid、c_secure_tracker_ssl，所以只要求它
+    id: "ptsbao",
+    name: "烧包",
+    domains: ["ptsbao.club"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_pass"],
+    syncField: "cookie",
+  },
+  {
+    // HDU 是改过的旧版 NexusPHP（UpxinPT）：issue #1028 采集时登录后的浏览器里有 c_secure_uid、c_secure_pass、
+    // c_secure_tracker_ssl 这一套。pt.upxin.net 是站点自己只走 IPv4 的地址（详情页的直接下载链接给了它），在那边登录的也认
+    id: "hdupt",
+    name: "HDU",
+    domains: ["pt.hdupt.com", "pt.upxin.net"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
+    // PT分享站是旧版 NexusPHP：issue #988 采集时登录后的浏览器里有 c_secure_uid、c_secure_pass、c_secure_tracker_ssl
+    // （另有 c_secure_login、c_secure_ssl），按常见的三个认
+    id: "itzmx",
+    name: "PT分享站",
+    domains: ["pt.itzmx.com"],
+    schema: "NexusPHP",
+    authMethod: "cookie",
+    cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
+    syncField: "cookie",
+  },
+  {
+    // Star-space 是站点自己写的程序 FireFly（不是 NexusPHP）：2026-11-30 登录后的浏览器里，ffid 是自己的用户编号，
+    // ff1、ff2 是两段令牌，另有 PHPSESSID（整组一起同步）。只登记 star-space.net；PT-depiler 记的旧域名没在站点上核实，不写。
+    id: "starspace",
+    name: "Star-space",
+    domains: ["star-space.net"],
+    schema: "FireFly",
+    authMethod: "cookie",
+    cookieNames: ["ffid", "ff1", "ff2"],
+    syncField: "cookie",
+  },
+  {
+    // TTG 是站点自己的程序（页面像早年的 TBSource，不是 NexusPHP）。登录 Cookie 的名字没有核实（用户提交的采集包里
+    // 没有 Cookie）：先按这一系程序常见的 uid、pass 认，认不出时按像登录用的 Cookie 整组交给 pt-tools 先验证再保存
+    // （见 cookie-reader.ts）
+    id: "ttg",
+    name: "TTG",
+    domains: ["totheglory.im"],
+    schema: "TTG",
+    authMethod: "cookie",
+    cookieNames: ["uid", "pass"],
     syncField: "cookie",
   },
 ];

@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
+	ptinternal "github.com/sunerpy/pt-tools/internal"
 	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
@@ -29,12 +31,16 @@ type schedFakeDownloader struct {
 	trackersErr error
 	removeErr   error
 	pauseErr    error
+	resumeErr   error
 	getErr      error
 	// pauseNoop：暂停接口返回成功，但种子状态不变（模拟下载器没真的暂停）
 	pauseNoop bool
 
 	// per-torrent GetTorrent override keyed by id
 	torrentByID map[string]downloader.Torrent
+	// files 是 GetTorrentFiles 按任务编号返回的文件列表（没有时是空列表）；lockedFileCalls 是删除锁拿着时读文件列表的次数
+	files           map[string][]downloader.TorrentFile
+	lockedFileCalls int
 	// beforeSecondList 在第二次读种子列表前调用一次（自动删种判断以后、删除锁里复查以前），模拟这期间种子变了
 	beforeSecondList func()
 	listCalls        int
@@ -133,6 +139,9 @@ func (f *schedFakeDownloader) PauseTorrent(id string) error {
 }
 
 func (f *schedFakeDownloader) ResumeTorrent(id string) error {
+	if f.resumeErr != nil {
+		return f.resumeErr
+	}
 	f.resumedIDs = append(f.resumedIDs, id)
 	return nil
 }
@@ -179,8 +188,13 @@ func (f *schedFakeDownloader) SetTorrentSavePath(_, _ string) error { return nil
 
 func (f *schedFakeDownloader) RecheckTorrent(_ string) error { return nil }
 
-func (f *schedFakeDownloader) GetTorrentFiles(_ string) ([]downloader.TorrentFile, error) {
-	return nil, nil
+func (f *schedFakeDownloader) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
+	if mu := ptinternal.RemovalMutex(); mu.TryLock() {
+		mu.Unlock()
+	} else {
+		f.lockedFileCalls++
+	}
+	return f.files[id], nil
 }
 
 func (f *schedFakeDownloader) GetTorrentTrackers(id string) ([]downloader.TorrentTracker, error) {
@@ -244,4 +258,16 @@ func registerFakeDownloader(t *testing.T, dm *downloader.DownloaderManager, fake
 	require.NoError(t, dm.RegisterConfig(fake.name, downloader.NewGenericConfig(
 		downloader.DownloaderQBittorrent, "http://localhost:8080", "u", "p", true,
 	), isDefault))
+}
+
+// newTestFreeEndMonitor 建测试用的免费结束监控器，测试结束时停掉它预约的计时器、等已经开始的处理做完（比关库的 Cleanup 先执行）。
+// 不停的话，预约在几分钟后的计时器会在后面的测试里触发：读已经关掉的库，和那个测试同时改全局的日志、数据库（#1083 CI 的 DATA RACE）。
+func newTestFreeEndMonitor(t *testing.T, db *gorm.DB, dm *downloader.DownloaderManager) *FreeEndMonitor {
+	t.Helper()
+	m := NewFreeEndMonitor(db, dm)
+	t.Cleanup(func() {
+		m.stopTimers()
+		m.wg.Wait()
+	})
+	return m
 }

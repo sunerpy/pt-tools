@@ -33,6 +33,7 @@ const KIND_LABELS: Record<string, string> = {
   "media:douban_abnormal": "豆瓣想看同步异常",
   "media:followshow_found": "追剧：下载了新的集",
   "media:followshow_waiting": "追剧：锁定的版本久等不到",
+  "media:followshow_missing": "追剧：持续缺集",
   "media:followshow_failed": "追剧：连续几次没搜成",
   "media:calendar_today": "今日更新：今天播出的集",
   "media:playback": "媒体服务器播放",
@@ -41,6 +42,7 @@ const KIND_LABELS: Record<string, string> = {
   "free_watch:pushed": "等免费：免费了，已推送",
   "free_watch:expired": "等免费：到期了",
   "free_watch:failed": "等免费：连续没成，不再等",
+  "free_watch:round": "等免费：这一轮的到期与不再等",
 };
 
 export const NOTIFY_COMMAND_PREFIX = "notify:";

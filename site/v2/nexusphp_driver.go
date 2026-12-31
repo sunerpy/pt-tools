@@ -86,6 +86,9 @@ type SiteSelectors struct {
 	HRIcon string `json:"hrIcon"`
 	// Subtitle selects the subtitle in search results
 	Subtitle string `json:"subtitle"`
+	// CountIgnore 是做种数、下载数、完成数那几格里要先去掉的元素（HDCiTY 的数字前有 <i class="material-icons">arrow_upward</i>
+	// 这样的图标字，连着读成「arrow_downward2」）。空时照读整格的文字
+	CountIgnore string `json:"countIgnore,omitempty"`
 	// SubtitleSelector extracts subtitles that require HTML attributes or filters
 	SubtitleSelector *FieldSelector `json:"subtitleSelector,omitempty"`
 	// UserInfo selectors for user page
@@ -277,18 +280,60 @@ func (d *NexusPHPDriver) GetSiteDefinition() *SiteDefinition {
 	return d.siteDefinition
 }
 
+// nexusPHPCheckboxFilters 是 NexusPHP 种子列表的多选筛选组（SearchQuery.Filters 的 key）。选中的值 v 发成
+// 「组名 + v = 1」（cat401=1&cat402=1&medium14=1），组内是「或」，组与组之间是「且」。不能发成 cat=401：
+// 上游 torrents.php 把 cat=、medium= 这些单值放在一条 elseif 里，只认第一个非零的，有了单值整排多选框都不看
+// （xiaomlove/nexusphp public/torrents.php）。站点搜索框里没显示的组，站点也不看。
+var nexusPHPCheckboxFilters = []string{"cat", "source", "medium", "codec", "standard", "processing", "team", "audiocodec"}
+
+// nexusPHPScalarFilters 是单选的筛选：incldead（活种、断种）与 inclbookmarked（收藏），发成 key=value。
+// 优惠 spstate 也是单选，在 PrepareSearch 里单独处理（刷流的优惠类型优先）。
+var nexusPHPScalarFilters = []string{"incldead", "inclbookmarked"}
+
+// routes 是站点定义里改过的地址写法（见 SiteDefinition.NexusRoutes）；没有站点定义或者没写时为 nil，各处照上游的写法。
+func (d *NexusPHPDriver) routes() *NexusPHPRoutes {
+	if d.siteDefinition == nil {
+		return nil
+	}
+	return d.siteDefinition.NexusRoutes
+}
+
 // PrepareSearch converts a SearchQuery to a NexusPHP request
 func (d *NexusPHPDriver) PrepareSearch(query SearchQuery) (NexusPHPRequest, error) {
 	params := url.Values{}
 
-	if query.Keyword != "" {
-		params.Set("search", query.Keyword)
+	keyword := "search"
+	if r := d.routes(); r != nil {
+		if r.SearchKeyword != "" {
+			keyword = r.SearchKeyword
+		}
+		for k, v := range r.SearchParams {
+			params.Set(k, v)
+		}
 	}
-	if query.Category != "" {
+	if query.Keyword != "" {
+		params.Set(keyword, query.Keyword)
+	}
+	checkbox := false
+	for _, k := range nexusPHPCheckboxFilters {
+		for _, v := range filterDigits(query.Filters[k]) {
+			params.Set(k+v, "1")
+			checkbox = true
+		}
+	}
+	// 有多选筛选时不带单值的 cat=：带了它，站点就不看多选框（见 nexusPHPCheckboxFilters）
+	if query.Category != "" && !checkbox {
 		params.Set("cat", query.Category)
+	}
+	for _, k := range nexusPHPScalarFilters {
+		if v, ok := filterSingle(query.Filters[k]); ok {
+			params.Set(k, v)
+		}
 	}
 	if v, ok := d.brushDiscountFilter(query.BrushDiscount); ok {
 		params.Set("spstate", v) // 刷流按优惠类型读的列表：站点定义里核实过的筛选值
+	} else if v, ok := filterSingle(query.Filters["spstate"]); ok {
+		params.Set("spstate", v) // 网页搜索在分类筛选里选的优惠
 	} else if query.FreeOnly {
 		params.Set("spstate", "2") // Free torrents in NexusPHP
 	}
@@ -498,7 +543,13 @@ func isLoginPage(doc *goquery.Document) bool {
 		}
 	}
 
-	// 4. Check for redirect meta tag to login page
+	// 4. 登录表单提交到 signinhandler、带密码框（HDCiTY 改过路由的登录页 /login：用户名、密码字段名是随机的，
+	// 没有 takelogin，标题只写站名）
+	if doc.Find("form[action$='signinhandler'] input[type='password']").Length() > 0 {
+		return true
+	}
+
+	// 5. Check for redirect meta tag to login page
 	redirectURL, exists := doc.Find("meta[http-equiv='refresh']").Attr("content")
 	if exists && (strings.Contains(redirectURL, "login.php") || strings.Contains(redirectURL, "takelogin")) {
 		return true
@@ -563,6 +614,16 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		return nil, ErrParseError
 	}
 
+	// Most NexusPHP trackers publish local times in China Standard Time.
+	uploadLocation := CSTLocation
+	if d.siteDefinition != nil && d.siteDefinition.TimezoneOffset != "" {
+		offset := d.siteDefinition.TimezoneOffset
+		if parsed, err := time.Parse("-0700", offset); err == nil {
+			_, seconds := parsed.Zone()
+			uploadLocation = time.FixedZone(offset, seconds)
+		}
+	}
+
 	var items []TorrentItem
 
 	res.Document.Find(d.Selectors.TableRows).Each(func(i int, s *goquery.Selection) {
@@ -573,9 +634,12 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 
 		// Parse title and ID
 		titleElem := s.Find(d.Selectors.Title)
-		item.Title = strings.TrimSpace(titleElem.Text())
+		item.Title = listTitle(titleElem)
 		if href, exists := titleElem.Attr("href"); exists {
 			item.ID = extractTorrentID(href)
+			if item.ID == "" {
+				item.ID = d.routes().TorrentIDFromPath(href) // 改过路由的站点：标题链接是 t-69265 这种
+			}
 			item.URL = d.BaseURL + "/" + href
 		}
 
@@ -603,19 +667,24 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		// 这类值，直接 Atoi 会静默得到 0。刻意不做更宽松的数字提取——除逗号外的非数字
 		// 内容（日期、相对时间、空格分组）应继续得到 0，让选择器配错时明显失败，而不是
 		// 产生一个看似合理的错误计数；计数会喂给用户的 RSS 过滤规则，错值比 0 更难发现。
-		seedersText := strings.TrimSpace(s.Find(d.Selectors.Seeders).Text())
+		seedersText := d.countText(s.Find(d.Selectors.Seeders))
 		item.Seeders, _ = strconv.Atoi(strings.ReplaceAll(seedersText, ",", ""))
 
 		// Parse leechers
-		leechersText := strings.TrimSpace(s.Find(d.Selectors.Leechers).Text())
+		leechersText := d.countText(s.Find(d.Selectors.Leechers))
 		item.Leechers, _ = strconv.Atoi(strings.ReplaceAll(leechersText, ",", ""))
 
 		// Parse snatched
-		snatchedText := strings.TrimSpace(s.Find(d.Selectors.Snatched).Text())
+		snatchedText := d.countText(s.Find(d.Selectors.Snatched))
 		item.Snatched, _ = strconv.Atoi(strings.ReplaceAll(snatchedText, ",", ""))
 
 		// Parse discount level
 		discountElem := s.Find(d.Selectors.DiscountIcon)
+		if discountElem.Length() == 0 && d.Selectors.DiscountIcon != "" {
+			// 旧版 NexusPHP 默认用种子行的底色标促销：class 写在这一行的 <tr> 上（葡萄的 free_bg、d30down_bg），行里没有
+			// 图标也没有文字。站点的 DiscountIcon 写了 tr 的选择器时认这一行自己的 class；默认的选择器只选图标，不受影响
+			discountElem = s.Filter(d.Selectors.DiscountIcon)
+		}
 		if discountElem.Length() > 0 {
 			item.DiscountLevel = parseDiscountFromElement(discountElem, d.Selectors.DiscountMapping)
 		}
@@ -676,14 +745,14 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 			if uploadTimeElem.Length() > 0 {
 				// Try to get time from title attribute first (more precise)
 				if title, exists := uploadTimeElem.Attr("title"); exists && title != "" {
-					if t := parseTime(title); !t.IsZero() {
+					if t := parseUploadTime(title, uploadLocation); !t.IsZero() {
 						item.UploadedAt = t.Unix()
 					}
 				}
 				// Fallback to text content
 				if item.UploadedAt == 0 {
 					timeText := strings.TrimSpace(uploadTimeElem.Text())
-					if t := parseTime(timeText); !t.IsZero() {
+					if t := parseUploadTime(timeText, uploadLocation); !t.IsZero() {
 						item.UploadedAt = t.Unix()
 					}
 				}
@@ -712,6 +781,30 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		}
 	}
 	return items, nil
+}
+
+// countText 是计数格的文字：先去掉站点定义里写的图标元素（CountIgnore），只在拷贝上去，不改页面。
+func (d *NexusPHPDriver) countText(sel *goquery.Selection) string {
+	if d.Selectors.CountIgnore != "" && sel.Length() > 0 {
+		sel = sel.Clone()
+		sel.Find(d.Selectors.CountIgnore).Remove()
+	}
+	return strings.TrimSpace(sel.Text())
+}
+
+// listTitle 是种子列表里一行的标题。上游 NexusPHP 的列表把太长的标题截短，只留前面的字再加「..」，完整的标题写在链接的
+// title 里（include/functions.php 的 torrenttable；葡萄的列表超过 70 个字的标题只显示前 68 个字）。看到的文字以「..」结尾、
+// title 又以去掉「..」的文字开头时用 title；别的情况照旧用看到的文字（title 是提示语、或者没有 title 的站点不受影响）。
+func listTitle(link *goquery.Selection) string {
+	text := strings.TrimSpace(link.Text())
+	short, truncated := strings.CutSuffix(text, "..")
+	if !truncated || strings.TrimSpace(short) == "" {
+		return text
+	}
+	if full := strings.TrimSpace(link.AttrOr("title", "")); len(full) > len(short) && strings.HasPrefix(full, short) {
+		return full
+	}
+	return text
 }
 
 // nexusRateLimitTexts 是站点限了访问频率时页面上的话（HDSky：「请求过于频繁，限制访问间隔 60 秒/次」），简繁两种写法。
@@ -819,12 +912,11 @@ type TorrentDetail struct {
 }
 
 // PrepareDetail prepares a request for torrent detail page
+// 改过路由的站点按 NexusRoutes.DetailPath 取（HDCiTY 是 /t-<id>）。
 func (d *NexusPHPDriver) PrepareDetail(torrentID string) (NexusPHPRequest, error) {
-	params := url.Values{}
-	params.Set("id", torrentID)
-	params.Set("hit", "1")
+	path, params := d.routes().DetailURLPath(torrentID)
 	return NexusPHPRequest{
-		Path:   "/details.php",
+		Path:   path,
 		Params: params,
 		Method: "GET",
 	}, nil
@@ -1897,16 +1989,8 @@ func (d *NexusPHPDriver) getUserInfoLegacy(ctx context.Context) (UserInfo, error
 // PrepareDownload prepares a request for downloading a torrent
 // For NexusPHP sites, we first need to visit the detail page to get the download URL with passkey
 func (d *NexusPHPDriver) PrepareDownload(torrentID string) (NexusPHPRequest, error) {
-	params := url.Values{}
-	params.Set("id", torrentID)
-	params.Set("hit", "1")
-
 	// First, we request the detail page to get the download URL with passkey
-	return NexusPHPRequest{
-		Path:   "/details.php",
-		Params: params,
-		Method: "GET",
-	}, nil
+	return d.PrepareDetail(torrentID)
 }
 
 // ParseDownload extracts torrent file data from the response
@@ -2200,8 +2284,8 @@ func parseDiscountEndTime(value string) (time.Time, error) {
 	return time.Time{}, errDiscountEndTimeFormat
 }
 
-// parseTime parses various time formats
-func parseTime(timeStr string) time.Time {
+// parseUploadTime interprets timestamps without a zone in the site's location.
+func parseUploadTime(timeStr string, location *time.Location) time.Time {
 	timeStr = strings.TrimSpace(timeStr)
 	if timeStr == "" {
 		return time.Time{}
@@ -2220,7 +2304,7 @@ func parseTime(timeStr string) time.Time {
 	}
 
 	for _, format := range formats {
-		if t, err := time.Parse(format, timeStr); err == nil {
+		if t, err := time.ParseInLocation(format, timeStr, location); err == nil {
 			return t
 		}
 	}
@@ -2402,8 +2486,12 @@ func (d *NexusPHPDriver) PrepareUserSeedingPage(userID, listType string) (NexusP
 	params := url.Values{}
 	params.Set("userid", userID)
 	params.Set("type", listType)
+	path := "/getusertorrentlistajax.php"
+	if r := d.routes(); r != nil && r.SeedingListPath != "" {
+		path = r.SeedingListPath // HDCiTY 页面脚本请求的是 getusertorrentlistajax（不带 .php）
+	}
 	return NexusPHPRequest{
-		Path:   "/getusertorrentlistajax.php",
+		Path:   path,
 		Params: params,
 		Method: "GET",
 	}, nil
@@ -2666,6 +2754,9 @@ func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ str
 	torrentID := ""
 	if link != "" {
 		torrentID = extractTorrentIDFromURL(link)
+		if torrentID == "" {
+			torrentID = d.routes().TorrentIDFromPath(link)
+		}
 	}
 	if torrentID == "" {
 		torrentID = guid
@@ -2712,6 +2803,10 @@ func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ str
 	}
 	// 结束时间元素在、值解析不了：免费的有效性是 unknown（元素不在时不写，由 Promotion 按零结束时间推出 unknown）
 	markDiscountUnreliable(item, detailInfo.DiscountErr)
+	// 详情页不写免费结束时间的站点：到免费列表第一页按 ID 补（见 free_end_list.go），补不到仍是未知
+	if d.freeEndFromListEnabled() {
+		d.fillFreeEndFromList(ctx, item)
+	}
 
 	return item, nil
 }

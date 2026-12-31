@@ -212,9 +212,7 @@ func (h *homeLookup) progress(it *TodayItem, row models.MediaSubscriptionEpisode
 	for _, d := range list {
 		if strings.EqualFold(d.InfoHash, t.InfoHash) {
 			it.Percent = min(max(d.Progress, 0), 1) * 100
-			if d.ETA > 0 {
-				it.ETASeconds = d.ETA
-			}
+			it.ETASeconds = downloadETA(d)
 			return
 		}
 	}

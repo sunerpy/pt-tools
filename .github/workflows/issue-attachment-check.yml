@@ -14,103 +14,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read
       issues: write
     steps:
+      # 只取判定脚本；issues、issue_comment 事件跑的是默认分支上的代码，不会取到别人提交的内容
+      - name: Checkout scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # 判定逻辑与测试在 .github/scripts/site-request-attachments(.test).cjs
       - name: Check for ZIP attachment in body or comments
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const issueNumber = context.payload.issue.number;
-            const body = context.payload.issue.body || '';
-            const ATTACHMENT_PATTERNS = ['user-attachments/files', 'user-attachments/assets'];
-
-            const bodyHasAttachment = ATTACHMENT_PATTERNS.some((p) => body.includes(p));
-
-            // On `issue_comment` events, also scan ALL comments (not just the triggering one)
-            // so that edits/new comments can correctly flip the state from missing to present.
-            let commentsHaveAttachment = false;
-            if (context.eventName === 'issue_comment' || !bodyHasAttachment) {
-              const comments = await github.paginate(github.rest.issues.listComments, {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issueNumber,
-                per_page: 100,
-              });
-              commentsHaveAttachment = comments.some((c) => {
-                const text = c.body || '';
-                // Skip our own reminder comment to avoid self-detection
-                if (text.includes('<!-- attachment-check -->')) return false;
-                return ATTACHMENT_PATTERNS.some((p) => text.includes(p));
-              });
-            }
-
-            const hasAttachment = bodyHasAttachment || commentsHaveAttachment;
-
-            if (hasAttachment) {
-              try {
-                await github.rest.issues.removeLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: issueNumber,
-                  name: 'missing-attachment',
-                });
-              } catch (e) {
-                // Label doesn't exist — nothing to remove.
-              }
-              return;
-            }
-
-            // No attachment anywhere — add label (no-op if already present)
-            // AND post the reminder comment (once).
-            await github.rest.issues.addLabels({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              labels: ['missing-attachment'],
-            });
-
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              per_page: 100,
-            });
-            const alreadyReminded = comments.some(
-              (c) => c.user.type === 'Bot' && (c.body || '').includes('<!-- attachment-check -->')
-            );
-            if (alreadyReminded) return;
-
-            const opener = context.payload.issue.user.login;
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              body: [
-                '<!-- attachment-check -->',
-                '⚠️ **缺少采集数据 ZIP 文件 / Missing collected data ZIP file**',
-                '',
-                '你好 @' + opener + '，',
-                '',
-                '感谢你提交新站点请求！但我们没有在 Issue 中找到采集数据的 ZIP 附件，**没有 ZIP 文件将无法适配站点**。',
-                '',
-                '请按以下步骤补充：',
-                '1. 使用 [PT Tools Helper 浏览器扩展](https://github.com/sunerpy/pt-tools/releases) 采集站点数据',
-                '2. 点击「📦 导出 ZIP」下载采集文件',
-                '3. **编辑此 Issue** 正文或**发表一条新评论**，将 ZIP 文件拖拽上传',
-                '',
-                '上传后系统会自动移除此提醒。',
-                '',
-                '---',
-                '',
-                'Hi @' + opener + ',',
-                '',
-                'Thanks for submitting a new site request! However, we could not find a collected data ZIP attachment in this issue. **The ZIP file is required for site adaptation.**',
-                '',
-                'Please:',
-                '1. Use the [PT Tools Helper browser extension](https://github.com/sunerpy/pt-tools/releases) to collect site data',
-                '2. Click "📦 Export ZIP" to download the collected file',
-                '3. **Edit this issue body** or **post a new comment** with the ZIP file attached',
-                '',
-                'The reminder will be automatically removed once the attachment is detected.',
-              ].join('\n'),
-            });
+            const lib = require('./.github/scripts/site-request-attachments.cjs');
+            await lib.runAttachmentCheck({ github, context });

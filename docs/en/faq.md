@@ -125,6 +125,10 @@ This page collects common problems with pt-tools and how to solve them.
 
 ## RSS subscriptions
 
+### Do I need to set up RSS to brush?
+
+No. [Brush tasks](guide/brush.md) read the torrent list with your site credentials: once a downloader is added and the site has its credentials and is enabled, create a task under Downloads → Brush tasks (下载 → 刷流任务): enter a task name, choose the site and the downloader, set at least one removal rule (a new task only removes torrents still downloading when their free period ends), tick Enable after saving (保存后开启) and click Create (创建). The step-by-step version is in [Quick start](guide/quick-start.md#4-create-a-brush-task). RSS tasks (RSS 任务) in the status bar do not need to be started either. RSS subscriptions are optional: use them for downloads that follow a feed, for particular releases with filter rules, or to brush through RSS; see [RSS subscriptions](guide/rss-subscription.md).
+
 ### An RSS feed cannot be read
 
 **Symptom**: the feed never produces any tasks, and System → Logs (系统 → 运行日志) shows RSS任务失败 (RSS task failed) or 解析 RSS 失败 (failed to parse the RSS feed).
@@ -243,7 +247,7 @@ It also helps to turn on Download speed check (启用下载限速判断) and ent
 
 When sites cannot be reached, first send them through a proxy in the Site proxy (站点代理) part of Global settings. You can choose all sites, only the selected sites or all except the selected sites, and the change takes effect when you save, without a restart; see [Configuration: Site proxy in Global settings](configuration.md#site-proxy-in-global-settings).
 
-Downloaders, notification channels and other requests use the environment variables: pt-tools reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, in upper or lower case. `ALL_PROXY` is used only for site access and downloader connections; fetching RSS feeds and the Telegram channel need `HTTP_PROXY`/`HTTPS_PROXY`. The Feishu app bot channel follows only `HTTPS_PROXY` and `NO_PROXY` (every Feishu address is https), and the proxy has to be `http://` or `socks5://`, or the long connection cannot connect; see [Feishu app bot](./guide/chatops-feishu.md#11-proxy). Once the site proxy is on, site requests no longer read these variables.
+Downloaders, notification channels and other requests use the environment variables: pt-tools reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, in upper or lower case. `ALL_PROXY` is used only for site access and downloader connections; fetching RSS feeds and the Telegram channel need `HTTP_PROXY`/`HTTPS_PROXY`. The Feishu app bot channel follows only `HTTPS_PROXY` and `NO_PROXY` (every Feishu address is https), and the proxy has to be `http://` or `socks5://`, or the long connection cannot connect; see [Feishu app bot](./guide/chatops-feishu.md#11-proxy). The WeCom self-built app and the WeCom AI bot also follow only `HTTPS_PROXY` and `NO_PROXY`, and their channels can have their own proxy address; see [Trusted IPs and a fixed outbound address](./guide/notify-channels.md#trusted-ips-and-a-fixed-outbound-address). Once the site proxy is on, site requests no longer read these variables.
 
 The details and examples are in [Configuration: Proxy settings](configuration.md#proxy-settings).
 

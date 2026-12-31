@@ -5,7 +5,7 @@ This page explains how to use pt-tools' filter rules to follow a series automati
 ## What filter rules are for
 
 > [!WARNING]
-> **Most people need no filter rules.** When no filter rules are attached, an RSS subscription **downloads freeleech torrents only**. If all you want is to build ratio, add the subscription without creating any rules. Filter rules are for one situation: you want to follow a series or download particular releases, and you want them downloaded even when they are not free. Then create a filter rule, turn off its Free only (仅免费) option and attach the rule to the RSS subscription.
+> **Most people need no filter rules.** When no filter rules are attached, an RSS subscription **downloads freeleech torrents only**. To build ratio through RSS, add the subscription without creating any rules (for brushing alone, [brush tasks](brush.md), which need no RSS, are the recommended way). Filter rules are for one situation: you want to follow a series or download particular releases, and you want them downloaded even when they are not free. Then create a filter rule, turn off its Free only (仅免费) option and attach the rule to the RSS subscription.
 
 Filter rules are one of pt-tools' core features. They narrow down the torrents of an RSS subscription so that you can:
 

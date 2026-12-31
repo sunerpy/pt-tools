@@ -78,6 +78,7 @@ func AllModels() []any {
 		&MediaDoubanItem{},
 		// 一键追剧：台账、集号规则、运行记录
 		&MediaSubscriptionEpisode{},
+		&MediaReleaseSample{},
 		&MediaEpisodeRule{},
 		&MediaSubscriptionRun{},
 		// M12：API 令牌
@@ -105,6 +106,9 @@ func AllModels() []any {
 		// 种子黑名单与等免费（媒体中心 M2b）
 		&MediaTorrentBlock{},
 		&FreeWatch{},
+		&FreeWatchSetting{},
+		&FreeWatchUsage{},
+		&FreeWatchSearch{},
 		// 媒体服务器索引与待处理问题（媒体中心 M6）
 		&MediaServerItem{},
 		&MediaIssue{},
@@ -114,5 +118,11 @@ func AllModels() []any {
 		// NAS 监控的来源与设置（首页 NAS 概览 H2）
 		&NasSource{},
 		&NasSetting{},
+		// 分享率保护（1.5.0）：状态、样本、按种子的下载字节台账、按站点的累计值、保护暂停的意图表
+		&RatioGuardState{},
+		&RatioGuardSample{},
+		&RatioGuardTorrentMark{},
+		&RatioGuardCum{},
+		&RatioGuardPaused{},
 	}
 }

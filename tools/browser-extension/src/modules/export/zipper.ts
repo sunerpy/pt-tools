@@ -93,8 +93,15 @@ function describeCapabilities(session: CollectionSession): Record<string, boolea
   };
 }
 
-export async function createExportZip(session: CollectionSession): Promise<Blob> {
-  const zip = new JSZip();
+/** 导出到 ZIP 里的一个文件 */
+export interface ExportFile {
+  name: string;
+  content: string;
+}
+
+/** 导出的全部文件（页面加 site-info.json），已经脱敏；createExportZip 打包它，导出前的凭据检查也看它 */
+export function buildExportFiles(session: CollectionSession): ExportFile[] {
+  const files: ExportFile[] = [];
   // 用户名是常见词或在页面里出现得太多时不换用户名（只换 ID），warnings 里提示用户自己检查
   const plan = planExportIdentity(session);
   const identity = plan.identity;
@@ -105,7 +112,10 @@ export async function createExportZip(session: CollectionSession): Promise<Blob>
   session.pages.forEach((page, index) => {
     const format = pageFormat(page);
     // 导出前再脱敏一次：旧版本采集、存在本地的页面没经过新的脱敏规则；登录用户的用户名与 ID 换成示例值
-    zip.file(names[index], redactIdentity(sanitizeContent(page.html, format), identity, format));
+    files.push({
+      name: names[index],
+      content: redactIdentity(sanitizeContent(page.html, format), identity, format),
+    });
   });
 
   const facts = session.facts ? sanitizeFacts({ ...session.facts, warnings }, identity) : null;
@@ -141,7 +151,15 @@ export async function createExportZip(session: CollectionSession): Promise<Blob>
         : {}),
   };
 
-  zip.file("site-info.json", JSON.stringify(metadata, null, 2));
+  files.push({ name: "site-info.json", content: JSON.stringify(metadata, null, 2) });
+  return files;
+}
+
+export async function createExportZip(session: CollectionSession): Promise<Blob> {
+  const zip = new JSZip();
+  for (const file of buildExportFiles(session)) {
+    zip.file(file.name, file.content);
+  }
   return zip.generateAsync({ type: "blob" });
 }
 

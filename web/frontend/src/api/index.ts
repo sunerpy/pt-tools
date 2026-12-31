@@ -95,6 +95,8 @@ export interface GlobalSettings {
   /** 空间低于下限时紧急清理（多挑种子删、推送遇到空间不足时提前开始一轮）；只在 cleanup_disk_protect 开着时起作用 */
   cleanup_emergency?: boolean;
   cleanup_min_disk_space_gb?: number;
+  /** 刷流额外保留空间（GB）：刷流要在 cleanup_min_disk_space_gb 之外再留这么多才加种；没带时后端不改 */
+  brush_disk_headroom_gb?: number;
   cleanup_protect_dl?: boolean;
   cleanup_protect_hr?: boolean;
   cleanup_min_retain_h?: number;
@@ -144,6 +146,10 @@ export interface SiteConfig {
   upload_limit_kbs?: number;
   download_limit_kbs?: number;
   seeding_capacity_gb?: number;
+  /** 站点定义里的整站 H&R，与用户选择的判定策略分开 */
+  readonly hr_site?: boolean;
+  /** 只按单种标记判定，默认同时看整站要求 */
+  hr_mark_only?: boolean;
   /** 站点规则里没有 H&R 做种要求时用户填的（小时），0 = 不知道 */
   hr_seed_time_h?: number;
   /** 站点规则里已经写了 H&R 做种要求（这时不用填 hr_seed_time_h） */
@@ -152,6 +158,8 @@ export interface SiteConfig {
   hr_upload_ratio?: number;
   rss: RSSConfig[];
   urls?: string[];
+  /** 首选地址（#1001）：urls 里的一个，空串是用第一个；保存时整份覆盖，不带就回到默认 */
+  preferred_url?: string;
   web_url?: string;
   unavailable?: boolean;
   unavailable_reason?: string;
@@ -165,7 +173,13 @@ export interface SiteConfig {
   remind_before_days?: number;
 }
 
-export interface TaskItem {
+/** 记录创建时的两项事实。旧记录没有单种来源，不能由判定结果倒推。 */
+export interface HRSource {
+  hr_site?: boolean;
+  hr_marked?: boolean | null;
+}
+
+export interface TaskItem extends HRSource {
   id: number;
   siteName: string;
   title: string;
@@ -195,6 +209,8 @@ export interface TaskItem {
   pauseOnFreeEnd?: boolean;
   pausePlannedAt?: string | null; // 计划暂停时间（结束时间减提前量）
   freeEndFailures?: number; // 到期暂停连续失败次数
+  hasHR?: boolean;
+  hr_unverified?: boolean;
 }
 
 export interface TaskListResponse {
@@ -210,11 +226,75 @@ export interface LogsResponse {
   truncated: boolean;
 }
 
+/** 任务记录留着没删的原因（internal/taskrecord 的 Reason），text 是后端给的完整说明 */
+export interface TaskKeptReason {
+  reason: string;
+  text: string;
+  count: number;
+}
+
+/** 读不出种子列表的下载器：有它们时已推送的记录都留着 */
+export interface TaskDownloaderError {
+  id: number;
+  name: string;
+  error: string;
+}
+
+/** 勾选删除的结果：failed 是留着没删的（每条「标题: 原因」在 failed_errors，按原因的合计在 kept） */
 export interface DeleteTasksResponse {
   success: number;
   failed: number;
-  failed_ids: number[];
-  failed_errors: string[];
+  failed_ids: number[] | null;
+  failed_errors: string[] | null;
+  kept?: TaskKeptReason[];
+  downloader_errors?: TaskDownloaderError[];
+}
+
+/** 一张表里删掉（预览时是能删）的条数：没推送过的、种子已经不在下载器里的 */
+export interface TaskCleanupCounts {
+  unpushed: number;
+  gone: number;
+}
+
+/** POST /api/tasks/cleanup 的结果（dry_run 时 active / archive / deleted 是能删的条数） */
+export interface TaskCleanupResult {
+  dry_run: boolean;
+  older_than_days: number;
+  include_archive: boolean;
+  active: TaskCleanupCounts;
+  archive: TaskCleanupCounts;
+  deleted: number;
+  kept_total: number;
+  kept: TaskKeptReason[];
+  downloader_errors: TaskDownloaderError[];
+  /** 最后一次变动还在这几天以内、这次不在范围里的条数（没勾归档时 archive_recent 是 0） */
+  active_recent: number;
+  archive_recent: number;
+}
+
+/** 任务记录的自动清理：retention_days 为 0 是不自动清理 */
+export interface TaskCleanupSettings {
+  retention_days: number;
+}
+
+/** 最近一次自动清理（随归档每 6 小时一次，程序启动时也跑一次）的结果；只在内存里 */
+export interface TaskCleanupAutoRun {
+  at: string;
+  older_than_days: number;
+  active: TaskCleanupCounts;
+  archive: TaskCleanupCounts;
+  deleted: number;
+  kept_total: number;
+  kept: TaskKeptReason[];
+  /** 读不出种子列表的下载器台数：有它们时已推送的记录那一轮都留着 */
+  downloader_errors: number;
+  /** 这一轮没跑完的原因 */
+  error?: string;
+}
+
+/** GET/PUT /api/tasks/cleanup/settings 的结果：last_auto_run 为 null 是这次启动以来还没自动清理过 */
+export interface TaskCleanupSettingsResponse extends TaskCleanupSettings {
+  last_auto_run: TaskCleanupAutoRun | null;
 }
 
 /** 站点代理的模式：全部站点、只有选中的站点、除了选中的站点 */
@@ -624,9 +704,17 @@ export const sitesApi = {
   /** site 是这条 RSS 所属的站点：站点代理按它判定走不走代理 */
   testRssLink: (url: string, site?: string) =>
     api.post<RSSLinkTestResult>("/api/rss/test", site ? { url, site } : { url }),
+  /** 普通保存会保留旧 Cookie。明确清除时只改这一个字段，避免覆盖 RSS 和其他凭据。 */
+  clearCookie: (name: string) =>
+    api.post("/api/app/v1/config/sites/changes", {
+      op: "update",
+      id: name,
+      values: { cookie: "" },
+    }),
   listLoginStates: () => api.get<SiteLoginState[]>("/api/sites/login-state"),
   get: (name: string) => api.get<SiteConfig>(`/api/sites/${name}`),
-  save: (name: string, data: SiteConfig) => api.post<void>(`/api/sites/${name}`, data),
+  save: (name: string, { hr_site: _hrSite, ...data }: SiteConfig) =>
+    api.post<void>(`/api/sites/${name}`, data),
   delete: (name: string) => api.delete<void>(`/api/sites?name=${encodeURIComponent(name)}`),
   deleteRss: (name: string, id: number) =>
     api.delete<void>(`/api/sites/${name}?id=${encodeURIComponent(id.toString())}`),
@@ -671,6 +759,12 @@ export const tasksApi = {
     api.get<TaskListResponse>(`/api/tasks?${params.toString()}`, { signal }),
   stats: () => api.get<TaskStatsResponse>("/api/tasks/stats"),
   batchDelete: (ids: number[]) => api.post<DeleteTasksResponse>("/api/tasks/batch-delete", { ids }),
+  /** 按天数清理任务记录（dryRun 只预览），规则与自动清理相同 */
+  cleanup: (body: { older_than_days: number; include_archive: boolean; dry_run: boolean }) =>
+    api.post<TaskCleanupResult>("/api/tasks/cleanup", body),
+  cleanupSettings: () => api.get<TaskCleanupSettingsResponse>("/api/tasks/cleanup/settings"),
+  saveCleanupSettings: (s: TaskCleanupSettings) =>
+    api.put<TaskCleanupSettingsResponse>("/api/tasks/cleanup/settings", s),
 };
 
 /** 日志目录清单 —— 画板 29 左栏的「文件清单 / 归档」 */
@@ -710,6 +804,17 @@ export interface RssTaskStatus {
   auto_start: boolean;
   /** 最早一个在运行的任务的启动时间；没有任务在运行时不给 */
   started_at?: string;
+  /** 分享率保护已触发、RSS 任务每一轮都跳过的站点（只算在运行的 RSS 任务）；没有时不给 */
+  ratio_guard_blocked?: RssGuardBlocked[];
+}
+
+/** 一个 RSS 轮次被分享率保护跳过的站点：jobs 是它在运行的 RSS 任务数，message 写明原因与恢复方式 */
+export interface RssGuardBlocked {
+  site: string;
+  name: string;
+  jobs: number;
+  tripped_at: string;
+  message: string;
 }
 
 export const controlApi = {
@@ -719,6 +824,147 @@ export const controlApi = {
   /** 只切换「自动启动 RSS 任务」，其余全局设置不动 */
   setAutoStart: (enabled: boolean) =>
     api.post<RssTaskStatus>("/api/control/auto-start", { enabled }),
+};
+
+/**
+ * 分享率保护的设置（GET / PUT /api/ratio-guard/settings）。PUT 只改请求里给了的字段，
+ * 不认识的字段回 400；总开关开着而两种信号都关时回 400。
+ */
+export interface RatioGuardSettings {
+  enabled: boolean;
+  /** 计费下载异常：窗口内站点计费下载量比 pt-tools 预计的多出 billable_gib（GiB，1–102400）就触发 */
+  billable_enabled: boolean;
+  billable_gib: number;
+  /** 分享率异常下降：扣掉可解释的计费下载以后分享率比基线低 ratio_drop_pct（%，1–90）且有无法解释的计费下载时触发 */
+  ratio_drop_enabled: boolean;
+  ratio_drop_pct: number;
+  /** 比较的窗口（6–72 小时） */
+  window_hours: number;
+  /** 有下载入口的站点多久刷新一次用户信息并检测（30–360 分钟） */
+  interval_min: number;
+  /** 触发与恢复的通知发到哪些通道；空表示所有启用的通道 */
+  channel_ids: number[];
+}
+
+/** 两种信号：计费下载异常、分享率异常下降 */
+export type RatioGuardSignal = "billable" | "ratio_drop";
+
+/** 一次评估（或触发时）的数据；分享率为 -1 表示下载量为 0（无穷） */
+export interface RatioGuardMetrics {
+  window_hours: number;
+  baseline_at: string;
+  at: string;
+  billed_bytes: number;
+  expected_bytes: number;
+  unexplained_bytes: number;
+  ratio_before: number;
+  ratio_now: number;
+  ratio_adjusted: number;
+  drop_pct: number;
+  threshold_bytes: number;
+  threshold_pct: number;
+  /** 这次有下载器没读到（pt-tools 预计的计费下载可能偏小）；missing 是它们的名字 */
+  ledger_partial: boolean;
+  missing?: string[];
+  /** 有下载器连续 6 小时没读到，按读到的数据照常判断了 */
+  partial_judged?: boolean;
+  paused?: number;
+  pause_pending?: number;
+}
+
+/** 最近一次检测：evaluated 为假时 skip 写明为什么没判断；signal 不为空时触发了 */
+export interface RatioGuardCheck {
+  at: string;
+  evaluated: boolean;
+  skip?: string;
+  signal?: RatioGuardSignal;
+  reason?: string;
+  metrics?: RatioGuardMetrics;
+}
+
+/** 走势里的一个点：站点报的上传、下载（计费）与 pt-tools 记的计费、不计费下载累计 */
+export interface RatioGuardSample {
+  at: string;
+  site_uploaded: number;
+  site_downloaded: number;
+  pt_billable: number;
+  pt_free: number;
+  partial?: boolean;
+}
+
+/** 站点的下载入口：启用的刷流任务、RSS、在等的等免费、在追的订阅 */
+export interface RatioGuardEntrances {
+  brush: number;
+  rss: number;
+  free_watch: number;
+  subscriptions: number;
+}
+
+/** 一个站点的保护状态（已触发的在前） */
+export interface RatioGuardSiteStatus {
+  /** 站点 ID（小写） */
+  site: string;
+  /** 显示名 */
+  name: string;
+  state: "ok" | "tripped";
+  signal?: RatioGuardSignal;
+  signal_label?: string;
+  reason?: string;
+  metrics?: RatioGuardMetrics;
+  tripped_at?: string;
+  resumed_at?: string;
+  resumed_by?: string;
+  /** 站点设置里关掉了保护 */
+  disabled: boolean;
+  /** 有下载入口：按间隔刷新用户信息并检测 */
+  active: boolean;
+  entrances: RatioGuardEntrances;
+  /** 保护暂停并确认暂停的种子数；pause_pending 是还没暂停成的，resume_pending 是恢复时还没开始成的 */
+  paused: number;
+  pause_pending: number;
+  resume_pending: number;
+  last_sample_at?: string;
+  last_check?: RatioGuardCheck;
+  /** 72 小时内的样本，每站最多 100 个点 */
+  samples: RatioGuardSample[];
+}
+
+/** GET /api/ratio-guard：设置、已触发的站点数与各站点的状态（列出启用的站点与已触发的站点） */
+export interface RatioGuardStatus {
+  settings: RatioGuardSettings;
+  tripped: number;
+  sites: RatioGuardSiteStatus[];
+}
+
+/** 恢复的结果：resumed 是开始成的种子，pending 是还没开始成的（之后自动重试），kept 是选了不恢复、保持暂停的 */
+export interface RatioGuardResumeResult {
+  site: string;
+  resume_torrents: boolean;
+  resumed: number;
+  pending: number;
+  gone: number;
+  kept: number;
+  message: string;
+}
+
+/** 分享率保护（都只认网页登录）。保护没装时状态与恢复回 503，设置照常可用 */
+export const ratioGuardApi = {
+  status: (signal?: AbortSignal) => api.get<RatioGuardStatus>("/api/ratio-guard", { signal }),
+  settings: () => api.get<RatioGuardSettings>("/api/ratio-guard/settings"),
+  /** 只发改了的字段；回的是保存以后的完整设置 */
+  saveSettings: (patch: Partial<RatioGuardSettings>) =>
+    api.put<RatioGuardSettings>("/api/ratio-guard/settings", patch),
+  /** 手动恢复一个已触发的站点；resumeTorrents 为真时同时开始保护暂停的种子。站点没触发时回 409 */
+  resume: (site: string, resumeTorrents: boolean) =>
+    api.post<RatioGuardResumeResult>(`/api/ratio-guard/${encodeURIComponent(site)}/resume`, {
+      resume_torrents: resumeTorrents,
+    }),
+  /** 对单个站点关掉（disabled=true）或重新打开保护；site 是站点设置里的名字 */
+  setSiteDisabled: (site: string, disabled: boolean) =>
+    api.put<{ site: string; disabled: boolean }>(
+      `/api/ratio-guard/${encodeURIComponent(site)}/disabled`,
+      { disabled },
+    ),
 };
 
 export const passwordApi = {
@@ -1248,7 +1494,8 @@ export const downloaderDirectoriesApi = {
 // ============== 站点分类配置 ==============
 
 export interface SiteCategoryOption {
-  value: string;
+  /** 站点的筛选编号：NexusPHP 站点与 HDDolby 是数字，M-Team 是字符串 */
+  value: string | number;
   name: string;
 }
 
@@ -1256,6 +1503,14 @@ export interface SiteCategory {
   key: string;
   name: string;
   options: SiteCategoryOption[];
+  /** 站点能不能一次选几个值（后端认几个值，页面现在每项单选） */
+  cross: boolean;
+  /** 只用于 M-Team 的这个分区；不写时两个分区都用 */
+  section?: "normal" | "adult";
+  /** 写在选择框下面的说明 */
+  notes?: string;
+  /** 没选时选择框里的字，不写时是「全部」 */
+  placeholder?: string;
 }
 
 export interface SiteCategoriesConfig {
@@ -1290,7 +1545,12 @@ export interface SearchTorrentItem {
   isFree: boolean;
   discountLevel?: string;
   discountEndTime?: number;
+  /** 关键字搜索的 hasHR 只表示单种标记 */
   hasHR?: boolean;
+  hr_site?: boolean;
+  hr_mark_only?: boolean;
+  /** 站点给了 info hash 时有（小写或大写的十六进制） */
+  infoHash?: string;
   sourceSite: string;
   /** 标题与副标题解析出的信息（分辨率、来源、平台、编码、HDR、制作组、中字、季集），按它筛选 */
   meta?: MediaMeta;
@@ -1298,8 +1558,9 @@ export interface SearchTorrentItem {
   block?: { id: number; reason?: string };
 }
 
+/** 一个站点的分类筛选：筛选项的 key → 选中的值 */
 export interface SiteSearchParams {
-  [key: string]: string | string[];
+  [key: string]: string[];
 }
 
 export interface MultiSiteSearchRequest {
@@ -1309,7 +1570,10 @@ export interface MultiSiteSearchRequest {
   pageSize?: number;
   sortBy?: "sourceSite" | "publishTime" | "size" | "seeders" | "leechers" | "snatched";
   orderDesc?: boolean;
+  /** 只发明确选中的站点的分类筛选，key 与值照 /api/v2/sites/categories */
   siteParams?: Record<string, SiteSearchParams>;
+  /** 只对 M-Team：normal 综合区、adult 成人区，不带等于综合区 */
+  section?: "normal" | "adult";
   timeoutSecs?: number; // Timeout in seconds for the search
 }
 
@@ -1358,12 +1622,41 @@ export interface TorrentPushRequest {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  /** 搜索结果里这个种子带 H&R 标记：加进下载器以后记进种子记录，自动删种按它保护 */
+  hasHR?: boolean;
   /** 条目（按条目搜索的结果里推送时带上）：写进种子记录，整理入库按它整理 */
   mediaType?: MediaKind;
   tmdbId?: number;
   season?: number;
   /** 按条目建子目录（要带条目）：保存路径（空的是每台下载器的默认保存路径）下按订阅设置里的模板建一级子目录 */
   itemSubdir?: boolean;
+  /**
+   * 推送前辅种（#933）：不带时不查；ask 先看下载器里有没有同一个种子或文件完全相同的种子，有的话不推、回 reseed 让用户选；
+   * reseed 是用户选了改为辅种；download 是用户选了照常下载
+   */
+  reseed?: TorrentPushReseedMode;
+  /** reseed=reseed 时带回先问时找到的原种子（downloaderId 与 sourceHash）：服务端只核对它，不重新挑 */
+  reseedDownloaderId?: number;
+  reseedSourceHash?: string;
+}
+
+export type TorrentPushReseedMode = "ask" | "reseed" | "download";
+
+/**
+ * 推送前辅种找到的（只在 reseed=ask、找到了时有，这次没有推送）。kind：same_hash 同一个种子已经在别的下载器里；
+ * same_files 有文件完全相同的种子（sourceComplete 是它下完了没有，没下完时不能改为辅种）；reseeding 已有进行中的辅种任务
+ */
+export interface TorrentPushReseed {
+  kind: "same_hash" | "same_files" | "reseeding";
+  downloaderId: number;
+  downloaderName: string;
+  sourceName?: string;
+  /** 文件相同的原种子的 info hash（same_files 时有），改为辅种时带回去 */
+  sourceHash?: string;
+  sourceComplete: boolean;
+  /** 0–1 */
+  sourceProgress: number;
+  message: string;
 }
 
 export interface TorrentPushResultItem {
@@ -1379,6 +1672,7 @@ export interface TorrentPushResponse {
   success: boolean;
   results: TorrentPushResultItem[];
   message?: string;
+  reseed?: TorrentPushReseed;
 }
 
 export interface TorrentPushItem {
@@ -1387,6 +1681,7 @@ export interface TorrentPushItem {
   torrentTitle?: string;
   sourceSite?: string;
   sizeBytes?: number;
+  hasHR?: boolean;
 }
 
 export interface BatchTorrentPushRequest {
@@ -1879,6 +2174,20 @@ export interface NotificationConfig {
   secret?: string;
   msg_type?: string;
   allow_private?: boolean;
+  /** 企业微信自建应用：企业 ID、AgentId、默认收件人（| 分隔）与接收消息；secret、token、proxy_url 与上面共用 */
+  corp_id?: string;
+  agent_id?: number;
+  to_user?: string;
+  to_party?: string;
+  to_tag?: string;
+  receive_enabled?: boolean;
+  encoding_aes_key?: string;
+  /** 回调地址的随机段：后端在打开接收消息时生成，只读（保存时不发） */
+  callback_key?: string;
+  /** 只写：为 true 时后端换一个新的回调地址随机段（旧地址随即失效），这个标记不存进配置 */
+  regenerate_callback?: boolean;
+  /** 企业微信智能机器人：Bot ID；Secret、默认会话（default_chat_id）、名单与代理与上面共用 */
+  bot_id?: string;
 }
 
 const NOTIFICATION_BASE_FIELDS = new Set<keyof NotificationConfig>([
@@ -1926,6 +2235,16 @@ const NOTIFICATION_DYNAMIC_FIELDS = [
   "secret",
   "msg_type",
   "allow_private",
+  "corp_id",
+  "agent_id",
+  "to_user",
+  "to_party",
+  "to_tag",
+  "receive_enabled",
+  "encoding_aes_key",
+  "callback_key",
+  "regenerate_callback",
+  "bot_id",
 ] as const;
 
 interface NotificationWireBody {
@@ -1991,9 +2310,9 @@ function unpackNotificationResponse(
     "allowed_users",
   ]);
   // Fields that may come back as numbers (default_chat_id can be int64 OR string; ntfy priority).
-  const numericFields = new Set(["default_chat_id", "priority"]);
-  // 只出站通道的开关（Bark、ntfy 的 allow_private）
-  const booleanFields = new Set(["allow_private"]);
+  const numericFields = new Set(["default_chat_id", "priority", "agent_id"]);
+  // 按字段渲染的通道的开关（Bark、ntfy 的 allow_private，企业微信自建应用的 receive_enabled）
+  const booleanFields = new Set(["allow_private", "receive_enabled"]);
   for (const key of Object.keys(raw) as (keyof typeof raw)[]) {
     if (NOTIFICATION_BASE_FIELDS.has(key as keyof NotificationConfig)) continue;
     if (key === "config_json") continue;
@@ -2219,10 +2538,10 @@ export interface WebhookPreviewResult {
 }
 
 /**
- * 飞书应用机器人「扫码一键创建」的状态：pending 等扫码与确认；saving 飞书已经建好应用、正在保存通道（这一步不能取消）；
+ * 飞书应用机器人、企业微信智能机器人的扫码状态：pending 等扫码与确认；saving 正在保存通道（这一步不能取消）；
  * done 通道建好（conf_id 是通道编号，message 不为空时是绑定没成之类的提示）；denied / expired / canceled / failed 的原因在 message。
  */
-export type FeishuRegisterState =
+export type BotRegisterState =
   | "pending"
   | "saving"
   | "done"
@@ -2231,37 +2550,62 @@ export type FeishuRegisterState =
   | "canceled"
   | "failed";
 
-/** 开始一键创建的回应：链接（带一次性的 user_code）与二维码只在这里给一次，编号用来查状态与取消 */
-export interface FeishuRegisterStart {
+/** 二维码只在开始时给一次，编号用来查状态与取消。只有飞书还会给在浏览器打开的链接 */
+export interface BotRegisterStart {
   id: string;
-  url: string;
-  /** 链接的二维码（SVG 文本） */
+  url?: string;
   qr_svg: string;
   expires_at: string;
-  state: FeishuRegisterState;
+  state: BotRegisterState;
 }
 
-/** 一次一键创建的状态：不带链接与二维码，也不带 App Secret */
-export interface FeishuRegisterStatus {
+/** 查状态与取消都不带二维码、链接和密钥 */
+export interface BotRegisterStatus {
   id: string;
-  state: FeishuRegisterState;
+  state: BotRegisterState;
   expires_at: string;
+  /** 仅飞书 */
   app_id?: string;
   conf_id?: number;
   message?: string;
 }
 
-export const chatopsApi = {
-  /** 飞书应用机器人的扫码一键创建：同一时间只有一个，查状态与取消都按开始时给的编号 */
-  feishuRegister: {
-    start: (name: string) =>
-      api.post<FeishuRegisterStart>("/api/chatops/feishu-app/register", { name }),
+/** 仅网页登录后可查。核对码供本人核对，提交时只传内存中的一次性票据。 */
+export interface WeComSetup {
+  has_admin: boolean;
+  has_recipient: boolean;
+  runtime_state?: NotificationConfig["runtime_state"];
+  candidates: { code: string; ticket: string; expires_at: string }[];
+}
+
+function botRegister(channel: "feishu-app" | "wecom-aibot") {
+  const path = `/api/chatops/${channel}/register`;
+  return {
+    start: (name: string) => api.post<BotRegisterStart>(path, { name }),
+    // 轮询会等上一次请求返回。单次请求也要有上限，否则断网时整个对话框都无法继续。
     status: (id: string) =>
-      api.get<FeishuRegisterStatus>(`/api/chatops/feishu-app/register/${encodeURIComponent(id)}`),
-    cancel: (id: string) =>
-      api.post<FeishuRegisterStatus>(
-        `/api/chatops/feishu-app/register/${encodeURIComponent(id)}/cancel`,
-      ),
+      api.get<BotRegisterStatus>(`${path}/${encodeURIComponent(id)}`, {
+        signal: AbortSignal.timeout(10_000),
+      }),
+    cancel: (id: string) => api.post<BotRegisterStatus>(`${path}/${encodeURIComponent(id)}/cancel`),
+  };
+}
+
+export const chatopsApi = {
+  feishuRegister: botRegister("feishu-app"),
+  wecomRegister: botRegister("wecom-aibot"),
+  wecomSetup: {
+    status: (id: number, signal: AbortSignal) =>
+      api.get<WeComSetup>(`/api/chatops/notifications/${id}/wecom-setup`, {
+        signal,
+        cache: "no-store",
+      }),
+    confirm: (id: number, ticket: string) =>
+      request<{ status: "ok" }>(`/api/chatops/notifications/${id}/wecom-setup`, {
+        method: "POST",
+        body: JSON.stringify({ ticket }),
+        signal: AbortSignal.timeout(15_000),
+      }),
   },
   templates: {
     list: () => api.get<NotifyTemplateCatalog>("/api/chatops/templates"),
@@ -2283,9 +2627,10 @@ export const chatopsApi = {
       );
       return (raw || []).map(unpackNotificationResponse);
     },
-    get: async (id: number) => {
+    get: async (id: number, signal?: AbortSignal) => {
       const raw = await api.get<NotificationConfig & { config_json?: unknown }>(
         `/api/chatops/notifications/${id}`,
+        { signal },
       );
       return unpackNotificationResponse(raw);
     },
@@ -2457,6 +2802,8 @@ export interface CleanupResult {
   protected_items?: CleanupItem[] | null;
   /** 候选里刷流任务的种子：按刷流任务的规则删，自动删种的删除条件都不碰 */
   brush?: number;
+  /** 跟着原种子的辅种：原种子还在就不单独删，原种子这一轮删的时候一起删（不算在受保护与候选里） */
+  reseed?: number;
   /** 剩余空间低于下限、按紧急清理多挑了种子 */
   emergency?: boolean;
   free_gb?: number;
@@ -2522,6 +2869,61 @@ export const maintenanceApi = {
 
 // ---------------------------------------------------------------- 刷流（M3）
 
+/** 运行时段的模式（#932）：inside 列出的时段内加种，outside 列出的时段内不加种 */
+export type BrushWindowMode = "inside" | "outside";
+
+/** 运行时段按节假日日历选日子（#932 P2）：工作日（含调休上班）、周末、工作日里的法定假日 */
+export type BrushDayType = "workday" | "weekend" | "holiday";
+
+/**
+ * 运行时段的一段（#932，按服务器时区）：days 是星期几（0 是星期日），空数组表示每天；day_type 不为空时
+ * 按节假日日历选日子，这时 days 留空，不表示每天。start、end 是 HH:MM，end 不晚于 start 表示到次日的 end，
+ * 相等是整整 24 小时。
+ */
+export interface BrushRunWindow {
+  days: number[];
+  /** 不为空时按节假日日历选日子，这时 days 留空 */
+  day_type?: BrushDayType;
+  start: string;
+  end: string;
+}
+
+/** 内置的中国法定节假日日历：哪几年有放假安排、出自哪份通知 */
+export interface BrushCalendar {
+  years: number[];
+  notices: { year: number; title: string; url: string }[];
+}
+
+/** 运行时段的当前状态（只读）：现在能不能加种、不能时的原因（「暂停加种，17:30 起恢复」）、下次变化的时刻 */
+export interface BrushWindowState {
+  can_add: boolean;
+  reason?: string;
+  next_change?: string;
+}
+
+/**
+ * 低收益规则组的一组（#934）：组内条件都满足才删。平均上传必填；做种人数取窗口里的最大值（0 不看）；
+ * 体积 GB（按 1024³ 算，含两头，0 不限）；progress 空是不限、downloading 下载中、completed 已下完。
+ */
+export interface BrushLowYieldRule {
+  name: string;
+  window_min: number;
+  max_upload_kbs: number;
+  min_seeds: number;
+  min_size_gb: number;
+  max_size_gb: number;
+  progress: "" | "downloading" | "completed";
+}
+
+/** 刷流任务的一段停刷日期：YYYY-MM-DD，含首尾两天 */
+export interface BrushPauseRange {
+  from: string;
+  to: string;
+}
+
+/** 不加种的时段里没下完的种子：空是继续下载，remove 删除，pause 暂停、可以加种时恢复（#932） */
+export type BrushOffHoursIncomplete = "" | "remove" | "pause";
+
 /** 刷流任务的配置（与 models.BrushTask 同名字段；体积单位 GB，时长单位见字段名） */
 export interface BrushTaskConfig {
   name: string;
@@ -2556,6 +2958,22 @@ export interface BrushTaskConfig {
   remove_inactive_h: number;
   remove_free_expired_incomplete: boolean;
   remove_with_data: boolean;
+  /** 择优刷流：任务总体积到上限、又有新种子进不来时，换掉上传效率最低的已下完种子（一轮最多 2 个）；要先设任务总体积 */
+  smart_replace?: boolean;
+  /** 择优刷流只换做种满这么多小时的（0 按 24） */
+  smart_min_keep_h?: number;
+  /** 择优刷流只换最近 24 小时上传效率低于这个的（每 GB 每小时上传多少 MB，0 按 50） */
+  smart_max_mb_per_gb_h?: number;
+  /** 运行时段（#932）：空 = 全天都能加种。不带时服务器保留原来的，带空数组才清空 */
+  run_windows?: BrushRunWindow[];
+  /** 运行时段的模式；空值同 inside */
+  run_window_mode?: BrushWindowMode | "";
+  /** 低收益规则组（#934），最多 5 组；不带时服务器保留原来的，带空数组才清空 */
+  low_yield_rules?: BrushLowYieldRule[];
+  /** 停刷日期（#932 P1，含首尾两天，按服务器时区）：这几天整天不加种；没带时保留原来的 */
+  pause_dates?: BrushPauseRange[];
+  /** 不加种的时段里没下完的种子：空继续下载、remove 删除、pause 暂停（可以加种时恢复）；没带时保留原来的 */
+  off_hours_incomplete?: BrushOffHoursIncomplete;
 }
 
 export interface BrushStat {
@@ -2580,11 +2998,18 @@ export interface BrushTask extends BrushTaskConfig {
   active_size_bytes: number;
   today: BrushStat;
   total: BrushStat;
+  run_windows: BrushRunWindow[];
+  run_window_mode: BrushWindowMode | "";
+  /** 运行时段与停刷日期决定的当前状态；两样都没有时不给 */
+  run_window_state?: BrushWindowState;
+  low_yield_rules: BrushLowYieldRule[];
+  pause_dates: BrushPauseRange[];
+  off_hours_incomplete: BrushOffHoursIncomplete;
 }
 
 export type BrushTorrentState = "active" | "removed" | "gone";
 
-export interface BrushTorrent {
+export interface BrushTorrent extends HRSource {
   id: number;
   task_id: number;
   info_hash: string;
@@ -2605,6 +3030,10 @@ export interface BrushTorrent {
   ratio: number;
   seeding_time_sec: number;
   last_activity_at?: string;
+  /** 刷流在不加种的时段里暂停它的时刻（#932 P3）；刷流恢复以后清空，用户自己暂停的不记 */
+  paused_at?: string;
+  /** 刷流最近一次恢复它的时刻：「没有活动」从这时重新算 */
+  resumed_at?: string;
 }
 
 export interface BrushRunResult {
@@ -2615,6 +3044,11 @@ export interface BrushRunResult {
   listed: number;
   eligible: number;
   added: number;
+  /** 这一轮读没读站点列表；为假时 listed、eligible、added 没有意义（任务关闭、不在运行时段、开始时就到了限额） */
+  list_read: boolean;
+  /** 不加种的时段里暂停、之后恢复的种子数（#932 P3） */
+  paused?: number;
+  resumed?: number;
   skipped?: string[];
   errors?: string[];
   stopped?: string;
@@ -2623,7 +3057,18 @@ export interface BrushRunResult {
 }
 
 export interface BrushRunStep {
-  kind: "list" | "reject" | "add" | "remove" | "gone" | "skip" | "stop" | "error" | "info";
+  kind:
+    | "list"
+    | "reject"
+    | "add"
+    | "remove"
+    | "gone"
+    | "skip"
+    | "stop"
+    | "error"
+    | "info"
+    | "pause"
+    | "resume";
   text: string;
 }
 
@@ -2689,8 +3134,9 @@ export interface BrushKeepFailure {
 }
 
 /**
- * 删除刷流任务的结果。选了保留时 kept 是加上保留标签并交还给你的种子数，missing 是已经不在下载器里的；
- * 有种子保留失败时任务不删，接口回 502，正文也是这个形状（success 为 false，failed 列出那几个）。
+ * 删除刷流任务的结果。选了保留时 kept 是加上保留标签并交还给你的种子数，missing 是已经不在下载器里的。
+ * 选了保留、有种子保留失败，或者交给自动删种时有刷流暂停的种子没能恢复下载（#932 P3），任务不删，接口回 502，
+ * 正文也是这个形状（success 为 false，failed 列出那几个）。
  */
 export interface BrushDeleteResult {
   success: boolean;
@@ -2703,6 +3149,8 @@ export interface BrushDeleteResult {
 export const brushApi = {
   list: () => api.get<BrushTask[]>("/api/brush/tasks"),
   get: (id: number) => api.get<BrushTask>(`/api/brush/tasks/${id}`),
+  /** 内置的节假日日历（#932 P2） */
+  calendar: () => api.get<BrushCalendar>("/api/brush/calendar"),
   create: (data: BrushTaskConfig) => api.post<BrushTask>("/api/brush/tasks", data),
   update: (id: number, data: BrushTaskConfig) => api.put<BrushTask>(`/api/brush/tasks/${id}`, data),
   /** 删除任务；torrents 不传时按接口的默认值（交给自动删种） */
@@ -2784,6 +3232,8 @@ export interface AssistantApplyResult {
   failed: AssistantItemError[];
   /** 要删数据、但数据还被别的种子用着（如辅种），所以只删了种子的个数（算在 done 里） */
   kept_data?: number;
+  /** kept_data 里读不到文件列表、没法确认有没有别的种子用着的个数（照样只删了种子） */
+  kept_unsure?: number;
 }
 
 /** 扫描检查了多少种子：scanned 小于 total 时说明种子太多，只检查了一部分 */
@@ -2934,7 +3384,8 @@ export interface TransferRule extends TransferRuleConfig {
 }
 
 export interface TransferRuleRunResult {
-  result: { matched: number; created: number; skipped?: string[] };
+  /** shared：和别的种子共用数据、不单独转的个数（不在 skipped 里） */
+  result: { matched: number; created: number; skipped?: string[]; shared?: number };
   summary: string;
   error?: string;
 }
@@ -3008,7 +3459,22 @@ export interface ReseedSettings {
   notify_channel_ids: number[];
   /** 每日战报里带不带今天的辅种 */
   daily_report: boolean;
+  /** 推送前辅种（#933）：RSS、等免费推送前先在下载器里找同一个种子或文件完全相同的种子。不要 IYUU token */
+  push_enabled: boolean;
+  /** 参与的入口（没保存过时是 rss、free_watch） */
+  push_sources: ReseedPushSource[];
+  /** 在哪些下载器里找，空是全部启用的 */
+  push_downloader_ids: number[];
+  /** 原种子没下完时：wait 等它下完、download 照常下载 */
+  push_incomplete: ReseedPushIncomplete;
+  /** 辅种跳过校验（#1033）：qBittorrent 上原种子每个文件都下完的辅种不校验、马上做种；默认关 */
+  skip_hash_check: boolean;
+  /** 最多等原种子下完几个小时（只读：按全局设置的暂存种子保留时长，没设置时 24，最多 7 天） */
+  push_wait_hours: number;
 }
+
+export type ReseedPushSource = "rss" | "free_watch" | "subscribe" | "brush" | "manual";
+export type ReseedPushIncomplete = "wait" | "download";
 
 export type ReseedNotifyMode = "off" | "always" | "changes";
 
@@ -3047,7 +3513,7 @@ export interface ReseedStatsCounts {
   failed: number;
   /** 站点上已经删了 */
   gone: number;
-  /** 已有进行中的任务（下载、核对以后才发现，算跳过） */
+  /** 核对以后跳过：已有进行中的任务，或者原种子正在转移、刚删掉、确认不了还在（下载、核对以后才发现） */
   active: number;
   /** 校验通过、开始做种 */
   succeeded: number;
@@ -3220,6 +3686,13 @@ export interface ReseedSettingsUpdate {
   notify_mode?: ReseedNotifyMode;
   notify_channel_ids?: number[];
   daily_report?: boolean;
+  /** 推送前辅种的四项（#933）：不传时保留原来的；开着时至少一个来源 */
+  push_enabled?: boolean;
+  push_sources?: ReseedPushSource[];
+  push_downloader_ids?: number[];
+  push_incomplete?: ReseedPushIncomplete;
+  /** 辅种跳过校验（#1033）；不传时保留原来的 */
+  skip_hash_check?: boolean;
 }
 
 export type ReseedSiteMode = "all" | "selected";
@@ -3248,7 +3721,8 @@ export type ReseedRecordResult =
   | "rolled_back"
   | "canceled"
   | "gone"
-  | "missing";
+  | "missing"
+  | "waiting";
 
 export interface ReseedRecord {
   id: number;
@@ -3258,8 +3732,13 @@ export interface ReseedRecord {
   source_hash: string;
   downloader_id: number;
   name: string;
-  /** queued 时结果看任务；done / rolled_back / canceled 是任务记录清除后留下的结果；gone 是站点上已经删了这个种子（不再尝试） */
-  state: "queued" | "failed" | "gone" | "done" | "rolled_back" | "canceled";
+  /** queued 时结果看任务；done / rolled_back / canceled 是任务记录清除后留下的结果；gone 是站点上已经删了这个种子（不再尝试）；
+   * waiting 是推送前辅种在等文件相同的原种子下完 */
+  state: "queued" | "failed" | "gone" | "done" | "rolled_back" | "canceled" | "waiting";
+  /** 来源：空串是 IYUU 辅种；推送前辅种是推送的入口（rss、free_watch） */
+  origin: "" | ReseedPushSource;
+  /** 在等原种子下完时，最晚等到什么时候 */
+  wait_until?: string;
   message: string;
   job_id?: number;
   job_state?: TransferState;
@@ -3277,6 +3756,8 @@ export interface ReseedRecordFilter {
   result?: ReseedRecordResult | "";
   site?: string;
   q?: string;
+  /** 来源：iyuu 是 IYUU 辅种，push 是推送前辅种 */
+  origin?: "" | "iyuu" | "push";
 }
 
 export interface ReseedRecordPage extends ReseedPage<ReseedRecord> {
@@ -3536,6 +4017,8 @@ export interface OrganizeSettings {
   watch_realtime: boolean;
   /** 定期扫描与目录监控扫描上一次、下一次大约什么时候（在内存里，重启以后从头算；只在读设置时回） */
   runs?: OrganizeRunTimes;
+  /** 装没装 mediainfo：装了时整理好的文件在后台实测画面（只读，保存时不带） */
+  probe_available?: boolean;
 }
 
 export interface OrganizeRunTimes {
@@ -3545,7 +4028,10 @@ export interface OrganizeRunTimes {
   watch_next?: string;
 }
 
-export type OrganizeSettingsInput = Omit<OrganizeSettings, "auto_since" | "runs">;
+export type OrganizeSettingsInput = Omit<
+  OrganizeSettings,
+  "auto_since" | "runs" | "probe_available"
+>;
 
 /** 刮削内容（和后端 scrape.AllItems 一致） */
 export type MediaScrapeItem =
@@ -4029,6 +4515,11 @@ export interface MediaHistoryItem {
   scrape_status: "" | MediaScrapeStatus;
   /** 刮削出的问题与说明（用了 TMDB 代替的一类） */
   scrape_note: string;
+  /** 实测的画面（mediainfo）：「2160p · HEVC · 杜比视界 P8.1 · HDR10」；还没测或没测成时为空 */
+  probe_summary?: string;
+  /** 没测成的原因（一天以后再试） */
+  probe_note?: string;
+  probed_at?: string;
   scraped_at?: string;
   created_at: string;
   updated_at: string;
@@ -4353,6 +4844,9 @@ export type SubscriptionSource = "manual" | "explore" | "douban" | "chatops" | "
 /** 空串不限；prefer 优先；require 必须有；avoid 不要（只有 Remux 与 HDR 有） */
 export type QualityPref = "" | "prefer" | "require" | "avoid";
 
+/** 质量档案的杜比视界：不限、不要只有杜比视界的（P5）、不要杜比视界。 */
+export type DolbyVisionPref = "" | "no_p5" | "avoid";
+
 export interface SubscribeSettings {
   enabled: boolean;
   search_interval_hours: number;
@@ -4387,6 +4881,7 @@ export interface QualityProfile {
   hdr: QualityPref;
   chinese_subs: QualityPref;
   free: QualityPref;
+  dolby_vision: DolbyVisionPref;
   groups: string[];
   min_size_gb: number;
   max_size_gb: number;
@@ -4424,6 +4919,8 @@ export interface SubscriptionEpisode {
   manual_skip?: boolean;
   /** 这一集不受版本锁限制 */
   manual_unlock?: boolean;
+  /** 下载中的这一集的种子在下载器里已经下完、等整理入库（状态仍是 downloading） */
+  downloaded?: boolean;
 }
 
 export interface SubscriptionProgress {
@@ -4436,6 +4933,10 @@ export interface SubscriptionProgress {
   /** 在等锁住的版本的集数（也算在 missing 里） */
   waiting?: number;
   skipped?: number;
+  /** downloading 里种子在下载器里已经下完、等整理入库的集数（电影是 0 或 1） */
+  downloaded?: number;
+  /** 下完、等整理入库的集（剧集，按集号；列表里给格子加标记） */
+  downloaded_episodes?: number[];
   missing?: number[];
   /** 每一集的状态（按集号，列表里画格子用） */
   states?: EpisodeStateKind[];
@@ -4549,10 +5050,14 @@ export interface SubscriptionTorrent {
   adopted: boolean;
   status: "downloading" | "done" | "failed" | "replaced";
   message: string;
+  /** 下载中的种子下得怎么样：「下载停了 32 分钟」「下载很慢：……还要约 5 小时」，下得动时为空 */
+  slow_note?: string;
+  /** 订阅看到这个种子在下载器里下完的时间（暂停、停止了的也算）；下载中又有这个时间时是「已下完、等整理入库」 */
+  downloaded_at?: string;
   created_at: string;
   /** 这个种子整理进媒体库的情况：每个视频文件一条整理记录（还没整理过时为空） */
   files?: SubscriptionTorrentFile[];
-  /** 能重新整理：有整理没成、也不在自动重试的文件，或者种子标成了失败、还没有整理记录 */
+  /** 能重新整理：有整理没成、也不在自动重试的文件，或者还没有整理记录、种子标成了失败或在下载器里已经下完 */
   can_organize?: boolean;
   /** 能重新刮削：有整理好的文件 */
   can_rescrape?: boolean;
@@ -4574,10 +5079,23 @@ export interface SubscriptionTorrentFile {
   next_retry_at?: string;
   /** 整理队列正在重试它 */
   retrying?: boolean;
+  /** 实测的画面（mediainfo），还没测或测不了时为空 */
+  probe?: string;
+}
+
+/** 按前几集的发布时间算的预测：当天第几集（0 起）在播出后 from 到 to 分钟出现（负的是播出以前），窗口里每 probe 分钟搜一次 */
+export interface SubscriptionForecast {
+  day_index: number;
+  from_minutes: number;
+  to_minutes: number;
+  samples: number;
+  probe_minutes: number;
 }
 
 export interface SubscriptionDetail extends Subscription {
   torrent_list: SubscriptionTorrent[];
+  /** 按播出时间搜索的追剧攒够了样本时才有 */
+  forecast?: SubscriptionForecast[];
 }
 
 /** 新建订阅前读的条目（GET /api/media/subscriptions/draft，只读） */
@@ -4668,6 +5186,8 @@ export interface EpisodeRule {
   group: string;
   mode: EpisodeRuleMode;
   offset: number;
+  /** 跨季接着编号：标题写的是前面的季的种子也按偏移算作这一季的集（只和小于 0 的偏移一起用） */
+  cross_season: boolean;
   source: "manual" | "ai" | "auto";
   note: string;
   created_at: string;
@@ -4678,6 +5198,7 @@ export interface EpisodeRuleInput {
   group: string;
   mode: EpisodeRuleMode;
   offset: number;
+  cross_season: boolean;
   note: string;
 }
 
@@ -4827,8 +5348,10 @@ export interface MediaSearchMember {
   free: boolean;
   /** 免费还剩几秒；不知道结束时间时没有 */
   free_left_seconds?: number;
-  /** 有 H&R 要求（种子自己有，或者站点整站有）；hr_hours 是要做种几小时，不知道时没有 */
+  /** 按站点策略判定后的 H&R 要求。登记或推送时只回传原始的 hr_marked */
   hr: boolean;
+  hr_site?: boolean;
+  hr_marked?: boolean;
   hr_hours?: number;
   url?: string;
   download_url?: string;
@@ -5133,6 +5656,14 @@ export interface DeleteSelector {
 }
 
 /** 删除预览里的一条库文件（整理记录）：state 是 ours（当初放的）、missing（不在了）、changed（换成了别的，删的时候留着） */
+export interface DeleteRelatedFile {
+  path: string;
+  kind: "subtitle" | "meta" | "disc";
+  state: "ours" | "missing" | "changed" | "unknown";
+  /** 整个目录共用，删到目录内不再有视频时再清理。 */
+  conditional?: boolean;
+}
+
 export interface DeleteFile {
   id: number;
   path: string;
@@ -5143,7 +5674,10 @@ export interface DeleteFile {
   season: number;
   episode: number;
   episode_end: number;
-  state: "ours" | "missing" | "changed";
+  state: DeleteRelatedFile["state"];
+  related_files?: DeleteRelatedFile[];
+  /** 已核对的可删文件摘要，空数组表示只有记录可以删除。 */
+  removal_keys?: string[];
   deletable: boolean;
   note?: string;
   downloader_id?: number;
@@ -5155,11 +5689,18 @@ export interface DeleteFile {
  * （默认不勾）；shares 是同一台下载器里和它共用数据的种子
  */
 export interface DeleteTorrent extends ItemTorrent {
+  /** 下载任务及位置的摘要，提交时原样返回供主机复查。 */
+  location_key?: string;
+  /** 种子的数据在下载器里的路径（内容路径，没有时是保存路径 + 名字）：连数据删时删的就是它 */
+  path?: string;
+  /** 下载数据本身也是库文件时的记录编号，普通硬链接的两个路径各自独立。 */
+  library_file_ids?: number[];
   rule?: string;
   why?: string;
   covers_more: boolean;
   more?: string;
-  shares: { hash: string; name: string }[];
+  /** unsure：读不到文件列表、没法确认是不是共用（照样只删种子） */
+  shares: { hash: string; name: string; unsure?: boolean }[];
 }
 
 /** 删除预览（POST /api/media/items/delete/preview） */
@@ -5185,8 +5726,12 @@ export type DeleteSubscriptionAction = "pause" | "delete" | "keep";
  */
 export interface DeleteRequest extends DeleteSelector {
   history_ids: number[];
+  /** 预览里的全部订阅编号。空数组表示当时没有订阅，变更后必须重新预览。 */
+  expected_subscription_ids: number[];
+  /** 选中记录的可删文件摘要。未提供时兼容旧版预览。 */
+  expected_removal_keys?: string[];
   allow_existing: boolean;
-  torrents: (TorrentKey & { delete_data: boolean })[];
+  torrents: (TorrentKey & { delete_data: boolean; location_key?: string })[];
   confirm_protected: TorrentKey[];
   subscription: DeleteSubscriptionAction;
   purge?: boolean;
@@ -5275,6 +5820,7 @@ export interface LinkedTorrent {
 
 /** 查找结果里的关联种子现在的样子：不在下载器里了的 present 为假；能不能删按保护规则 */
 export interface LinkedTorrentView extends LinkedTorrent {
+  location_key?: string;
   present: boolean;
   deletable: boolean;
   rule?: string;
@@ -5301,8 +5847,12 @@ export interface LinkScan {
   partial: LinkedTorrent[];
   /** 不为空时这次彻底删除做不了（有下载器读不到、目录有重复挂载） */
   unreachable: string[];
-  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，只按种子名、文件名与大小判断） */
+  /** 判断方式的说明（例如有下载器的种子路径换不成本地路径，按文件列表中的文件名和大小核对） */
   notes: string[];
+  /** 查找和复查已经确定要保留的文件，目录或种子后来变动也不扩大删除范围。 */
+  retained_paths?: { path: string; reason: string }[];
+  /** 按实际路径分组，一组内任一种子要保留数据就不能删除这组的文件。 */
+  shared_data?: TorrentKey[][];
   /** 做完以后复查出的、不管怎么勾都只删种子、数据留着的种子与原因 */
   keep_data?: { downloader_id: number; hash: string; reason: string }[];
   /** 其他位置的链接数与它们的大小（不算 kept） */
@@ -5482,7 +6032,7 @@ export const subscribeApi = {
 export type FreeWatchStatus = "watching" | "pushed" | "expired" | "canceled" | "failed";
 
 /** 一条等免费：免费了才推送到记下的下载器与路径 */
-export interface FreeWatch {
+export interface FreeWatch extends HRSource {
   id: number;
   site_name: string;
   torrent_id: string;
@@ -5506,8 +6056,264 @@ export interface FreeWatch {
   expires_at: string;
   info_hash: string;
   message: string;
+  /** 登记来源（#935）：manual 网页单条、batch 网页多选、app App API；以前的记录是空串 */
+  source: "" | FreeWatchSource;
+  /** 登记时搜索结果给的 info hash，或者推送查到选的下载器里有刷流在管的这个种子时记下的（只给本地判断用） */
+  known_hash: string;
+  /** 不再等的原因（#935 P2）：在等的为空；列表接口给以前的记录按状态补上 */
+  end_reason: "" | FreeWatchEndReason;
+  /** 最近一次读到的优惠（DiscountLevel，没读过时为空）与它的结束时间 */
+  last_discount: string;
+  last_discount_end_at?: string;
+  /** 第一次读到免费的时间 */
+  first_free_at?: string;
+  /** 搜索结果里最近一次看到它免费的时间（只决定先查谁） */
+  free_hint_at?: string;
+  /** 登记它的搜索订阅（来源为 search 时，#935 P3；订阅删了也留着）；不是搜索订阅登记的为 0 */
+  search_id: number;
+  /** 登记时按订阅的作品键正则算出的作品键（只用于显示） */
+  work_key: string;
+  /** 搜索结果里的发布时间 */
+  published_at?: string;
   created_at: string;
   updated_at: string;
+}
+
+export type FreeWatchSource = "manual" | "batch" | "app" | "search";
+
+/** 不再等的原因（与后端 models.FreeWatchEnd* 一致） */
+export type FreeWatchEndReason =
+  | "pushed"
+  | "duplicate"
+  | "elsewhere"
+  | "expired"
+  | "failed"
+  | "user"
+  | "blocked"
+  | "replaced";
+
+/** 等免费列表的一页（#935 P2）：counts 是各状态的条数，不受筛选影响 */
+export interface FreeWatchPage {
+  items: FreeWatch[];
+  total: number;
+  page: number;
+  page_size: number;
+  counts: Partial<Record<FreeWatchStatus, number>>;
+}
+
+export interface FreeWatchQuery {
+  page?: number;
+  page_size?: number;
+  status?: FreeWatchStatus;
+  source?: FreeWatchSource;
+  site?: string;
+  q?: string;
+  /** 只列这条搜索订阅登记的（#935 P3） */
+  search_id?: number;
+}
+
+/* ---------------------------------------------------------- 按搜索登记等免费（#935 P3） */
+
+export type FreeWatchKeepPolicy = "newest" | "largest" | "first";
+export type FreeWatchMatchType = "" | "keyword" | "wildcard" | "regex";
+export type FreeWatchMatchField = "" | "title" | "tag" | "both";
+
+/** 搜索订阅的表单（新建、整份保存、试运行都发它）；site_filters 只属于这个站点：筛选项 → 选中的值 */
+export interface FreeWatchSearchInput {
+  name: string;
+  enabled: boolean;
+  site_name: string;
+  keyword: string;
+  section: "" | "normal" | "adult";
+  site_filters?: SiteSearchParams;
+  min_size_bytes: number;
+  max_size_bytes: number;
+  within_days: number;
+  match_type: FreeWatchMatchType;
+  match_pattern: string;
+  match_field: FreeWatchMatchField;
+  exclude_pattern: string;
+  work_key_pattern: string;
+  keep_policy: FreeWatchKeepPolicy;
+  max_per_run: number;
+  interval_minutes: number;
+  downloader_id: number;
+  save_path: string;
+  category: string;
+  tags: string;
+  days: number;
+}
+
+/** 一条搜索订阅：表单加运行状态与它登记的在等、已推送的条数 */
+export interface FreeWatchSearch extends Omit<FreeWatchSearchInput, "site_filters"> {
+  id: number;
+  site_filters: SiteSearchParams | null;
+  last_run_at?: string;
+  next_run_at?: string;
+  last_result: string;
+  failures: number;
+  last_error: string;
+  watching: number;
+  pushed: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 搜索订阅自己的跳过、筛掉原因（与后端 freewatch.Run* 一致） */
+export type FreeWatchSearchRunReason =
+  | "too_old"
+  | "no_match"
+  | "excluded"
+  | "not_chosen"
+  | "work_pushed"
+  | "work_canceled"
+  | "work_watching"
+  | "not_better";
+
+/** 一次运行里一条搜索结果的去向：create 会登记、replace 会换掉旧的、skip 跳过、filtered 本地没对上 */
+export interface FreeWatchSearchRunItem {
+  torrent_id: string;
+  title: string;
+  size_bytes: number;
+  discount: string;
+  free: boolean;
+  published_at?: number;
+  work_key?: string;
+  result: "create" | "replace" | "skip" | "filtered";
+  /** 跳过、筛掉的原因：FreeWatchSearchRunReason 或批量登记的 FreeWatchSkipReason */
+  reason?: FreeWatchSearchRunReason | FreeWatchSkipReason;
+  message?: string;
+  replaces_id?: number;
+  id?: number;
+}
+
+export interface FreeWatchSearchRun {
+  dry_run: boolean;
+  found: number;
+  matched: number;
+  groups: number;
+  created: number;
+  replaced: number;
+  hinted: number;
+  skipped: Partial<Record<FreeWatchSearchRunReason | FreeWatchSkipReason, number>>;
+  items: FreeWatchSearchRunItem[];
+  error?: string;
+}
+
+/** 等免费的设置（#935 P2）；limits 是各项能填的范围（含两端）；default_days 是登记时不填天数用几天，不超过 max_days */
+export interface FreeWatchSettings {
+  max_watching: number;
+  max_days: number;
+  site_hourly_requests: number;
+  recheck_minutes: number;
+  default_days: number;
+  watching: number;
+  limits: Record<
+    "max_watching" | "max_days" | "default_days" | "site_hourly_requests" | "recheck_minutes",
+    [number, number]
+  >;
+}
+
+export type FreeWatchSettingsUpdate = Partial<
+  Pick<
+    FreeWatchSettings,
+    "max_watching" | "max_days" | "default_days" | "site_hourly_requests" | "recheck_minutes"
+  >
+>;
+
+export interface FreeWatchFunnel {
+  registered: number;
+  became_free: number;
+  pushed: number;
+  duplicate: number;
+  elsewhere: number;
+  expired: number;
+  canceled: number;
+  blocked: number;
+  failed: number;
+  /** 被搜索订阅换成新版本的（#935 P3） */
+  replaced: number;
+  watching: number;
+}
+
+/** 等免费的转化统计（#935 P2）：按登记时间取最近 days 天，用量是最近 24 小时 */
+export interface FreeWatchStats {
+  days: number;
+  total: FreeWatchFunnel;
+  sources: { source: FreeWatchSource; registered: number; became_free: number; pushed: number }[];
+  sites: {
+    site: string;
+    registered: number;
+    became_free: number;
+    pushed: number;
+    /** 这一小时（从整点起）读详情与搜索的次数，受每小时上限限制 */
+    requests_this_hour: number;
+    /** 最近 24 小时的全部请求（含下种子） */
+    requests_24h: number;
+  }[];
+  wait_hours_median: number;
+  site_hourly_requests: number;
+  usage: { site: string; hour: number; reads: number; downloads: number; searches: number }[];
+}
+
+/** 批量等免费跳过的原因（与后端 freewatch.Skip* 一致） */
+export type FreeWatchSkipReason =
+  | "invalid"
+  | "duplicate"
+  | "site_unsupported"
+  | "exists"
+  | "pushed"
+  | "blocked"
+  | "limit"
+  | "run_limit"
+  | "work_changed";
+
+export interface FreeWatchBatchItem {
+  site: string;
+  torrent_id: string;
+  title?: string;
+  subtitle?: string;
+  size_bytes?: number;
+  has_hr?: boolean;
+  hr_seed_time_h?: number;
+  info_hash?: string;
+  /** 搜索结果里看到它免费：只决定先查谁，推送前照样重读详情 */
+  free?: boolean;
+}
+
+export interface FreeWatchBatchInput {
+  downloader_id: number;
+  save_path?: string;
+  category?: string;
+  tags?: string;
+  /** 等多久（天），0 是 7 天 */
+  days?: number;
+  dry_run: boolean;
+  items: FreeWatchBatchItem[];
+}
+
+export interface FreeWatchBatchItemResult {
+  site: string;
+  torrent_id: string;
+  title: string;
+  size_bytes: number;
+  result: "created" | "would_create" | "skipped";
+  reason?: FreeWatchSkipReason;
+  message?: string;
+  id?: number;
+}
+
+export interface FreeWatchBatchResult {
+  dry_run: boolean;
+  total: number;
+  /** 登记了几条（试算时是会登记几条） */
+  created: number;
+  skipped: Partial<Record<FreeWatchSkipReason, number>>;
+  total_size_bytes: number;
+  unknown_size: number;
+  watching: number;
+  limit: number;
+  items: FreeWatchBatchItemResult[];
 }
 
 export interface FreeWatchInput {
@@ -5525,21 +6331,57 @@ export interface FreeWatchInput {
   media_type?: MediaKind;
   tmdb_id?: number;
   season?: number;
-  /** 等多久（1–30 天，默认 7） */
+  /** 等多久（1 到设置里的最长天数，默认 7；最长天数小于 7 时用最长天数） */
   days?: number;
 }
 
 export const freeWatchApi = {
-  list: (status?: FreeWatchStatus) =>
-    api.get<{ items: FreeWatch[]; counts: Partial<Record<FreeWatchStatus, number>> }>(
-      `/api/free-watches${status ? `?status=${status}` : ""}`,
-    ),
+  /** 一页记录（#935 P2 起真分页：page 从 1 开始，page_size 默认 50、最多 200） */
+  list: (query: FreeWatchQuery = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    }
+    const tail = qs.toString();
+    return api.get<FreeWatchPage>(`/api/free-watches${tail ? `?${tail}` : ""}`);
+  },
   create: (data: FreeWatchInput) => api.post<FreeWatch>("/api/free-watches", data),
-  /** 能等免费的站点（启用着、能读种子详情） */
-  sites: () => api.get<{ sites: string[] }>("/api/free-watches/sites"),
+  /** 批量等免费（#935）：dry_run 为真时只算不写；只登记，不推送 */
+  batch: (data: FreeWatchBatchInput) =>
+    api.post<FreeWatchBatchResult>("/api/free-watches/batch", data),
+  /** 能等免费的站点（启用着、能读种子详情），以及最长能等几天、默认等几天（按设置） */
+  sites: () =>
+    api.get<{ sites: string[]; max_days?: number; default_days?: number }>(
+      "/api/free-watches/sites",
+    ),
+  settings: () => api.get<FreeWatchSettings>("/api/free-watches/settings"),
+  /** 只带要改的项 */
+  saveSettings: (data: FreeWatchSettingsUpdate) =>
+    api.put<FreeWatchSettings>("/api/free-watches/settings", data),
+  stats: (days: 7 | 30 | 90 = 30) =>
+    api.get<FreeWatchStats>(`/api/free-watches/stats?days=${days}`),
   setExpiry: (id: number, expiresAt: string) =>
     api.patch<FreeWatch>(`/api/free-watches/${id}`, { expires_at: expiresAt }),
   cancel: (id: number) => api.post<FreeWatch>(`/api/free-watches/${id}/cancel`),
+};
+
+export const freeWatchSearchApi = {
+  list: () => api.get<{ items: FreeWatchSearch[] }>("/api/free-watch-searches"),
+  create: (data: FreeWatchSearchInput) =>
+    api.post<FreeWatchSearch>("/api/free-watch-searches", data),
+  /** 整份保存 */
+  update: (id: number, data: FreeWatchSearchInput) =>
+    api.put<FreeWatchSearch>(`/api/free-watch-searches/${id}`, data),
+  /** cancelWatching：一起取消它登记、还在等的 */
+  remove: (id: number, cancelWatching = false) =>
+    api.delete<{ ok: boolean; canceled: number }>(
+      `/api/free-watch-searches/${id}${cancelWatching ? "?cancel_watching=1" : ""}`,
+    ),
+  /** 按还没保存的表单试运行一次，不写库；编辑已有的带上 id 才能算出替换 */
+  preview: (data: FreeWatchSearchInput, id?: number) =>
+    api.post<FreeWatchSearchRun>(`/api/free-watch-searches/preview${id ? `?id=${id}` : ""}`, data),
+  run: (id: number) =>
+    api.post<{ ok: boolean; next_run_at: string }>(`/api/free-watch-searches/${id}/run`, {}),
 };
 
 export const reseedApi = {
@@ -5575,6 +6417,7 @@ export const reseedApi = {
     if (filter.result) params.set("result", filter.result);
     if (filter.site) params.set("site", filter.site);
     if (filter.q) params.set("q", filter.q);
+    if (filter.origin) params.set("origin", filter.origin);
     return api.get<ReseedRecordPage>(`/api/reseed/records?${params}`);
   },
   /** 在后台重试选中的记录（一轮触发方式为「重试」的轮次） */
@@ -6148,7 +6991,9 @@ export type HomeTodoKind =
   | "server_removed"
   | "library_missing"
   | "backup"
-  | "health";
+  | "health"
+  /** 分享率保护已触发：不是 /api/home 给的，首页按 GET /api/ratio-guard 自己补上（utils/ratioGuard.ts 的 withGuardTodo） */
+  | "ratio_guard";
 
 export type HomeTone = "dang" | "warn" | "primary" | "info";
 

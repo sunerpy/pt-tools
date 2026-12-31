@@ -187,6 +187,8 @@ const form = ref({
   cleanup_disk_protect: true,
   cleanup_emergency: true,
   cleanup_min_disk_space_gb: 50,
+  // 刷流额外保留空间：刷流要在最低剩余空间之外再留这么多才加种
+  brush_disk_headroom_gb: 30,
   cleanup_protect_dl: false,
   cleanup_protect_hr: true,
   cleanup_min_retain_h: 24,
@@ -599,6 +601,9 @@ async function executeClean() {
               <li>
                 带 {{ KEEP_TAG }} 或保护标签的种子、H&amp;R 没做满的种子，哪个自动功能都不删。
               </li>
+              <li>
+                辅种跟着原种子：原种子还在就不单独删，自动删种删原种子的时候一起删，不看辅种的最短保种时间与「保护下载中」。
+              </li>
             </ul>
           </div>
 
@@ -837,7 +842,20 @@ async function executeClean() {
                       v-model="form.cleanup_min_disk_space_gb"
                       :min="1"
                       :max="10000" />
-                    <div class="field-tip">低于这个值时，RSS 停止推送新种子</div>
+                    <div class="field-tip">
+                      低于这个值时不再推送新种子（RSS、刷流、追剧、手动推送都一样）
+                    </div>
+                  </el-form-item>
+                  <el-form-item label="刷流额外保留空间（GB）">
+                    <el-input-number
+                      v-model="form.brush_disk_headroom_gb"
+                      data-testid="ac-brush-headroom"
+                      :min="0"
+                      :max="10000" />
+                    <div class="field-tip">
+                      刷流要在最低剩余空间之外再留出这么多才加种，这一段只给追剧、RSS、手动推送用，刷流不会把空间一直占满；0
+                      是不留
+                    </div>
                   </el-form-item>
                   <el-form-item>
                     <el-checkbox v-model="form.cleanup_emergency" data-testid="ac-emergency">
@@ -858,7 +876,9 @@ async function executeClean() {
               <div class="settings-body">
                 <el-form-item>
                   <el-checkbox v-model="form.cleanup_protect_dl">保护下载中的种子</el-checkbox>
-                  <div class="field-tip">正在下载或校验中的种子不会被删</div>
+                  <div class="field-tip">
+                    正在下载或校验中的种子不会被删（跟着原种子删的辅种除外）
+                  </div>
                 </el-form-item>
 
                 <el-form-item>
@@ -872,7 +892,7 @@ async function executeClean() {
                   <el-form-item label="最短保种时间（小时）">
                     <el-input-number v-model="form.cleanup_min_retain_h" :min="0" />
                     <div class="field-tip">
-                      加进下载器还不够这么久的种子不删，删除条件对上了也不删
+                      加进下载器还不够这么久的种子不删，删除条件对上了也不删（跟着原种子删的辅种除外）
                     </div>
                   </el-form-item>
                   <el-form-item label="保护标签">
@@ -954,6 +974,9 @@ async function executeClean() {
           </div>
           <div v-if="r.brush" class="pt-foot-note">
             {{ r.brush }} 个刷流任务的种子按刷流任务的规则删
+          </div>
+          <div v-if="r.reseed" class="pt-foot-note">
+            {{ r.reseed }} 个辅种跟着原种子：原种子还在就不删，原种子删的时候一起删
           </div>
           <div v-if="r.emergency" class="pt-note pt-note--warn">
             <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />

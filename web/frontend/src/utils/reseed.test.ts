@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   applySiteSelection,
+  PUSH_SOURCES,
   RECORD_RESULT_OPTIONS,
   reseedAttemptResult,
   reseedRecordActive,
   reseedRecordCancelable,
   reseedRecordMessage,
+  reseedRecordOrigin,
   reseedRecordResult,
   reseedRecordRetryable,
   reseedCustomGranularity,
@@ -51,6 +53,7 @@ describe("reseed utils", () => {
       "canceled",
       "gone",
       "missing",
+      "waiting",
     ]);
   });
 
@@ -152,7 +155,7 @@ describe("reseed utils", () => {
     expect(reseedRunProgress({ ...cur, trigger: "retry", batches: 0 })).toBe(
       "重试 10 条 · 加入 1 · 失败 1",
     );
-    expect(reseedAttemptResult({ outcome: "active" }).label).toBe("已有任务");
+    expect(reseedAttemptResult({ outcome: "active" }).label).toBe("核对后跳过");
     expect(reseedAttemptResult({ outcome: "created", job_state: "checking" }).label).toBe("校验中");
     expect(reseedAttemptResult({ outcome: "created", job_missing: true }).label).toBe("任务已删除");
     expect(reseedAttemptResult({ outcome: "created" }).label).toBe("已建任务");
@@ -197,5 +200,22 @@ describe("reseed utils", () => {
     expect(reseedCustomGranularity("2026-01-01", "2026-10-30")).toBe("week");
     expect(reseedCustomGranularity("2024-01-01", "2026-10-30")).toBe("month");
     expect(reseedCustomGranularity("x", "2026-10-30")).toBe("day");
+  });
+
+  it("推送前辅种（#933）：等原种子下完的结果、来源的写法", () => {
+    expect(reseedRecordResult({ result: "waiting" })).toEqual({
+      label: "等原种子下完",
+      tone: "info",
+    });
+    expect(RECORD_RESULT_OPTIONS.map((o) => o.value)).toContain("waiting");
+    expect(reseedRecordOrigin("")).toBe("IYUU");
+    expect(reseedRecordOrigin(undefined)).toBe("IYUU");
+    expect(reseedRecordOrigin("rss")).toBe("推送前 · RSS 订阅");
+    expect(reseedRecordOrigin("free_watch")).toBe("推送前 · 等免费");
+    expect(reseedRecordOrigin("subscribe")).toBe("推送前 · 订阅");
+    expect(reseedRecordOrigin("manual")).toBe("推送前 · 手动推送（先问）");
+    expect(reseedRecordOrigin("app")).toBe("推送前 · app");
+    expect(PUSH_SOURCES.map((p) => p.value)).toContain("brush");
+    expect(reseedRecordRetryable({ result: "waiting" })).toBe(false);
   });
 });

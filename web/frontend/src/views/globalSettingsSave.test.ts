@@ -22,6 +22,17 @@ const ui = vi.hoisted(() => ({
   warning: vi.fn(),
 }));
 
+const GUARD_DEFAULTS = vi.hoisted(() => ({
+  enabled: true,
+  billable_enabled: true,
+  billable_gib: 50,
+  ratio_drop_enabled: true,
+  ratio_drop_pct: 15,
+  window_hours: 24,
+  interval_min: 60,
+  channel_ids: [] as number[],
+}));
+
 vi.mock("@/api", async (orig) => {
   const real = await orig<typeof import("@/api")>();
   return {
@@ -60,6 +71,15 @@ vi.mock("@/api", async (orig) => {
       saveSettings: vi.fn(),
     },
     // 站点代理：读到默认值（没有设置），没改就不写
+    // 分享率保护（1.5.0）：读到默认设置，没改就不写；各站点状态读到空列表
+    ratioGuardApi: {
+      ...real.ratioGuardApi,
+      settings: vi.fn(() => Promise.resolve({ ...GUARD_DEFAULTS })),
+      status: vi.fn(() =>
+        Promise.resolve({ settings: { ...GUARD_DEFAULTS }, tripped: 0, sites: [] }),
+      ),
+      saveSettings: vi.fn(),
+    },
     siteProxyApi: {
       get: vi.fn(() =>
         Promise.resolve({

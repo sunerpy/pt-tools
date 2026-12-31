@@ -235,7 +235,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function mountPage() {
+/** ready：挂载后等到出现的元素，默认是桌面表格的第一行（手机上是行卡） */
+async function mountPage(ready = "[data-testid=att-table] .el-table__row") {
   const Attendance = (await import("./Attendance.vue")).default;
   router = createRouter({
     history: createMemoryHistory(),
@@ -248,9 +249,7 @@ async function mountPage() {
   await router.push("/attendance");
   await router.isReady();
   view = mountView(defineComponent({ render: () => h(RouterView) }), { router });
-  await vi.waitFor(() =>
-    expect(document.querySelector("[data-testid=att-table] .el-table__row")).toBeTruthy(),
-  );
+  await vi.waitFor(() => expect(document.querySelector(ready)).toBeTruthy());
 }
 
 function rowNames(): string[] {
@@ -270,10 +269,65 @@ describe("自动签到页", () => {
     expect(text).toContain("不支持");
     // 要用 AI 的站点名字后面有个小标
     expect(document.querySelector("[data-testid=att-table] .att-ai")?.textContent).toBe("AI");
-    // 不支持签到的站点开关不可点
+    // 不支持签到、也没开着的站点开关不可点（已经开着的可以关，见下一条）
     expect(
       document.querySelector("[data-testid=att-toggle-mteam]")?.classList.contains("is-disabled"),
     ).toBe(true);
+  });
+
+  it("不支持签到、但以前就开着自动签到的站点：开关可以点，点了是关闭，关掉以后不能再打开", async () => {
+    const reason = "签到页要过 Cloudflare 人机验证，pt-tools 不能自动签到";
+    api.list.mockResolvedValue([
+      ...structuredClone(SITES),
+      site("52pt", {
+        supported: false,
+        unsupported_reason: reason,
+        attendance_enabled: true,
+        status: "unsupported",
+        last_error: reason,
+      }),
+    ]);
+    api.setEnabled.mockResolvedValue(
+      site("52pt", { supported: false, unsupported_reason: reason, attendance_enabled: false }),
+    );
+    await mountPage();
+    const toggle = () => document.querySelector("[data-testid=att-toggle-52pt]") as HTMLElement;
+    expect(toggle().classList.contains("is-checked")).toBe(true);
+    expect(toggle().classList.contains("is-disabled")).toBe(false);
+
+    toggle().click();
+    await vi.waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith("52pt", false));
+    await vi.waitFor(() => expect(toggle().classList.contains("is-checked")).toBe(false));
+    expect(toggle().classList.contains("is-disabled")).toBe(true);
+  });
+
+  it("手机行卡：不支持签到但开着的站点也能关掉开关，没开着的不可点", async () => {
+    vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query.includes("max-width"),
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    );
+    api.list.mockResolvedValue([
+      ...structuredClone(SITES),
+      site("52pt", { supported: false, attendance_enabled: true, status: "unsupported" }),
+    ]);
+    api.setEnabled.mockResolvedValue(site("52pt", { supported: false, attendance_enabled: false }));
+    await mountPage("[data-testid=att-card-52pt]");
+    const cardSwitch = (name: string) =>
+      document.querySelector(`[data-testid=att-card-${name}] .el-switch`) as HTMLElement;
+    expect(cardSwitch("mteam").classList.contains("is-disabled")).toBe(true);
+    expect(cardSwitch("52pt").classList.contains("is-disabled")).toBe(false);
+
+    cardSwitch("52pt").click();
+    await vi.waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith("52pt", false));
   });
 
   it("切到「全部」能看到没启用的站点", async () => {

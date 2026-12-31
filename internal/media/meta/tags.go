@@ -124,6 +124,21 @@ func chineseEpisodes(s string) episodes {
 	return e
 }
 
+// WrittenSeason 是 s 里写明的季，认法与先后同 Parse（S02E05、S01-S02、S02、Season 2，然后是「第二季」），取第一个；没写季时
+// ok 为假。写的是第 0 季（S00E05、S00、Season 0、第0季）时 season 是 0、ok 为真：Parse 的结果里第 0 季和没写季都是 0，分不出来。
+func WrittenSeason(s string) (season int, ok bool) {
+	body := extRe.ReplaceAllString(strings.TrimSpace(s), "")
+	for _, re := range []*regexp.Regexp{seasonEpRe, seasonRangeRe, seasonOnlyRe, seasonWordRe} {
+		if mm := re.FindStringSubmatch(body); mm != nil {
+			return atoi(mm[1]), true
+		}
+	}
+	if mm := cnSeasonRe.FindStringSubmatch(body); mm != nil {
+		return chineseNumber(mm[1]), true
+	}
+	return 0, false
+}
+
 // parseEpisodes 合并标题与副标题里的季与集：标题里的拉丁写法优先，其次标题里的中文写法，最后副标题。
 func parseEpisodes(m *Meta, title, subtitle string) {
 	sources := []episodes{latinEpisodes(title), chineseEpisodes(title), chineseEpisodes(subtitle), latinEpisodes(subtitle)}

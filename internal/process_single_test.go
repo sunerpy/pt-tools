@@ -153,6 +153,8 @@ func TestProcessSingleWithDownloader_SuccessPushSchedules(t *testing.T) {
 		})
 	// 承诺到期暂停：先暂停加入，记账、登记监控以后才开始
 	mockDl.EXPECT().ResumeTorrent(hash).Return(nil)
+	// 开始以后读回状态，确认真的开始了（#1000）
+	mockDl.EXPECT().GetTorrent(hash).Return(downloader.Torrent{ID: hash, State: downloader.TorrentDownloading}, nil)
 
 	dlInfo := &DownloaderInfo{ID: 3, Name: "d", AutoStart: true}
 	require.NoError(t, processSingleTorrentWithDownloader(context.Background(), mockDl, dlInfo,
@@ -837,6 +839,8 @@ func TestProcessSingleWithDownloader_SuccessSchedulesFreeEnd(t *testing.T) {
 	mockDl.EXPECT().AddTorrentFileEx(gomock.Any(), gomock.Any()).
 		Return(downloader.AddTorrentResult{Success: true, Hash: hash}, nil)
 	mockDl.EXPECT().ResumeTorrent(hash).Return(nil)
+	// 开始以后读回状态，确认真的开始了（#1000）
+	mockDl.EXPECT().GetTorrent(hash).Return(downloader.Torrent{ID: hash, State: downloader.TorrentDownloading}, nil)
 
 	dlInfo := &DownloaderInfo{ID: 3, Name: "d", AutoStart: true}
 	require.NoError(t, processSingleTorrentWithDownloader(context.Background(), mockDl, dlInfo,

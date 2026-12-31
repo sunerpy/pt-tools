@@ -22,6 +22,7 @@ import {
 } from "@/api";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
 import PtIcon from "@/components/PtIcon";
+import RatioGuardResumeDialog from "@/components/settings/RatioGuardResumeDialog.vue";
 import PtBars from "@/components/ui/PtBars.vue";
 import { dailyUploadSeries } from "@/utils/dailySeries";
 import PtDataState from "@/components/ui/PtDataState.vue";
@@ -35,7 +36,22 @@ import { isProbeSuccess, probeStatusLabel } from "@/utils/probeStatus";
 import { attendanceChallengeText, attendanceView } from "@/utils/attendanceStatus";
 import { formatRatio, formatShortDateTime } from "@/utils/format";
 import { isPlaceholderRssUrl, rssBelongsToSite, rssHost } from "@/utils/rss";
+import { clearKeywordCache, updateCachedHRPolicy } from "@/utils/searchCache";
 import { useIsMobile } from "@/composables/useIsMobile";
+import {
+  ratioGuardError,
+  ratioGuardSite,
+  ratioGuardStatus,
+  refreshRatioGuardIfStale,
+  setRatioGuardSiteDisabled,
+} from "@/composables/useRatioGuard";
+import {
+  guardErrorText,
+  pausedText,
+  RATIO_GUARD_SETTINGS_PATH,
+  stoppedText,
+  tripReasonText,
+} from "@/utils/ratioGuard";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
@@ -45,6 +61,7 @@ const router = useRouter();
 const isMobile = useIsMobile();
 
 const siteName = computed(() => route.params.name as string);
+const isColaPT = computed(() => siteName.value.toLowerCase() === "colapt");
 /**
  * 六态（设计文档 §5）。这一页比列表页更要紧：加载失败时 form 停在默认值上，
  * 而「保存配置」会把这份默认值 PUT 回去，等于用空配置覆盖掉真实站点配置。
@@ -86,6 +103,7 @@ function emptySiteForm(): SiteConfig {
     upload_limit_kbs: 0,
     download_limit_kbs: 0,
     seeding_capacity_gb: 0,
+    hr_mark_only: false,
     hr_seed_time_h: 0,
     hr_upload_ratio: 0,
     rss: [],
@@ -157,7 +175,41 @@ const apiKeyPlaceholder = computed(() => {
   if (name === "hddolby") {
     return "从站点 RSS 订阅页面获取 RSSKEY";
   }
+  if (name === "colapt") {
+    return "请填写 ColaPT API Key";
+  }
+  if (name === "piggo") {
+    return "粘贴猪猪「个人中心 → 安全设定」建立的存取令牌";
+  }
   return "从 M-Team 个人设置中获取";
+});
+
+/**
+ * 「API URL」一栏与右栏摘要显示的接口地址：数据库里存的（M-Team 由启动时按站点定义写入）。
+ * 猪猪的实验室接口就在站点地址下，数据库里不存，显示站点定义的地址，不留一栏空白。
+ * 只是显示：保存时照旧发 form.api_url。
+ */
+const apiUrlShown = computed(() => {
+  if (form.value.api_url) return form.value.api_url;
+  if (siteName.value.toLowerCase() === "piggo") return form.value.urls?.[0] ?? "";
+  return "";
+});
+
+/**
+ * 站点定义里有多个地址时才能选首选地址（#1001）。另有网页地址（web_url）的站点（M-Team、猪猪）不能选：
+ * 请求发到接口地址，几个地址里还有网页前端，选了它可能整个站点都用不了，服务端也不收。
+ */
+const hasUrlChoice = computed(() => (form.value.urls?.length ?? 0) > 1 && !form.value.web_url);
+
+/**
+ * 首选地址选择框的值：没选（空串）时显示第一个地址。选回第一个地址存空串，表示用默认，
+ * 站点定义以后调整了地址顺序也跟着默认走。
+ */
+const preferredChoice = computed({
+  get: () => form.value.preferred_url || form.value.urls?.[0] || "",
+  set: (v: string) => {
+    form.value.preferred_url = v === form.value.urls?.[0] ? "" : v;
+  },
 });
 
 const newRss = reactive<RSSConfig>({
@@ -305,6 +357,44 @@ const editingRssConfIDs = computed<number[]>({
 onMounted(loadDetail);
 
 /*
+ * 分享率保护（GET /api/ratio-guard 的一份，外壳在轮询）：已触发时左栏顶上一条横条（带「恢复」），
+ * 站点配置里有「关闭分享率保护」开关，改了马上调 PUT /api/ratio-guard/{site}/disabled，不跟「保存配置」走。
+ * 状态里只有启用的站点与已触发的站点；没有这个站点时开关灰着，写明原因。
+ */
+onMounted(() => refreshRatioGuardIfStale());
+
+const guardSite = computed(() => ratioGuardSite(siteName.value));
+const guardTripped = computed(() => guardSite.value?.state === "tripped");
+const guardSwitchBusy = ref(false);
+const guardResumeOpen = ref(false);
+
+/** 开关为什么灰着；能用时为空串 */
+const guardSwitchNote = computed(() => {
+  if (!ratioGuardStatus.value) {
+    return ratioGuardError.value
+      ? `读不到分享率保护的状态（${ratioGuardError.value}），暂时不能修改`
+      : "正在读取分享率保护的状态";
+  }
+  if (!guardSite.value) return "站点没有启用，分享率保护不检测它；启用站点以后再设置";
+  return "";
+});
+
+async function onGuardDisabled(v: string | number | boolean) {
+  const off = v === true;
+  guardSwitchBusy.value = true;
+  try {
+    await setRatioGuardSiteDisabled(siteName.value, off);
+    ElMessage.success(
+      off ? "已关闭这个站点的分享率保护：不再检测，也不会触发" : "已打开这个站点的分享率保护",
+    );
+  } catch (e) {
+    ElMessage.error(`没有保存：${guardErrorText(e, "请求失败")}`);
+  } finally {
+    guardSwitchBusy.value = false;
+  }
+}
+
+/*
  * 只改路由参数（/sites/A → /sites/B）时 Vue Router 复用这个组件，onMounted 不会再跑。
  * 不重新加载的话页面上还是 A 的表单、loaded 仍为真，点「保存配置」就把 A 的整份配置写到 B。
  * 切站时先上锁、清空表单（A 的订阅行不能挂在 B 的页面上被删改）、关掉弹窗、清掉右栏 A 的数据，
@@ -410,22 +500,76 @@ async function reloadSiteForm(): Promise<boolean> {
   }
 }
 
+async function saveSite(data: SiteConfig) {
+  // RSS 保存也会写整份站点配置，请求期间可能切站或再次修改表单。
+  const name = siteName.value;
+  const markOnly = data.hr_mark_only;
+  const newSession = isColaPT.value && Boolean(data.cookie?.trim());
+  await sitesApi.save(name, data);
+  if (newSession) clearKeywordCache();
+  else if (markOnly !== undefined) updateCachedHRPolicy(name, markOnly);
+}
+
 async function save() {
   if (blockedByLoadState()) return;
   saving.value = true;
   try {
     // 根据认证方式清空互斥字段，避免后端校验失败
-    const payload = { ...form.value };
+    const current = form.value;
+    const payload = { ...current };
     if (payload.auth_method === "api_key") {
       payload.cookie = "";
     } else if (payload.auth_method === "cookie") {
       payload.api_key = "";
     }
     // cookie_and_api_key: keep both fields
-    await sitesApi.save(siteName.value, payload);
+    await saveSite(payload);
+    if (
+      isColaPT.value &&
+      current === form.value &&
+      payload.cookie?.trim() &&
+      current.cookie === payload.cookie
+    ) {
+      current.cookie = "";
+      current.has_cookie = true;
+    }
     ElMessage.success("保存成功");
   } catch (e: unknown) {
     ElMessage.error((e as Error).message || "保存失败");
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function clearColaSession() {
+  const name = siteName.value;
+  const current = form.value;
+  if (!isColaPT.value || !savedCookieHidden.value || saving.value || blockedByLoadState()) return;
+  try {
+    await ElMessageBox.confirm(
+      "这会立即清除已保存的 ColaPT Cookie，切回已保存的 API Key。其他设置和未保存的更改不受影响。确认清除？",
+      "切回兼容接口",
+      { type: "warning", confirmButtonText: "清除并切换", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
+  if (
+    name !== siteName.value ||
+    current !== form.value ||
+    !savedCookieHidden.value ||
+    writeLocked.value ||
+    saving.value
+  )
+    return;
+  saving.value = true;
+  try {
+    await sitesApi.clearCookie(name);
+    clearKeywordCache();
+    if (current === form.value) current.has_cookie = false;
+    ElMessage.success("已清除 ColaPT Cookie，切回兼容接口");
+  } catch {
+    ElMessage.error("清除 ColaPT Cookie 失败，请刷新后重试");
   } finally {
     saving.value = false;
   }
@@ -498,7 +642,7 @@ async function addRss() {
       max_notifications_per_hour: newRss.max_notifications_per_hour ?? 100,
     });
     try {
-      await sitesApi.save(siteName.value, target);
+      await saveSite(target);
     } catch (e: unknown) {
       // 添加失败时，移除刚添加的 RSS
       target.rss.pop();
@@ -632,7 +776,7 @@ async function updateRss() {
 
     // 保存到服务器
     try {
-      await sitesApi.save(siteName.value, target);
+      await saveSite(target);
     } catch (e: unknown) {
       console.error("[RSS] 更新 RSS 失败:", e);
       ElMessage.error((e as Error).message || "更新失败");
@@ -677,7 +821,7 @@ const authMethodLabel = computed(() => {
  */
 const headSub = computed(() => {
   const parts: string[] = [];
-  const host = (form.value.urls || [])[0];
+  const host = form.value.preferred_url || (form.value.urls || [])[0];
   if (host) {
     try {
       parts.push(new URL(host).host);
@@ -952,6 +1096,39 @@ function ruleNameOf(id: number): string {
           <PtIcon name="triangle-alert" :size="14" class="pt-note__icon" />
           <span>{{ form.unavailable_reason || "该站点暂时不可用" }}</span>
         </div>
+        <!-- 分享率保护已触发：同一种横条，写明原因、暂停了几个种子、停了哪些入口，带「恢复」 -->
+        <div
+          v-if="guardTripped && guardSite"
+          class="pt-note pt-note--dang site-bn site-guard-bn"
+          data-card="bn"
+          data-testid="site-guard-bn">
+          <PtIcon name="shield" :size="14" class="pt-note__icon" />
+          <div class="site-guard-bn__body">
+            <p class="site-guard-bn__text">
+              <strong class="pt-note__title">分享率保护已停止新增下载</strong>
+              <span class="site-guard-bn__sep">·</span>
+              {{ tripReasonText(guardSite)
+              }}<template v-if="pausedText(guardSite)">；{{ pausedText(guardSite) }}</template>
+            </p>
+            <p class="site-guard-bn__sub">停止的有：{{ stoppedText(guardSite.entrances) }}</p>
+          </div>
+          <div class="site-guard-bn__acts">
+            <el-button
+              size="small"
+              type="danger"
+              data-testid="site-guard-resume"
+              @click="guardResumeOpen = true"
+              >恢复</el-button
+            >
+            <el-button
+              size="small"
+              link
+              type="primary"
+              @click="router.push(RATIO_GUARD_SETTINGS_PATH)"
+              >各站点状态</el-button
+            >
+          </div>
+        </div>
 
         <PtPanel
           v-show="tab === 'overview'"
@@ -983,7 +1160,9 @@ function ruleNameOf(id: number): string {
                     <el-switch v-model="form.enabled" :disabled="form.unavailable" />
                   </span>
                 </el-tooltip>
-                <div class="field-tip">停用后该站点的 RSS 任务与登录探测都会跳过</div>
+                <div class="field-tip">
+                  停用后，这个站点的 RSS 订阅与登录探测都不会运行，刷流任务也不再加新种
+                </div>
               </el-form-item>
 
               <el-form-item v-if="form.urls && form.urls.length > 0" label="站点地址">
@@ -993,7 +1172,30 @@ function ruleNameOf(id: number): string {
                     <span>{{ url }}</span>
                   </a>
                 </div>
-                <div class="field-tip">地址由内置站点定义提供，切换镜像请更新站点定义</div>
+                <div class="field-tip">
+                  地址由内置站点定义提供{{
+                    hasUrlChoice ? "，pt-tools 用哪一个在下面的「首选地址」里选" : ""
+                  }}
+                </div>
+              </el-form-item>
+
+              <el-form-item v-if="hasUrlChoice" label="首选地址">
+                <el-select
+                  v-model="preferredChoice"
+                  style="width: 100%"
+                  aria-label="首选地址"
+                  data-testid="site-preferred-url">
+                  <el-option
+                    v-for="(url, i) in form.urls"
+                    :key="url"
+                    :value="url"
+                    :label="i === 0 ? `${url}（默认）` : url" />
+                </el-select>
+                <div class="field-tip">
+                  pt-tools
+                  取用户信息、搜索、下载、签到都访问这个地址，生成的种子链接也用它；只能选站点内置的地址。这个地址打不开时不会自动换用别的地址，请回到这里换一个。建议在这个地址登录后再同步
+                  Cookie
+                </div>
               </el-form-item>
             </div>
 
@@ -1043,6 +1245,23 @@ function ruleNameOf(id: number): string {
               <span class="pt-strip__end">0 = 不知道</span>
             </div>
             <div class="settings-body">
+              <el-form-item label="H&R 判定">
+                <el-switch
+                  v-model="form.hr_mark_only"
+                  active-text="只看单种标记"
+                  aria-label="只看单种标记"
+                  data-testid="site-hr-mark-only" />
+                <div class="field-tip">
+                  <template v-if="form.hr_site != null">
+                    {{ form.hr_site ? "站点定义启用了整站 H&R。" : "站点定义未启用整站 H&R。" }}
+                  </template>
+                  默认整站规则或单种标记任一命中就按 H&amp;R
+                  处理。更改只对新记录生效，已有记录的保护不变。
+                </div>
+                <div v-if="form.hr_mark_only" class="field-tip field-tip--warn" role="alert">
+                  请先核对站规。开启后忽略整站要求，漏标可能导致提前删种。做种时长仍按站点规则或下方设置计算。
+                </div>
+              </el-form-item>
               <el-form-item label="H&R 做种要求（小时）">
                 <el-input-number
                   v-model="form.hr_seed_time_h"
@@ -1075,6 +1294,37 @@ function ruleNameOf(id: number): string {
                 <div class="field-tip">
                   上传量达到种子体积的几倍也算 H&amp;R 达标（如 0.9），0
                   是不用；只在站点规则写明可以这样达标时填。只算下完的种子
+                </div>
+              </el-form-item>
+            </div>
+            <div class="pt-strip">
+              <PtIcon name="shield" :size="13" />
+              <span>分享率保护</span>
+              <span class="pt-strip__end">改了马上生效</span>
+            </div>
+            <div class="settings-body">
+              <el-form-item label="关闭分享率保护">
+                <el-switch
+                  :model-value="guardSite?.disabled ?? false"
+                  :loading="guardSwitchBusy"
+                  :disabled="!!guardSwitchNote"
+                  aria-label="关闭这个站点的分享率保护"
+                  data-testid="site-guard-disabled"
+                  @change="onGuardDisabled" />
+                <div v-if="guardSwitchNote" class="field-tip" data-testid="site-guard-note">
+                  {{ guardSwitchNote }}
+                </div>
+                <div class="field-tip">
+                  打开后不再检测这个站点，也不会因为它触发；已经触发的仍要手动恢复。别的客户端在这个站点的下载会被算成解释不了的计费下载，经常这样时可以关掉，或者到<router-link
+                    :to="RATIO_GUARD_SETTINGS_PATH"
+                    >全局设置</router-link
+                  >里调高阈值
+                </div>
+                <div
+                  v-if="ratioGuardStatus && !ratioGuardStatus.settings.enabled"
+                  class="field-tip"
+                  data-testid="site-guard-global-off">
+                  全局设置里的分享率保护现在是关着的，所有站点都不检测
                 </div>
               </el-form-item>
             </div>
@@ -1209,8 +1459,8 @@ function ruleNameOf(id: number): string {
           <PtDataState
             v-else
             state="empty"
-            title="还没有 RSS 订阅"
-            sub="订阅是自动下载的入口，先加一条 RSS 链接" />
+            title="没有 RSS 订阅"
+            sub="要按订阅条件自动下载时在这里加一条 RSS 链接；只是刷流不需要 RSS，在「下载 → 刷流任务」新建任务" />
         </PtPanel>
 
         <!-- 画板 p-push 700「最近推送」：这个站点已推送的任务 -->
@@ -1311,7 +1561,21 @@ function ruleNameOf(id: number): string {
                   v-model="form.api_key"
                   type="password"
                   show-password
-                  :placeholder="apiKeyPlaceholder" />
+                  :placeholder="apiKeyPlaceholder"
+                  data-testid="sd-api-key" />
+                <!-- 猪猪 2026-11 换了站点自己写的程序：pt-tools 用实验室接口的存取令牌，原来的 Cookie 用不了 -->
+                <div
+                  v-if="siteName.toLowerCase() === 'piggo'"
+                  class="field-tip"
+                  data-testid="sd-api-key-tip">
+                  填猪猪「<a
+                    href="https://piggo.me/usercp?tab=security"
+                    target="_blank"
+                    rel="noopener"
+                    >个人中心 → 安全设定</a
+                  >」建立的存取令牌（32 位）。猪猪换了新程序，原来的 Cookie
+                  用不了；令牌不会过期，等同账号密码。
+                </div>
                 <div v-if="siteName.toLowerCase() === 'hddolby'" class="field-tip">
                   前往站点「<a
                     href="https://www.uhddolby.com/getrss.php"
@@ -1323,7 +1587,7 @@ function ruleNameOf(id: number): string {
                 </div>
               </el-form-item>
               <el-form-item label="API URL">
-                <el-input :model-value="form.api_url" disabled />
+                <el-input :model-value="apiUrlShown" disabled data-testid="sd-api-url" />
                 <div class="field-tip">由站点定义提供，不可修改</div>
               </el-form-item>
             </template>
@@ -1338,14 +1602,30 @@ function ruleNameOf(id: number): string {
                   v-model="form.cookie"
                   type="textarea"
                   :rows="3"
-                  placeholder="时魔、签到，以及辅种、转种这类只知道种子编号的下载用它，搜索与用户数据走 API Key；已保存 Cookie 时可留空" />
+                  :placeholder="
+                    isColaPT
+                      ? '可选，填入登录后的 reelcore_session Cookie 启用只读模式'
+                      : '时魔、签到，以及辅种、转种这类只知道种子编号的下载用它，搜索与用户数据走 API Key；已保存 Cookie 时可留空'
+                  " />
+                <div v-if="isColaPT" class="field-tip" data-testid="sd-colapt-tip">
+                  仅填 API Key 时使用兼容接口，需要站点授权。保存含 reelcore_session 的 Cookie
+                  后切到原生只读模式，可搜索和查看统计，不能下载。两种模式都要填 API Key。
+                </div>
+                <el-button
+                  v-if="isColaPT && savedCookieHidden"
+                  :disabled="writeLocked || saving"
+                  data-testid="sd-colapt-clear"
+                  @click="clearColaSession"
+                  >清除 Cookie 并切回兼容接口</el-button
+                >
               </el-form-item>
               <el-form-item label="API Key / RSS Key">
                 <el-input
                   v-model="form.api_key"
                   type="password"
                   show-password
-                  :placeholder="apiKeyPlaceholder" />
+                  :placeholder="apiKeyPlaceholder"
+                  data-testid="sd-api-key" />
                 <div v-if="siteName.toLowerCase() === 'hddolby'" class="field-tip">
                   前往站点「<a
                     href="https://www.uhddolby.com/getrss.php"
@@ -1419,9 +1699,9 @@ function ruleNameOf(id: number): string {
               <span class="sd-kv__k">Cookie</span>
               <span class="sd-kv__v">{{ form.has_cookie ? "已保存" : "未设置" }}</span>
             </li>
-            <li v-if="form.api_url" class="sd-kv__row">
+            <li v-if="apiUrlShown" class="sd-kv__row" data-testid="sd-api-url-summary">
               <span class="sd-kv__k">API 地址</span>
-              <span class="sd-kv__v sd-kv__v--wrap">{{ form.api_url }}</span>
+              <span class="sd-kv__v sd-kv__v--wrap">{{ apiUrlShown }}</span>
             </li>
           </ul>
           <p class="sd-foot">
@@ -1992,6 +2272,8 @@ function ruleNameOf(id: number): string {
         </el-button>
       </template>
     </el-dialog>
+
+    <RatioGuardResumeDialog v-model="guardResumeOpen" :site="guardSite ?? null" />
   </div>
 </template>
 
@@ -2026,6 +2308,63 @@ function ruleNameOf(id: number): string {
  */
 .site-bn {
   grid-column: 1 / -1;
+}
+
+/* 分享率保护的横条：两行文字在左，「恢复」与去各站点状态的链接在右；手机上按钮落到下面 */
+.site-guard-bn {
+  align-items: flex-start;
+}
+
+.site-guard-bn__body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.site-guard-bn__text,
+.site-guard-bn__sub {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.site-guard-bn__sub {
+  margin-top: 2px;
+  font-size: var(--pt-fz-label);
+  color: var(--pt-t3);
+}
+
+.site-guard-bn__sep {
+  margin: 0 4px;
+  color: var(--pt-t4);
+}
+
+.site-guard-bn__acts {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.site-guard-bn__acts .el-button {
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .site-guard-bn {
+    flex-wrap: wrap;
+  }
+
+  .site-guard-bn__body {
+    flex: 1 1 0;
+  }
+
+  .site-guard-bn__acts {
+    flex: 1 0 100%;
+  }
+
+  .site-guard-bn__acts .el-button--danger {
+    flex: 1;
+    min-height: var(--pt-m-touch);
+  }
 }
 
 /*

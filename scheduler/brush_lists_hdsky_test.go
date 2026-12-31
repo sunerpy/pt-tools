@@ -117,6 +117,11 @@ func hdskyRig(t *testing.T) (*brushRig, *hdskyServer, *[]time.Duration) {
 	}, zap.NewNop())
 	require.NoError(t, err)
 	r.mon.cfg.Sites = BrushSitesFunc(func(name string) (v2.Site, bool) { return site, name == "hdsky" })
+	// HDSky 的站点实例按 61 秒的搜索间隔排队：排队也走假时钟（刷流自己先等够了，排队不再等；等了就只推进假时钟）
+	t.Cleanup(v2.SetSearchGateClockForTest(r.clock.Now, func(_ context.Context, d time.Duration) error {
+		r.clock.Advance(d)
+		return nil
+	}))
 	sleeps := &[]time.Duration{}
 	r.mon.cfg.Sleep = func(_ context.Context, d time.Duration) error {
 		*sleeps = append(*sleeps, d)
@@ -227,4 +232,26 @@ func TestBrushMonitor_HDSkyRateLimitPage(t *testing.T) {
 	assert.Contains(t, res.Errors[0], "rate limited")
 	assert.Contains(t, res.Errors[0], "请求过于频繁，限制访问间隔 60 秒/次")
 	assert.Equal(t, models.BrushRunPartial, onlyRun(t, r, task.ID).Status)
+}
+
+// 别的搜索（追剧、按条目搜索、网页搜索）刚用过 HDSky：刷流先等到这个站点实例轮到下一次搜索再读列表，
+// 不在读列表时撞上站点「60 秒一次」的限流；说明里写明是别的搜索用过。
+func TestBrushMonitor_HDSkyWaitsForSharedSearchSlot(t *testing.T) {
+	r, srv, sleeps := hdskyRig(t)
+	srv.lists["2"] = [][]hdskyRow{srv.rows(t, "pro_free", hdskyFreeEnd, "11")}
+	task := r.task(t, func(bt *models.BrushTask) { bt.Discounts = "FREE"; bt.MaxDownloading = 1 })
+	site, ok := r.mon.cfg.Sites.BrushSite("hdsky")
+	require.True(t, ok)
+	_, err := site.Search(context.Background(), v2.SearchQuery{Keyword: "Still a Family"})
+	require.NoError(t, err)
+	r.clock.Advance(20 * time.Second)
+
+	res, err := r.mon.RunTask(context.Background(), task.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []time.Duration{41 * time.Second}, *sleeps, "等到那次搜索以后满 61 秒")
+	assert.Contains(t, stepTexts(onlyRun(t, r, task.ID), brushStepInfo),
+		"等 41 秒再读（hdsky 两次读列表或搜索至少隔一段时间，刚有别的搜索用过这个站点）")
+	require.Len(t, srv.requests, 2)
+	assert.Equal(t, "spstate=2", srv.requests[1], "等完以后照常读免费列表")
+	assert.Equal(t, 1, res.Added, res.Summary())
 }

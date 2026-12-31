@@ -137,6 +137,26 @@ func TestSanitizeURL(t *testing.T) {
 			expected: "<invalid-url>",
 		},
 		{
+			name:     "passkey in path masked (TTG /dl/{id}/{passkey})",
+			input:    "https://totheglory.im/dl/843981/0123456789abcdef0123456789abcdef",
+			expected: "https://totheglory.im/dl/843981/***",
+		},
+		{
+			name:     "path secret and query secret both masked",
+			input:    "https://example.com/rss/ABCDEFGHIJKLMNOP1234?passkey=secret",
+			expected: "https://example.com/rss/***?passkey=%2A%2A%2A",
+		},
+		{
+			name:     "short path segments unchanged",
+			input:    "https://totheglory.im/dl/843981/587",
+			expected: "https://totheglory.im/dl/843981/587",
+		},
+		{
+			name:     "file names with dots unchanged",
+			input:    "https://ipt.example.com/download.php/7835663/Some.Release-GRP.torrent",
+			expected: "https://ipt.example.com/download.php/7835663/Some.Release-GRP.torrent",
+		},
+		{
 			name:     "case insensitive matching",
 			input:    "https://example.com?PassKey=secret&APIKEY=token",
 			expected: "https://example.com?APIKEY=%2A%2A%2A&PassKey=%2A%2A%2A",

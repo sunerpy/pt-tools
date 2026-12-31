@@ -151,6 +151,7 @@ func testPTerClubSearch(t *testing.T) {
 
 	free := items[0]
 	assert.Equal(t, "905232", free.ID)
+	assert.Equal(t, time.Date(2026, 11, 1, 11, 26, 38, 0, v2.CSTLocation).Unix(), free.UploadedAt)
 	assert.Equal(t, "Demo Series 2026 S01 E14-E15 2160p WEB-DL H265 AAC-DEMOWEB", free.Title)
 	assert.Equal(t, "示例剧 第14-15集 | 导演: 甲 主演: 乙 丙  [国语/中字]", free.Subtitle, "副标题不带标签，也不带评分格的分数")
 	assert.Equal(t, v2.DiscountFree, free.DiscountLevel)

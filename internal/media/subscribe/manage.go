@@ -163,14 +163,23 @@ func (s *Service) SaveSettings(ctx context.Context, in Settings) (Settings, erro
 		AIReviewEnabled: in.AIReviewEnabled, AIReviewScope: in.AIReviewScope, UnlockAfterDays: in.UnlockAfterDays,
 		UpdatedAt: s.cfg.Now(),
 	}
-	if err := s.cfg.DB.WithContext(ctx).Clauses(clause.OnConflict{
+	save := clause.OnConflict{
 		Columns: []clause.Column{{Name: "id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"enabled", "search_interval_hours", "search_skip_sites", "default_profile_id", "default_downloader_id", "notify_channels", "upgrade_old",
 			"today_enabled", "today_time", "today_channels", "subdir_enabled", "subdir_template", "ai_review_enabled", "ai_review_scope",
 			"unlock_after_days", "updated_at",
 		}),
-	}).Create(&row).Error; err != nil {
+	}
+	if err := s.cfg.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(save).Create(&row).Error; err != nil {
+			return err
+		}
+		if !in.Enabled {
+			return resetMissing(tx, 0)
+		}
+		return nil
+	}); err != nil {
 		return Settings{}, fmt.Errorf("保存订阅设置失败: %w", err)
 	}
 	return s.Settings(ctx)
@@ -207,6 +216,7 @@ type ProfileInput struct {
 	HDR         string   `json:"hdr"`
 	ChineseSubs string   `json:"chinese_subs"`
 	Free        string   `json:"free"`
+	DolbyVision string   `json:"dolby_vision"`
 	Groups      []string `json:"groups"`
 	MinSizeGB   float64  `json:"min_size_gb"`
 	MaxSizeGB   float64  `json:"max_size_gb"`
@@ -266,6 +276,11 @@ func (in ProfileInput) row() (models.MediaQualityProfile, error) {
 			return models.MediaQualityProfile{}, err
 		}
 	}
+	switch in.DolbyVision {
+	case "", models.MediaDVNoP5, models.MediaPrefAvoid:
+	default:
+		return models.MediaQualityProfile{}, fmt.Errorf("%w: 杜比视界要选不限、不要只有杜比视界的（P5）或不要杜比视界", ErrInvalid)
+	}
 	var groups []string
 	for _, g := range in.Groups {
 		g = strings.TrimSpace(g)
@@ -288,7 +303,7 @@ func (in ProfileInput) row() (models.MediaQualityProfile, error) {
 	}
 	return models.MediaQualityProfile{
 		Name: name, Resolutions: encodeList(res), Sources: encodeList(src), Codecs: encodeList(codecs),
-		Remux: in.Remux, HDR: in.HDR, ChineseSubs: in.ChineseSubs, Free: in.Free, Groups: encodeList(groups),
+		Remux: in.Remux, HDR: in.HDR, ChineseSubs: in.ChineseSubs, Free: in.Free, DolbyVision: in.DolbyVision, Groups: encodeList(groups),
 		MinSizeGB: in.MinSizeGB, MaxSizeGB: in.MaxSizeGB, MinSeeders: in.MinSeeders, ExcludeHR: in.ExcludeHR,
 	}, nil
 }
@@ -489,6 +504,8 @@ type SubscriptionDetail struct {
 	SubscriptionView
 	// TorrentList 是下载过的种子，带上每个文件整理、刮削得怎样（见 torrents.go）
 	TorrentList []TorrentView `json:"torrent_list"`
+	// Forecast 是按前几集的发布时间算的预测（按播出时间搜索的追剧，攒够了样本时才有，见 forecast.go）
+	Forecast []ForecastView `json:"forecast,omitempty"`
 }
 
 func (in SubscriptionInput) check(s *Service, ctx context.Context) error {
@@ -821,6 +838,16 @@ func (s *Service) UpdateSubscription(ctx context.Context, id uint, in Subscripti
 	if err = s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", id).Updates(upd).Error; err != nil {
 		return nil, fmt.Errorf("保存订阅失败: %w", err)
 	}
+	// 选了剧集组：不再跨季接着编号（剧集组自己换算季集），集号规则上的勾去掉，照普通的集号偏移算（没去掉时也一样算，见 mapEpisodes）
+	crossCleared := false
+	if g, _ := upd["episode_group_id"].(string); g != "" {
+		res := s.cfg.DB.WithContext(ctx).Model(&models.MediaEpisodeRule{}).Where("subscription_id = ? AND cross_season = ?", id, true).
+			Update("cross_season", false)
+		if res.Error != nil {
+			s.cfg.Logger.Warnf("[订阅] 「%s」选了剧集组，去掉集号规则的跨季接着编号失败: %v", row.Title, res.Error)
+		}
+		crossCleared = res.Error == nil && res.RowsAffected > 0
+	}
 	if row, err = s.subRow(ctx, id); err != nil || !followChanged {
 		return &row, err
 	}
@@ -832,14 +859,24 @@ func (s *Service) UpdateSubscription(ctx context.Context, id uint, in Subscripti
 		s.mu.Unlock()
 	}
 	if !searchSoon && row.Status == models.MediaSubActive {
-		s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", id).
-			Update("next_search_at", s.nextSearch(&row, set, lg, s.cfg.Now()))
+		now := s.cfg.Now()
+		plan := map[string]any{"next_search_at": s.nextSearch(&row, set, s.withForecast(ctx, &row, lg), now)}
+		if row.ScheduleKind == models.MediaScheduleAirtime {
+			plan["airtime_plan_at"] = now
+		}
+		if err = s.currentSearchPlan(ctx, &row).Updates(plan).Error; err != nil {
+			return nil, fmt.Errorf("保存订阅排期失败: %w", err)
+		}
 	}
 	if row, err = s.subRow(ctx, id); err != nil {
 		return &row, err
 	}
 	// 运行记录里看得到什么时候改了怎么搜
-	s.manualRun(ctx, &row, "改了设置："+describe(&row))
+	msg := "改了设置：" + describe(&row)
+	if crossCleared {
+		msg += "；选了剧集组，集号规则不再跨季接着编号（照普通的集号偏移算）"
+	}
+	s.manualRun(ctx, &row, msg)
 	row, err = s.subRow(ctx, id)
 	return &row, err
 }
@@ -864,7 +901,7 @@ func (s *Service) SetStatus(ctx context.Context, id uint, status string) (*model
 	if status == models.MediaSubActive && row.Status != models.MediaSubActive {
 		upd["next_search_at"] = s.cfg.Now()
 	}
-	if err = s.cfg.DB.WithContext(ctx).Model(&models.MediaSubscription{}).Where("id = ?", id).Updates(upd).Error; err != nil {
+	if err = s.saveStatus(ctx, id, upd); err != nil {
 		return nil, fmt.Errorf("保存订阅失败: %w", err)
 	}
 	row, err = s.subRow(ctx, id)
@@ -880,7 +917,7 @@ func (s *Service) DeleteSubscription(ctx context.Context, id uint) error {
 		if err := tx.Where("subscription_id = ?", id).Delete(&models.MediaSubscriptionTorrent{}).Error; err != nil {
 			return fmt.Errorf("删除订阅的种子记录失败: %w", err)
 		}
-		for _, m := range []any{&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}} {
+		for _, m := range []any{&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{}, &models.MediaReleaseSample{}} {
 			if err := tx.Where("subscription_id = ?", id).Delete(m).Error; err != nil {
 				return fmt.Errorf("删除追剧的台账与记录失败: %w", err)
 			}
@@ -969,6 +1006,9 @@ func (s *Service) Subscription(ctx context.Context, id uint) (*SubscriptionDetai
 	d := &SubscriptionDetail{SubscriptionView: v, TorrentList: views}
 	if p, err := s.progress(ctx, &row, true); err == nil {
 		d.Progress = p
+	}
+	if fc := s.forecastFor(ctx, &row); len(fc) > 0 {
+		d.Forecast = forecastViews(fc)
 	}
 	return d, nil
 }

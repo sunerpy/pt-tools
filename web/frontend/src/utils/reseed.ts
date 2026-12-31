@@ -1,5 +1,6 @@
 import type {
   ReseedAttempt,
+  ReseedPushSource,
   ReseedCurrentRun,
   ReseedIYUUCalls,
   ReseedIYUUEndpoint,
@@ -26,6 +27,8 @@ const RECORD_RESULT: Record<ReseedRecordResult, { label: string; tone: Tone }> =
   // 站点上删了这个种子（IYUU 的索引里还有）：不是失败，不再尝试
   gone: { label: "站点已删除", tone: "neutral" },
   missing: { label: "任务已删除", tone: "neutral" },
+  // 推送前辅种（#933）：在等文件相同的原种子下完
+  waiting: { label: "等原种子下完", tone: "info" },
 };
 
 /** 记录列表按结果筛选的选项（与服务端的结果分组相同） */
@@ -37,7 +40,30 @@ export const RECORD_RESULT_OPTIONS: { label: string; value: ReseedRecordResult }
   { label: "已取消", value: "canceled" },
   { label: "站点已删除", value: "gone" },
   { label: "任务已删除", value: "missing" },
+  { label: "等原种子下完", value: "waiting" },
 ];
+
+/** 推送前辅种（#933）能参与的入口（与服务端的 models.ReseedPushSources 一致） */
+export const PUSH_SOURCES: { label: string; value: ReseedPushSource }[] = [
+  { label: "RSS 订阅", value: "rss" },
+  { label: "等免费", value: "free_watch" },
+  { label: "订阅", value: "subscribe" },
+  { label: "刷流（只查不辅种）", value: "brush" },
+  { label: "手动推送（先问）", value: "manual" },
+];
+
+/** 记录来源的筛选选项 */
+export const RECORD_ORIGIN_OPTIONS: { label: string; value: "iyuu" | "push" }[] = [
+  { label: "IYUU", value: "iyuu" },
+  { label: "推送前辅种", value: "push" },
+];
+
+/** 记录的来源：空是 IYUU；推送前辅种写哪个入口 */
+export function reseedRecordOrigin(origin: string | undefined): string {
+  if (!origin) return "IYUU";
+  const src = PUSH_SOURCES.find((p) => p.value === origin);
+  return `推送前 · ${src?.label ?? origin}`;
+}
 
 /** 一条辅种记录的结果；任务还没结束的写任务现在走到哪一步 */
 export function reseedRecordResult(r: Pick<ReseedRecord, "result" | "job_state">): {
@@ -178,7 +204,8 @@ export function reseedAttemptResult(
     case "gone":
       return { label: "站点已删除", tone: "neutral" };
     case "active":
-      return { label: "已有任务", tone: "neutral" };
+      // 下载、核对过以后跳过：已有进行中的任务，或者原种子正在转移、刚删掉、确认不了还在（原因见这一行的说明）
+      return { label: "核对后跳过", tone: "neutral" };
     case "interrupted":
       return { label: "被打断", tone: "neutral" };
   }
@@ -233,7 +260,7 @@ export function reseedStatsFailed(c: ReseedStatsCounts): number {
   return c.failed + c.rolled_back + c.job_failed;
 }
 
-/** 跳过的总数：下载以前就跳过的，加上「已有进行中的任务」 */
+/** 跳过的总数：下载以前就跳过的，加上「核对以后跳过」 */
 export function reseedStatsSkipped(c: ReseedStatsCounts): number {
   return c.skip_present + c.skip_tried + c.skip_daily_limit + c.skip_not_selected + c.active;
 }

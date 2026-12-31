@@ -44,6 +44,8 @@ import (
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/serverchan"
 	telegramadapter "github.com/sunerpy/pt-tools/internal/notify/adapter/telegram"
 	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecom"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomaibot"
+	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 )
 
 var (
@@ -107,6 +109,8 @@ var webCmd = &cobra.Command{
 				Repo:     userInfoRepo,
 				CacheTTL: 5 * time.Minute,
 				Logger:   global.GetLogger(),
+				// 分享率保护按每次保存的用户信息写样本、评估（保护在下面 wireRatioGuard 装上以前什么也不做）
+				OnSaved: ratioGuardOnSaved,
 			})
 			web.InitUserInfoService(userInfoService)
 			global.GetSlogger().Info("UserInfoService 初始化成功")
@@ -140,7 +144,7 @@ var webCmd = &cobra.Command{
 							APIKey:  siteConfig.APIKey,
 							Passkey: siteConfig.Passkey,
 						},
-						siteConfig.APIUrl,
+						siteConfig.RequestBaseURL(),
 					)
 					if createErr != nil {
 						global.GetSlogger().Warnf("创建站点 %s 失败: %v", siteGroup, createErr)
@@ -244,6 +248,8 @@ var webCmd = &cobra.Command{
 		}
 
 		monitorNotifier := wireLoginReminderMonitor(mgr, store, siteRegistry, bs, userInfoService)
+		// 分享率保护要在刷流、RSS、等免费等入口开始加种以前装上（RSS 任务的自动启动在后面才派发）
+		ratioGuard := wireRatioGuard(mgr, store, userInfoService, monitorNotifier)
 		wireBrushMonitor(mgr, userInfoService)
 		wireTransferWorker(mgr, userInfoService)
 		wireReseedWorker(mgr, userInfoService, store, monitorNotifier)
@@ -252,6 +258,7 @@ var webCmd = &cobra.Command{
 		wireFreeWatchWorker(mgr, store, monitorNotifier)
 
 		srv := web.NewServer(store, mgr)
+		srv.SetRatioGuard(ratioGuard)
 		mediaSvc := newMediaService(store)
 		srv.SetMediaService(mediaSvc)
 		organizer := newOrganizeService(store, mgr, mediaSvc, monitorNotifier, userInfoService)
@@ -713,11 +720,12 @@ func bootstrapChatOps(
 	chain.SetLogf(log.Warnf)
 	chain.SetTemplates(liveManager.templates)
 
-	channels, err := initEnabledChannels(ctx, db, registry, chain.Process, log)
+	// 企业微信智能机器人只能推送到给它发过消息的会话：会话名单存在 app_meta 表里，重启以后照样认得
+	wecomaibot.SetChatStore(wecomaibot.NewAppMetaStore(db))
+	channels, err := liveManager.initEnabledChannels(ctx, db, registry, chain.Process, log, nil)
 	if err != nil {
 		return nil, fmt.Errorf("初始化通知通道失败: %w", err)
 	}
-	liveManager.SetChannels(channels)
 
 	deps := &web.ChatOpsDeps{
 		NotificationSvc: notifSvc,
@@ -725,6 +733,7 @@ func bootstrapChatOps(
 		AuditSvc:        auditSvc,
 		TemplateSvc:     templateSvc,
 		FeishuRegister:  feishuapp.RegisterApp,
+		WeComRegister:   wecomaibot.RegisterBot,
 	}
 
 	return &chatopsBootstrap{
@@ -741,12 +750,13 @@ func bootstrapChatOps(
 // initEnabledChannels iterates enabled NotificationConf rows, calls Init, and
 // wires the inbound handler. Per-channel error is logged and skipped so a
 // misconfigured channel cannot block boot.
-func initEnabledChannels(
+func (m *liveNotifyManager) initEnabledChannels(
 	ctx context.Context,
 	db *gorm.DB,
 	registry *notify.Registry,
 	inbound notify.InboundHandler,
 	log loggerLike,
+	callbackActions telegramadapter.CallbackActionHandler,
 ) (map[uint]notify.Channel, error) {
 	out := make(map[uint]notify.Channel)
 
@@ -755,6 +765,8 @@ func initEnabledChannels(
 		return out, fmt.Errorf("查询启用的通知通道失败: %w", err)
 	}
 
+	// 清空管理器自己的通道表，不对外共享正在构造的 out。
+	m.SetChannels(nil)
 	for i := range confs {
 		conf := confs[i]
 		ch, makeErr := registry.Make(conf.ChannelType)
@@ -776,13 +788,47 @@ func initEnabledChannels(
 			log.Warnf("ChatOps 通道初始化失败 conf_id=%d type=%s: %v", conf.ID, conf.ChannelType, err)
 			continue
 		}
-		if ch.SupportsInbound() && inbound != nil {
-			ch.OnInbound(inbound)
+		if callbackActions != nil {
+			if setter, ok := ch.(interface {
+				SetCallbackActionHandler(telegramadapter.CallbackActionHandler)
+			}); ok {
+				setter.SetCallbackActionHandler(callbackActions)
+			}
 		}
 		out[conf.ID] = ch
+		// OnInbound 可能立即接手排队命令并同步回复。每个实例先让回复可达，
+		// 随即接通入站，不让已经监听的 QQ 和 Telegram 等后续通道的 Init。
+		m.mu.Lock()
+		m.channels[conf.ID] = ch
+		m.mu.Unlock()
+		if inbound != nil && ch.SupportsInbound() {
+			// 在发布前已撤销的旧配置由此补查，发布后撤销则直接作用于这个实例。
+			if receiver, ok := ch.(notify.CallbackRevoker); ok && !currentCallbackConfig(ctx, db, &confs[i]) {
+				receiver.RevokeCallback()
+				log.Warnf("ChatOps 通道配置已改变或无法核实，跳过回调登记 conf_id=%d", conf.ID)
+				continue
+			}
+			ch.OnInbound(inbound)
+		}
 		log.Infof("ChatOps 通道已就绪 conf_id=%d type=%s name=%s", conf.ID, conf.ChannelType, conf.Name)
 	}
 	return out, nil
+}
+
+// 仅在启用回调前核对入库的配置快照。密文只在内存里比较，不带入 SQL 日志。
+func currentCallbackConfig(ctx context.Context, db *gorm.DB, row *models.NotificationConf) bool {
+	for range 2 {
+		var current models.NotificationConf
+		res := db.WithContext(ctx).Select("config_json").
+			Where("id = ? AND channel_type = ? AND enabled = ?", row.ID, row.ChannelType, true).Limit(1).Find(&current)
+		if res.Error == nil {
+			return res.RowsAffected == 1 && current.ConfigJSON == row.ConfigJSON
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return false
 }
 
 func chatopsLogger() loggerLike {
@@ -870,7 +916,7 @@ func newLiveNotifyManager(channels map[uint]notify.Channel) *liveNotifyManager {
 
 // SetChannels 换上一张新的通道表。存的是**副本**，不是调用方传进来的那张 map。
 //
-// 这里的读者（ChannelState / Send / Reply）只拿读锁：它防得住 SetChannels 的整表替换，
+// 这里的读者（ChannelState / Send / Reply）只拿读锁：它防得住加写锁的登记与整表替换，
 // 防不住别人不拿锁地原地改同一个 map。bootstrapChatOps 曾把同一张 map 同时交给
 // chatopsBootstrap.channels 和这里，热重载又在那张 map 上原地 delete / insert ——
 // 与读者并发就是 fatal error: concurrent map read and map write。存副本之后，
@@ -881,6 +927,19 @@ func (m *liveNotifyManager) SetChannels(channels map[uint]notify.Channel) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.channels = next
+}
+
+// RevokeCallback 只撤下当前实例的接收入口。出站投递与通道关闭仍由热重载管理。
+func (m *liveNotifyManager) RevokeCallback(id uint) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	receiver, ok := m.channels[id].(notify.CallbackRevoker)
+	m.mu.RUnlock()
+	if ok {
+		receiver.RevokeCallback()
+	}
 }
 
 // ChannelState 实现 app.ChannelStater：把这一条通道的实例状态告诉上层。
@@ -979,11 +1038,12 @@ func (m *liveNotifyManager) Reply(ctx context.Context, msg notify.InboundMessage
 		targets["message_type"] = msg.MessageType
 	}
 	if err := ch.Send(ctx, notify.Notification{
-		Text:         reply.Text,
-		ChannelType:  msg.ChannelType,
-		SourceConfID: msg.SourceConfID,
-		UserID:       msg.ChannelUserID,
-		Targets:      targets,
+		Text:              reply.Text,
+		ChannelType:       msg.ChannelType,
+		SourceConfID:      msg.SourceConfID,
+		UserID:            msg.ChannelUserID,
+		Targets:           targets,
+		OriginalMessageID: msg.MessageID,
 	}); err != nil {
 		chatopsLogger().Warnf("ChatOps 回复发送失败 conf_id=%d user=%s: %v", msg.SourceConfID, msg.ChannelUserID, err)
 		return err
@@ -1103,7 +1163,7 @@ func (a *rssNotifierAdapter) NotifyFilteredItem(ctx context.Context, ev internal
 // runChatOpsChannelReloader 订阅 events.ConfigChanged{Source:"notification"}，
 // 收到事件后重建 bs.channels：先逐个 Close 旧实例（带超时避免阻塞），
 // 再调用 initEnabledChannels 从 DB 重新加载 enabled=true 的所有通道并 Init，
-// 最后重新注册 RSS callback action handler。事件冒泡式 fan-out 由 events.Publish
+// 就绪时重新注册 RSS callback action handler。事件冒泡式 fan-out 由 events.Publish
 // 保证：单条事件触发一次完整重建。
 func runChatOpsChannelReloader(
 	ctx context.Context,
@@ -1166,13 +1226,12 @@ func reloadChatOpsChannels(
 		stepCancel()
 	}
 
-	// 不在旧 map 上原地 delete / insert，而是整张换新：旧 map 此刻可能仍被别处读着。
-	// initEnabledChannels 每次都返回一张新建的 map，填好之后再一次性换上去。
+	// 不在旧 map 上原地 delete / insert，而是换成独立的新表。每个通道初始化完成就能接收和回复。
 	var inbound notify.InboundHandler
 	if bs.chain != nil {
 		inbound = bs.chain.Process
 	}
-	next, err := initEnabledChannels(ctx, db, bs.registry, inbound, log)
+	next, err := bs.manager.initEnabledChannels(ctx, db, bs.registry, inbound, log, callbackActions)
 	if err != nil {
 		// 旧实例上面已经全部关掉：换上一张空表，不能再让 manager 往已关闭的通道投递
 		empty := make(map[uint]notify.Channel)
@@ -1181,17 +1240,6 @@ func reloadChatOpsChannels(
 		return err
 	}
 
-	if callbackActions != nil {
-		for _, ch := range next {
-			if setter, ok := ch.(interface {
-				SetCallbackActionHandler(telegramadapter.CallbackActionHandler)
-			}); ok {
-				setter.SetCallbackActionHandler(callbackActions)
-			}
-		}
-	}
-
 	bs.channels = next
-	bs.manager.SetChannels(next)
 	return nil
 }

@@ -25,7 +25,7 @@ func newDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(
 		&models.SiteSetting{}, &models.SiteLoginState{}, &models.SiteAttendanceLog{}, &models.MediaTransferHistory{},
-		&models.MediaSubscription{}, &models.MediaSubscriptionEpisode{}, &models.MediaIssue{}, &models.MediaServer{},
+		&models.MediaSubscription{}, &models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaIssue{}, &models.MediaServer{},
 	))
 	return db
 }

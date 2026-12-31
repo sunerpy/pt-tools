@@ -157,9 +157,10 @@ func offerCandidates(sessions *Services, src chatops.Source, found []SubscribeCa
 		return errReply(src.ReplyLang, "保存候选失败: %v", "save candidates failed: %v", err)
 	}
 	state := string(data)
-	sessions.Sessions.Set(src.ChannelType, src.ChannelConfID, src.ChannelUserID, chatops.SessionState{
-		Step: step,
-		Data: state,
+	sessions.Sessions.SetFor(src, chatops.SessionState{
+		AdminOnly: true,
+		Step:      step,
+		Data:      state,
 		Handler: func(ctx context.Context, args []string, fsrc chatops.Source) (chatops.Reply, error) {
 			return pick(ctx, args, fsrc, state)
 		},

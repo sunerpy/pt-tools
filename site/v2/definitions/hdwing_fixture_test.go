@@ -216,7 +216,9 @@ var hdwingIndexFixture = hdwingPage("首页", `<div class="indexbox"><div class=
 <tr><td><a href="details.php?id=200201&amp;hit=1">Demo.Hot.2018.1080p.BluRay.x264-DEMO<span class="sp_state_placeholder" id="200201"></span></a></td><td class="center color">37</td><td class="center">1</td></tr></table>
 </div></div>`)
 
-// 个人页：「传输」一格是分享率、上传量与下载量（括号里是本月的）；等级是图片的 title；当前 IP、客户端换成了示例地址
+// 个人页：「传输」一格是分享率、上传量与下载量（括号里是本月的）；等级是图片的 title；当前 IP、客户端换成了示例地址。
+// 「当前做种」一格在展开链接后面写着做种数与总体积（issue #1076 报告人 2026-12-28 采的页面：「　(55个种子，共计1.065 TB)」，
+// 「发布种子」一格同样写法），这里换成了示例值
 var hdwingUserdetailsFixture = hdwingPage("用户详情", `<div class="noraml_box" style="width:auto !important;">
 <h2><span class="nowrap"><b>demo</b><img class="starbig" src="pic/trans.gif" alt="Donor" style="margin-left: 4pt" /></span><img src="pic/flag/china.gif" alt="中国" style="margin-left: 8pt" /></h2>
 <table class="normal_tab" cellspacing="0" cellpadding="5">
@@ -234,7 +236,8 @@ var hdwingUserdetailsFixture = hdwingPage("用户详情", `<div class="noraml_bo
 <tr><td width="100" class="rowhead">魔力值</td><td class="rowfollow">12345.6</td></tr>
 <tr><td width="100" class="rowhead">做种积分</td><td class="rowfollow">0.0</td></tr>
 <tr><td width="100" class="rowhead">任务</td><td class="rowfollow">当前考核任务名称：新手任务一(Newbie task 1)<br />上传↑35.00 GB:当前1.25 TB，已完成<br /></td></tr>
-<tr><td width="100" class="rowhead">当前做种</td><td class="rowfollow"><a href="javascript: getusertorrentlistajax('10001', 'seeding', 'ka1'); klappe_news('a1')"><u>[显示/隐藏]</u></a><div id="ka1" style="display: none;"></div></td></tr>
+<tr><td width="100" class="rowhead">发布种子</td><td class="rowfollow"><a href="javascript: getusertorrentlistajax('10001', 'uploaded', 'ka'); klappe_news('a')"><u>[显示/隐藏]</u></a>　(0个种子，共计0.00 KB)<div id="ka" style="display: none;"></div></td></tr>
+<tr><td width="100" class="rowhead">当前做种</td><td class="rowfollow"><a href="javascript: getusertorrentlistajax('10001', 'seeding', 'ka1'); klappe_news('a1')"><u>[显示/隐藏]</u></a>　(128个种子，共计1.250 TB)<div id="ka1" style="display: none;"></div></td></tr>
 </table></div>`)
 
 // 魔力值页：捐赠者的那句前面先写不算捐赠加成的时魔，要取的是「你当前每小时能获取」；商店里还留着「消除H&R」一项
@@ -350,8 +353,8 @@ func testHDWinGSearch(t *testing.T) {
 	assert.Equal(t, "电影Movie(1080p)", sticky.Category)
 	assert.Equal(t, v2.DiscountNone, sticky.DiscountLevel, "置顶不是优惠")
 	assert.True(t, sticky.DiscountEndTime.IsZero())
-	// 发布时间取 span 的 title；与别的 NexusPHP 站一样按 UTC 记
-	assert.Equal(t, time.Date(2026, 11, 13, 15, 11, 50, 0, time.UTC).Unix(), sticky.UploadedAt)
+	// 发布时间取 span 的 title，按站点时区解析
+	assert.Equal(t, time.Date(2026, 11, 13, 15, 11, 50, 0, v2.CSTLocation).Unix(), sticky.UploadedAt)
 	assert.Equal(t, "/api/site/hdwing/torrent/200101/download", sticky.DownloadURL)
 	assert.Equal(t, hs.URL+"/details.php?id=200101&hit=1", sticky.URL)
 
@@ -449,8 +452,9 @@ func testHDWinGUserInfo(t *testing.T) {
 			"ratio":        "2.5",
 			"levelName":    "客串龙套(Power User)",
 			"seedingBonus": "0",
-			"joinTime":     "1740875400", // 2025-03-02 08:30:00 +0800
-			"lastAccessAt": "1794964530", // 2026-11-18 09:15:30 +0800（「最近动向」，不是 Tracker 的时间）
+			"joinTime":     "1740875400",    // 2025-03-02 08:30:00 +0800
+			"lastAccessAt": "1794964530",    // 2026-11-18 09:15:30 +0800（「最近动向」，不是 Tracker 的时间）
+			"seedingSize":  "1374389534720", // 「当前做种」一格的「共计1.250 TB」，不是「发布种子」的 0.00 KB
 		}},
 		{"mybonus", hdwingBonusFixture, map[string]string{
 			"bonusPerHour": "16.5", // 「你当前每小时能获取」，不是前面不算捐赠加成的 8.250
@@ -470,13 +474,14 @@ func testHDWinGUserInfo(t *testing.T) {
 
 // 走 GetUserInfo 全流程：首页取 ID、用户名、魔力值与做种数，个人页按 ID 取流量、等级与时间，魔力值页取时魔。
 // 首页的「热门」里也有优惠占位：取用户信息不补优惠状态，不发 ajax_promotion.php。
-// 做种列表没核实（个人页由页面脚本另取）：测试服务器没有 getusertorrentlistajax.php，做种体积不取、也不算失败。
+// 做种体积取个人页「当前做种」一格写的总数，不再请求站点没有的 getusertorrentlistajax.php。
 func TestHDWinG_GetUserInfo(t *testing.T) {
 	def := getHDWinGDef(t)
 	hs := newHDWinGServer(t, map[string]string{
-		"/index.php":       hdwingIndexFixture,
-		"/userdetails.php": hdwingUserdetailsFixture,
-		"/mybonus.php":     hdwingBonusFixture,
+		"/index.php":                  hdwingIndexFixture,
+		"/userdetails.php":            hdwingUserdetailsFixture,
+		"/mybonus.php":                hdwingBonusFixture,
+		"/getusertorrentlistajax.php": `<b>1</b> 条记录 | 总大小：9.99 GB`,
 	}, hdwingSearchPromotions(t))
 
 	info, err := hs.site(t).GetUserInfo(context.Background())
@@ -486,6 +491,7 @@ func TestHDWinG_GetUserInfo(t *testing.T) {
 	defer hs.mu.Unlock()
 	assert.Equal(t, []string{"id=10001"}, hs.queries["/userdetails.php"])
 	assert.Len(t, hs.queries["/mybonus.php"], 1)
+	assert.Empty(t, hs.queries["/getusertorrentlistajax.php"], "做种体积在个人页上，不请求做种列表")
 	assert.Zero(t, hs.promoCalls)
 	assert.Equal(t, "c_secure_pass=demo", hs.cookies["/userdetails.php"])
 
@@ -504,7 +510,7 @@ func TestHDWinG_GetUserInfo(t *testing.T) {
 	assert.Equal(t, time.Date(2025, 3, 2, 8, 30, 0, 0, cst).Unix(), info.JoinDate)
 	assert.Equal(t, time.Date(2026, 11, 18, 9, 15, 30, 0, cst).Unix(), info.LastAccess)
 	assert.Zero(t, info.TrueUploaded, "站点没有实际上传量")
-	assert.Zero(t, info.SeederSize)
+	assert.Equal(t, int64(1.25*1024*1024*1024*1024), info.SeederSize)
 	assert.Zero(t, info.HnRUnsatisfied)
 
 	// 保号探测：NexusPHP 的分类按个人页「最近动向」记最近访问，不用探测时间兜底
@@ -513,6 +519,25 @@ func TestHDWinG_GetUserInfo(t *testing.T) {
 	require.Equal(t, sitelogin.OK, probe.Status, probe.Diagnostic)
 	require.NotNil(t, probe.LastAccessAt)
 	assert.Equal(t, time.Date(2026, 11, 18, 9, 15, 30, 0, cst).Unix(), probe.LastAccessAt.Unix())
+}
+
+// 站点改了个人页、「当前做种」一格认不出总体积，而首页说在做种：做种体积按没取到算（保存时沿用上一次的），不记成 0
+func TestHDWinG_GetUserInfoSeedingSizeMissing(t *testing.T) {
+	userdetails := strings.Replace(hdwingUserdetailsFixture, "　(128个种子，共计1.250 TB)", "", 1)
+	require.NotEqual(t, hdwingUserdetailsFixture, userdetails)
+	hs := newHDWinGServer(t, map[string]string{
+		"/index.php":       hdwingIndexFixture,
+		"/userdetails.php": userdetails,
+		"/mybonus.php":     hdwingBonusFixture,
+	}, hdwingSearchPromotions(t))
+
+	info, err := hs.site(t).GetUserInfo(context.Background())
+	var partial *v2.PartialUserInfoError
+	require.ErrorAs(t, err, &partial)
+	assert.Equal(t, []string{"seederSize"}, partial.Missing)
+	assert.Equal(t, 128, info.Seeding)
+	assert.Zero(t, info.SeederSize)
+	assert.Equal(t, int64(1.25*1024*1024*1024*1024), info.Uploaded, "别的字段照常取")
 }
 
 // Cookie 失效时站点回的页面没采到（PT-depiler 记的是「阻断页面」）；标准的登录页照样认成会话过期，不当成取到了空的用户信息

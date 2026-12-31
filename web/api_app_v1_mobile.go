@@ -134,6 +134,8 @@ func (s *Server) appBrushPreview(w http.ResponseWriter, r *http.Request) {
 	if !appDecode(w, r, &in) {
 		return
 	}
+	// 和保存（appBrushChange）一样，null 是不改：不然预览写着清空，按预览确认后保存的却是保留
+	dropNullValues(in.Values)
 	out, err := s.ConfigPreview(r.Context(), "brush_tasks", in)
 	if err != nil {
 		configWriteError(w, err)
@@ -175,11 +177,7 @@ func (s *Server) appBrushChange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for key, value := range in.Values {
-		if value == nil {
-			delete(in.Values, key)
-		}
-	}
+	dropNullValues(in.Values)
 	appSetAuditArgs(r, map[string]any{"resource": "brush_tasks", "op": in.Op, "id": in.ID})
 	out, err := s.ConfigApply(r.Context(), "brush_tasks", in)
 	if err != nil {
@@ -258,4 +256,13 @@ func appBrushConfigView(item map[string]any) map[string]any {
 		}
 	}
 	return out
+}
+
+// dropNullValues 去掉值为 null 的项：App 的刷流写入里 null 是「不改」（通用的配置网关里 null 是清空）。
+func dropNullValues(values map[string]any) {
+	for key, value := range values {
+		if value == nil {
+			delete(values, key)
+		}
+	}
 }

@@ -24,7 +24,7 @@ export type FacetKey =
 export interface FacetRecord {
   meta?: MediaMeta;
   free: boolean;
-  hr: boolean;
+  hr: boolean | undefined;
   /** 站点给的优惠（FREE、PERCENT_50……） */
   discount?: string;
   site: string;
@@ -142,7 +142,7 @@ export function facetValues(r: FacetRecord, key: FacetKey): string[] {
       if (m.chinese_subs) out.push("subs");
       if (r.free) out.push("free");
       if (isHalf(r.discount)) out.push("half");
-      if (!r.hr) out.push("nohr");
+      if (r.hr === false) out.push("nohr");
       return out;
     }
   }

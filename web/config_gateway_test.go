@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/sunerpy/pt-tools/internal/app"
 	"github.com/sunerpy/pt-tools/internal/crypto"
 	"github.com/sunerpy/pt-tools/internal/notify"
+	_ "github.com/sunerpy/pt-tools/internal/notify/adapter/wecomaibot"
+	"github.com/sunerpy/pt-tools/internal/notify/adapter/wecomapp"
 	"github.com/sunerpy/pt-tools/models"
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
@@ -337,6 +340,85 @@ func TestConfigNotifyChannels_FeishuApp(t *testing.T) {
 		assert.Contains(t, hint, typ)
 	}
 	assert.NotContains(t, hint, "qq、", "提示要写注册表里的真实 ID")
+}
+
+// 企业微信自建应用：Secret、Token、EncodingAESKey、代理与回调地址的随机段只写不读；随机段只由 pt-tools 生成，经网关写进来的不认。
+func TestConfigNotifyChannels_WeComApp(t *testing.T) {
+	e := newConfigEnv(t)
+	ctx := context.Background()
+	const forged = "Forged-callback-key_0123456789abcdefghijklm"
+	res, err := e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "add", Values: map[string]any{
+		"channel_type": "wecom_app", "name": "企业微信", "enabled": true,
+		"config": map[string]any{
+			"corp_id": "ww0123456789abcdef", "agent_id": 1000002, "secret": "gw-wecom-secret-value",
+			"to_user": "zhangsan", "admin_users": []any{"zhangsan"}, "proxy_url": "http://user:pw@proxy:3128",
+			"receive_enabled": true, "token": "QDG6eK", "encoding_aes_key": "jWmYm7qr5nMoAUwZRjGtBxmz3KA1tkAj3ykkR6q2B2C",
+			"callback_key": forged,
+		},
+	}})
+	require.NoError(t, err)
+	for _, k := range []string{"secret", "token", "encoding_aes_key", "proxy_url", "callback_key"} {
+		assert.Equal(t, ConfigSecretSet, res.Item["config."+k], k)
+	}
+	assert.Equal(t, "ww0123456789abcdef", res.Item["config.corp_id"])
+	assert.Equal(t, "1000002", fmt.Sprint(res.Item["config.agent_id"]))
+	assert.Equal(t, "zhangsan", res.Item["config.to_user"])
+	assert.NotContains(t, configJSON(t, res), "gw-wecom-secret-value")
+	cfg := e.channelConfig(t, res.ID)
+	assert.Equal(t, "gw-wecom-secret-value", cfg["secret"])
+	key, _ := cfg["callback_key"].(string)
+	assert.Regexp(t, `^[A-Za-z0-9_-]{43}$`, key)
+	assert.NotEqual(t, forged, key, "随机段只由 pt-tools 生成")
+
+	// 重新生成回调地址：给 regenerate_callback=true，随机段换新、仍然只写不读，标记不存进配置
+	res, err = e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "update", ID: res.ID, Values: map[string]any{
+		"config." + wecomapp.RegenerateCallback: true,
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, ConfigSecretSet, res.Item["config.callback_key"])
+	_, shown := res.Item["config."+wecomapp.RegenerateCallback]
+	assert.False(t, shown)
+	cfg = e.channelConfig(t, res.ID)
+	next, _ := cfg["callback_key"].(string)
+	assert.Regexp(t, `^[A-Za-z0-9_-]{43}$`, next)
+	assert.NotEqual(t, key, next)
+	assert.NotContains(t, cfg, wecomapp.RegenerateCallback)
+	assert.Equal(t, "gw-wecom-secret-value", cfg["secret"], "别的配置不动")
+
+	hint := e.srv.configNotifyChannelsResource().Hints["channel_type"]
+	assert.Contains(t, hint, "wecom_app")
+	assert.Contains(t, hint, wecomapp.RegenerateCallback)
+}
+
+// 企业微信智能机器人：Secret 与代理只写不读；Bot ID、默认会话与名单照常读出；channel_type 的提示里有它。
+// 它的适配器只由 cmd 导入，本文件另外导入了一次，保存前的检查才认得它。
+func TestConfigNotifyChannels_WeComAIBot(t *testing.T) {
+	e := newConfigEnv(t)
+	ctx := context.Background()
+	res, err := e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "add", Values: map[string]any{
+		"channel_type": "wecom_aibot", "name": "智能机器人", "enabled": true,
+		"config": map[string]any{
+			"bot_id": "aibBOT01", "secret": "gw-aibot-secret-value", "default_chat_id": "ZhangSan",
+			"admin_users": []any{"ZhangSan"}, "proxy_url": "socks5://user:pw@proxy:1080",
+		},
+	}})
+	require.NoError(t, err)
+	for _, k := range []string{"secret", "proxy_url"} {
+		assert.Equal(t, ConfigSecretSet, res.Item["config."+k], k)
+	}
+	assert.Equal(t, "aibBOT01", res.Item["config.bot_id"])
+	assert.Equal(t, "ZhangSan", res.Item["config.default_chat_id"])
+	assert.NotContains(t, configJSON(t, res), "gw-aibot-secret-value")
+	cfg := e.channelConfig(t, res.ID)
+	assert.Equal(t, "gw-aibot-secret-value", cfg["secret"])
+
+	_, err = e.srv.ConfigApply(ctx, "notify_channels", ConfigChange{Op: "add", Values: map[string]any{
+		"channel_type": "wecom_aibot", "name": "缺 Secret", "config": map[string]any{"bot_id": "aibBOT02"},
+	}})
+	require.Error(t, err, "保存前按适配器的规则检查")
+
+	hint := e.srv.configNotifyChannelsResource().Hints["channel_type"]
+	assert.Contains(t, hint, "wecom_aibot")
 }
 
 // channelConfig 读通知通道解密以后的配置。

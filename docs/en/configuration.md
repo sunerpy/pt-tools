@@ -94,6 +94,8 @@ Notes:
 - Set both `HTTP_PROXY` and `HTTPS_PROXY`.
 - When neither `HTTP_PROXY` nor `HTTPS_PROXY` is set, site access and downloader connections fall back to `ALL_PROXY`. Fetching RSS feeds and the Telegram channel currently read only `HTTP_PROXY`/`HTTPS_PROXY`, so set those two when they need a proxy (a Telegram channel can also have its own proxy URL).
 - The Feishu app bot reads only `HTTPS_PROXY` and `NO_PROXY` (every Feishu address is https), and its long connection needs an `http://` or `socks5://` proxy; a channel can also have its own proxy URL. When the bot is created with a QR code the channel does not exist yet, so the requests that create the app follow only the two environment variables. See [the Feishu app bot's proxy settings](guide/chatops-feishu.md#11-proxy).
+- The WeCom self-built app reads only `HTTPS_PROXY` and `NO_PROXY`; a channel can also have its own proxy address (`http://`, `https://` or `socks5://`) so its requests leave through a proxy with a fixed IP; see [Trusted IPs and a fixed outbound address](guide/notify-channels.md#trusted-ips-and-a-fixed-outbound-address).
+- The WeCom AI bot's long connection reads only `HTTPS_PROXY` and `NO_PROXY`, and the proxy has to be `http://` or `socks5://`; a channel can also have its own proxy address.
 - In 0.48.0, torrent files that RSS tasks download bypassed the proxy; from 1.0 on they follow these variables the same way site access does, `ALL_PROXY` included.
 - `NO_PROXY` is useful for local addresses: it keeps requests to local services and the LAN off the proxy.
 - Once the site proxy in Global settings is on, site requests no longer read these variables; see the previous section.
@@ -139,6 +141,7 @@ These options are on the System → Global settings (系统 → 全局设置) pa
 | **Minimum free time in minutes (最短免费时间（分钟）)**     | Torrents with less freeleech time left than this are skipped                                                                                 | 30          | 20-60 minutes                    |
 | **Start RSS tasks automatically (自动启动 RSS 任务)**       | Whether RSS tasks run when the program starts, including after a container restart; see the next section                                     | No          | Yes                              |
 | **Site proxy (站点代理)**                                   | Sends the selected sites through a proxy and takes effect when you save; see [Site proxy in Global settings](#site-proxy-in-global-settings) | Off         | On when a site cannot be reached |
+| **Ratio guard (分享率保护)**                                | Stops new downloads and pauses downloading torrents for a site whose billed download looks wrong; see [Ratio guard](guide/ratio-guard.md)    | On          | Keep it on                       |
 
 ### Starting and stopping RSS tasks
 
@@ -230,7 +233,7 @@ Path: /data/downloads/music     Alias: Music     Default: No
 
 ## RSS subscriptions
 
-RSS subscriptions are the core of pt-tools. A feed is added on the RSS subscriptions (RSS 订阅) tab of a site's page, with these fields:
+RSS subscriptions are optional: they download from a feed by your rules and can also be used for brushing. A feed is added on the RSS subscriptions (RSS 订阅) tab of a site's page, with these fields:
 
 | Field                                                 | Meaning                             | Required | Example                     |
 | ----------------------------------------------------- | ----------------------------------- | -------- | --------------------------- |
@@ -252,7 +255,7 @@ RSS subscriptions are the core of pt-tools. A feed is added on the RSS subscript
 | **Following a series**      | 10-15 minutes      | Depends                        |
 | **Grabbing new releases**   | 5-10 minutes       | Do nothing                     |
 
-The full RSS guide is in [RSS subscriptions](guide/rss-subscription.md).
+Everyday ratio building in this table means brushing through RSS; for brushing alone, [brush tasks](guide/brush.md), which need no RSS, are recommended. The full RSS guide is in [RSS subscriptions](guide/rss-subscription.md).
 
 ## Where data is kept
 
@@ -396,21 +399,19 @@ services:
 
 **Setup 1: ratio building only**
 
-- RSS interval: 15-30 minutes
-- Download freeleech torrents only
-- Set Unfinished when freeleech ends (免费结束时没下完) to Pause (or Delete)
-- Set Maximum torrent size (最大种子大小（GB）)
+- Use [brush tasks](guide/brush.md): choose a site and a downloader; the entry conditions take Free and 2x free torrents by default. By default the removal rules only remove torrents still downloading when their free period ends; to remove by seeding time, ratio or average upload speed, fill those rules in. No RSS subscription is needed, and RSS tasks do not have to be started
+- Set Concurrent downloads (同时下载数), Total size (任务总体积) and Added per day (每天加入)
+- You can also brush through RSS: an RSS interval of 15-30 minutes, freeleech torrents only, Unfinished when freeleech ends (免费结束时没下完) set to Pause (or Delete), and Maximum torrent size (最大种子大小（GB）) set
 
 **Setup 2: following series as well as building ratio**
 
-- RSS interval: 10 minutes
-- Create a filter rule for the series that allows torrents that are not free
-- Create a general rule that downloads freeleech only
-- Set Unfinished when freeleech ends to Pause (or Delete)
+- Brush with a brush task, as in setup 1
+- Follow series with [Follow and subscribe](guide/media-subscribe.md); to follow them through RSS instead, use an RSS interval of 10 minutes and create a filter rule for the series that allows torrents that are not free
+- Set Unfinished when freeleech ends on the RSS subscriptions to Pause (or Delete)
 
 **Setup 3: several sites**
 
-- Configure RSS separately for each site
+- Create a brush task for each site (one task covers one site), and add RSS feeds per site where you need them
 - Configure several downloaders (at home and at the office, for example)
 - Set different download folders
 - Use tags to tell the sources apart
@@ -419,6 +420,7 @@ services:
 
 Related pages:
 
+- [Seed boosting (brush tasks)](guide/brush.md)
 - [RSS subscriptions](guide/rss-subscription.md)
 - [Cookies and API keys](guide/get-cookie-apikey.md)
 - [Filter rules and TV series](guide/filter-rules-tv-series.md)

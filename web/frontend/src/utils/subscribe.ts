@@ -2,11 +2,13 @@
  * 订阅（路线图 M11）页面共用的文字与小函数：订阅状态、来源、质量档案的选项、进度、单集与种子状态。
  */
 import type {
+  DolbyVisionPref,
   EpisodeGroup,
   EpisodeRule,
   FollowSchedule,
   QualityPref,
   Subscription,
+  SubscriptionEpisode,
   SubscriptionProgress,
   SubscriptionRun,
   SubscriptionRunStep,
@@ -56,16 +58,28 @@ export function subName(s: Pick<Subscription, "title" | "year" | "media_type" | 
   return name;
 }
 
-/** 进度写成一句话：电影是已入库 / 下载中 / 还没下载；剧集是已入库几集、下载中几集、缺几集。 */
+/** 下完、等整理入库（种子在下载器里已经下完，还没有整理进媒体库；集的状态仍是下载中） */
+const DOWNLOADED_LABEL = "已下完 · 等整理入库";
+
+/**
+ * 进度写成一句话：电影是已入库 / 下载中 / 已下完、等整理入库 / 还没下载；剧集是已入库几集、下载中几集（其中下完、
+ * 等整理入库的另外写）、缺几集。
+ */
 export function progressText(kind: string, p: SubscriptionProgress | undefined): string {
   if (!p) return "";
   if (kind === "movie") {
     if (p.in_library > 0) return "已入库";
-    if (p.downloading > 0) return "下载中";
+    if (p.downloading > 0) return p.downloaded ? "已下完，等整理入库" : "下载中";
     return "还没下载";
   }
   const parts = [`已入库 ${p.in_library}/${p.total}`];
-  if (p.downloading > 0) parts.push(`下载中 ${p.downloading}`);
+  if (p.downloading > 0) {
+    parts.push(
+      p.downloaded
+        ? `下载中 ${p.downloading}（已下完 ${p.downloaded}，等整理入库）`
+        : `下载中 ${p.downloading}`,
+    );
+  }
   if (p.missing?.length) {
     // 在等锁住的版本的也算缺
     parts.push(
@@ -102,6 +116,24 @@ export function episodeState(state: string): { label: string; tone: Tone } {
   return EPISODE_STATE[state] ?? { label: state, tone: "neutral" };
 }
 
+/** 一集的标签：下载中、种子已经下完的写「已下完 · 等整理入库」，别的按状态。 */
+export function episodeLabel(
+  e: Pick<SubscriptionEpisode, "state" | "downloaded"> & { number?: number },
+): string {
+  return e.state === "downloading" && e.downloaded ? DOWNLOADED_LABEL : episodeState(e.state).label;
+}
+
+/** 列表里每一集一格：状态（定颜色）、是不是下完等整理（同色加标记）与悬停提示。 */
+export function stripCells(
+  p: SubscriptionProgress | undefined,
+): { state: string; downloaded: boolean; title: string }[] {
+  const done = new Set(p?.downloaded_episodes ?? []);
+  return (p?.states ?? []).map((state, i) => {
+    const downloaded = state === "downloading" && done.has(i + 1);
+    return { state, downloaded, title: `第 ${i + 1} 集 · ${episodeLabel({ state, downloaded })}` };
+  });
+}
+
 const TORRENT_STATUS: Record<SubscriptionTorrent["status"], { label: string; tone: Tone }> = {
   downloading: { label: "下载中", tone: "info" },
   done: { label: "已入库", tone: "ok" },
@@ -124,6 +156,24 @@ export function torrentStatus(status: string): { label: string; tone: Tone } {
   return (
     TORRENT_STATUS[status as SubscriptionTorrent["status"]] ?? { label: status, tone: "neutral" }
   );
+}
+
+/** 订阅下载的种子的状态：下载中、在下载器里已经下完的写「已下完 · 等整理入库」（同下载中的颜色）。 */
+export function subTorrentStatus(t: Pick<SubscriptionTorrent, "status" | "downloaded_at">): {
+  label: string;
+  tone: Tone;
+} {
+  if (t.status === "downloading" && t.downloaded_at)
+    return { label: DOWNLOADED_LABEL, tone: "info" };
+  return torrentStatus(t.status);
+}
+
+/**
+ * 整理按钮的字：下载中、还没有整理记录的（在下载器里下完了、等整理入库）是「整理入库」；有整理没成的文件、
+ * 7 天没下完标成了失败的是「重新整理」。
+ */
+export function organizeLabel(t: Pick<SubscriptionTorrent, "status" | "files">): string {
+  return t.status === "downloading" && !t.files?.length ? "整理入库" : "重新整理";
 }
 
 /** 种子里的集：整季、第 a–b 集、第 n 集；电影为空串。 */
@@ -156,6 +206,13 @@ export function prefLabel(v: string): string {
   return { "": "不限", prefer: "优先", require: "必须有", avoid: "不要" }[v] ?? v;
 }
 
+/** 质量档案「杜比视界」的选项。P5 只有杜比视界、没有 HDR10 兜底。 */
+export const DOLBY_VISION_OPTIONS: readonly { value: DolbyVisionPref; label: string }[] = [
+  { value: "", label: "不限" },
+  { value: "no_p5", label: "不要只有杜比视界的（P5）" },
+  { value: "avoid", label: "不要杜比视界" },
+];
+
 /** 质量档案的一句话说明：分辨率、来源、编码与几个要求。 */
 export function profileSummary(p: {
   resolutions: string[];
@@ -165,6 +222,7 @@ export function profileSummary(p: {
   hdr: string;
   chinese_subs: string;
   free: string;
+  dolby_vision?: string;
   min_size_gb: number;
   max_size_gb: number;
   exclude_hr: boolean;
@@ -181,6 +239,8 @@ export function profileSummary(p: {
   ] as const) {
     if (v) parts.push(`${name}${prefLabel(v)}`);
   }
+  if (p.dolby_vision === "no_p5") parts.push("不要 P5 杜比视界");
+  else if (p.dolby_vision === "avoid") parts.push("不要杜比视界");
   if (p.min_size_gb > 0 || p.max_size_gb > 0) {
     parts.push(`${p.min_size_gb || 0}–${p.max_size_gb || "∞"} GB`);
   }
@@ -367,12 +427,48 @@ export const RULE_MODES: readonly { value: EpisodeRule["mode"]; label: string; t
   { value: "offset", label: "集号偏移", tip: "TMDB 的集号 = 标题里的集号 + 偏移" },
 ];
 
+/** 「跨季接着编号」的说明（集号偏移、追第 2 季以后时显示）。 */
+export const CROSS_SEASON_TIP =
+  "跨季接着编号：有的组把这一季接着前面的季往下编（第 1 季 170 集，第 2 季第 1 集写成 S01E171）。偏移填 -170 并勾上：写的是前面的季的种子按偏移算作这一季的集，写成这一季的照正常编号";
+
 /** 一条集号规则写成一句话。 */
-export function ruleText(r: Pick<EpisodeRule, "mode" | "offset">): string {
-  if (r.mode === "offset") return `集号偏移 ${r.offset > 0 ? "+" : ""}${r.offset}`;
+export function ruleText(
+  r: Pick<EpisodeRule, "mode" | "offset"> & { cross_season?: boolean },
+): string {
+  if (r.mode === "offset") {
+    const text = `集号偏移 ${r.offset > 0 ? "+" : ""}${r.offset}`;
+    return r.cross_season ? `${text}（跨季接着编号）` : text;
+  }
   return RULE_MODES.find((m) => m.value === r.mode)?.label ?? r.mode;
 }
 
 export function ruleSource(source: string): string {
   return { manual: "手动", ai: "AI", auto: "自动" }[source] ?? source;
+}
+
+/** 分钟数写成「1 小时 10 分钟」「40 分钟」。 */
+function minutesText(m: number): string {
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  if (!h) return `${r} 分钟`;
+  return r ? `${h} 小时 ${r} 分钟` : `${h} 小时`;
+}
+
+/** 预测窗口相对播出时刻的写法：「播出后 40 分钟到 1 小时 10 分钟」「播出前 20 分钟到播出后 40 分钟」。 */
+function windowText(from: number, to: number): string {
+  if (from >= 0) return `播出后 ${minutesText(from)}到 ${minutesText(to)}`;
+  if (to <= 0) return `播出前 ${minutesText(-from)}到 ${minutesText(-to)}`;
+  return `播出前 ${minutesText(-from)}到播出后 ${minutesText(to)}`;
+}
+
+/** 发布时间预测的一句话：「前几集一般在播出后 40 分钟到 1 小时 10 分钟出现（4 集），那段时间每 10 分钟搜一次」。 */
+export function forecastText(f: {
+  day_index: number;
+  from_minutes: number;
+  to_minutes: number;
+  samples: number;
+  probe_minutes: number;
+}): string {
+  const who = f.day_index > 0 ? `当天第 ${f.day_index + 1} 集` : "前几集";
+  return `${who}一般在${windowText(f.from_minutes, f.to_minutes)}出现（${f.samples} 集），那段时间每 ${f.probe_minutes} 分钟搜一次`;
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,13 +24,23 @@ var attendanceUnsupported = map[string]string{
 	"tjupt":        "禁止用脚本或程序签到",
 	"audiences":    "已取消签到",
 	"iptorrents":   "没有每日签到",
+	"piggo":        "实验室接口没有签到",
 	"hdwing":       "签到入口",
+	"sjtu":         "没有找到签到入口",
+	"keepfrds":     "没有找到签到入口",
+	"52pt":         "人机验证",
+	"starspace":    "没有每日签到",
+	"ptsbao":       "签到回执",
+	"hdupt":        "签到回执",
+	"itzmx":        "没有找到签到入口",
 }
 
-// 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php。
+// 不是 NexusPHP、但驱动自己实现了签到的站点：Rousi 走站点的签到接口，HDDolby 用 Cookie 打开 attendance.php，
+// TTG 用页面脚本里的参数 POST signed.php。
 var attendanceAPISites = map[string]bool{
 	"rousipro": true,
 	"hddolby":  true,
+	"ttg":      true,
 }
 
 // 签到要过一关的站点：识别验证码或答题，要用 AI（流程见 site/v2/attendance_challenge.go）。
@@ -37,7 +48,6 @@ var attendanceChallenges = map[string]v2.AttendanceChallenge{
 	"hdsky":     v2.ChallengeHDSkyCaptcha,
 	"opencd":    v2.ChallengeOpenCDCaptcha,
 	"ptchdbits": v2.ChallengeBakaQuiz,
-	"52pt":      v2.ChallengeBakaQuiz,
 }
 
 // M1c：每个内置站点的签到配置都能解析——NexusPHP 默认 GET /attendance.php，例外站点写明原因，其他架构不支持。
@@ -51,6 +61,8 @@ func TestAttendanceDefinitions(t *testing.T) {
 			seen[def.ID] = true
 			assert.False(t, ok, def.ID)
 			assert.Contains(t, reason, want, def.ID)
+			// 每日签到汇总按 80 个字截断原因（scheduler/attendance_monitor.go 的 truncateRunes），后半句不能被截掉
+			assert.LessOrEqual(t, utf8.RuneCountInString(reason), 80, "%s 的不支持原因太长：%s", def.ID, reason)
 			continue
 		}
 		if want, listed := attendanceChallenges[def.ID]; listed {
@@ -88,6 +100,8 @@ func TestAttendanceDefinitions(t *testing.T) {
 			wantPath = "/attendance-ajax.php"
 		case "hdarea":
 			wantPath, wantMethod = "/sign_in.php?action=sign_in", http.MethodPost
+		case "hdcity":
+			wantPath = "/sign" // 改过路由：GET /sign 就签到（issue #1078）
 		}
 		assert.Equal(t, wantPath, cfg.Path, def.ID)
 		assert.Equal(t, wantMethod, cfg.Method, def.ID)

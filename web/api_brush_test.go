@@ -151,6 +151,26 @@ func TestBrushAPI_Validation(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 }
 
+// #941：「无优惠」（NONE）能保存；8 种全勾保存后读回不变（全勾就是不限）。
+func TestBrushAPI_DiscountNone(t *testing.T) {
+	_, mux, ds := newBrushServer(t)
+	all := "FREE,2XFREE,PERCENT_30,PERCENT_50,PERCENT_70,2XUP,2X50,NONE"
+	w := serveAuthed(mux, http.MethodPost, "/api/brush/tasks", brushBody("不限", ds.ID, func(m map[string]any) { m["discounts"] = all }))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created BrushTaskView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	assert.Equal(t, all, created.Discounts)
+
+	w = serveAuthed(mux, http.MethodGet, fmt.Sprintf("/api/brush/tasks/%d", created.ID), "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got BrushTaskView
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, all, got.Discounts, "保存后重新打开仍是全勾")
+
+	w = serveAuthed(mux, http.MethodPost, "/api/brush/tasks", brushBody("只收普通种", ds.ID, func(m map[string]any) { m["discounts"] = "none" }))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
 // 分区只对 M-Team：取值规整成小写、不认识的拒收；别的站点（包括从 M-Team 改成别的站点）一律存成空。
 func TestBrushAPI_Section(t *testing.T) {
 	_, mux, ds := newBrushServer(t)

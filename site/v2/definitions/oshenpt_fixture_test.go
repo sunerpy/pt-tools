@@ -289,9 +289,35 @@ func testOshenptUserInfo(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("BonusPage", func(t *testing.T) {
+		doc := FixtureDoc(t, "oshenpt_mybonus", oshenptBonusFixture)
+		assert.Equal(t, "61.207", driver.ExtractFieldValuePublic(doc, def.UserInfo.Selectors["bonusPerHour"]))
+	})
 }
 
+// mybonus.php 说明时魔的一段（数值虚构）：照 issue #1076 的样本只有基本奖励一行，合计一格 rowspan="1"
+var oshenptBonusFixture = nexusphpBonusPage(false, "61.207", "61.207",
+	`<td>基本奖励</td><td>45</td><td>1.200 TB</td><td>1,520.300</td><td>61.207</td><td>1</td><td>61.207</td>`)
+
 // --- Standalone Tests ---
+
+// 走真实的 GetUserInfo：首页取 ID 与做种数，个人页按 ID 取流量与魔力值，魔力值页取时魔（issue #1076：以前没取，一直是 0）
+func TestOshenpt_GetUserInfo(t *testing.T) {
+	info, queries, err := userInfoFromPages(t, getOshenptDef(t), map[string]string{
+		"/index.php":       oshenptIndexFixture,
+		"/userdetails.php": oshenptUserdetailsFixture,
+		"/mybonus.php":     oshenptBonusFixture,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id=90001"}, queries["/userdetails.php"])
+	assert.Equal(t, []string{""}, queries["/mybonus.php"])
+	assert.Equal(t, "90001", info.UserID)
+	assert.Equal(t, 45, info.Seeding)
+	assert.Equal(t, int64(923632717004), info.Uploaded)
+	assert.InDelta(t, 1234567.8, info.Bonus, 1e-6)
+	assert.InDelta(t, 61.207, info.BonusPerHour, 1e-9)
+}
 
 func TestOshenpt_Fixtures_NoSecrets(t *testing.T) {
 	fixtures := map[string]string{

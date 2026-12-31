@@ -73,6 +73,7 @@ Each day at the send time, plus a fixed per-installation offset of up to 10 minu
 
 - upload, billed download and bonus increments per site and in total, listing up to 10 sites by upload;
 - sites whose login state is abnormal (session expired, key error, challenged, network error and so on), as it is at the send time, also when the report covers the previous day;
+- sites whose [ratio guard](ratio-guard.md) has tripped and waits to be resumed (a line `🛡 分享率保护：<site> 已触发`), also as it is at the send time;
 - check-in results (how many sites signed in, were already signed in, or failed);
 - with In the daily report (写进每日战报) on in the IYUU cross-seeding settings, cross-seeds created, succeeded, failed and deleted on site (see [IYUU cross-seeding notifications](reseed.md#notifications));
 - with subscriptions on and episodes aired that day, a followed-show line: how many episodes of your subscriptions aired on the day covered and how many of them are in the library now (see [the subscription calendar](media-detail.md#bot-and-daily-report));

@@ -854,6 +854,20 @@ func TestCalcPriority_PausedHigherThanSeeding(t *testing.T) {
 	assert.Greater(t, cm.calcPriority(paused), cm.calcPriority(seeding))
 }
 
+// qBittorrent 5.x 与 Transmission 的停止状态是 TorrentStopped，和 qB 4.x 的暂停一样优先删。
+func TestCalcPriority_StoppedSameAsPaused(t *testing.T) {
+	cm := newTestCleanupMonitor(t)
+
+	base := downloader.Torrent{SeedingTime: 10 * 3600, Ratio: 1.0, TotalSize: 1 << 30}
+	paused, stopped, seeding := base, base, base
+	paused.State = downloader.TorrentPaused
+	stopped.State = downloader.TorrentStopped
+	seeding.State = downloader.TorrentSeeding
+
+	assert.InDelta(t, cm.calcPriority(paused), cm.calcPriority(stopped), 1e-9)
+	assert.Greater(t, cm.calcPriority(stopped), cm.calcPriority(seeding))
+}
+
 func TestCalcPriority_HighRatioHigherPriority(t *testing.T) {
 	cm := newTestCleanupMonitor(t)
 
@@ -884,7 +898,7 @@ func TestEmergencyCleanup_DeletesUntilSpaceSufficient(t *testing.T) {
 	}
 
 	// Given: 60GB free, need 100GB → need 40GB more
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, nil, 60)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, reseedFollowers{}, nil, 60)
 	totalFreed := int64(0)
 	for _, t := range result {
 		totalFreed += t.TotalSize
@@ -905,7 +919,7 @@ func TestEmergencyCleanup_SkipsAlreadyMarked(t *testing.T) {
 		{ID: "2", Name: "New", TotalSize: 50 << 30, State: downloader.TorrentSeeding},
 	}
 
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, already, 60)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, reseedFollowers{}, already, 60)
 	ids := make(map[string]int)
 	for _, t := range result {
 		ids[t.ID]++
@@ -927,7 +941,7 @@ func TestEmergencyCleanup_CountsAlreadyMarkedSpace(t *testing.T) {
 	}
 
 	// 当前 60 GB，还差 60 GB；已选中的 70 GB 已经够了
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, already, 60)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, reseedFollowers{}, already, 60)
 	require.Len(t, result, 1)
 	assert.Equal(t, "old", result[0].ID, "不再额外删除")
 }
@@ -942,7 +956,7 @@ func TestEmergencyCleanup_SkipsExtrasWhenKeepingData(t *testing.T) {
 	already := []downloader.Torrent{{ID: "rule", TotalSize: 10 << 30}}
 	candidates := []downloader.Torrent{already[0], {ID: "extra", TotalSize: 500 << 30, State: downloader.TorrentPaused}}
 
-	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, already, 5)
+	result := cm.emergencyCleanup(cfg, downloader.NewDataSharing(candidates, nil), candidates, reseedFollowers{}, already, 5)
 	require.Len(t, result, 1)
 	assert.Equal(t, "rule", result[0].ID, "只保留按删除条件选中的种子")
 }

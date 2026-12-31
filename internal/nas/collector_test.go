@@ -435,10 +435,12 @@ func TestCollector_BreakerAndRetry(t *testing.T) {
 				assert.Equal(t, before+i, src.count(), "停住以后只在点「重新连接」时试一次")
 			}
 			src.setFn(nil)
+			// 停住时只在点「重新连接」时采集，这一次是第 at 次；成功以后每毫秒一次轻量采集，读的时候可能已经多了几次
+			at := src.count()
 			got, err := r.c.Retry(context.Background(), "1")
 			require.NoError(t, err)
 			assert.Equal(t, StateOK, got.State)
-			assert.True(t, src.fulls()[len(src.fulls())-1], "重新连接是完整采集")
+			assert.True(t, src.fulls()[at], "重新连接是完整采集")
 			n := src.count()
 			require.Eventually(t, func() bool { return src.count() > n+2 }, 5*time.Second, time.Millisecond, "成功以后恢复定时采集")
 		})

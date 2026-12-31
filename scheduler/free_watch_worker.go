@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	freeWatchTick = 5 * time.Minute
+	// freeWatchTick 是默认多久一轮（和等免费每轮每站的读取配额用同一个数，见 freewatch.Settings.RoundSlice）
+	freeWatchTick = freewatch.DefaultTick
 	// freeWatchRunTimeout 是一轮的总预算（每个站点最多读 10 个种子，读不完的下一轮接着读）
 	freeWatchRunTimeout = 4 * time.Minute
 )

@@ -221,4 +221,4 @@ irm https://raw.githubusercontent.com/sunerpy/pt-tools/main/scripts/install.ps1 
 
 ## 下一步
 
-安装完成后，按[快速开始](quick-start.md)添加下载器、站点和第一个 RSS 订阅。
+安装完成后，按[快速开始](quick-start.md)添加下载器和站点，再新建第一个刷流任务（不用配置 RSS）；要按 RSS 订阅下载时，那一页也写了怎么添加订阅。

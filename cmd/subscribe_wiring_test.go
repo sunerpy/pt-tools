@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,7 +31,7 @@ func TestNewSubscribeService(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{},
 		&models.MediaSubscribeSetting{}, &models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
 		&models.MediaTorrentBlock{},
 	))
 	store := core.NewConfigStore(global.GlobalDB)
@@ -69,6 +70,11 @@ func TestChatOpsSubscribeAdapter(t *testing.T) {
 	assert.Equal(t, "已入库 2/6，缺 2（等版本 1），不追 1", progressText(follow))
 	movie := &subscribe.SubscriptionView{MediaSubscription: models.MediaSubscription{MediaType: models.MediaKindMovie}, Progress: &subscribe.Progress{Total: 1, Downloading: 1}}
 	assert.Equal(t, "下载中", progressText(movie))
+	// #1046：下完、等整理入库的写明
+	tvDone := &subscribe.SubscriptionView{MediaSubscription: models.MediaSubscription{MediaType: models.MediaKindTV}, Progress: &subscribe.Progress{Total: 24, Downloading: 6, Downloaded: 6}}
+	assert.Equal(t, "已入库 0/24，下载中 6（已下完 6，等整理入库）", progressText(tvDone))
+	movieDone := &subscribe.SubscriptionView{MediaSubscription: models.MediaSubscription{MediaType: models.MediaKindMovie}, Progress: &subscribe.Progress{Total: 1, Downloading: 1, Downloaded: 1}}
+	assert.Equal(t, "已下完，等整理入库", progressText(movieDone))
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.Local)
 	later, earlier := now.Add(9*time.Hour), now.Add(-time.Minute)
 	assert.Equal(t, "10-21 21:00", nextSearchText(&models.MediaSubscription{Status: models.MediaSubActive, NextSearchAt: &later}, now))
@@ -94,7 +100,7 @@ func TestChatOpsSubscribeAdapterFlow(t *testing.T) {
 		&models.MediaSetting{}, &models.MediaWordRule{}, &models.MediaOverride{}, &models.MediaCache{},
 		&models.MediaQualityProfile{}, &models.MediaSubscription{}, &models.MediaSubscriptionTorrent{},
 		&models.MediaSubscribeSetting{}, &models.MediaDoubanSource{}, &models.MediaDoubanItem{},
-		&models.MediaSubscriptionEpisode{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
+		&models.MediaSubscriptionEpisode{}, &models.MediaReleaseSample{}, &models.MediaEpisodeRule{}, &models.MediaSubscriptionRun{},
 		&models.MediaTorrentBlock{},
 	))
 	const key = "0123456789abcdef0123456789abcdef"
@@ -215,6 +221,106 @@ func TestChatOpsSubscribeAdapterFlow(t *testing.T) {
 type noTMDB struct{ subscribe.Recognizer }
 
 func (noTMDB) TMDB(context.Context) (*tmdb.Client, error) { return nil, tmdb.ErrNoKey }
+
+func TestSubscribeMissingNotifierRequiresDelivery(t *testing.T) {
+	db := organizeTestDB(t)
+	n := scheduler.NewMonitorNotifier(db, scheduler.MonitorSenderFunc(func(context.Context, uint, scheduler.MonitorMessage) error { return nil }), nil, nil)
+	send := subscribeNotifier(n)
+	conf := models.NotificationConf{Name: "tg", ChannelType: "telegram", Enabled: true}
+	require.NoError(t, db.Create(&conf).Error)
+	msg := subscribe.Notice{
+		Channels: []uint{conf.ID}, Kind: subscribe.NoticeFollowMissing, Subject: "sub-3", EventKey: "missing-3",
+		Title: "追剧缺集提醒", Body: "E01", Event: notify.NewEvent(notify.EventFollowMissing, time.Now(), map[string]any{"episodes": "E01"}),
+	}
+	require.NoError(t, db.Model(&conf).Update("enabled", false).Error)
+	require.Error(t, send(t.Context(), msg), "没有启用的目标通知通道不能记成已经入队")
+	require.NoError(t, db.Model(&conf).Update("enabled", true).Error)
+	require.NoError(t, send(t.Context(), msg))
+	require.NoError(t, send(t.Context(), msg), "事件已入队，重试没有新行也算成功")
+	var rows []models.MonitorNotificationLog
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "media", rows[0].Source)
+	assert.Contains(t, rows[0].PayloadJSON, `"type":"media.followshow.missing"`)
+}
+
+// 首次只有 E01 到期。若只写成部分通道，或入队以后没能标记台账，一小时后 E02
+// 也到期，新的汇总键就无法防止 E01 在先前已经写成的通道上再次投递。
+func TestSubscribeMissingNoticeIsAtomic(t *testing.T) {
+	for _, tc := range []struct {
+		name, trigger string
+	}{
+		{"第二个通道写入失败", `BEFORE INSERT ON monitor_notification_logs WHEN NEW.notification_conf_id = 2
+			BEGIN SELECT RAISE(ABORT, 'second channel'); END`},
+		{"第二个通道没有写入也没有历史记录", `BEFORE INSERT ON monitor_notification_logs WHEN NEW.notification_conf_id = 2
+			BEGIN SELECT RAISE(IGNORE); END`},
+		{"提醒时间写入失败", `BEFORE UPDATE OF missing_notified_at ON media_subscription_episodes WHEN NEW.missing_notified_at IS NOT NULL
+			BEGIN SELECT RAISE(ABORT, 'marker'); END`},
+		{"没有更新到期集", `BEFORE UPDATE OF missing_notified_at ON media_subscription_episodes WHEN NEW.missing_notified_at IS NOT NULL
+			BEGIN SELECT RAISE(IGNORE); END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := organizeTestDB(t)
+			require.NoError(t, db.AutoMigrate(
+				&models.MediaSubscription{}, &models.MediaSubscriptionTorrent{}, &models.MediaSubscribeSetting{},
+				&models.MediaSubscriptionEpisode{}, &models.MediaSubscriptionRun{}, &models.MediaDoubanSource{}, &models.MediaReleaseSample{},
+			))
+			for _, id := range []uint{1, 2} {
+				require.NoError(t, db.Create(&models.NotificationConf{ID: id, Name: fmt.Sprint(id), ChannelType: "telegram", Enabled: true}).Error)
+			}
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"season_number":1,"episodes":[{"episode_number":1,"air_date":"2026-12-10"},{"episode_number":2,"air_date":"2026-12-10"}]}`))
+			}))
+			t.Cleanup(fake.Close)
+			rec := recognize.New(recognize.Config{DB: db, Cipher: subscribeTestCipher{}, BaseURL: fake.URL + "/3", RatePerSecond: 1000})
+			key := "0123456789abcdef0123456789abcdef"
+			_, err := rec.SaveSettings(t.Context(), recognize.SettingsInput{TMDBKey: &key})
+			require.NoError(t, err)
+			n := scheduler.NewMonitorNotifier(db, scheduler.MonitorSenderFunc(func(context.Context, uint, scheduler.MonitorMessage) error {
+				t.Error("入队不能同步投递")
+				return nil
+			}), nil, nil)
+			now := time.Date(2026, 12, 24, 21, 0, 0, 0, time.Local)
+			cfg := subscribe.Config{DB: db, Recognizer: rec, Notify: subscribeNotifier(n), Now: func() time.Time { return now }}
+			svc := subscribe.New(cfg)
+			_, err = svc.SaveSettings(t.Context(), subscribe.Settings{Enabled: true, NotifyChannels: []uint{1, 2}})
+			require.NoError(t, err)
+			next := now.Add(24 * time.Hour)
+			sub := models.MediaSubscription{
+				MediaType: models.MediaKindTV, TMDBID: 7, Season: 1, TotalEpisodes: 2,
+				Status: models.MediaSubActive, ScheduleKind: models.MediaScheduleAirtime, NextSearchAt: &next,
+			}
+			require.NoError(t, db.Create(&sub).Error)
+			for i := range 2 {
+				since := now.Add(-14*24*time.Hour + time.Duration(i)*30*time.Minute)
+				require.NoError(t, db.Create(&models.MediaSubscriptionEpisode{
+					SubscriptionID: sub.ID, Episode: i + 1, State: models.MediaEpisodeMissing, AirDate: "2026-12-10", MissingSince: &since,
+				}).Error)
+			}
+			require.NoError(t, db.Exec("CREATE TRIGGER fail_reminder "+tc.trigger).Error)
+			svc.Tick(t.Context())
+			var count int64
+			require.NoError(t, db.Model(&models.MonitorNotificationLog{}).Count(&count).Error)
+			assert.Zero(t, count, "失败的批次不能留下任一通道的待发通知")
+			require.NoError(t, db.Model(&models.MediaSubscriptionEpisode{}).Where("missing_notified_at IS NOT NULL").Count(&count).Error)
+			assert.Zero(t, count)
+			require.NoError(t, db.Exec("DROP TRIGGER fail_reminder").Error)
+			now = now.Add(time.Hour)
+			svc.Tick(t.Context())
+			subscribe.New(cfg).Tick(t.Context())
+			var logs []models.MonitorNotificationLog
+			require.NoError(t, db.Order("notification_conf_id").Find(&logs).Error)
+			require.Len(t, logs, 2, "每个通道只有一条汇总提醒，重启也不重复")
+			for i, row := range logs {
+				assert.Equal(t, uint(i+1), row.NotificationConfID)
+				assert.Equal(t, models.MonitorNotifyPending, row.Result)
+				assert.Contains(t, row.PayloadJSON, "E01、E02")
+			}
+			require.NoError(t, db.Model(&models.MediaSubscriptionEpisode{}).Where("missing_notified_at IS NOT NULL").Count(&count).Error)
+			assert.Equal(t, int64(2), count)
+		})
+	}
+}
 
 // 订阅的通知写进监控通知日志：来源 media，海报地址接在正文后面，主题截到 64 字节
 func TestSubscribeNotifierEnqueues(t *testing.T) {

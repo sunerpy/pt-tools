@@ -489,3 +489,172 @@ describe("checkCookieHealth: IPTorrents 的 uid 与 pass", () => {
     expect(health.status).toBe("valid");
   });
 });
+
+/*
+ * TTG 不是 NexusPHP（站点自己的程序）：登录 Cookie 的名字没有核实，先按 uid 与 pass 认；
+ * 认不出时整组交给 pt-tools 先验证再保存，不当成没登录。
+ */
+describe("checkCookieHealth: TTG 的登录 Cookie", () => {
+  const TTG = KNOWN_SITES.find((site) => site.id === "ttg") as KnownSite;
+
+  it("uid 和 pass 都在就算登录着，可以直接同步", async () => {
+    jar["totheglory.im"] = [cookie("uid", "12345", 60), cookie("pass", "f".repeat(32), 60)];
+
+    const health = await checkCookieHealth(TTG);
+
+    expect(TTG.schema).toBe("TTG");
+    expect(health.status).toBe("valid");
+    expect(health.format).toBe("declared");
+    expect(health.cookieString).toContain("uid=12345");
+  });
+
+  it("名字对不上时交给 pt-tools 先验证再保存", async () => {
+    jar["totheglory.im"] = [cookie("ttg_session", "f".repeat(40), 30), cookie("_ga", "GA1.2.3")];
+
+    const health = await checkCookieHealth(TTG);
+
+    expect(health.status).toBe("unverified");
+    expect(health.format).toBeNull();
+    expect(health.cookieString).toContain("ttg_session=");
+  });
+});
+
+/*
+ * 葡萄（pt.sjtu.edu.cn）是很老的 NexusPHP：issue #931 采集到的 Cookie 是 bgPicName、c_expiresintv、c_secure_login、
+ * c_secure_pass、c_secure_ssl、c_secure_uid，没有 c_secure_tracker_ssl。
+ */
+describe("checkCookieHealth: 葡萄没有 c_secure_tracker_ssl", () => {
+  const SJTU = KNOWN_SITES.find((site) => site.id === "sjtu") as KnownSite;
+
+  it("采集到的那组 Cookie 认得出登录格式，同步时偏好 Cookie 一起带上", async () => {
+    jar["pt.sjtu.edu.cn"] = [
+      cookie("bgPicName", "Default", 365),
+      cookie("c_expiresintv", "0", 30),
+      cookie("c_secure_login", "bm9wZQ%3D%3D", 30),
+      cookie("c_secure_pass", "f".repeat(32), 30),
+      cookie("c_secure_ssl", "eWVhaA%3D%3D", 30),
+      cookie("c_secure_uid", "MjAwMDE%3D", 30),
+    ];
+
+    const health = await checkCookieHealth(SJTU);
+
+    expect(health.status).toBe("valid");
+    expect(health.format).toBe("declared");
+    expect(health.cookieString).toContain("c_secure_uid=MjAwMDE%3D");
+    expect(health.cookieString).toContain(`c_secure_pass=${"f".repeat(32)}`);
+    expect(health.cookieString).toContain("c_secure_ssl=eWVhaA%3D%3D");
+    expect(health.expireDays).toBeGreaterThanOrEqual(29);
+  });
+
+  it("只剩偏好 Cookie 时不算登录着", async () => {
+    jar["pt.sjtu.edu.cn"] = [
+      cookie("c_secure_ssl", "eWVhaA%3D%3D", 30),
+      cookie("c_secure_login", "bm9wZQ%3D%3D", 30),
+    ];
+
+    const health = await checkCookieHealth(SJTU);
+
+    expect(health.status).toBe("missing");
+  });
+});
+
+/*
+ * 烧包（ptsbao.club）是新版 NexusPHP：issue #995 采集时登录后的浏览器里只有一个 c_secure_pass，没有 c_secure_uid、
+ * c_secure_tracker_ssl。采集包里没有 Cookie 的值，看不出是不是签名令牌，所以站点声明只要 c_secure_pass 一个。
+ */
+describe("checkCookieHealth: 烧包只有一个 c_secure_pass", () => {
+  const PTSBAO = KNOWN_SITES.find((site) => site.id === "ptsbao") as KnownSite;
+
+  it("只有 c_secure_pass 时算登录着，可以直接同步", async () => {
+    jar["ptsbao.club"] = [cookie("c_secure_pass", "0123456789abcdef0123456789abcdef", 30)];
+
+    const health = await checkCookieHealth(PTSBAO);
+
+    expect(PTSBAO.schema).toBe("NexusPHP");
+    expect(health.status).toBe("valid");
+    expect(health.format).toBe("declared");
+    expect(health.cookieString).toBe("c_secure_pass=0123456789abcdef0123456789abcdef");
+    expect(health.expireDays).toBeGreaterThanOrEqual(29);
+  });
+
+  it("只剩语言、SSL 这些偏好 Cookie 时不算登录着", async () => {
+    jar["ptsbao.club"] = [
+      cookie("c_lang_folder", "chs", 30),
+      cookie("c_secure_ssl", "eWVhaA%3D%3D", 30),
+    ];
+
+    const health = await checkCookieHealth(PTSBAO);
+
+    expect(health.status).toBe("missing");
+  });
+});
+
+/*
+ * HDU（issue #1028）有两个地址：pt.hdupt.com（IPv4 与 IPv6）和只走 IPv4 的 pt.upxin.net（详情页的直接下载链接给了它）。
+ * 登录 Cookie 是 c_secure_uid、c_secure_pass、c_secure_tracker_ssl 这一套，只在 pt.upxin.net 上登录的也要认出来。
+ */
+describe("checkCookieHealth: HDU 的两个地址", () => {
+  const HDUPT = KNOWN_SITES.find((site) => site.id === "hdupt") as KnownSite;
+
+  it("只在 pt.upxin.net 上登录时也算登录着", async () => {
+    jar["pt.upxin.net"] = [
+      cookie("c_secure_uid", "OTAwMDE%3D", 30),
+      cookie("c_secure_pass", "0123456789abcdef0123456789abcdef", 30),
+      cookie("c_secure_tracker_ssl", "bm9wZQ%3D%3D", 30),
+      cookie("c_secure_login", "bm9wZQ%3D%3D", 30),
+    ];
+
+    const health = await checkCookieHealth(HDUPT);
+
+    expect(HDUPT.schema).toBe("NexusPHP");
+    expect(health.status).toBe("valid");
+    expect(health.cookieString).toContain("c_secure_uid=OTAwMDE%3D");
+    expect(health.cookieString).toContain("c_secure_pass=0123456789abcdef0123456789abcdef");
+    expect(health.cookieString).toContain("c_secure_tracker_ssl=bm9wZQ%3D%3D");
+  });
+
+  it("只有 c_secure_ssl 这类偏好 Cookie 时不算登录着", async () => {
+    jar["pt.hdupt.com"] = [cookie("c_secure_ssl", "eWVhaA%3D%3D", 30)];
+
+    const health = await checkCookieHealth(HDUPT);
+
+    expect(health.status).toBe("missing");
+  });
+});
+
+/*
+ * Star-space 不是 NexusPHP（站点自己写的程序 FireFly）：登录以后有 ffid（自己的用户编号）、ff1、ff2 与 PHPSESSID，
+ * 三个 ff 都在才算认得出的登录格式；同步时整组一起发，PHPSESSID 也在里面。
+ */
+describe("checkCookieHealth: Star-space 的 ffid、ff1、ff2", () => {
+  const SS = KNOWN_SITES.find((site) => site.id === "starspace") as KnownSite;
+
+  it("三个都在就算登录着，可以直接同步，整组 Cookie 一起发", async () => {
+    jar["star-space.net"] = [
+      cookie("PHPSESSID", "fakesession", 30),
+      cookie("ffid", "12345", 60),
+      cookie("ff1", "fake0001", 60),
+      cookie("ff2", "fake0002", 60),
+    ];
+
+    const health = await checkCookieHealth(SS);
+
+    expect(SS.schema).toBe("FireFly");
+    expect(health.status).toBe("valid");
+    expect(health.format).toBe("declared");
+    expect(health.cookieString).toContain("ffid=12345");
+    expect(health.cookieString).toContain("ff1=fake0001");
+    expect(health.cookieString).toContain("ff2=fake0002");
+    expect(health.cookieString).toContain("PHPSESSID=fakesession");
+    expect(health.expireDays).toBeGreaterThanOrEqual(59);
+  });
+
+  it("只剩 PHPSESSID 时认不出格式，交给 pt-tools 先验证再保存", async () => {
+    jar["star-space.net"] = [cookie("PHPSESSID", "fakesession", 30)];
+
+    const health = await checkCookieHealth(SS);
+
+    expect(health.status).toBe("unverified");
+    expect(health.format).toBeNull();
+  });
+});

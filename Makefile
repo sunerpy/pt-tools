@@ -42,7 +42,7 @@ HTTPS_PROXY ?= $(https_proxy)
 NO_PROXY ?= $(no_proxy)
 
 # 默认基础镜像
-BUILD_IMAGE ?= golang:1.26.11
+BUILD_IMAGE ?= golang:1.26.12
 BASE_IMAGE ?= alpine:3.20.3
 NODE_IMAGE ?= node:25.2.0-alpine
 BUILD_ENV ?= remote
@@ -227,8 +227,8 @@ lint-frontend:
 	echo "Running Vue type check..." && \
 	pnpm vue-tsc --noEmit
 
-# Go 文件查找（排除 vendor 和 frontend）
-GO_FILES = $(shell find . -name "*.go" -not -path "./vendor/*" -not -path "./web/frontend/*")
+# 直接传给 xargs，避免把全仓文件名两次展开到 fmt-check 的同一条 shell 命令中。
+FIND_GO_FILES = find . -name "*.go" -not -path "./vendor/*" -not -path "./web/frontend/*" -print0
 
 # 代码格式化
 fmt: fmt-oxfmt fmt-go
@@ -258,8 +258,8 @@ fmt-go:
 		echo "  go install mvdan.cc/gofumpt@v0.11.0"; \
 		exit 1; \
 	}
-	@echo "$(GO_FILES)" | tr ' ' '\n' | xargs -P 4 goimports -w -local github.com/sunerpy/pt-tools
-	@echo "$(GO_FILES)" | tr ' ' '\n' | xargs -P 4 gofumpt -extra -w
+	@set -o pipefail; $(FIND_GO_FILES) | xargs -0 -r -P 4 goimports -w -local github.com/sunerpy/pt-tools
+	@set -o pipefail; $(FIND_GO_FILES) | xargs -0 -r -P 4 gofumpt -extra -w
 
 # 只读格式校验：Go（gofumpt + goimports）与仓库文本（oxfmt）三者全覆盖。
 # 旧实现只校验 oxfmt，Go 代码格式漂移不会被发现。
@@ -269,8 +269,9 @@ fmt-check:
 		echo "gofumpt is required: go install mvdan.cc/gofumpt@v0.11.0"; exit 1; }
 	@command -v goimports > /dev/null 2>&1 || { \
 		echo "goimports is required: go install golang.org/x/tools/cmd/goimports@v0.49.0"; exit 1; }
-	@gofumpt_files=$$(echo "$(GO_FILES)" | tr ' ' '\n' | xargs -r gofumpt -extra -l); \
-	goimports_files=$$(echo "$(GO_FILES)" | tr ' ' '\n' | xargs -r goimports -l -local github.com/sunerpy/pt-tools); \
+	@set -eo pipefail; \
+	gofumpt_files=$$($(FIND_GO_FILES) | xargs -0 -r gofumpt -extra -l); \
+	goimports_files=$$($(FIND_GO_FILES) | xargs -0 -r goimports -l -local github.com/sunerpy/pt-tools); \
 	if [ -n "$$gofumpt_files$$goimports_files" ]; then \
 		printf 'Files needing gofumpt:\n%s\n' "$$gofumpt_files"; \
 		printf 'Files needing goimports:\n%s\n' "$$goimports_files"; \

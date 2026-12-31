@@ -108,6 +108,7 @@ func TestBrushMonitor_TorrentGoneBeforeLock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, r.dl.removedSingle)
 	assert.Equal(t, models.BrushTorrentGone, brushRow(t, r, bt.ID).State)
+	assert.Equal(t, "下载器里已经没有这个种子", brushRow(t, r, bt.ID).RemoveReason)
 }
 
 // 读不出保护标签时分不清哪些种子受保护：这一轮只采样、不删。

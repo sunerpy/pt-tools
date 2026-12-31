@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sunerpy/pt-tools/global"
@@ -113,8 +115,72 @@ func GetSiteRegistry() *v2.SiteRegistry {
 	return siteRegistry
 }
 
-// RefreshSiteRegistrations refreshes site registrations based on current enabled sites
-// This should be called when site configurations change
+// 站点保存、凭据同步与用户信息刷新可能同时读到不同的配置。读库前取序号，
+// 注册时忽略已被更新配置取代的结果。单站切换不必等另一次全量读取及 RSS 查询。
+var siteRefresh = struct {
+	sync.Mutex
+	next   atomic.Uint64
+	all    uint64
+	single map[string]uint64
+}{single: make(map[string]uint64)}
+
+// refreshPreferredAddress 在响应前切换或注销站点，注册时不发站点请求。
+// 并发保存的回调可能倒序到达，submitted 只用来选择先查哪些列，发布以库里为准。
+func (s *Server) refreshPreferredAddress(group models.SiteGroup, submitted *string) {
+	if userInfoService == nil || siteRegistry == nil {
+		return
+	}
+	id := strings.ToLower(string(group))
+	def, ok := v2.GetDefinitionRegistry().Get(id)
+	if !ok || !def.AllowsPreferredURL() || len(def.URLs) < 2 {
+		return
+	}
+	seq := siteRefresh.next.Add(1)
+	// 预计地址不变时先核对已保存的开关和地址，避免每次编辑 RSS 都读取并解密凭据。
+	current, _ := userInfoService.GetSite(id)
+	if submitted == nil || siteRegistry.UsesBaseURL(current, *submitted) {
+		address, enabled, err := s.store.SiteRegistrationAddress(group)
+		if err != nil {
+			global.GetSlogger().Warnf("[Site] 读取已保存的站点 %s 失败: %v", id, err)
+			return
+		}
+		if applySiteRegistration(id, seq, address, enabled, nil) {
+			return
+		}
+	}
+	cfg, err := s.store.GetSiteForRegistration(group)
+	if err != nil {
+		global.GetSlogger().Warnf("[Site] 读取已保存的站点 %s 失败: %v", id, err)
+		return
+	}
+	applySiteRegistration(id, seq, cfg.RequestBaseURL(), cfg.Enabled != nil && *cfg.Enabled, &cfg)
+}
+
+// applySiteRegistration 返回 false 时才需要读回凭据。地址未变也须记录序号，
+// 以免切回 A 后仍有较早的 B 读回结果覆盖它。查库期间不持注册锁。
+func applySiteRegistration(id string, seq uint64, address string, enabled bool, cfg *models.SiteConfig) bool {
+	siteRefresh.Lock()
+	defer siteRefresh.Unlock()
+	if seq < siteRefresh.all || seq < siteRefresh.single[id] {
+		return true
+	}
+	old, _ := userInfoService.GetSite(id)
+	if !enabled {
+		if old != nil || (searchOrchestrator != nil && searchOrchestrator.GetSite(id) != nil) {
+			unregisterSite(id)
+		}
+	} else if !siteRegistry.UsesBaseURL(old, address) || (searchOrchestrator != nil && !siteRegistry.UsesBaseURL(searchOrchestrator.GetSite(id), address)) {
+		if cfg == nil {
+			return false
+		}
+		registerSite(id, *cfg)
+	}
+	siteRefresh.single[id] = seq
+	return true
+}
+
+// RefreshSiteRegistrations refreshes site registrations based on current enabled sites.
+// This should be called when site configurations change.
 func RefreshSiteRegistrations(store interface {
 	ListSites() (map[models.SiteGroup]models.SiteConfig, error)
 },
@@ -122,101 +188,73 @@ func RefreshSiteRegistrations(store interface {
 	if userInfoService == nil || siteRegistry == nil {
 		return nil
 	}
-
+	seq := siteRefresh.next.Add(1)
 	sites, err := store.ListSites()
 	if err != nil {
 		return err
 	}
 
-	// Get current registered sites in UserInfoService
-	currentUserInfoSites := make(map[string]bool)
-	for _, id := range userInfoService.ListSites() {
-		currentUserInfoSites[id] = true
+	siteRefresh.Lock()
+	defer siteRefresh.Unlock()
+	if seq < siteRefresh.all {
+		return nil
 	}
-
-	// Get current registered sites in SearchOrchestrator
-	currentSearchSites := make(map[string]bool)
+	siteRefresh.all = seq
+	// 两处注册都看。停用或已经从配置移除的站点，从两处一起注销。
+	previous := map[string]bool{}
+	for _, id := range userInfoService.ListSites() {
+		previous[id] = true
+	}
 	if searchOrchestrator != nil {
 		for _, id := range searchOrchestrator.ListSites() {
-			currentSearchSites[id] = true
+			previous[id] = true
 		}
 	}
-
-	// Track which sites should be enabled
-	enabledSites := make(map[string]bool)
-
-	for siteGroup, siteConfig := range sites {
-		siteID := string(siteGroup)
-		if siteConfig.Enabled == nil || !*siteConfig.Enabled {
-			// Site is disabled, unregister if currently registered
-			if currentUserInfoSites[siteID] {
-				userInfoService.UnregisterSite(siteID)
-				global.GetSlogger().Infof("[UserInfo] 站点 %s 已从 UserInfoService 注销 (已禁用)", siteID)
-			}
-			if currentSearchSites[siteID] && searchOrchestrator != nil {
-				searchOrchestrator.UnregisterSite(siteID)
-				global.GetSlogger().Infof("[Search] 站点 %s 已从 SearchOrchestrator 注销 (已禁用)", siteID)
-			}
+	for group, cfg := range sites {
+		id := string(group)
+		if cfg.Enabled == nil || !*cfg.Enabled {
 			continue
 		}
-
-		enabledSites[siteID] = true
-
-		// Always re-create site instance to ensure we have the latest credentials
-		// This handles both new registrations and credential updates
-		site, createErr := siteRegistry.CreateSite(
-			siteID,
-			v2.SiteCredentials{
-				Cookie:  siteConfig.Cookie,
-				APIKey:  siteConfig.APIKey,
-				Passkey: siteConfig.Passkey,
-			},
-			siteConfig.APIUrl,
-		)
-		if createErr != nil {
-			global.GetSlogger().Warnf("[Site] 创建站点 %s 失败: %v", siteID, createErr)
-			continue
-		}
-
-		// Update UserInfoService
-		if currentUserInfoSites[siteID] {
-			// Site was already registered, unregister first then re-register with new credentials
-			userInfoService.UnregisterSite(siteID)
-			global.GetSlogger().Debugf("[UserInfo] 站点 %s 凭证已更新，重新注册", siteID)
-		}
-		userInfoService.RegisterSite(site)
-		if !currentUserInfoSites[siteID] {
-			global.GetSlogger().Infof("[UserInfo] 站点 %s 已动态注册到 UserInfoService", siteID)
-		}
-
-		// Update SearchOrchestrator
-		if searchOrchestrator != nil {
-			if currentSearchSites[siteID] {
-				searchOrchestrator.UnregisterSite(siteID)
-				global.GetSlogger().Debugf("[Search] 站点 %s 凭证已更新，重新注册", siteID)
-			}
-			searchOrchestrator.RegisterSite(site)
-			if !currentSearchSites[siteID] {
-				global.GetSlogger().Infof("[Search] 站点 %s 已动态注册到 SearchOrchestrator", siteID)
-			}
+		delete(previous, id)
+		if siteRefresh.single[id] <= seq {
+			registerSite(id, cfg)
 		}
 	}
-
-	// Unregister sites that are no longer in the configuration
-	for siteID := range currentUserInfoSites {
-		if !enabledSites[siteID] {
-			userInfoService.UnregisterSite(siteID)
-			global.GetSlogger().Infof("[UserInfo] 站点 %s 已从 UserInfoService 注销 (配置中不存在)", siteID)
+	for id := range previous {
+		if siteRefresh.single[id] <= seq {
+			unregisterSite(id)
 		}
 	}
-	for siteID := range currentSearchSites {
-		if !enabledSites[siteID] && searchOrchestrator != nil {
-			searchOrchestrator.UnregisterSite(siteID)
-			global.GetSlogger().Infof("[Search] 站点 %s 已从 SearchOrchestrator 注销 (配置中不存在)", siteID)
-		}
-	}
-
 	return nil
+}
+
+// registerSite 重建实例以应用新的地址或凭据。新旧实例沿用同一搜索间隔，
+// 不先注销，避免搜索排队中断、刚查过的站点立即再次发请求。
+func registerSite(id string, cfg models.SiteConfig) {
+	site, err := siteRegistry.CreateSite(id, v2.SiteCredentials{
+		Cookie: cfg.Cookie, APIKey: cfg.APIKey, Passkey: cfg.Passkey,
+	}, cfg.RequestBaseURL())
+	if err != nil {
+		global.GetSlogger().Warnf("[Site] 创建站点 %s 失败: %v", id, err)
+		return
+	}
+	if old, ok := userInfoService.GetSite(id); ok {
+		v2.CarrySearchPacing(old, site)
+	} else {
+		global.GetSlogger().Infof("[UserInfo] 站点 %s 已动态注册到 UserInfoService", id)
+	}
+	userInfoService.RegisterSite(site)
+	if searchOrchestrator != nil {
+		searchOrchestrator.RegisterSite(site)
+	}
+}
+
+func unregisterSite(id string) {
+	userInfoService.UnregisterSite(id)
+	if searchOrchestrator != nil {
+		searchOrchestrator.UnregisterSite(id)
+	}
+	global.GetSlogger().Infof("[Site] 站点 %s 已注销（停用或移除）", id)
 }
 
 // apiUserInfoAggregated handles GET /api/v2/userinfo/aggregated
