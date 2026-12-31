@@ -861,10 +861,11 @@ const C_SECURE_VALUE = String.raw`(?![,)}\]])(?:[^;\s<>"'\x60\\&]|\\\/|&amp;(?!q
  * 值照样换掉
  */
 /**
- * 引号后面的运算符之后不像一个引号包着的值：像值的是 6 个字符以上、再接（可以隔着空格的）收尾引号（"+值"、":值(v2)"、"&amp;值"）；
- * 变量和表达式（+user.pass+"、||name;）不算
+ * 引号后面的运算符之后不像一个引号包着的值。像值的是 6 个字符以上（不含空白、括号以外的分隔符号）、最后一个不是 +、再接（可以
+ * 隔着空格的）收尾引号："+值"、"+Base64+中间也有加号=="、":值(v2)"、"&amp;值"。变量和表达式最后是「+ 引号」或者里面有 [ { 空格：
+ * +user.pass+"、+String(user.id)+"、+session["user"]+"、||name;
  */
-const C_SECURE_NOT_VALUE = String.raw`(?!(?![\w$.]+(?:\(\w*\))?\s*[+,;)?:|&]\s*["'\x60]?)[^\s"'\x60<>]{6,}\s*["'\x60])`;
+const C_SECURE_NOT_VALUE = String.raw`(?![^\s"'\x60<>[\]{}]{6,}(?<!\+)\s*["'\x60])`;
 
 function cSecurePattern(name: string): RegExp {
   const q = C_SECURE_QUOTE;

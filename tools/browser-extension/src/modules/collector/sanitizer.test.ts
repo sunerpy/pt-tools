@@ -3026,3 +3026,101 @@ describe("DirectLink：第二十五轮 Claude", () => {
     expect(sanitizeHtml(raw)).toBe(raw);
   });
 });
+
+// 第二十六轮评审（Codex）：带引号的 Base64 Cookie 值以 + 开头、中间也有 +；Cookie 拼接调用和下标；值里有空格的长 k 的尾巴；延伸以后
+// 段尾的 c_secure 名字；紧凑脚本下一条语句里的公开地址；长 k 后面不同主机的帮助链接、JSON 说明里的相对帮助链接；模板 ${} 里的正则字面量；
+// 缩进的 <wbr />、JSON 说明里很多相对链接的耗时
+describe("DirectLink：第二十六轮 Codex", () => {
+  const K = "SampleKey24680ACEGIKMOQ";
+  const D = "SampleData4821";
+  const L = `https://tracker.example/dl.php?k=${K}&d=${D}`;
+  it("带引号的 Base64 Cookie 值以 + 开头、中间也有 +", () => {
+    const v = "+abc+DEFghij/klmnOPQR+stuvWXYZ0123456789ab=";
+    expect(sanitizeHtml(`<pre>Cookie: c_secure_pass="${v}"; path=/</pre>`)).toBe(
+      `<pre>Cookie: c_secure_pass=REMOVED; path=/</pre>`,
+    );
+  });
+
+  it.each([
+    ["String(user.id)"],
+    ["String(user.id ?? 0)"],
+    ["id.toString(16)"],
+    ["encodeURIComponent(values[i])"],
+    ["(state.id||0)"],
+    ['session["user"]'],
+  ])("Cookie 拼接原样留着：%s", (expr) => {
+    const raw = `document.cookie="c_secure_uid="+${expr}+";path=/";`;
+    expect(sanitizeHtml(raw)).toBe(raw);
+  });
+
+  it.each([
+    ["正文", () => sanitizeHtml(`<pre>https://h/dl.php?d=${D}&amp;k="${K} x"</pre>`)],
+    [
+      "JSON",
+      () => sanitizeJsonText(JSON.stringify({ note: `https://h/dl.php?d=${D}&k="${K} x"` })),
+    ],
+    ["页面地址", () => sanitizeUrl(`https://h/dl.php?d=${D}&k="${K} x"`)],
+  ])("值里有空格的长 k 连尾巴一起清：%s", (_name, run) => {
+    const out = run();
+    expect(out).not.toMatch(/SampleKey|SampleData| x"|%20x/);
+  });
+
+  it("延伸以后段尾的 c_secure 名字留在段外，值照样清", () => {
+    const out = sanitizeHtml(
+      `<p>"https://h/dl.php?d=${D}&amp;n=x",&amp;k=${K}&amp;c_secure_pass= "CSPV123456789"</p>`,
+    );
+    expect(out).not.toMatch(/SampleKey|SampleData|CSPV/);
+    expect(out).toContain("c_secure_pass=REMOVED");
+  });
+
+  it.each([
+    [
+      "紧凑脚本下一条语句里的公开地址",
+      `show("Download ${L}");render("/catalog?view=public&d=desc");`,
+      `show("Download https://tracker.example/dl.php?REMOVED");render("/catalog?view=public&d=desc");`,
+    ],
+    [
+      "长 k 后面不同主机的帮助链接",
+      `<p>${L} https://help.example/catalog?topic=download&d=desc</p>`,
+      `<p>https://tracker.example/dl.php?REMOVED https://help.example/catalog?topic=download&d=desc</p>`,
+    ],
+    [
+      "模板 ${} 里的正则字面量",
+      'const row = `entry: ${/[}]/.test(title) ? render(["Download /dl.php?id=1",{query:"view=list&k=sort"}]) : title}`;',
+      'const row = `entry: ${/[}]/.test(title) ? render(["Download /dl.php?id=1",{query:"view=list&k=sort"}]) : title}`;',
+    ],
+  ])("%s", (_name, raw, expected) => {
+    expect(sanitizeHtml(raw)).toBe(expected);
+  });
+
+  it("JSON 说明里长 k 后面的相对帮助链接留着", () => {
+    const note = `${L} 使用说明另见 help?topic=display&lang=zh`;
+    expect(JSON.parse(sanitizeJsonText(JSON.stringify({ note }))).note).toBe(
+      "https://tracker.example/dl.php?REMOVED 使用说明另见 help?topic=display&lang=zh",
+    );
+  });
+
+  it.each([
+    [
+      "缩进的 <wbr />",
+      () =>
+        sanitizeHtml(
+          "<div>" +
+            Array.from(
+              { length: 3000 },
+              (_, i) =>
+                `\n${" ".repeat(i % 40)}<p>Download /dl.php?id=1<wbr\n${" ".repeat(i % 40)}/>&amp;view=title</p>`,
+            ).join(""),
+        ),
+    ],
+    [
+      "JSON 说明里很多相对链接",
+      () =>
+        sanitizeJsonText(JSON.stringify({ note: `${L} ${"help?topic=x&lang=y ".repeat(10_000)}` })),
+    ],
+  ])("不卡住：%s", (_name, run) => {
+    const t0 = performance.now();
+    run();
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+});
