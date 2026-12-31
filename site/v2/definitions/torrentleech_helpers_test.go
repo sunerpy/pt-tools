@@ -175,25 +175,35 @@ func TestTorrentLeech_SearchHelpers(t *testing.T) {
 
 func stringPtr(s string) *string { return &s }
 
+// tlCategoryFromDoc 照 parseDetail 的写法给 tlCategoryFromDetail 传整行的分类链接与整页的大类名
+func tlCategoryFromDoc(doc *goquery.Document, row, value *goquery.Selection) string {
+	return tlCategoryFromDetail(value, func() string {
+		if row == nil {
+			return ""
+		}
+		return row.Find("a[href*='/categories/']").First().AttrOr("href", "")
+	}, func() string { return tlParentCategory(doc) })
+}
+
 func TestTorrentLeech_CategoryAndDetailHelpers(t *testing.T) {
 	doc := tlDoc(t, `<div><a href="/torrents/browse/index/categories/27">BoxSets</a></div>`)
 	row := doc.Find("div").First()
 	value := row.Find("a").First()
-	assert.Equal(t, "TV/BoxSets", tlCategoryFromDetail(doc, row, value))
+	assert.Equal(t, "TV/BoxSets", tlCategoryFromDoc(doc, row, value))
 
 	doc = tlDoc(t, `<div><span>Movies</span></div><div><a href="/torrents/browse/index/categories/47">4K</a></div>`)
 	rows := doc.Find("div")
-	assert.Equal(t, "Movies/4K", tlCategoryFromDetail(doc, rows.Eq(1), rows.Eq(0)))
+	assert.Equal(t, "Movies/4K", tlCategoryFromDoc(doc, rows.Eq(1), rows.Eq(0)))
 
 	doc = tlDoc(t, `<script>var parentCategory = "1";</script><div>4K</div>`)
 	row = doc.Find("div").First()
-	assert.Equal(t, "Movies/4K", tlCategoryFromDetail(doc, row, row))
+	assert.Equal(t, "Movies/4K", tlCategoryFromDoc(doc, row, row))
 
 	doc = tlDoc(t, `<div>Unknown Cat</div>`)
 	row = doc.Find("div").First()
-	assert.Equal(t, "Unknown Cat", tlCategoryFromDetail(doc, row, row))
-	assert.Equal(t, "", tlCategoryFromDetail(nil, nil, nil))
-	assert.Equal(t, "", tlCategoryFromDetail(doc, row, doc.Find("p").First()))
+	assert.Equal(t, "Unknown Cat", tlCategoryFromDoc(doc, row, row))
+	assert.Equal(t, "", tlCategoryFromDoc(nil, nil, nil))
+	assert.Equal(t, "", tlCategoryFromDoc(doc, row, doc.Find("p").First()))
 
 	doc = tlDoc(t, `<div><span class="tag">Action</span><span class="label">Action</span><span class="tag"> </span></div>`)
 	assert.Equal(t, []string{"Action"}, tlRowTags(doc.Find("div").First()))
