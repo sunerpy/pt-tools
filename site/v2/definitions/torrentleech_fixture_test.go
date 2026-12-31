@@ -882,6 +882,9 @@ func TestTorrentLeechDownloadRejectsUnsafeButtons(t *testing.T) {
 		{"带用户名密码", "{target}", "http://fixture:fake@{targetHost}" + okPath, "用户名或密码"},
 		{"编号和请求的种子对不上", "{target}", "/download/9900003/Fixture.Movie.torrent", "没有种子下载链接"},
 		{"RSS 形式的下载地址", "{target}", "/rss/download/9900002/FAKE_TEST_RSSKEY/Fixture.Show.S01.torrent", "没有种子下载链接"},
+		{"编号对得上但 ../ 指向别的种子", "{target}", "/download/9900002/../9900003/Fixture.Movie.torrent", "没有种子下载链接"},
+		{"编号对得上但 ../ 指向站内别的页面", "{target}", "/download/9900002/../../user/account/logout", "没有种子下载链接"},
+		{"路径里带转义的点", "{target}", "/download/9900002/%2e%2e/9900003/Fixture.Movie.torrent", "没有种子下载链接"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

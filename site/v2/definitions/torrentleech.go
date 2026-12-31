@@ -209,7 +209,7 @@ func createTorrentLeechSite(config v2.SiteConfig, logger *zap.Logger) (v2.Site, 
 		}
 	}
 	if strings.TrimSpace(opts.Cookie) == "" {
-		return nil, errors.New("TorrentLeech 站点需要配置 Cookie（在浏览器登录 torrentleech.me 或 torrentleech.org 后同步整串 Cookie）")
+		return nil, errors.New("TorrentLeech 站点需要配置 Cookie（在浏览器登录站点设置里的首选地址，默认 www.torrentleech.org，再同步整串 Cookie）")
 	}
 	siteID := config.ID
 	if siteID == "" {
@@ -864,10 +864,14 @@ func tlDownloadButtonHref(doc *goquery.Document, wantID string) string {
 	doc.Find("a#detailsDownloadButton[href]").EachWithBreak(func(_ int, a *goquery.Selection) bool {
 		candidate := strings.TrimSpace(a.AttrOr("href", ""))
 		u, err := url.Parse(candidate)
-		if err != nil {
+		// 路径里带转义的点（%2e）不认：有的服务器会先解码再当 ../ 处理，按原样核对的编号就不是实际请求的那个
+		if err != nil || strings.Contains(strings.ToLower(u.EscapedPath()), "%2e") {
 			return true
 		}
-		m := tlDownloadHrefRe.FindStringSubmatch(u.EscapedPath())
+		// 按去掉 ./ 与 ../ 以后的路径核对：siteURL 补全地址时会去掉它们，实际请求的是去掉以后的地址
+		// （/download/{id}/../{别的编号}/… 按原样看编号对得上，请求的却是别的种子）
+		resolved := (&url.URL{Path: "/"}).ResolveReference(u)
+		m := tlDownloadHrefRe.FindStringSubmatch(resolved.EscapedPath())
 		if m == nil || (wantID != "" && m[1] != wantID) {
 			return true
 		}
