@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
@@ -23,12 +24,15 @@ import (
 //
 //   - 搜索与种子列表走登录后的 JSON 接口 /torrents/browse/list（关键词、分类、免费、分页都是路径段）。
 //     返回 torrentList 与 numFound；每行没有磁力链或 info hash。免费看 download_multiplier（0 是免费），
-//     不能只看 FREELEECH 标签——有免费种不带这个标签。
-//   - /torrent/{id}：种子详情页。标题 #torrentnameid，下载链接 #detailsDownloadButton（带 title="Download Torrent"），
+//     不只看 FREELEECH 标签（有免费种不带这个标签）。只看免费时用站点的标签筛选（/facets/tags:FREELEECH），
+//     站点只回带这个标签的种子，不带标签的免费种列不出来；本地再按倍率去掉带标签但倍率不是 0 的。
+//   - /torrent/{id}：种子详情页。标题 #torrentnameid，下载按钮 a#detailsDownloadButton（有两个同 id 的，
+//     另一个是 Download NFO；种子文件那个的地址是 /download/{id}/{文件名}），
 //     免费徽章 span.labelfreeleech；体积、分类、发布时间、做种/下载人数、完成数在 td.description 的行里。
 //     种子不存在时可能回 HTTP 500，正文写 does not exist，要当作「找不到种子」。
 //   - /profile/{username}/view：个人页（顶部也有用户栏），取用户编号、等级、注册日期、最近访问、上传下载与分享率。
-//   - /profile/{username}/seeding：做种列表，table#profile-seedingTable 的第 2 列是每个种子的体积。
+//   - /profile/{username}/seeding：做种列表，table#profile-seedingTable 的第 2 列是每个种子的体积
+//     （data-sort 是精确字节数，显示的文字只到两位小数）。
 //   - 登录走浏览器 Cookie。定点登录、2FA 与 Cloudflare 质询由用户在浏览器里处理；这里只带 Cookie 请求。
 //     页面时间按账号的 site timezone 显示，搜索响应会带 userTimeZone（默认 UTC），解析 addedTimestamp 时按它换算。
 //
@@ -116,6 +120,7 @@ var (
 	tlProfileViewRe  = regexp.MustCompile(`/profile/([^/'"?]+)/view`)
 	tlUserIDRe       = regexp.MustCompile(`userLogUserID\s*=\s*['"](\d+)['"]`)
 	tlCategoryHrefRe = regexp.MustCompile(`/categories/(\d+)`)
+	tlParentCatRe    = regexp.MustCompile(`parentCategory\s*=\s*["'](\d+)["']`)
 	tlDownloadHrefRe = regexp.MustCompile(`^/download/(\d+)(?:/.*)?$`)
 	tlRSSDownloadRe  = regexp.MustCompile(`^/rss/download/(\d+)/[^/]+(?:/.*)?$`)
 	tlTorrentPageRe  = regexp.MustCompile(`^/torrent/(\d+)/?$`)
@@ -162,8 +167,11 @@ type tlRequest struct {
 	Path   string
 	Kind   tlKind
 	Detail bool
-	// FreeOnly 只给 JSON 用：驱动在本地再筛一次免费，防站点按 FREELEECH 标签筛选漏掉没有标签的免费种。
+	// FreeOnly 只给 JSON 用：站点按 FREELEECH 标签筛，只回带这个标签的种子；驱动在本地再按 download_multiplier
+	// 筛一次，去掉带标签但倍率不是 0 的。没有这个标签的免费种站点不会列出来，这里也补不回来。
 	FreeOnly bool
+	// TorrentID 是按编号下载时请求的种子编号（PrepareDownload 填）：详情页上只认这个编号的下载按钮。
+	TorrentID string
 }
 
 type tlResponse struct {
@@ -172,6 +180,7 @@ type tlResponse struct {
 	Document   *goquery.Document
 	Search     *tlSearchResponse
 	FreeOnly   bool
+	TorrentID  string
 }
 
 type tlDriver struct {
@@ -180,6 +189,8 @@ type tlDriver struct {
 	siteID     string
 	httpClient *v2.SiteHTTPClient
 	now        func() time.Time
+	// pause 是两页之间的间隔（默认 tlPause）；测试换成自己的，在某一次间隔里取消 ctx。
+	pause func(context.Context) error
 }
 
 type tlDriverConfig struct {
@@ -248,6 +259,7 @@ func newTLDriver(cfg tlDriverConfig) *tlDriver {
 		siteID:     siteID,
 		httpClient: client,
 		now:        now,
+		pause:      tlPause,
 	}
 }
 
@@ -362,7 +374,7 @@ func (d *tlDriver) Execute(ctx context.Context, req tlRequest) (tlResponse, erro
 	if err != nil {
 		return tlResponse{}, fmt.Errorf("请求 %s: %w", req.Path, err)
 	}
-	res := tlResponse{StatusCode: resp.StatusCode, Body: resp.Body, FreeOnly: req.FreeOnly}
+	res := tlResponse{StatusCode: resp.StatusCode, Body: resp.Body, FreeOnly: req.FreeOnly, TorrentID: req.TorrentID}
 	if err = tlResponseError(resp, req.Detail); err != nil {
 		return res, err
 	}
@@ -473,7 +485,8 @@ func tlCategoryIDs(raw string) []string {
 }
 
 // PrepareSearch 拼 JSON 列表地址。关键词搜索用 /exact/1/query/{kw}；没有关键词看 /newfilter/2。
-// 只看免费时加 /facets/tags:FREELEECH；解析时会按 download_multiplier 再筛一遍。
+// 只看免费时加 /facets/tags:FREELEECH：站点只回带 FREELEECH 标签的种子，解析时再按 download_multiplier
+// 去掉标签与倍率对不上的（倍率不是 0 的）。
 func (d *tlDriver) PrepareSearch(query v2.SearchQuery) (tlRequest, error) {
 	path := "/torrents/browse/list"
 	if cats := tlCategoryIDs(query.Category); len(cats) > 0 {
@@ -648,7 +661,9 @@ func tlTorrentIDFromLink(raw string) string {
 	return ""
 }
 
-func tlCategoryFromDetail(doc *goquery.Document, row, value *goquery.Selection) string {
+// tlCategoryFromDetail 读详情页 Category 一行：先认分类链接里的编号；认不出时用这一行的文字，前面补上
+// parentCategory 的大类名（parentCategory 由调用方按整页只取一次）。
+func tlCategoryFromDetail(row, value *goquery.Selection, parentCategory func() string) string {
 	href := ""
 	if value != nil {
 		href = value.Find("a[href*='/categories/']").First().AttrOr("href", "")
@@ -667,18 +682,21 @@ func tlCategoryFromDetail(doc *goquery.Document, row, value *goquery.Selection) 
 	if label == "" {
 		return ""
 	}
-	html := ""
-	if doc != nil {
-		html = doc.Text()
-	}
-	parent := ""
-	if m := regexp.MustCompile(`parentCategory\s*=\s*["'](\d+)["']`).FindStringSubmatch(html); m != nil {
-		parent = tlParentCategoryNames[m[1]]
-	}
-	if parent != "" {
+	if parent := parentCategory(); parent != "" {
 		return parent + "/" + label
 	}
 	return label
+}
+
+// tlParentCategory 读详情页脚本里的 parentCategory（大类编号），换成大类名；没有或认不出时回空串。
+func tlParentCategory(doc *goquery.Document) string {
+	if doc == nil {
+		return ""
+	}
+	if m := tlParentCatRe.FindStringSubmatch(doc.Text()); m != nil {
+		return tlParentCategoryNames[m[1]]
+	}
+	return ""
 }
 
 func (d *tlDriver) parseDetail(doc *goquery.Document, id string) (*v2.TorrentItem, error) {
@@ -708,6 +726,8 @@ func (d *tlDriver) parseDetail(doc *goquery.Document, id string) (*v2.TorrentIte
 		SourceSite:    d.siteID,
 	}
 	free := heading.Find("span.labelfreeleech").Length() > 0
+	// 整页文本最多取一次：每行 Category 都取一遍整页文本再扫正则，行数一多耗时按行数的平方增长
+	parentCategory := sync.OnceValue(func() string { return tlParentCategory(doc) })
 	doc.Find("td.description").Each(func(_ int, td *goquery.Selection) {
 		label := strings.ToLower(strings.TrimSpace(td.Text()))
 		value := td.Next()
@@ -717,7 +737,7 @@ func (d *tlDriver) parseDetail(doc *goquery.Document, id string) (*v2.TorrentIte
 		text := tlText(value)
 		switch label {
 		case "category":
-			item.Category = tlCategoryFromDetail(doc, td.Parent(), value)
+			item.Category = tlCategoryFromDetail(td.Parent(), value, parentCategory)
 		case "added":
 			item.UploadedAt = tlParseDateTime(text, time.UTC)
 		case "size":
@@ -774,33 +794,26 @@ func tlRowTags(value *goquery.Selection) []string {
 }
 
 // PrepareDownload 是按编号下载的第一步：打开详情页，下载按钮的链接在 ParseDownloadContext 里取。
+// 请求记下种子编号，详情页上只认这个编号的下载按钮。
 func (d *tlDriver) PrepareDownload(torrentID string) (tlRequest, error) {
 	id, err := tlTorrentID(torrentID)
 	if err != nil {
 		return tlRequest{}, err
 	}
-	return tlRequest{Path: "/torrent/" + id, Kind: tlKindHTML, Detail: true}, nil
+	return tlRequest{Path: "/torrent/" + id, Kind: tlKindHTML, Detail: true, TorrentID: id}, nil
 }
 
 func (d *tlDriver) ParseDownload(res tlResponse) ([]byte, error) {
 	return d.ParseDownloadContext(context.Background(), res)
 }
 
+// ParseDownloadContext 取详情页上种子文件的下载按钮，带 Cookie 下载。下载地址必须和站点地址同源（见 siteURL），
+// 不同源的不发请求。
 func (d *tlDriver) ParseDownloadContext(ctx context.Context, res tlResponse) ([]byte, error) {
 	if res.Document == nil {
 		return nil, v2.ErrParseError
 	}
-	href := ""
-	res.Document.Find("a#detailsDownloadButton[href]").EachWithBreak(func(_ int, a *goquery.Selection) bool {
-		candidate := strings.TrimSpace(a.AttrOr("href", ""))
-		title := strings.TrimSpace(a.AttrOr("title", ""))
-		if strings.EqualFold(title, "Download Torrent") ||
-			strings.HasPrefix(candidate, "/download/") || tlRSSDownloadRe.MatchString(candidate) {
-			href = candidate
-			return false
-		}
-		return true
-	})
+	href := tlDownloadButtonHref(res.Document, res.TorrentID)
 	if href == "" {
 		return nil, tlWithTitle(errors.New("详情页上没有种子下载链接"), res.Document)
 	}
@@ -834,29 +847,81 @@ func (d *tlDriver) Download(ctx context.Context, torrentID string) ([]byte, erro
 		return nil, fmt.Errorf("打开种子详情页: %w", err)
 	}
 	// 详情页与种子文件之间也留出请求间隔，避免连续请求触发限流
-	if err = tlPause(ctx); err != nil {
+	if err = d.pause(ctx); err != nil {
 		return nil, err
 	}
 	return d.ParseDownloadContext(ctx, res)
 }
 
+// tlDownloadButtonHref 找详情页上种子文件的下载按钮。页面上有两个 id 都是 detailsDownloadButton 的按钮
+// （另一个是 Download NFO），只认地址的路径是 /download/{编号}/… 的那个；带个人 RSS key 的
+// /rss/download/… 不是详情页的按钮，不认。wantID 不为空时编号还要和请求的种子一致。
+func tlDownloadButtonHref(doc *goquery.Document, wantID string) string {
+	if doc == nil {
+		return ""
+	}
+	href := ""
+	doc.Find("a#detailsDownloadButton[href]").EachWithBreak(func(_ int, a *goquery.Selection) bool {
+		candidate := strings.TrimSpace(a.AttrOr("href", ""))
+		u, err := url.Parse(candidate)
+		if err != nil {
+			return true
+		}
+		m := tlDownloadHrefRe.FindStringSubmatch(u.EscapedPath())
+		if m == nil || (wantID != "" && m[1] != wantID) {
+			return true
+		}
+		href = candidate
+		return false
+	})
+	return href
+}
+
+// siteURL 把详情页上的下载链接按站点地址补全，只放行和站点地址同源的：协议相同（站点是 https 时不能降成 http，
+// 站点是 http 时也只认 http）、主机相同、端口相同（没写端口按协议的默认端口算），且不带用户名密码。
+// 不同源的链接报错，不带 Cookie 去请求。
 func (d *tlDriver) siteURL(href string) (string, error) {
 	base, err := url.Parse(d.baseURL + "/")
 	if err != nil {
 		return "", fmt.Errorf("站点地址不对: %w", err)
+	}
+	if base.Scheme != "https" && base.Scheme != "http" {
+		return "", fmt.Errorf("站点地址不是 http 或 https（%q）", base.Scheme)
 	}
 	ref, err := url.Parse(href)
 	if err != nil {
 		return "", fmt.Errorf("下载链接不对: %w", err)
 	}
 	u := base.ResolveReference(ref)
-	if !strings.EqualFold(u.Hostname(), base.Hostname()) {
+	switch {
+	case u.User != nil:
+		return "", errors.New("下载链接里带了用户名或密码，不带 Cookie 去请求")
+	case !strings.EqualFold(u.Hostname(), base.Hostname()):
 		return "", fmt.Errorf("下载链接不在站点的域名上（%s），不带 Cookie 去请求", u.Hostname())
+	case u.Scheme != base.Scheme:
+		return "", fmt.Errorf("下载链接的协议（%s）和站点地址的（%s）不一样，不带 Cookie 去请求", u.Scheme, base.Scheme)
+	case tlEffectivePort(u) != tlEffectivePort(base):
+		return "", fmt.Errorf("下载链接的端口（%s）和站点地址的（%s）不一样，不带 Cookie 去请求", tlEffectivePort(u), tlEffectivePort(base))
 	}
 	return u.String(), nil
 }
 
-// GetUserInfo 取首页顶部栏、个人页与做种列表。个人页失败或登录失效直接报错；做种列表取不到时回部分信息。
+// tlEffectivePort 是地址实际连的端口：写了端口用写的，没写按协议的默认端口（https 443、http 80）。
+func tlEffectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch u.Scheme {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
+}
+
+// GetUserInfo 取首页顶部栏、个人页与做种列表。个人页失败或登录失效直接报错；做种列表取不到时（包括去取
+// 做种页前 ctx 被取消）回部分信息，错误里包着原因，取消仍能用 errors.Is(err, context.Canceled) 认出来。
 func (d *tlDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
 	home, err := d.Execute(ctx, tlRequest{Path: "/", Kind: tlKindHTML})
 	if err != nil {
@@ -866,7 +931,7 @@ func (d *tlDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
 	if !tlApplyTopBar(&info, home.Document) {
 		return v2.UserInfo{}, tlWithTitle(fmt.Errorf("%w: 页头没有找到自己的用户链接", v2.ErrParseError), home.Document)
 	}
-	if err = tlPause(ctx); err != nil {
+	if err = d.pause(ctx); err != nil {
 		return v2.UserInfo{}, err
 	}
 	profilePath := "/profile/" + url.PathEscape(info.Username) + "/view"
@@ -877,8 +942,8 @@ func (d *tlDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
 	if err = tlApplyProfile(&info, profile.Document); err != nil {
 		return v2.UserInfo{}, err
 	}
-	if err = tlPause(ctx); err != nil {
-		return v2.UserInfo{}, err
+	if err = d.pause(ctx); err != nil {
+		return info, &v2.PartialUserInfoError{Missing: []string{"seederSize"}, Err: fmt.Errorf("打开做种页前: %w", err)}
 	}
 	seedingPath := "/profile/" + url.PathEscape(info.Username) + "/seeding"
 	seeding, err := d.Execute(ctx, tlRequest{Path: seedingPath, Kind: tlKindHTML})
@@ -1023,10 +1088,26 @@ func tlApplySeeding(info *v2.UserInfo, doc *goquery.Document) bool {
 		if td.Length() < 2 {
 			return
 		}
-		total += tlParseSize(tlText(td.Eq(1)))
+		size := td.Eq(1)
+		// 体积一格的 data-sort 是精确的字节数；显示的文字（如 1.25 GB）只到两位小数，取不到 data-sort 时才用它
+		if n, ok := tlSortBytes(size); ok {
+			total += n
+			return
+		}
+		total += tlParseSize(tlText(size))
 	})
 	info.SeederSize = total
 	return true
+}
+
+// tlSortBytes 读体积一格 data-sort 里的字节数；没有或不是整数时回 false。
+func tlSortBytes(sel *goquery.Selection) (int64, bool) {
+	v := strings.TrimSpace(sel.AttrOr("data-sort", ""))
+	if !tlNumericRe.MatchString(v) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	return n, err == nil
 }
 
 func tlText(sel *goquery.Selection) string {
@@ -1124,11 +1205,11 @@ func tlLocation(raw string) *time.Location {
 	}
 	if m := tlOffsetRe.FindStringSubmatch(s); m != nil {
 		h, _ := strconv.Atoi(m[2])
-		min := 0
+		mins := 0
 		if m[3] != "" {
-			min, _ = strconv.Atoi(m[3])
+			mins, _ = strconv.Atoi(m[3])
 		}
-		offset := h*3600 + min*60
+		offset := h*3600 + mins*60
 		if m[1] == "-" {
 			offset = -offset
 		}

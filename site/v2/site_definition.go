@@ -83,7 +83,7 @@ func (d *SiteDefinition) Validate() error {
 	}
 
 	if !d.Schema.IsValid() {
-		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, FireFly, PigGo, TTG", d.Schema))
+		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, FireFly, PigGo, TTG, TorrentLeech", d.Schema))
 	}
 
 	if len(d.URLs) == 0 {

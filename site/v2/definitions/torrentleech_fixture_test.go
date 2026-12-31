@@ -3,6 +3,7 @@ package definitions
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,6 +134,8 @@ const tlTopBarFixture = `<div class="col-md-9 col-sm-8 centerTopBar">
 
 const tlHomeFixture = `<!DOCTYPE html><html><head><title>TorrentLeech</title></head><body>` + tlTopBarFixture + `</body></html>`
 
+// tlProfileFixture 是个人页。资料表里的上传、下载与分享率故意和顶部栏取不一样的值（真实页面上两处相同），
+// 这样个人页的选择器写坏了、退回顶部栏的值时测试能发现。
 const tlProfileFixture = `<!DOCTYPE html><html><head><title>fixture_user :: TorrentLeech</title></head><body>` + tlTopBarFixture + `
 <table class="table table-bordered profileViewTable"><tbody>
   <tr><td>
@@ -142,9 +145,9 @@ const tlProfileFixture = `<!DOCTYPE html><html><head><title>fixture_user :: Torr
     </div>
   </td><td>
     <div class="profile-info">
-      <div class="profile-uploaded">uploaded:<span class="profile-info-details profile-uploaded-details">10.50 GB</span></div>
-      <div class="profile-downloaded">downloaded: <span class="profile-info-details">5.25 GB</span></div>
-      <div class="profile-ratio">ratio:<span class="profile-info-details profile-ratio-details">2.000</span></div>
+      <div class="profile-uploaded">uploaded:<span class="profile-info-details profile-uploaded-details">10.75 GB</span></div>
+      <div class="profile-downloaded">downloaded: <span class="profile-info-details">5.50 GB</span></div>
+      <div class="profile-ratio">ratio:<span class="profile-info-details profile-ratio-details">1.955</span></div>
     </div>
   </td></tr>
   <tr><td>Class</td><td>Registered</td></tr>
@@ -213,7 +216,7 @@ const tlDetailFreeFixture = `<!DOCTYPE html><html><head><title>Torrent Details f
 
 const tlExternalLinkDetailFixture = `<!DOCTYPE html><html><body>
 <h2 id="torrentnameid">Fixture External Link</h2>
-<a id="detailsDownloadButton" title="Download Torrent" href="https://elsewhere.invalid/9900001/file.torrent">Download Torrent</a>
+<a id="detailsDownloadButton" title="Download Torrent" href="https://elsewhere.invalid/download/9900001/file.torrent">Download Torrent</a>
 </body></html>`
 
 const tlLoginFixture = `<!DOCTYPE html><html><head><title>Login :: TorrentLeech</title></head><body>
@@ -223,8 +226,8 @@ const tlLoginFixture = `<!DOCTYPE html><html><head><title>Login :: TorrentLeech<
 
 const tlMissingDetailFixture = `<html><body><h2>Torrent does not exist</h2></body></html>`
 
-// tlFakeTorrent 是一份最小的种子文件（bencode 字典，带 info）。
-const tlFakeTorrent = "d8:announce22:https://example.invalid4:infod6:lengthi1e4:name4:fake12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee"
+// tlFakeTorrent 是一份最小的种子文件（合法的 bencode 字典，带 info；TestTorrentLeechFakeTorrentIsValid 解析它）。
+const tlFakeTorrent = "d8:announce23:https://example.invalid4:infod6:lengthi1e4:name4:fake12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee"
 
 // --- Helpers ---
 
@@ -553,6 +556,39 @@ func TestTorrentLeech_DetailMissingAndErrors(t *testing.T) {
 	})
 }
 
+// 详情页每遇到一行认不出分类的 Category 都取一遍整页文本、再用正则扫一遍时，耗时按行数的平方增长。这里比较
+// 1000 行与 4000 行的耗时：线性时约 4 倍，平方时约 16 倍。每种取 3 次里最快的一次，阈值放宽到 10 倍，
+// 免得机器忙时误报。
+func TestTorrentLeechDetailManyCategoryRowsLinear(t *testing.T) {
+	d := newTLDriver(tlDriverConfig{BaseURL: "https://torrentleech.invalid", Cookie: "x", SiteID: "torrentleech"})
+	build := func(rows int) *goquery.Document {
+		var b strings.Builder
+		b.WriteString(`<html><body><h2 id="torrentnameid">Fixture</h2><table><tbody>`)
+		for range rows {
+			b.WriteString(`<tr><td class="description">Category</td><td>Unknown Category</td></tr>`)
+		}
+		b.WriteString(`</tbody></table><script>var parentCategory = '1';</script></body></html>`)
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(b.String()))
+		require.NoError(t, err)
+		return doc
+	}
+	fastest := func(doc *goquery.Document) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			item, err := d.parseDetail(doc, "1")
+			elapsed := time.Since(start)
+			require.NoError(t, err)
+			require.Equal(t, "Movies/Unknown Category", item.Category, "认不出分类链接时按脚本里的 parentCategory 补大类")
+			best = min(best, elapsed)
+		}
+		return best
+	}
+	small := fastest(build(1000))
+	large := fastest(build(4000))
+	assert.Less(t, large, 10*small, "1000 行 %v，4000 行 %v：耗时不该按行数平方增长", small, large)
+}
+
 // --- Suite: UserInfo ---
 
 func testTorrentLeechUserInfo(t *testing.T) {
@@ -569,9 +605,10 @@ func testTorrentLeechUserInfo(t *testing.T) {
 	assert.Equal(t, "torrentleech", info.Site)
 	assert.Equal(t, "1234567", info.UserID)
 	assert.Equal(t, "fixture_user", info.Username)
-	assert.Equal(t, tlGib(10.50), info.Uploaded)
-	assert.Equal(t, tlGib(5.25), info.Downloaded)
-	assert.InDelta(t, 2.0, info.Ratio, 1e-9)
+	// 上传、下载与分享率取个人页资料表的（样本里故意和顶部栏的 10.50 GB、5.25 GB、2.000 不同）
+	assert.Equal(t, tlGib(10.75), info.Uploaded)
+	assert.Equal(t, tlGib(5.50), info.Downloaded)
+	assert.InDelta(t, 1.955, info.Ratio, 1e-9)
 	assert.InDelta(t, 2750.50, info.Bonus, 1e-9)
 	assert.Equal(t, 3, info.Seeding)
 	assert.Equal(t, 3, info.SeederCount)
@@ -594,8 +631,11 @@ func testTorrentLeechUserInfo(t *testing.T) {
 
 func TestTorrentLeech_UserInfoInfiniteRatio(t *testing.T) {
 	tlNoPageDelay(t)
-	profile := strings.Replace(tlProfileFixture, `>2.000<`, `>∞<`, 1)
-	profile = strings.Replace(profile, `<span class="profile-info-details">5.25 GB</span>`, `<span class="profile-info-details">0 B</span>`, 1)
+	profile := strings.Replace(tlProfileFixture, `>1.955<`, `>∞<`, 1)
+	require.NotEqual(t, tlProfileFixture, profile)
+	withRatio := profile
+	profile = strings.Replace(profile, `<span class="profile-info-details">5.50 GB</span>`, `<span class="profile-info-details">0 B</span>`, 1)
+	require.NotEqual(t, withRatio, profile)
 	srv, _ := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
 		"/":                             tlHTMLPage(t, "torrentleech_home_inf", tlHomeFixture),
 		"/profile/fixture_user/view":    tlHTMLPage(t, "torrentleech_profile_inf", profile),
@@ -656,6 +696,83 @@ func TestTorrentLeech_UserInfoPartialSeeding(t *testing.T) {
 	assert.NoError(t, v2.IgnorePartial(info, err), "用户名与最近访问到手了，登录探测仍算成功")
 }
 
+// 读完个人页、等着去取做种页时 ctx 被取消：回已取到的部分（用户名、上传下载、最近访问），错误是
+// PartialUserInfoError，取消仍能用 errors.Is 认出来；不再去请求做种页。
+func TestTorrentLeech_UserInfoCanceledBeforeSeeding(t *testing.T) {
+	tlNoPageDelay(t)
+	srv, requests := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
+		"/":                             tlHTMLPage(t, "torrentleech_home_cancel", tlHomeFixture),
+		"/profile/fixture_user/view":    tlHTMLPage(t, "torrentleech_profile_cancel", tlProfileFixture),
+		"/profile/fixture_user/seeding": tlHTMLPage(t, "torrentleech_seeding_cancel", tlSeedingFixture),
+	})
+	d, _ := newTLTestDriver(srv.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	pauses := 0
+	d.pause = func(ctx context.Context) error {
+		pauses++
+		if pauses == 2 { // 第二次间隔在个人页之后、做种页之前
+			cancel()
+		}
+		return tlPause(ctx)
+	}
+
+	info, err := d.GetUserInfo(ctx)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	var partial *v2.PartialUserInfoError
+	require.ErrorAs(t, err, &partial)
+	assert.Equal(t, []string{"seederSize"}, partial.Missing)
+	assert.Equal(t, "fixture_user", info.Username)
+	assert.Equal(t, "1234567", info.UserID)
+	assert.Equal(t, tlGib(10.75), info.Uploaded)
+	assert.Equal(t, int64(1798290261), info.LastAccess)
+	assert.Zero(t, info.SeederSize)
+	reqs := requests()
+	require.Len(t, reqs, 2, "取消后不再请求做种页")
+	assert.Equal(t, "/profile/fixture_user/view", reqs[1].path)
+}
+
+func TestTorrentLeech_SeedingSizePrefersDataSort(t *testing.T) {
+	page := func(sizeCells ...string) *goquery.Document {
+		var b strings.Builder
+		b.WriteString(`<html><body><table id="profile-seedingTable"><tbody>`)
+		for _, cell := range sizeCells {
+			b.WriteString(`<tr><td data-sort="Fixture">Fixture</td>` + cell + `<td title="Snatches">1</td></tr>`)
+		}
+		b.WriteString(`</tbody></table></body></html>`)
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(b.String()))
+		require.NoError(t, err)
+		return doc
+	}
+	cases := []struct {
+		name  string
+		cells []string
+		want  int64
+	}{
+		{"精确字节数优先", []string{`<td data-sort="1342999999">1.25 GB</td>`, `<td data-sort="2684354561">2.50 GB</td>`}, 1342999999 + 2684354561},
+		{"没有 data-sort 用显示文字", []string{`<td>1.25 GB</td>`}, tlGib(1.25)},
+		{"data-sort 不是整数用显示文字", []string{`<td data-sort="1.25 GB">1.25 GB</td>`, `<td data-sort="">0.50 GB</td>`}, tlGib(1.75)},
+		{"两种混着", []string{`<td data-sort="1000">1.25 GB</td>`, `<td>0.50 GB</td>`}, 1000 + tlGib(0.50)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var info v2.UserInfo
+			require.True(t, tlApplySeeding(&info, page(tc.cells...)))
+			assert.Equal(t, tc.want, info.SeederSize)
+		})
+	}
+
+	// 样本做种页的 data-sort 改成和显示文字对不上的值，合计跟着 data-sort 走
+	fixture := strings.Replace(tlSeedingFixture, `<td data-sort="1342177280">1.25 GB</td>`, `<td data-sort="1342000000">1.25 GB</td>`, 1)
+	require.NotEqual(t, tlSeedingFixture, fixture)
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(fixture))
+	require.NoError(t, err)
+	var info v2.UserInfo
+	require.True(t, tlApplySeeding(&info, doc))
+	assert.Equal(t, int64(1342000000+2684354560+536870912), info.SeederSize)
+}
+
 func TestTorrentLeech_UserInfoSessionExpired(t *testing.T) {
 	srv, _ := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
 		"/": tlHTMLPage(t, "torrentleech_login_home", tlLoginFixture),
@@ -712,6 +829,26 @@ func TestTorrentLeechDownload(t *testing.T) {
 		assert.ErrorIs(t, err, v2.ErrNotTorrentFile)
 	})
 
+	t.Run("ButtonForOtherTorrentNotRequested", func(t *testing.T) {
+		const otherPath = "/download/9900003/Fixture.Movie.2026.1080p.BluRay.torrent"
+		page := strings.Replace(tlDetailFreeFixture, `href="/download/9900002/Fixture.Show.S01.1080p.WEB-DL.torrent"`, `href="`+otherPath+`"`, 1)
+		require.NotEqual(t, tlDetailFreeFixture, page)
+		srv, requests := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
+			"/torrent/9900002": tlHTMLPage(t, "torrentleech_detail_other_id", page),
+			otherPath: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-bittorrent")
+				_, _ = w.Write([]byte(tlFakeTorrent))
+			},
+		})
+		_, site := newTLTestDriver(srv.URL)
+		_, err := site.Download(context.Background(), "9900002")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "没有种子下载链接")
+		reqs := requests()
+		require.Len(t, reqs, 1, "下载按钮的编号和请求的种子对不上，不去下载")
+		assert.Equal(t, "/torrent/9900002", reqs[0].path)
+	})
+
 	t.Run("ExternalDownloadLinkNotRequested", func(t *testing.T) {
 		srv, requests := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
 			"/torrent/9900001": tlHTMLPage(t, "torrentleech_detail_external", tlExternalLinkDetailFixture),
@@ -724,6 +861,105 @@ func TestTorrentLeechDownload(t *testing.T) {
 		require.Len(t, reqs, 1, "外站下载链接不能带 Cookie 去请求")
 		assert.Equal(t, "/torrent/9900001", reqs[0].path)
 	})
+}
+
+// 下载按钮的地址和站点地址不同源（协议、端口、带用户名密码）、编号对不上或是 /rss/download/ 的形式时都不去请求：
+// 目标服务上这些路径都能下到种子，没拦住的话下载会成功、服务会收到带 Cookie 的请求。
+func TestTorrentLeechDownloadRejectsUnsafeButtons(t *testing.T) {
+	const okPath = "/download/9900002/Fixture.Show.S01.torrent"
+	torrent := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-bittorrent")
+		_, _ = w.Write([]byte(tlFakeTorrent))
+	}
+	// base 与 href 里的 {target}、{targetHost}、{other} 换成目标服务的地址（http://127.0.0.1:端口）、
+	// 它的主机与端口、另一台服务的地址
+	cases := []struct {
+		name, base, href, wantErr string
+	}{
+		{"同源照常下载", "{target}", okPath, ""},
+		{"https 站点降成 http", "https://{targetHost}", "{target}" + okPath, "协议"},
+		{"同一主机的其他端口", "{other}", "{target}" + okPath, "端口"},
+		{"带用户名密码", "{target}", "http://fixture:fake@{targetHost}" + okPath, "用户名或密码"},
+		{"编号和请求的种子对不上", "{target}", "/download/9900003/Fixture.Movie.torrent", "没有种子下载链接"},
+		{"RSS 形式的下载地址", "{target}", "/rss/download/9900002/FAKE_TEST_RSSKEY/Fixture.Show.S01.torrent", "没有种子下载链接"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, targetRequests := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){
+				okPath: torrent,
+				"/download/9900003/Fixture.Movie.torrent":                         torrent,
+				"/rss/download/9900002/FAKE_TEST_RSSKEY/Fixture.Show.S01.torrent": torrent,
+			})
+			other, otherRequests := tlServer(t, map[string]func(http.ResponseWriter, *http.Request){okPath: torrent})
+			fill := strings.NewReplacer("{target}", target.URL, "{targetHost}", target.Listener.Addr().String(), "{other}", other.URL)
+			href := fill.Replace(tc.href)
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body><h2 id="torrentnameid">Fixture</h2>` +
+				`<a id="detailsDownloadButton" title="Download NFO" href="/nfo/download/9900002">Download NFO</a>` +
+				`<a id="detailsDownloadButton" title="Download Torrent" href="` + href + `">Download Torrent</a></body></html>`))
+			require.NoError(t, err)
+			d := newTLDriver(tlDriverConfig{BaseURL: fill.Replace(tc.base), Cookie: tlFixtureCookie, SiteID: "torrentleech"})
+
+			data, err := d.ParseDownloadContext(context.Background(), tlResponse{Document: doc, TorrentID: "9900002"})
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				assert.Equal(t, tlFakeTorrent, string(data))
+				reqs := targetRequests()
+				require.Len(t, reqs, 1)
+				assert.Equal(t, okPath, reqs[0].path)
+				assert.Equal(t, tlFixtureCookie, reqs[0].cookie)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+			assert.NotContains(t, err.Error(), "fake@", "错误里不带链接里的密码")
+			assert.Empty(t, targetRequests(), "不同源或认不出的下载地址不能带 Cookie 去请求")
+			assert.Empty(t, otherRequests())
+		})
+	}
+}
+
+func TestTorrentLeechSiteURL(t *testing.T) {
+	cases := []struct {
+		name, base, href string
+		want, wantErr    string
+	}{
+		{"相对地址", "https://www.torrentleech.org", "/download/1/a.torrent", "https://www.torrentleech.org/download/1/a.torrent", ""},
+		{"同源的完整地址", "https://www.torrentleech.org", "https://www.torrentleech.org/download/1/a.torrent", "https://www.torrentleech.org/download/1/a.torrent", ""},
+		{"写明默认端口、主机大小写不同", "https://www.torrentleech.org", "https://WWW.torrentleech.org:443/download/1/a.torrent", "", ""},
+		{"http 站点的相对地址", "http://127.0.0.1:8080", "/download/1/a.torrent", "http://127.0.0.1:8080/download/1/a.torrent", ""},
+		{"降成 http", "https://www.torrentleech.org", "http://www.torrentleech.org/download/1/a.torrent", "", "协议"},
+		{"http 站点换成 https", "http://127.0.0.1:8080", "https://127.0.0.1:8080/download/1/a.torrent", "", "协议"},
+		{"其他端口", "https://www.torrentleech.org", "https://www.torrentleech.org:8443/download/1/a.torrent", "", "端口"},
+		{"写明的端口和默认端口不同", "http://127.0.0.1", "http://127.0.0.1:8080/download/1/a.torrent", "", "端口"},
+		{"带用户名密码", "https://www.torrentleech.org", "https://u:p@www.torrentleech.org/download/1/a.torrent", "", "用户名或密码"},
+		{"其他主机", "https://www.torrentleech.org", "//elsewhere.invalid/download/1/a.torrent", "", "域名"},
+		{"另一个镜像", "https://www.torrentleech.org", "https://www.torrentleech.me/download/1/a.torrent", "", "域名"},
+		{"站点地址不是 http", "ftp://www.torrentleech.org", "/download/1/a.torrent", "", "站点地址"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTLDriver(tlDriverConfig{BaseURL: tc.base, Cookie: "x", SiteID: "torrentleech"})
+			got, err := d.siteURL(tc.href)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if tc.want != "" {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
+}
+
+func TestTorrentLeechFakeTorrentIsValid(t *testing.T) {
+	parsed, err := v2.ParseTorrent([]byte(tlFakeTorrent))
+	require.NoError(t, err, "下载测试用的种子样本必须是合法的 bencode")
+	assert.Equal(t, "https://example.invalid", parsed.Announce)
+	assert.Equal(t, "fake", parsed.Name)
+	assert.Equal(t, int64(1), parsed.Size)
+	assert.Equal(t, int64(16384), parsed.PieceLength)
 }
 
 // --- Definition / wiring ---
@@ -857,4 +1093,31 @@ func TestTorrentLeechSelectorsOnCapturedMarkup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Fixture", it.Title)
 	assert.Equal(t, v2.DiscountFree, it.DiscountLevel)
+
+	// 两个同 id 的下载按钮，不论哪个在前都选种子文件那个（/download/{编号}/…），不选 NFO
+	nfoFirst, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body>
+	<a id="detailsDownloadButton" title="Download NFO" href="/nfo/download/1">Download NFO</a>
+	<a id="detailsDownloadButton" title="Download Torrent" href="/download/1/one.torrent">Download Torrent</a>
+	</body></html>`))
+	require.NoError(t, err)
+	for name, page := range map[string]*goquery.Document{"种子按钮在前": doc, "NFO 按钮在前": nfoFirst} {
+		assert.Equal(t, "/download/1/one.torrent", tlDownloadButtonHref(page, "1"), name)
+		assert.Equal(t, "/download/1/one.torrent", tlDownloadButtonHref(page, ""), name)
+		assert.Empty(t, tlDownloadButtonHref(page, "2"), name+"：编号对不上时不选")
+	}
+
+	// 个人页：uploaded 带 profile-uploaded-details，downloaded 只有 profile-info-details
+	profile, err := goquery.NewDocumentFromReader(strings.NewReader(`<html><body>
+	<div class="profile-username profile-details-item">fixture_user</div>
+	<div class="profile-uploaded">uploaded:<span class="profile-info-details profile-uploaded-details">10.75 GB</span></div>
+	<div class="profile-downloaded">downloaded: <span class="profile-info-details">5.50 GB</span></div>
+	<div class="profile-ratio">ratio:<span class="profile-info-details profile-ratio-details">1.955</span></div>
+	</body></html>`))
+	require.NoError(t, err)
+	info := v2.UserInfo{Uploaded: 1, Downloaded: 1, Ratio: 1}
+	require.NoError(t, tlApplyProfile(&info, profile))
+	assert.Equal(t, "fixture_user", info.Username)
+	assert.Equal(t, tlGib(10.75), info.Uploaded)
+	assert.Equal(t, tlGib(5.50), info.Downloaded)
+	assert.InDelta(t, 1.955, info.Ratio, 1e-9)
 }
