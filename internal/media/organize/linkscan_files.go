@@ -51,11 +51,11 @@ type linkFileResult struct {
 
 // checkFiles 在同一次查找中逐批核对所有候选。只保留一批的判断结果，文件表比对完即丢弃。
 // 路径不可见且文件表无法核实时，整次删除已经不能进行，不再向该下载器发起下一批请求。
-func (out *linkDetect) checkFiles(ctx context.Context, setting models.DownloaderSetting, dl downloader.Downloader, maps []models.DownloaderPathMap, idx pathIndex, candidates []linkCandidate) {
+func (out *linkDetect) checkFiles(stopErr func() error, setting models.DownloaderSetting, dl downloader.Downloader, maps []models.DownloaderPathMap, idx pathIndex, candidates []linkCandidate) {
 	unread := len(candidates)
 	var unmapped, guessed, failed, incomplete int
 	for batch := range slices.Chunk(candidates, downloader.MediaFileListLimit) {
-		results := idx.checkBatch(ctx, setting, dl, maps, batch)
+		results := idx.checkBatch(stopErr, setting, dl, maps, batch)
 		for i, r := range results {
 			if r.status == linkUnread {
 				continue
@@ -86,7 +86,7 @@ func (out *linkDetect) checkFiles(ctx context.Context, setting models.Downloader
 				out.linked = append(out.linked, r.ref)
 			}
 		}
-		if ctx.Err() != nil || failed+incomplete > 0 {
+		if stopErr() != nil || failed+incomplete > 0 {
 			break
 		}
 	}
@@ -104,7 +104,7 @@ func (out *linkDetect) checkFiles(ctx context.Context, setting models.Downloader
 			reasons = append(reasons, fmt.Sprintf("未读取 %d 个", unread))
 		}
 		out.unreachable = append(out.unreachable, fmt.Sprintf("下载器「%s」有 %d 个种子的文件列表未核实（%s），请检查下载器连接、目录挂载和路径映射", setting.Name, unread+failed+incomplete, strings.Join(reasons, "、")))
-	case ctx.Err() != nil:
+	case stopErr() != nil:
 		return
 	case unmapped > 0 && guessed == 0:
 		out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子在 pt-tools 看不到的目录里（没挂进 pt-tools，或者没配路径映射）：逐个核对文件名和大小后均未匹配，不影响这次删除", setting.Name, unmapped))
@@ -115,7 +115,7 @@ func (out *linkDetect) checkFiles(ctx context.Context, setting models.Downloader
 
 // qB 可以并发取不同种子的文件表，Transmission 的 RPC 是串行的。每个协程只写自己的结果，按快照的顺序汇总。
 // GetTorrentFiles 不接收 context，取消后不再发请求，等在途的请求返回或下载器自身超时。
-func (idx pathIndex) checkBatch(ctx context.Context, setting models.DownloaderSetting, dl downloader.Downloader, maps []models.DownloaderPathMap, batch []linkCandidate) []linkFileResult {
+func (idx pathIndex) checkBatch(stopErr func() error, setting models.DownloaderSetting, dl downloader.Downloader, maps []models.DownloaderPathMap, batch []linkCandidate) []linkFileResult {
 	results := make([]linkFileResult, len(batch))
 	workers := 1
 	if setting.Type == string(downloader.DownloaderQBittorrent) {
@@ -124,7 +124,7 @@ func (idx pathIndex) checkBatch(ctx context.Context, setting models.DownloaderSe
 	var wg sync.WaitGroup
 	for worker := range workers {
 		wg.Go(func() {
-			for i := worker; i < len(batch) && ctx.Err() == nil; i += workers {
+			for i := worker; i < len(batch) && stopErr() == nil; i += workers {
 				files, err := dl.GetTorrentFiles(batch[i].torrent.ID)
 				results[i] = idx.checkFilesOf(setting, maps, batch[i], files, err)
 			}
