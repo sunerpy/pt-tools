@@ -182,16 +182,41 @@ func (d *skyeysnowDriver) PrepareSearch(q v2.SearchQuery) (skyeysnowRequest, err
 	return skyeysnowRequest{path: "/forum.php?" + params.Encode(), freeOnly: q.FreeOnly}, nil
 }
 
+// Discuz can return a login prompt, an error message or an empty search
+// with HTTP 200. Only inspect the message panel for login instructions.
+var skyeysnowLoginPrompt = regexp.MustCompile(`(?:未|需要先?|[請请](?:先|重新)?)\s*登[录錄入]|登[录錄入](?:状态|狀態)?已?(?:失效|过期|過期)`)
+
+// Both domains render a standalone "Nothing Find" div instead of the table.
+// Missing markup alone is not evidence of an empty result.
+func skyeysnowEmptySearch(doc *goquery.Document) bool {
+	if doc.Find("#um strong.vwmy").Length() == 0 || doc.Find("#ct input[name=search]").Length() == 0 ||
+		doc.Find("table.torrents, td.torrent_title, table.torrentname, #ct a[href*='mod=viewthread'][href*='tid=']").Length() != 0 {
+		return false
+	}
+	return doc.Find("#ct div").FilterFunction(func(_ int, el *goquery.Selection) bool {
+		return strings.TrimSpace(el.Text()) == "Nothing Find"
+	}).Length() > 0
+}
+
 func (d *skyeysnowDriver) ParseSearch(r skyeysnowResponse) ([]v2.TorrentItem, error) {
 	if r.doc == nil {
 		return nil, nil
 	}
+	if panel := r.doc.Find("#messagetext"); panel.Length() > 0 {
+		if skyeysnowLoginPrompt.MatchString(panel.Text()) {
+			return nil, v2.ErrSessionExpired
+		}
+		return nil, fmt.Errorf("SkyeySnow: unexpected search message: %w", v2.ErrParseError)
+	}
 	list := r.doc.Find("table.torrents")
-	if list.Length() == 0 {
-		return nil, v2.ErrParseError
+	rows := list.Find("td.torrent_title")
+	if rows.Length() == 0 {
+		if skyeysnowEmptySearch(r.doc) {
+			return []v2.TorrentItem{}, nil
+		}
+		return nil, fmt.Errorf("SkyeySnow: unrecognized search layout: %w", v2.ErrParseError)
 	}
 	var items []v2.TorrentItem
-	rows := list.Find("td.torrent_title")
 	rows.Each(func(_ int, row *goquery.Selection) {
 		a := row.Find("a[title]").First()
 		u, e := d.local(a.AttrOr("href", ""))
@@ -217,7 +242,7 @@ func (d *skyeysnowDriver) ParseSearch(r skyeysnowResponse) ([]v2.TorrentItem, er
 		item.Seeders = int(skyeysnowNumber(cells.Eq(6).Text()))
 		items = append(items, item)
 	})
-	if rows.Length() > 0 && len(items) == 0 {
+	if len(items) == 0 {
 		return nil, v2.ErrParseError
 	}
 	return items, nil

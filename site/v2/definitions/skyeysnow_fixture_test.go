@@ -172,3 +172,49 @@ func TestSkyeySnowAttachmentLinks(t *testing.T) {
 		}
 	}
 }
+
+// Synthetic Discuz fragments. An authenticated search can omit the entire
+// results table, while login and error pages can also return HTTP 200.
+func TestSkyeySnowSearchPageStates(t *testing.T) {
+	const member = `<div id="um"><strong class="vwmy">SampleUser</strong></div>`
+	const input = `<input name="search">`
+	const marker = `<div><div> Nothing Find </div></div>`
+	const search = `<div id="ct">` + input + marker + `</div>`
+	const shell = member + search
+	for _, tc := range []struct {
+		name, html string
+		want       error
+	}{
+		{"empty without table", shell, nil},
+		{"no empty marker", member + `<div id="ct">` + input + `</div>`, v2.ErrParseError},
+		{"unrelated text", member + `<div id="ct">` + input + `<div>Nothing Find failed</div></div>`, v2.ErrParseError},
+		{"marker outside content", member + marker + `<div id="ct">` + input + `</div>`, v2.ErrParseError},
+		{"generic search outside content", member + input + `<div id="ct">` + marker + `</div>`, v2.ErrParseError},
+		{"discuz login", `<div id="messagetext">您需要先登录才能继续本操作</div>`, v2.ErrSessionExpired},
+		{"traditional login", `<div id="messagetext">請重新登入</div>`, v2.ErrSessionExpired},
+		{"thread without table", member + `<div id="ct">` + input + marker + `<a href="forum.php?mod=viewthread&amp;tid=1">link</a></div>`, v2.ErrParseError},
+		{"header only", shell + `<table class="torrents"><tr><td class="colhead">标题</td></tr></table>`, v2.ErrParseError},
+		{"login form", search + `<form><input type="password"></form>`, v2.ErrSessionExpired},
+		{"login required", `<div id="messagetext">抱歉，您尚未登录，请登录后再试</div>`, v2.ErrSessionExpired},
+		{"expired session", shell + `<div id="messagetext">登录状态已失效，请重新登录</div>`, v2.ErrSessionExpired},
+		{"site error", shell + `<div id="messagetext">系统维护中</div>`, v2.ErrParseError},
+		{"unknown page", `<html><body>unexpected</body></html>`, v2.ErrParseError},
+		{"missing member", search, v2.ErrParseError},
+		{"missing search", member + `<div id="ct">` + marker + `</div>`, v2.ErrParseError},
+		{"missing container", member + `<input name="search">`, v2.ErrParseError},
+		{"orphan title", shell + `<table><tr><td class="torrent_title">x</td></tr></table>`, v2.ErrParseError},
+		{"unrecognized table", shell + `<table class="torrents"><tr><td>unexpected</td></tr></table>`, v2.ErrParseError},
+		{"changed row markup", strings.Replace(skyeysnowSearch, "torrent_title", "changed_title", 1), v2.ErrParseError},
+		{"invalid thread", strings.Replace(skyeysnowSearch, "tid=123", "tid=invalid", 1), v2.ErrParseError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "torrents", r.URL.Query().Get("mod"))
+				fmt.Fprint(w, tc.html)
+			})
+			items, err := site.Search(t.Context(), v2.SearchQuery{Keyword: "Sample"})
+			require.ErrorIs(t, err, tc.want)
+			require.Empty(t, items)
+		})
+	}
+}
