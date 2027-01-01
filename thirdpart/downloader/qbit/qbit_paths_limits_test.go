@@ -32,7 +32,7 @@ func TestQbitGetDiskInfo_PathFromPreferences(t *testing.T) {
 	assert.Equal(t, "/downloads/", info.Path)
 }
 
-// 读不到 app/preferences 时只是没有路径：剩余空间照样返回（自动删种的紧急清理只看剩余空间）。
+// 读不到 app/preferences 时只是没有路径：剩余空间照样返回（按卷紧急清理会跳过）。
 func TestQbitGetDiskInfo_PreferencesFailureKeepsFreeSpace(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/sync/maindata" {
@@ -104,4 +104,41 @@ func TestQbitSetSpeedLimit_TogglesByAltModeOnly(t *testing.T) {
 
 	require.NoError(t, coverageTestClient(srv.URL, false).SetSpeedLimit(downloader.SpeedLimit{DownloadLimit: 1024, UploadLimit: 1024}))
 	assert.False(t, toggled, "备用限速本来就关着，不用切换")
+}
+
+// 默认盘的可用空间用于紧急清理。响应缺失、异常和真实的 0 字节必须分开。
+func TestQbitGetDiskInfo_UnknownSpaceIsNotZero(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+		want  int64
+	}{
+		{"", false, 0},
+		{"null", false, 0},
+		{"-1", false, 0},
+		{"1.5", false, 0},
+		{`"bad"`, false, 0},
+		{"0", true, 0},
+		{"9007199254740993", true, 9007199254740993},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v2/app/preferences" {
+				_, _ = w.Write([]byte(`{"save_path":"/d"}`))
+				return
+			}
+			field := ""
+			if tc.value != "" {
+				field = `"free_space_on_disk":` + tc.value
+			}
+			_, _ = w.Write([]byte(`{"server_state":{` + field + "}}"))
+		}))
+		info, err := coverageTestClient(srv.URL, false).GetDiskInfo()
+		srv.Close()
+		if !tc.valid {
+			assert.Error(t, err, tc.value)
+			continue
+		}
+		require.NoError(t, err, tc.value)
+		assert.Equal(t, tc.want, info.FreeSpace)
+	}
 }

@@ -157,6 +157,10 @@ type AddTorrentOptions struct {
 	// Transmission 本来就按 download-dir。「按条目建子目录」、转移与辅种设置它
 	ForceSavePath bool
 
+	// DirectToSavePath 仅供按卷核算的 qBittorrent 下载。强制使用指定的 SavePath，
+	// 且对这次添加关闭未完成目录，避免中途占用其他卷。
+	DirectToSavePath bool
+
 	// Category 种子分类（可选）
 	Category string
 

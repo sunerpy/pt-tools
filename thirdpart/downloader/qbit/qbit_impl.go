@@ -1418,6 +1418,15 @@ func addResult(status int, body []byte, fallbackHash string) (downloader.AddTorr
 
 // writeAddTorrentOptions 写入添加种子的选项到 multipart writer
 func (q *QbitClient) writeAddTorrentOptions(writer *multipart.Writer, opt downloader.AddTorrentOptions) error {
+	if opt.DirectToSavePath {
+		if err := q.checkVolumePath(opt.SavePath); err != nil {
+			return err
+		}
+		// 只关闭这次添加的未完成目录，避免下载先占用默认盘再搬到目标卷。
+		if err := writer.WriteField("useDownloadPath", "false"); err != nil {
+			return fmt.Errorf("failed to write useDownloadPath: %w", err)
+		}
+	}
 	// 设置暂停状态 - 同时设置 paused 和 stopped 以兼容不同版本
 	pausedStr := fmt.Sprintf("%t", opt.AddAtPaused)
 	if err := writer.WriteField("paused", pausedStr); err != nil {
@@ -1434,7 +1443,7 @@ func (q *QbitClient) writeAddTorrentOptions(writer *multipart.Writer, opt downlo
 			return fmt.Errorf("failed to write savepath: %w", err)
 		}
 		// 要照这个目录放：关掉自动管理（默认用自动管理时 qBittorrent 按分类的路径放，忽略 savepath）
-		if opt.ForceSavePath {
+		if opt.ForceSavePath || opt.DirectToSavePath {
 			if err := writer.WriteField("autoTMM", "false"); err != nil {
 				return fmt.Errorf("failed to write autoTMM: %w", err)
 			}
@@ -1470,6 +1479,12 @@ func (q *QbitClient) writeAddTorrentOptions(writer *multipart.Writer, opt downlo
 
 	// 设置高级选项（跳过校验只认 SkipHashCheck，下面统一写，免得出现两个同名字段）
 	for key, value := range opt.AdvanceOptions {
+		if opt.DirectToSavePath {
+			switch strings.ToLower(key) {
+			case "savepath", "autotmm", "usedownloadpath", "downloadpath":
+				continue
+			}
+		}
 		if key == "skip_checking" || key == "seedMode" {
 			continue
 		}
@@ -1667,22 +1682,20 @@ func parseQbitTrackers(qTrackers []map[string]any) []downloader.TorrentTracker {
 
 // GetDiskInfo 获取磁盘信息：剩余空间取 sync/maindata 的 server_state.free_space_on_disk；路径是默认保存路径，
 // 取 app/preferences 的 save_path（server_state 里没有默认保存路径，任何版本都没有）。
-// 读不到默认保存路径时 Path 为空、不算失败：自动删种的紧急清理只看剩余空间。
+// 读不到默认路径时仍可报告空间，按卷紧急清理会跳过。读不到可用字节数时返回错误，不能当成磁盘已满。
 func (q *QbitClient) GetDiskInfo() (downloader.DiskInfo, error) {
-	var responseData map[string]any
-	if err := q.getJSON("/api/v2/sync/maindata", &responseData); err != nil {
+	var data struct {
+		ServerState struct {
+			Free *int64 `json:"free_space_on_disk"`
+		} `json:"server_state"`
+	}
+	if err := q.getJSON("/api/v2/sync/maindata", &data); err != nil {
 		return downloader.DiskInfo{}, err
 	}
-
-	serverState, ok := responseData["server_state"].(map[string]any)
-	if !ok {
-		return downloader.DiskInfo{}, fmt.Errorf("unable to get server_state info")
+	if data.ServerState.Free == nil || *data.ServerState.Free < 0 {
+		return downloader.DiskInfo{}, fmt.Errorf("unable to get valid free_space_on_disk")
 	}
-
-	diskInfo := downloader.DiskInfo{}
-	if freeSpace, ok := serverState["free_space_on_disk"].(float64); ok {
-		diskInfo.FreeSpace = int64(freeSpace)
-	}
+	diskInfo := downloader.DiskInfo{FreeSpace: *data.ServerState.Free}
 	paths, err := q.GetClientPaths()
 	switch {
 	case err != nil:
