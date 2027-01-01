@@ -229,6 +229,16 @@ func (s *ConfigStore) SaveGlobal(gl models.SettingsGlobal) error {
 	return nil
 }
 
+// DiskProtectionSettings 仅在没有配置行时用默认值，数据库读取失败不能静默降低保护线。
+func (s *ConfigStore) DiskProtectionSettings(ctx context.Context) (models.SettingsGlobal, error) {
+	var g models.SettingsGlobal
+	err := s.db.DB.WithContext(ctx).Select("cleanup_disk_protect", "cleanup_min_disk_space_gb", "brush_disk_headroom_gb").First(&g).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return models.SettingsGlobal{CleanupDiskProtect: true, CleanupMinDiskSpaceGB: 50, BrushDiskHeadroomGB: models.DefaultBrushDiskHeadroomGB}, nil
+	}
+	return g, err
+}
+
 func (s *ConfigStore) GetGlobalOnly() (models.SettingsGlobal, error) {
 	db := s.db.DB
 	var gs models.SettingsGlobal

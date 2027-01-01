@@ -93,6 +93,8 @@ type PushTorrentRequest struct {
 	// KeepDiskHeadroom 是可以让的推送（刷流）：磁盘空间保护开着时，要在保底之外再留出全局设置的「刷流额外保留空间」，
 	// 这一段只给追剧、RSS、手动推送等用（刷流会把保底线上面的空间一直填满）。只差这一段时按空间不足拒绝，不触发紧急清理
 	KeepDiskHeadroom bool
+	// PathSpace 只用于刷流。按保存路径核算空间，未完成数据也写在这个目录。
+	PathSpace bool
 	// TakeOverFor 不为空时（追剧用，写追剧的名字），下载器里已经有这个种子、数据在刷流那边（刷流任务在管，或者是刷流种子的辅种）
 	// 时从刷流接过来：移到这次的保存路径，改成这次的分类与标签，刷流记录交还，再按这次的策略记账（见 push_takeover.go）。
 	// 和别的种子用着同一个文件时不接，推送算没成。为空时照旧只返回跳过（或按 AdoptExisting 记账）
@@ -338,12 +340,13 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 
 	// 构建添加选项。承诺到期暂停的一律先暂停加入：监控记账成功以后才开始，结束时间不可信的就不自动开始
 	opts := downloader.AddTorrentOptions{
-		AddAtPaused:   !target.AutoStart || req.ReuseExistingData || req.AddPaused || pausePromised,
-		SavePath:      req.SavePath,
-		ForceSavePath: req.ForceSavePath && req.SavePath != "",
-		Category:      req.Category,
-		Tags:          req.Tags,
-		SkipHashCheck: req.SkipHashCheck && req.ReuseExistingData,
+		AddAtPaused:      !target.AutoStart || req.ReuseExistingData || req.AddPaused || pausePromised,
+		SavePath:         req.SavePath,
+		ForceSavePath:    (req.ForceSavePath || req.PathSpace) && req.SavePath != "",
+		DirectToSavePath: req.PathSpace,
+		Category:         req.Category,
+		Tags:             req.Tags,
+		SkipHashCheck:    req.SkipHashCheck && req.ReuseExistingData,
 	}
 	startAfter := decision.Monitor && target.AutoStart && !req.AddPaused && !req.ReuseExistingData
 	if name := strings.TrimSpace(req.Rename); name != "" {
@@ -378,7 +381,21 @@ func pushTorrent(ctx context.Context, target pushTarget, connect func() (downloa
 		headroomGB = max(glOnly.BrushDiskHeadroomGB, 0)
 	}
 	diskProtectOn := record && glErr == nil && glOnly.CleanupDiskProtect && (minGB > 0 || headroomGB > 0)
-	if diskProtectOn {
+	if req.PathSpace {
+		if !record || req.Policy.SourceKind != SourceKindBrush || !req.KeepDiskHeadroom {
+			return rejectPush(req, false, torrentHash, PushStatusRejectedDisk, "按目录检查空间只适用于刷流加种"), nil
+		}
+		diskProtectOn = true
+		mu := PushMutex()
+		mu.Lock()
+		unlockPush = sync.OnceFunc(mu.Unlock)
+		pushTorrentSize, _ = qbit.ComputeTorrentSize(req.TorrentData)
+		var rejected *PushTorrentResult
+		releaseReservation, rejected = reserveBrushPath(ctx, dl, target, req, torrentHash, pushTorrentSize)
+		if rejected != nil {
+			return rejected, nil
+		}
+	} else if diskProtectOn {
 		mu := PushMutex()
 		mu.Lock()
 		unlockPush = sync.OnceFunc(mu.Unlock)

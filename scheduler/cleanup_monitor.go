@@ -350,7 +350,8 @@ type cleanupPlan struct {
 	pause              []downloader.Torrent
 	peers              map[string]swarmCount
 	// follows 是跟着原种子删的辅种 → 原种子（任务编号）：删除前复查拿掉了原种子时，辅种也不删
-	follows map[string]string
+	follows   map[string]string
+	emergency *emergencySelection
 }
 
 // decide 算出这台下载器这一轮要删、要暂停哪些种子与为什么，不删、不改库（预览走这里）。
@@ -451,28 +452,9 @@ func (c *CleanupMonitor) decideOn(cfg *models.SettingsGlobal, dl downloader.Down
 	// 先跟上按条件要删的原种子：紧急清理算腾出的空间时，原种子与跟着它的辅种都删了才算数
 	toDelete = followers.withFollowers(toDelete, reasons)
 
+	var emergency *emergencySelection
 	if cfg.CleanupDiskProtect && cfg.CleanupEmergency && cfg.CleanupMinDiskSpaceGB > 0 {
-		if diskInfo, derr := dl.GetDiskInfo(); derr == nil {
-			freeGB := float64(diskInfo.FreeSpace) / (1024 * 1024 * 1024)
-			if freeGB < cfg.CleanupMinDiskSpaceGB {
-				res.Emergency, res.FreeGB = true, freeGB
-				if !cfg.CleanupRemoveData {
-					res.Notes = append(res.Notes, "剩余空间低于下限，但没打开「删除时连数据文件一起删」：紧急清理腾不出空间，没有多删")
-				}
-				before := len(toDelete)
-				toDelete = c.emergencyCleanup(cfg, sharing, c.withoutLinked(candidates, dlName),
-					followers.limitTo(c.withoutLinked(followers.list, dlName)), toDelete, freeGB)
-				why := fmt.Sprintf("剩余空间不足（剩 %.1f GB，下限 %.1f GB），紧急清理", freeGB, cfg.CleanupMinDiskSpaceGB)
-				for _, t := range toDelete[before:] {
-					if src, ok := followers.of[downloader.TorrentKey(t)]; ok {
-						reasons[t.ID] = followReason(followers.byKey[src])
-						continue
-					}
-					reasons[t.ID] = []string{why}
-				}
-				toDelete = followers.withFollowers(toDelete, reasons)
-			}
-		}
+		toDelete, emergency = c.addEmergency(cfg, dl, &res, sharing, candidates, followers, toDelete, reasons)
 	}
 	// 紧急清理挑中的只删，不再暂停
 	toPause = withoutTorrents(toPause, toDelete)
@@ -481,7 +463,7 @@ func (c *CleanupMonitor) decideOn(cfg *models.SettingsGlobal, dl downloader.Down
 	}
 
 	// 数据还被别的种子用着（如辅种与原种子共用同一份文件）的只删种子、保留数据，否则另一个种子就坏了
-	plan := cleanupPlan{withData: toDelete, pause: toPause, peers: peers, follows: followers.sources(toDelete)}
+	plan := cleanupPlan{withData: toDelete, pause: toPause, peers: peers, follows: followers.sources(toDelete), emergency: emergency}
 	if cfg.CleanupRemoveData {
 		plan.withData, plan.keepData = sharing.KeepSharedData(toDelete)
 	}
@@ -593,6 +575,7 @@ func (c *CleanupMonitor) processDownloader(cfg *models.SettingsGlobal, dl downlo
 		n    int
 		text string
 	}{
+		{skips.volume, "%d 个紧急清理候选的默认卷空间、任务或共享关系未通过复查，没有额外删除"},
 		{skips.gone, "%d 个种子删除前不在下载器里了，或者带上了保留、保护标签，没有删"},
 		{skips.busy, "%d 个种子删除前有了进行中的辅种任务要用它的数据，没有删"},
 		{skips.follow, "%d 个辅种跟着的原种子这一轮没有删，它们也没有删"},
@@ -647,7 +630,7 @@ func (c *CleanupMonitor) processDownloader(cfg *models.SettingsGlobal, dl downlo
 
 // recheckSkips 是删除前复查去掉的个数：不在下载器里了或带上了保留、保护标签的（gone），刚有了进行中的辅种任务要用它数据的（busy），
 // 跟着的原种子没删、自己也不删的辅种（follow），与不暂停的（pause）。
-type recheckSkips struct{ gone, busy, follow, pause int }
+type recheckSkips struct{ gone, busy, follow, pause, volume int }
 
 // recheck 在删除锁里按重新读到的种子列表 fresh 复查要删、要暂停的种子：不在下载器里的、带上了保留或保护标签的不处理，
 // 有了进行中的辅种任务要用它数据的（busy 见 busySourcesOn）不删，跟着原种子删的辅种在原种子不删时也不删，
@@ -686,6 +669,15 @@ func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downl
 			}
 		}
 	}
+	sharing := downloader.NewDataSharing(fresh, downloader.FilesOf(dl))
+	if plan.emergency != nil && !c.confirmEmergency(cfg, dl, plan.emergency, all, byID, drop, sharing) {
+		for id := range plan.emergency.extra {
+			if !drop[id] {
+				n.volume++
+			}
+			drop[id] = true
+		}
+	}
 	var keep []downloader.Torrent
 	for _, t := range all {
 		if !drop[t.ID] {
@@ -703,7 +695,7 @@ func (c *CleanupMonitor) recheck(cfg *models.SettingsGlobal, dl downloader.Downl
 	}
 	out := cleanupPlan{withData: keep, pause: pause, peers: plan.peers, follows: plan.follows}
 	if cfg.CleanupRemoveData && len(keep) > 0 {
-		out.withData, out.keepData = downloader.NewDataSharing(fresh, downloader.FilesOf(dl)).KeepSharedData(keep)
+		out.withData, out.keepData = sharing.KeepSharedData(keep)
 	}
 	return out, n
 }

@@ -38,10 +38,12 @@ type DiskBudget struct {
 
 // reservation 是一份预留。downloader 与 hash 为空时不知道推给了哪里（旧接口 Reserve），只能等过期或清零。
 type reservation struct {
-	downloader string
-	hash       string
-	bytes      int64
-	at         time.Time
+	downloaderID uint
+	savePath     string
+	downloader   string
+	hash         string
+	bytes        int64
+	at           time.Time
 }
 
 // reservationTTL 是一份预留最长留多久：推送成功的种子几秒内就会出现在下载器里，过了这么久还没出现的
@@ -66,7 +68,7 @@ func (b *DiskBudget) pruneLocked() {
 }
 
 // add 记下一份预留，返回编号；bytes <= 0 时不记，返回 0。
-func (b *DiskBudget) add(downloaderName, hash string, bytes int64) uint64 {
+func (b *DiskBudget) add(downloaderName, hash string, bytes int64, id uint, path string) uint64 {
 	if bytes <= 0 {
 		return 0
 	}
@@ -76,14 +78,18 @@ func (b *DiskBudget) add(downloaderName, hash string, bytes int64) uint64 {
 		b.entries = map[uint64]*reservation{}
 	}
 	b.seq++
-	b.entries[b.seq] = &reservation{downloader: downloaderName, hash: strings.ToLower(hash), bytes: bytes, at: b.clock()}
+	b.entries[b.seq] = &reservation{downloaderID: id, savePath: path, downloader: downloaderName, hash: strings.ToLower(hash), bytes: bytes, at: b.clock()}
 	return b.seq
 }
 
 // ReserveTorrent 为推给下载器 downloaderName 的种子 hash 预留 bytes，返回归还用的函数：推送失败时调用，调用多次也只归还一次；
 // 推送成功的不用调（种子出现在下载器里、过期或清零时丢掉）。bytes <= 0 时什么也不记。
 func (b *DiskBudget) ReserveTorrent(downloaderName, hash string, bytes int64) (release func()) {
-	id := b.add(downloaderName, hash, bytes)
+	return b.reservePath(downloaderName, hash, bytes, 0, "")
+}
+
+func (b *DiskBudget) reservePath(downloaderName, hash string, bytes int64, downloaderID uint, savePath string) (release func()) {
+	id := b.add(downloaderName, hash, bytes, downloaderID, savePath)
 	return func() {
 		if id == 0 {
 			return
@@ -96,7 +102,7 @@ func (b *DiskBudget) ReserveTorrent(downloaderName, hash string, bytes int64) (r
 
 // Reserve 预留 bytes，不记下载器与种子（只能等过期或清零）。bytes <= 0 视为 no-op。返回预留后的合计。
 func (b *DiskBudget) Reserve(bytes int64) int64 {
-	b.add("", "", bytes)
+	b.add("", "", bytes, 0, "")
 	return b.Reserved()
 }
 
@@ -224,3 +230,24 @@ func GetDiskBudget() *DiskBudget { return globalDiskBudget }
 // PushMutex 返回全局推送互斥锁。调用方应在 disk-check 前 Lock，
 // 推送结束后 Unlock。注意：锁的范围是单实例进程级，多实例部署需要外部协调。
 func PushMutex() *sync.Mutex { return &globalPushMutex }
+
+// reservedFor 按当前配置重新判断预留所在的卷。旧推送没有记录路径，保守地计入。
+// 预览不改变预留，只有推送持有 PushMutex 且读到了同一台的快照才真正归还。
+func (b *DiskBudget) reservedFor(layout volumeLayout, group string, seen map[string]map[string]struct{}, commit bool) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked()
+	var total int64
+	for key, r := range b.entries {
+		if _, exists := seen[r.downloader][r.hash]; exists && r.hash != "" {
+			if commit {
+				delete(b.entries, key)
+			}
+			continue
+		}
+		if mayShareVolume(group, layout.group(r.downloaderID, r.savePath)) {
+			total = spaceSum(total, r.bytes)
+		}
+	}
+	return total
+}

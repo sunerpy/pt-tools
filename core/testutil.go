@@ -64,6 +64,7 @@ func NewTempDBDir(dir string) (*models.TorrentDB, error) {
 		&models.TorrentInfoArchive{},
 		&models.AdminUser{},
 		&models.DownloaderSetting{},
+		&models.DownloaderDirectory{},
 		&models.SiteTemplate{},
 		&models.FilterRule{},
 		&models.RSSFilterAssociation{},

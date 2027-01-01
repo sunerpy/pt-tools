@@ -95,10 +95,11 @@ func (DownloaderSetting) TableName() string {
 // 用于设置下载器的多个下载目录及其别名
 type DownloaderDirectory struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`
-	DownloaderID uint      `gorm:"index;not null" json:"downloader_id"` // 关联的下载器ID
-	Path         string    `gorm:"size:512;not null" json:"path"`       // 目录路径
-	Alias        string    `gorm:"size:128" json:"alias"`               // 目录别名（用于显示）
-	IsDefault    bool      `json:"is_default"`                          // 是否为默认目录
+	DownloaderID uint      `gorm:"index;not null" json:"downloader_id"`             // 关联的下载器ID
+	Path         string    `gorm:"size:512;not null" json:"path"`                   // 目录路径
+	Alias        string    `gorm:"size:128" json:"alias"`                           // 目录别名（用于显示）
+	VolumeGroup  string    `gorm:"size:64;not null;default:''" json:"volume_group"` // 同卷目录共用组名，留空时保守计算待占用
+	IsDefault    bool      `json:"is_default"`                                      // 是否为默认目录
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }

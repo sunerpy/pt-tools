@@ -44,7 +44,9 @@ type BrushTask struct {
 	SiteName     string `gorm:"size:64;not null;index" json:"site_name"`
 	DownloaderID uint   `gorm:"not null" json:"downloader_id"`
 	SavePath     string `gorm:"size:512;default:''" json:"save_path"`
-	Category     string `gorm:"size:128;default:''" json:"category"`
+	// PathSpace 让 qB 按保存目录核实空间并直接下载到该目录。关闭时沿用默认盘和下载器的临时目录设置。
+	PathSpace bool   `gorm:"not null;default:false" json:"path_space"`
+	Category  string `gorm:"size:128;default:''" json:"category"`
 	// Tags 是用户额外加的标签（逗号分隔）；站点名、pt-tools-brush 和任务标签总会带上。
 	Tags        string `gorm:"size:256;default:''" json:"tags"`
 	IntervalMin int    `gorm:"not null;default:0" json:"interval_min"`
