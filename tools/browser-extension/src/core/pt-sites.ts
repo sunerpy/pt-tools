@@ -196,7 +196,6 @@ const NEXUSPHP_DOMAINS: string[] = [
   "share.ilolicon.com",
   "sharkpt.net",
   "si-qi.xyz",
-  "skyeysnow.com",
   "speedapp.io",
   "sportscult.org",
   "springsunday.net",
@@ -265,7 +264,6 @@ const NEXUSPHP_DOMAINS: string[] = [
   "www.qingwa.pro",
   "www.qingwapt.com",
   "www.qingwapt.org",
-  "www.skyey2.com",
   "www.sts.tw",
   "www.tangpt.top",
   "www.tjupt.org",
@@ -363,6 +361,7 @@ const FIREFLY_DOMAINS: string[] = ["star-space.net"];
 
 /** TTG 自己的程序（页面像早年的 TBSource：browse.php、/t/{id}/、signed.php，2026-12-11 核实；以前列在 NexusPHP 里） */
 const TTG_DOMAINS: string[] = ["totheglory.im"];
+const SKYEYSNOW_DOMAINS: string[] = ["www.skyey2.com", "skyeysnow.com"];
 
 const MTORRENT_DOMAINS: string[] = ["api.colapt.com", "www.colapt.com"];
 
@@ -376,6 +375,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [FIREFLY_DOMAINS, "FireFly"],
   [PIGGO_DOMAINS, "PigGo"],
   [TTG_DOMAINS, "TTG"],
+  [SKYEYSNOW_DOMAINS, "SkyeySnow"],
 ];
 
 const ALL_PT_DOMAINS: Set<string> = new Set([
@@ -388,6 +388,7 @@ const ALL_PT_DOMAINS: Set<string> = new Set([
   ...FIREFLY_DOMAINS,
   ...PIGGO_DOMAINS,
   ...TTG_DOMAINS,
+  ...SKYEYSNOW_DOMAINS,
 ]);
 
 export function lookupPtDomain(hostname: string): SiteSchema | null {

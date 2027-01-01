@@ -1,0 +1,317 @@
+package definitions
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/PuerkitoBio/goquery"
+	"go.uber.org/zap"
+
+	v2 "github.com/sunerpy/pt-tools/site/v2"
+)
+
+// SkyeySnow (#1102). Only public detail URLs and the local download proxy leave the driver.
+var SkyeySnowDefinition = &v2.SiteDefinition{
+	ID:             "skyeysnow",
+	Name:           "SkyeySnow",
+	Description:    "天雪 Discuz",
+	Schema:         v2.SchemaSkyeySnow,
+	URLs:           []string{"https://www.skyey2.com/", "https://skyeysnow.com/"},
+	Aka:            []string{"天雪"},
+	AuthMethod:     v2.AuthMethodCookie,
+	FaviconURL:     "https://www.skyey2.com/favicon.ico",
+	TimezoneOffset: "+0800",
+	RateLimit:      0.5,
+	RateBurst:      2,
+	Attendance:     &v2.AttendanceConfig{Unsupported: "SkyeySnow 无需签到"},
+	CreateDriver:   createSkyeySnowSite,
+}
+
+func init() { v2.RegisterSiteDefinition(SkyeySnowDefinition) }
+
+type skyeysnowDriver struct {
+	base   *url.URL
+	cookie string
+	client *v2.SiteHTTPClient
+}
+
+type skyeysnowResponse struct {
+	doc *goquery.Document
+	id  string
+}
+
+type skyeysnowRequest struct {
+	path, id string
+	freeOnly bool
+}
+
+type skyeysnowSite struct {
+	*v2.BaseSite[skyeysnowRequest, skyeysnowResponse]
+	client *v2.SiteHTTPClient
+}
+
+func (s *skyeysnowSite) Close() error {
+	if err := s.BaseSite.Close(); err != nil {
+		return err
+	}
+	return s.client.Close()
+}
+
+func createSkyeySnowSite(config v2.SiteConfig, logger *zap.Logger) (v2.Site, error) {
+	var opts struct{ Cookie string }
+	if err := json.Unmarshal(config.Options, &opts); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(opts.Cookie) == "" {
+		return nil, v2.ErrInvalidCredentials
+	}
+	raw := config.BaseURL
+	if raw == "" {
+		raw = "https://www.skyey2.com/"
+	}
+	base, err := url.Parse(raw)
+	if err != nil || base.Host == "" || base.User != nil || (base.Scheme != "https" && base.Scheme != "http") {
+		return nil, fmt.Errorf("invalid SkyeySnow URL")
+	}
+	cfg := v2.DefaultSiteHTTPClientConfig()
+	cfg.SiteID = config.ID
+	driver := &skyeysnowDriver{base: base, cookie: opts.Cookie, client: v2.NewSiteHTTPClient(cfg)}
+	site := v2.NewBaseSite(driver, v2.BaseSiteConfig{ID: config.ID, Name: config.Name, Kind: v2.SiteSkyeySnow,
+		RateLimit: config.RateLimit,
+		RateBurst: config.RateBurst, Logger: logger})
+	return &skyeysnowSite{site, driver.client}, nil
+}
+
+// Resolve relative links against the configured origin before attaching credentials.
+func (d *skyeysnowDriver) local(href string) (*url.URL, error) {
+	u, err := d.base.Parse(strings.TrimSpace(href))
+	if err != nil || u.User != nil || u.Scheme != d.base.Scheme || u.Host != d.base.Host || u.Fragment != "" {
+		return nil, v2.ErrParseError
+	}
+	return u, nil
+}
+
+func (d *skyeysnowDriver) get(ctx context.Context, href string) ([]byte, error) {
+	u, err := d.local(href)
+	if err != nil {
+		return nil, err
+	}
+	r, err := d.client.DoRequest(ctx, http.MethodGet, u.String(), nil, map[string]string{"Cookie": d.cookie})
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case r.IsCloudflareChallenge():
+		return nil, v2.ErrCloudflareChallenge
+	case r.StatusCode == 401 || r.StatusCode == 403:
+		return nil, v2.ErrInvalidCredentials
+	case r.StatusCode == 429:
+		return nil, v2.ErrRateLimited
+	case r.StatusCode == 404:
+		return nil, v2.ErrTorrentNotFound
+	case r.StatusCode != 200:
+		return nil, &v2.HTTPStatusError{Code: r.StatusCode}
+	}
+	return r.Body, nil
+}
+
+func (d *skyeysnowDriver) Execute(ctx context.Context, r skyeysnowRequest) (skyeysnowResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return skyeysnowResponse{}, err
+	}
+	// No confirmed promotion markers in the samples. Never offer an unverified free download.
+	if r.freeOnly {
+		return skyeysnowResponse{}, nil
+	}
+	data, err := d.get(ctx, r.path)
+	if err != nil {
+		return skyeysnowResponse{}, err
+	}
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
+	if err != nil {
+		return skyeysnowResponse{}, v2.ErrParseError
+	}
+	if doc.Find("form input[type=password]").Length() > 0 && doc.Find("#um strong.vwmy").Length() == 0 {
+		return skyeysnowResponse{}, v2.ErrSessionExpired
+	}
+	return skyeysnowResponse{doc, r.id}, nil
+}
+
+var skyeysnowValid = regexp.MustCompile(`^[0-9]+$`)
+var skyeysnowSizeRE = regexp.MustCompile(`(?i)([0-9.,]+)\s*([KMGTPE]?)i?B\b`)
+
+func skyeysnowNumber(s string) float64 {
+	x, _ := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(s), ",", ""), 64)
+	return x
+}
+
+func skyeysnowSize(s string) int64 {
+	m := skyeysnowSizeRE.FindStringSubmatch(s)
+	if m == nil {
+		return 0
+	}
+	power := strings.Index("BKMGTPE", strings.ToUpper(m[2]))
+	return int64(skyeysnowNumber(m[1]) * float64(int64(1)<<(10*power)))
+}
+
+var skyeysnowDateRE = regexp.MustCompile(`\d{4}-\d\d-\d\d(?:\s*\d\d:\d\d(?::\d\d)?)?`)
+
+func skyeysnowTime(s string) int64 {
+	date := strings.Join(strings.Fields(skyeysnowDateRE.FindString(s)), "")
+	for _, layout := range []string{"2006-01-0215:04:05", "2006-01-0215:04", "2006-01-02"} {
+		if t, e := v2.ParseTimeInCST(layout, date); e == nil {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
+func (d *skyeysnowDriver) PrepareSearch(q v2.SearchQuery) (skyeysnowRequest, error) {
+	params := url.Values{"search": {q.Keyword}, "mod": {"torrents"}}
+	if q.Page > 1 {
+		params.Set("page", strconv.Itoa(q.Page))
+	}
+	return skyeysnowRequest{path: "/forum.php?" + params.Encode(), freeOnly: q.FreeOnly}, nil
+}
+
+func (d *skyeysnowDriver) ParseSearch(r skyeysnowResponse) ([]v2.TorrentItem, error) {
+	if r.doc == nil {
+		return nil, nil
+	}
+	list := r.doc.Find("table.torrents")
+	if list.Length() == 0 {
+		return nil, v2.ErrParseError
+	}
+	var items []v2.TorrentItem
+	rows := list.Find("td.torrent_title")
+	rows.Each(func(_ int, row *goquery.Selection) {
+		a := row.Find("a[title]").First()
+		u, e := d.local(a.AttrOr("href", ""))
+		if e != nil || u.Path != "/forum.php" || u.Query().Get("mod") != "viewthread" {
+			return
+		}
+		id := u.Query().Get("tid")
+		title := strings.TrimSpace(a.AttrOr("title", a.Text()))
+		if !skyeysnowValid.MatchString(id) || title == "" {
+			return
+		}
+		item := v2.TorrentItem{ID: id, Title: title, SourceSite: "skyeysnow", URL: d.base.Scheme + "://" + d.base.Host + "/forum.php?mod=viewthread&tid=" + id,
+			DownloadURL: "/api/site/skyeysnow/torrent/" + id + "/download", DiscountLevel: v2.DiscountNone}
+		// The nested title table belongs to one outer torrent row. Column 5 counts cloud downloads.
+		cells := row.Closest("table.torrentname").Closest("tr").ChildrenFiltered("td")
+		if cells.Length() < 7 {
+			return
+		}
+		item.Category = strings.TrimSpace(cells.Eq(0).Text())
+		item.UploadedAt = skyeysnowTime(cells.Eq(2).Text())
+		item.SizeBytes = skyeysnowSize(cells.Eq(3).Text())
+		item.Leechers = int(skyeysnowNumber(cells.Eq(5).Text()))
+		item.Seeders = int(skyeysnowNumber(cells.Eq(6).Text()))
+		items = append(items, item)
+	})
+	if rows.Length() > 0 && len(items) == 0 {
+		return nil, v2.ErrParseError
+	}
+	return items, nil
+}
+
+func (d *skyeysnowDriver) PrepareDownload(id string) (skyeysnowRequest, error) {
+	if !skyeysnowValid.MatchString(id) {
+		return skyeysnowRequest{}, v2.ErrParseError
+	}
+	return skyeysnowRequest{path: "/forum.php?mod=viewthread&tid=" + id, id: id}, nil
+}
+
+func (d *skyeysnowDriver) ParseDownload(r skyeysnowResponse) ([]byte, error) {
+	return d.ParseDownloadContext(context.Background(), r)
+}
+
+func (d *skyeysnowDriver) ParseDownloadContext(ctx context.Context, r skyeysnowResponse) ([]byte, error) {
+	if r.doc == nil || !skyeysnowValid.MatchString(r.id) {
+		return nil, v2.ErrParseError
+	}
+	links := r.doc.Find("div.pi a[href*='download.php?id=']")
+	var target string
+	for i := 0; i < links.Length(); i++ {
+		u, e := d.local(links.Eq(i).AttrOr("href", ""))
+		if e != nil || u.Path != "/download.php" || !skyeysnowValid.MatchString(u.Query().Get("id")) {
+			return nil, v2.ErrParseError
+		}
+		if target != "" && target != u.String() {
+			return nil, v2.ErrParseError
+		}
+		target = u.String()
+	}
+	if target == "" {
+		return nil, v2.ErrParseError
+	}
+	b, e := d.get(ctx, target)
+	if e != nil {
+		return nil, e
+	}
+	if e = v2.CheckTorrentFile(b); e != nil {
+		return nil, e
+	}
+	return b, nil
+}
+
+func (d *skyeysnowDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
+	info := v2.UserInfo{Site: "skyeysnow"}
+	home, e := d.Execute(ctx, skyeysnowRequest{path: "/"})
+	if e != nil {
+		return info, e
+	}
+	a := home.doc.Find("#um strong.vwmy a[href*='uid=']").First()
+	u, e := d.local(a.AttrOr("href", ""))
+	if e != nil || u.Path != "/home.php" {
+		return info, v2.ErrParseError
+	}
+	info.UserID = u.Query().Get("uid")
+	if !skyeysnowValid.MatchString(info.UserID) {
+		return info, v2.ErrParseError
+	}
+	info.Username = strings.TrimSpace(a.Text())
+	p, e := d.Execute(ctx, skyeysnowRequest{path: "/home.php?mod=space&uid=" + info.UserID})
+	if e != nil {
+		return info, e
+	}
+	var hasUp, hasDown bool
+	p.doc.Find("#psts li,#pbbs li").Each(func(_ int, li *goquery.Selection) {
+		label := strings.TrimSpace(li.Find("em").First().Text())
+		value := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(li.Text()), label))
+		_, volume, _ := strings.Cut(value, "/")
+		switch label {
+		case "上传积分/上传量":
+			info.Uploaded = skyeysnowSize(volume)
+			hasUp = skyeysnowSizeRE.MatchString(volume)
+		case "下载积分/下载量":
+			info.Downloaded = skyeysnowSize(volume)
+			hasDown = skyeysnowSizeRE.MatchString(volume)
+		case "做种数估计":
+			info.Seeding = int(skyeysnowNumber(value))
+		case "保种积分":
+			info.Bonus = skyeysnowNumber(value)
+		case "注册时间":
+			info.JoinDate = skyeysnowTime(value)
+		case "最后访问":
+			info.LastAccess = skyeysnowTime(value)
+		}
+	})
+	info.Rank = strings.TrimSpace(strings.TrimPrefix(p.doc.Find(".u_profile a[href*='usergroup']").First().Text(), "用户组:"))
+	if info.Username == "" || !hasUp || !hasDown {
+		return v2.UserInfo{}, v2.ErrParseError
+	}
+	if info.Ratio == 0 && info.Downloaded > 0 {
+		info.Ratio = float64(info.Uploaded) / float64(info.Downloaded)
+	}
+	info.LastUpdate = time.Now().Unix()
+	return info, nil
+}

@@ -658,3 +658,13 @@ describe("checkCookieHealth: Star-space 的 ffid、ff1、ff2", () => {
     expect(health.format).toBeNull();
   });
 });
+
+it("SkyeySnow 只将可能的登录 Cookie 交给服务端验证", async () => {
+  const site = KNOWN_SITES.find((entry) => entry.id === "skyeysnow") as KnownSite;
+  jar["www.skyey2.com"] = [cookie("theme", "dark")];
+  expect((await checkCookieHealth(site)).status).toBe("missing");
+  jar["skyeysnow.com"] = [cookie("example_session", "synthetic")];
+  const health = await checkCookieHealth(site);
+  expect(health.status).toBe("unverified");
+  expect(health.cookieString).toBe("example_session=synthetic");
+});

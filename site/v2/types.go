@@ -74,6 +74,8 @@ const (
 	SitePigGo SiteKind = "piggo"
 	// SiteTTG 是 TTG（totheglory.im）自己的站点程序（网页 + Cookie）
 	SiteTTG SiteKind = "ttg"
+	// SiteSkyeySnow identifies the SkyeySnow cookie driver.
+	SiteSkyeySnow SiteKind = "skyeysnow"
 )
 
 // AuthMethod represents the authentication method for a site
@@ -135,12 +137,14 @@ const (
 	// 地址与写法都和 NexusPHP 不同（种子页 /t/{id}/、下载 /dl/{id}/…、签到 signed.php），没有给第三方用的 API，
 	// 用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/ttg.go）
 	SchemaTTG Schema = "TTG"
+	// SchemaSkyeySnow is the custom SkyeySnow HTML layout.
+	SchemaSkyeySnow Schema = "SkyeySnow"
 )
 
 // IsValid checks if the schema is a known valid value
 func (s Schema) IsValid() bool {
 	switch s {
-	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG:
+	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG, SchemaSkyeySnow:
 		return true
 	default:
 		return false
@@ -175,6 +179,8 @@ func (s Schema) ToSiteKind() SiteKind {
 		return SitePigGo
 	case SchemaTTG:
 		return SiteTTG
+	case SchemaSkyeySnow:
+		return SiteSkyeySnow
 	default:
 		return SiteNexusPHP // Default fallback
 	}

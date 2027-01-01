@@ -83,7 +83,7 @@ func (d *SiteDefinition) Validate() error {
 	}
 
 	if !d.Schema.IsValid() {
-		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema; valid values: NexusPHP, mTorrent, Unit3D, Gazelle, HDDolby, Rousi, IPTorrents, FireFly, PigGo, TTG", d.Schema))
+		addErr("Schema", "InvalidValue", fmt.Sprintf("%q is not a valid schema", d.Schema))
 	}
 
 	if len(d.URLs) == 0 {
@@ -240,6 +240,10 @@ func (d *SiteDefinition) validateSchemaSpecific(addErr func(field, rule, detail 
 			addErr("CreateDriver", "SchemaRequired", "PigGo schema requires a custom CreateDriver function")
 		}
 
+	case SchemaSkyeySnow:
+		if d.CreateDriver == nil {
+			addErr("CreateDriver", "SchemaRequired", "SkyeySnow requires a custom driver")
+		}
 	case SchemaTTG:
 		// 同上：TTG 的程序只有这一个站点用，驱动在站点定义里
 		if d.CreateDriver == nil {

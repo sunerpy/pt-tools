@@ -172,6 +172,7 @@ var typeToSchemaMap = map[string]Schema{
 	"firefly":    SchemaFireFly,
 	"piggo":      SchemaPigGo,
 	"ttg":        SchemaTTG,
+	"skyeysnow":  SchemaSkyeySnow,
 }
 
 func typeToSchema(t string) Schema {

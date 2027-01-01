@@ -1,0 +1,154 @@
+package definitions
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sunerpy/pt-tools/internal/sitelogin"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
+)
+
+func init() {
+	RegisterFixtureSuite(FixtureSuite{SiteID: "skyeysnow", Search: testSkyeySnowSearch, Detail: testSkyeySnowDetail, UserInfo: testSkyeySnowUserInfo})
+}
+
+// Reduced anonymous structure from #1102. All values are synthetic.
+const skyeysnowSearch = `<!doctype html><html><head><meta charset="utf-8"><title>匿名结构样本</title></head><body><div id="um"><strong class="vwmy"><a href="home.php?mod=space&amp;uid=12345">SampleUser</a></strong></div><table class="torrents"><tbody><tr><td class="colhead">类型</td><td class="colhead">标题</td><td class="colhead"><a><img alt="发布时间" title="发布时间"></a></td><td class="colhead"><a><img alt="大小" title="大小"></a></td><td class="colhead"><a><img alt="网盘下载数" title="网盘下载数"></a></td><td class="colhead"><a><img alt="下载数" title="下载数"></a></td><td class="colhead"><a><img alt="种子数" title="种子数"></a></td><td class="colhead">发布者</td></tr><tr><td class="rowfollow nowrap"><font><a href="/forum.php?mod=torrents">Rip:BDRip</a></font></td><td class="rowfollow"><table class="torrentname"><tbody><tr><td class="embedded torrent_title"><a href="/forum.php?mod=viewthread&amp;tid=123" title="Sample title"><b>Sample title</b></a></td><td class="embedded"><a href="/download.php?id=456"><img class="download" alt="下载"></a></td></tr></tbody></table></td><td class="rowfollow nowrap">2026-01-01<br>12:00:00</td><td class="rowfollow">2.00 GB</td><td class="rowfollow">5</td><td class="rowfollow">1</td><td class="rowfollow">3</td><td class="rowfollow"><span class="nowrap"><font><b>SampleAuthor</b></font></span></td></tr></tbody></table></body></html>`
+const skyeysnowDetail = `<!doctype html><html><head><meta charset="utf-8"><title>匿名结构样本</title></head><body><div id="um"><strong class="vwmy"><a href="home.php?mod=space&amp;uid=12345">SampleUser</a></strong></div><div id="postlist"><table class="plhin"><tbody><tr><td class="plc"><h1 class="ts"><a>分类</a><span id="thread_subject">Sample title</span></h1><div class="pct"><div class="pi"><a href="download.php?id=456">下载种子</a></div><div class="pcb"><div class="t_fsz"><table><tbody><tr><td class="t_f"><font>Sample description</font><br><font>2.00 GB</font></td></tr></tbody></table></div></div></div></td></tr></tbody></table></div></body></html>`
+const skyeysnowUser = `<!doctype html><html><head><meta charset="utf-8"><title>匿名结构样本</title></head><body><div id="um"><strong class="vwmy"><a href="home.php?mod=space&amp;uid=12345">SampleUser</a></strong></div><div id="ct"><div class="mn"><div class="bm_c u_profile"><div class="pbm mbm bbda cl"><h2 class="mbn">SampleUser</h2><ul class="cl bbda pbm mbm"><li><em>用户组</em><a href="home.php?mod=spacecp&amp;ac=usergroup">用户组: Lv.4 小雪</a><br><em>分享率</em>2.00</li></ul></div><ul id="pbbs" class="pf_l cl"><li><em>注册时间</em>2020-01-01</li><li><em>最后访问</em>2026-01-01</li></ul><ul id="psts" class="pf_l cl"><li><em>保种积分</em>1000</li><li><em>积分</em>2000</li><li><em>金币</em>500</li><li><em>做种数估计</em>3</li><li><em>经验</em>150</li><li><em>爱</em>10</li><li><em>保种时间</em>12 小时</li><li><em>上传积分/上传量</em>100 / 20.00 GB</li><li><em>实际上传/实际保种</em>20.00 GB / 10.00 GB</li><li><em>完成体积</em>8.00 GB</li><li><em>下载积分/下载量</em>50 / 10.00 GB</li><li><em>网盘下载/实际下载</em>2.00 GB / 10.00 GB</li></ul></div></div></div></body></html>`
+const skyeysnowFile = "d8:announce22:https://example.invalid4:infod6:lengthi1e4:name4:fake12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee"
+
+func skyeysnowFixture(t *testing.T, handler http.HandlerFunc) v2.Site {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "fixture=1", r.Header.Get("Cookie"))
+		handler(w, r)
+	}))
+	t.Cleanup(server.Close)
+	site, err := v2.NewSiteRegistry(nil).CreateSite("skyeysnow", v2.SiteCredentials{Cookie: "fixture=1"}, server.URL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = site.Close() })
+	return site
+}
+
+func testSkyeySnowSearch(t *testing.T) {
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/forum.php", r.URL.Path)
+		assert.Equal(t, "torrents", r.URL.Query().Get("mod"))
+		assert.Equal(t, "A & B", r.URL.Query().Get("search"))
+		assert.Equal(t, "2", r.URL.Query().Get("page"))
+		fmt.Fprint(w, skyeysnowSearch)
+	})
+	items, e := site.Search(t.Context(), v2.SearchQuery{Keyword: "A & B", Page: 2})
+	require.NoError(t, e)
+	require.Len(t, items, 1)
+	item := items[0]
+	assert.Equal(t, "123", item.ID)
+	assert.Equal(t, "Sample title", item.Title)
+	assert.EqualValues(t, 2<<30, item.SizeBytes)
+	assert.Equal(t, 3, item.Seeders)
+	assert.Equal(t, 1, item.Leechers)
+	assert.Positive(t, item.UploadedAt)
+	assert.Equal(t, "/api/site/skyeysnow/torrent/123/download", item.DownloadURL)
+	assert.True(t, strings.HasSuffix(item.URL, "/forum.php?mod=viewthread&tid=123"))
+}
+
+func testSkyeySnowDetail(t *testing.T) {
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/forum.php?mod=viewthread&tid=123":
+			fmt.Fprint(w, skyeysnowDetail)
+		case "/download.php?id=456":
+			fmt.Fprint(w, skyeysnowFile)
+		default:
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	b, e := site.Download(t.Context(), "123")
+	require.NoError(t, e)
+	assert.Equal(t, skyeysnowFile, string(b))
+	_, e = site.Download(t.Context(), "../bad")
+	require.Error(t, e)
+}
+
+func testSkyeySnowUserInfo(t *testing.T) {
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			fmt.Fprint(w, skyeysnowSearch)
+			return
+		}
+		assert.Equal(t, "/home.php?mod=space&uid=12345", r.URL.RequestURI())
+		fmt.Fprint(w, skyeysnowUser)
+	})
+	info, e := site.GetUserInfo(t.Context())
+	require.NoError(t, e)
+	assert.Equal(t, "SampleUser", info.Username)
+	assert.Equal(t, "12345", info.UserID)
+	assert.EqualValues(t, 20<<30, info.Uploaded)
+	assert.EqualValues(t, 10<<30, info.Downloaded)
+	assert.Equal(t, 2.0, info.Ratio)
+	assert.Equal(t, 3, info.Seeding)
+	assert.Equal(t, 1000.0, info.Bonus)
+	assert.Positive(t, info.LastAccess)
+	assert.Positive(t, info.JoinDate)
+	result, err := sitelogin.Probe(t.Context(), SkyeySnowDefinition, site, sitelogin.NewFakeClock(time.Now()))
+	require.NoError(t, err)
+	require.Equal(t, sitelogin.OK, result.Status)
+	require.NotNil(t, result.LastAccessAt)
+	require.Equal(t, info.LastAccess, result.LastAccessAt.Unix())
+}
+
+func TestSkyeySnowGuards(t *testing.T) {
+	ok, reason := v2.AttendanceSupport(SkyeySnowDefinition)
+	require.False(t, ok)
+	require.Contains(t, reason, "无需签到")
+	for _, base := range SkyeySnowDefinition.URLs {
+		link, ok := v2.TorrentPageURL(SkyeySnowDefinition, base, "123")
+		require.True(t, ok)
+		id, ok := v2.ParseTorrentPageURL(SkyeySnowDefinition, link)
+		require.True(t, ok)
+		require.Equal(t, "123", id)
+		require.True(t, v2.IsTorrentPageLink(SkyeySnowDefinition, link))
+		require.False(t, v2.IsTorrentPageLink(SkyeySnowDefinition, link+"&token=example"))
+	}
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<form><input type=password></form>`)
+	})
+	_, e := site.GetUserInfo(t.Context())
+	require.ErrorIs(t, e, v2.ErrSessionExpired)
+	_, e = v2.NewSiteRegistry(nil).CreateSite("skyeysnow", v2.SiteCredentials{}, "")
+	require.Error(t, e)
+	free, e := site.Search(t.Context(), v2.SearchQuery{FreeOnly: true})
+	require.NoError(t, e)
+	require.Empty(t, free)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, e = site.Search(ctx, v2.SearchQuery{})
+	require.ErrorIs(t, e, context.Canceled)
+	for _, target := range []string{"https://example.invalid/download.php?id=456", "/wrong"} {
+		bad := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/forum.php?mod=viewthread&tid=123", r.URL.RequestURI())
+			fmt.Fprint(w, strings.ReplaceAll(skyeysnowDetail, "download.php?id=456", target))
+		})
+		_, e = bad.Download(t.Context(), "123")
+		require.Error(t, e)
+	}
+}
+
+func TestSkyeySnowThreadID(t *testing.T) {
+	// Download attachment IDs cannot be used to construct Discuz thread URLs.
+	_, ok := v2.ParseTorrentPageURL(SkyeySnowDefinition, "https://skyeysnow.com/download.php?id=456")
+	assert.False(t, ok)
+	for _, q := range []string{"mod=redirect&tid=123", "mod=viewthread&tid=123&tid=456", "mod=viewthread&tid=123&key=x"} {
+		assert.False(t, v2.IsTorrentPageLink(SkyeySnowDefinition, "https://skyeysnow.com/forum.php?"+q))
+	}
+}
