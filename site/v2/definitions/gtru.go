@@ -182,12 +182,32 @@ func (d *gtruDriver) PrepareSearch(q v2.SearchQuery) (gtruRequest, error) {
 	return gtruRequest{path: "/search.php?" + params.Encode(), freeOnly: q.FreeOnly}, nil
 }
 
+// A zero-hit search omits the grid but keeps the empty result pane and both pagers.
+func gtruEmptySearch(doc *goquery.Document) bool {
+	root := doc.Find("#main_search_container")
+	if root.Length() != 1 || doc.Find("nav a[href*='userdetails.php?id=']").Length() == 0 ||
+		root.Find("input[name=search]").Length() == 0 || root.Find("h2").Length() == 0 ||
+		root.Find(".dc-grid-card, .alert-danger, [role=alert]").Length() != 0 {
+		return false
+	}
+	for _, selector := range []string{"#search-results-pane", "#search-pager-top", "#search-pager-bottom"} {
+		part := root.Find(selector)
+		if part.Length() != 1 || part.Children().Length() != 0 || strings.TrimSpace(part.Text()) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (d *gtruDriver) ParseSearch(r gtruResponse) ([]v2.TorrentItem, error) {
 	if r.doc == nil {
 		return nil, nil
 	}
 	list := r.doc.Find("div.dc-search-grid")
 	if list.Length() == 0 {
+		if gtruEmptySearch(r.doc) {
+			return nil, nil
+		}
 		return nil, v2.ErrParseError
 	}
 	var items []v2.TorrentItem

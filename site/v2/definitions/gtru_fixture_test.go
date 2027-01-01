@@ -163,3 +163,31 @@ func TestGayTorrentProfileNavigation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "12345", info.UserID)
 }
+
+func TestGtruSearchWithoutGrid(t *testing.T) {
+	const page = `<nav><a href="userdetails.php?id=Sample">User</a></nav>
+ <main id="main_search_container"><input name="search"><h2>Search results</h2>
+ <div id="search-pager-top"></div><div id="search-results-pane"> </div>
+ <div id="search-pager-bottom"></div></main>`
+	for _, tc := range []struct {
+		name, html string
+		err        error
+	}{
+		{"empty", page, nil},
+		{"login", `<form><input type="password"></form>`, v2.ErrSessionExpired},
+		{"no account", strings.Replace(page, "userdetails.php", "other.php", 1), v2.ErrParseError},
+		{"no search", strings.Replace(page, "name=\"search\"", "", 1), v2.ErrParseError},
+		{"no pane", strings.Replace(page, "search-results-pane", "missing", 1), v2.ErrParseError},
+		{"missing pager", strings.Replace(page, "search-pager-bottom", "missing", 1), v2.ErrParseError},
+		{"has pages", strings.Replace(page, "top\"></div>", "top\">2</div>", 1), v2.ErrParseError},
+		{"unknown layout", strings.Replace(page, "> </div>", "><article></article></div>", 1), v2.ErrParseError},
+		{"error", strings.Replace(page, "> </div>", ">Error</div>", 1), v2.ErrParseError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := gtruFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, tc.html) })
+			items, err := site.Search(t.Context(), v2.SearchQuery{Keyword: "sample"})
+			require.ErrorIs(t, err, tc.err)
+			require.Empty(t, items)
+		})
+	}
+}
