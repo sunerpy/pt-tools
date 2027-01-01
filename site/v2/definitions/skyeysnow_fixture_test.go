@@ -152,3 +152,23 @@ func TestSkyeySnowThreadID(t *testing.T) {
 		assert.False(t, v2.IsTorrentPageLink(SkyeySnowDefinition, "https://skyeysnow.com/forum.php?"+q))
 	}
 }
+
+func TestSkyeySnowAttachmentLinks(t *testing.T) {
+	for _, id := range []string{"456", "789"} {
+		site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/download.php" {
+				assert.Equal(t, "456", id)
+				assert.Equal(t, "id=456", r.URL.RawQuery)
+				fmt.Fprint(w, skyeysnowFile)
+				return
+			}
+			fmt.Fprintf(w, `<div class="pi"><b><a href="download.php?id=%s&amp;passkey=fixture">alternate</a></b><a href="download.php?id=456">standard</a></div>`, id)
+		})
+		_, err := site.Download(t.Context(), "123")
+		if id == "456" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, v2.ErrParseError)
+		}
+	}
+}

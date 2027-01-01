@@ -239,16 +239,22 @@ func (d *skyeysnowDriver) ParseDownloadContext(ctx context.Context, r skyeysnowR
 		return nil, v2.ErrParseError
 	}
 	links := r.doc.Find("div.pi a[href*='download.php?id=']")
-	var target string
+	var target, attachment string
 	for i := 0; i < links.Length(); i++ {
 		u, e := d.local(links.Eq(i).AttrOr("href", ""))
 		if e != nil || u.Path != "/download.php" || !skyeysnowValid.MatchString(u.Query().Get("id")) {
 			return nil, v2.ErrParseError
 		}
-		if target != "" && target != u.String() {
+		// The same attachment appears with and without a personalized key.
+		// Keep the cookie-only route. Never treat two attachment IDs as one.
+		q, err := url.ParseQuery(u.RawQuery)
+		if err != nil || len(q["id"]) != 1 || (attachment != "" && attachment != q.Get("id")) {
 			return nil, v2.ErrParseError
 		}
-		target = u.String()
+		attachment = q.Get("id")
+		if len(q) == 1 {
+			target = u.String()
+		}
 	}
 	if target == "" {
 		return nil, v2.ErrParseError
