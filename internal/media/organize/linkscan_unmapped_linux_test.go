@@ -426,3 +426,46 @@ func TestLinkDetectWithoutContentPathBoundaries(t *testing.T) {
 	require.NoError(t, e.db.Create(&models.MediaPathMap{DownloaderID: 1, DownloaderPrefix: "/base/A", LocalPrefix: filepath.Dir(main)}).Error)
 	assert.Len(t, add("/base", "A/e01.mkv").linked, 1)
 }
+
+// 调用者的 Done 已关闭，但内部超时 context 还没收到取消信号。
+// 用 AfterFunc 推迟传播，稳定覆盖这个窗口，不靠调度器碰巧交错。
+type delayedLinkCancel struct {
+	context.Context
+	release chan struct{}
+}
+
+func (delayedLinkCancel) Value(any) any { return nil }
+func (c delayedLinkCancel) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(c.Context, func() { <-c.release; f() })
+}
+
+func TestLinkDetectCancelBeforeTimeoutChild(t *testing.T) {
+	e := newEnv(t)
+	e.addTorrent("aaaa", "A", map[string]int{"A/e01.mkv": 2}, nil)
+	targets, problems := hardlink.Inspect([]hardlink.Source{{Path: filepath.Join(e.dlDir, "A", "e01.mkv"), Kind: hardlink.SourceTorrent}})
+	require.Empty(t, problems)
+	probe := &unmappedDLProbe{Downloader: e.dl}
+	e.svc.cfg.Downloaders = unmappedClients{e.dls, probe}
+	for i := range 12 {
+		id := fmt.Sprint(i)
+		e.putTorrent(downloader.Torrent{ID: id, InfoHash: id, SavePath: "/downloads"})
+	}
+	parent, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+	defer cancel()
+	ctx := delayedLinkCancel{Context: parent, release: make(chan struct{})}
+	defer close(ctx.release)
+	var active atomic.Int32
+	probe.files = func(string) ([]downloader.TorrentFile, error) {
+		if active.Add(1) == linkQbitWorkers {
+			cancel()
+		}
+		defer active.Add(-1)
+		<-parent.Done()
+		return nil, parent.Err()
+	}
+	got := e.svc.detectLinked(ctx, targets, map[string]bool{TorrentUseKey(1, "aaaa"): true})
+	assert.EqualValues(t, linkQbitWorkers, probe.reads.Load())
+	assert.Zero(t, active.Load())
+	assert.Contains(t, strings.Join(got.unreachable, ""), "取消")
+	assert.NotContains(t, strings.Join(got.notes, ""), "不影响")
+}

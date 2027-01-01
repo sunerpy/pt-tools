@@ -1016,10 +1016,19 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 		return out
 	}
 	// 预览、执行前与删完后的复查各有独立的时限，每次都按当时的下载器快照从头核对。
-	ctx, cancel := context.WithTimeout(ctx, linkCheckTimeout)
+	caller := ctx
+	ctx, cancel := context.WithTimeout(caller, linkCheckTimeout)
 	defer cancel()
+	// 调用者的 Done 先关闭，取消信号稍后才传播到超时子 context。
+	// 在途请求可能已被前者唤醒，派发下一项和判定查找结果时要直接检查两者。
+	stopErr := func() error {
+		if err := caller.Err(); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
 	stopped := func() bool {
-		if err := ctx.Err(); err != nil {
+		if err := stopErr(); err != nil {
 			out.unreachable = append(out.unreachable, linkCheckStopped(err))
 			return true
 		}
@@ -1089,7 +1098,7 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 			}
 			candidates = append(candidates, linkCandidate{torrent: t, scope: scope})
 		}
-		out.checkFiles(ctx, setting, dl, maps, idx, candidates)
+		out.checkFiles(stopErr, setting, dl, maps, idx, candidates)
 		if stopped() {
 			return out
 		}
