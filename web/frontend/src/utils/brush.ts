@@ -84,6 +84,7 @@ export function defaultBrushConfig(): BrushTaskForm {
     site_name: "",
     downloader_id: 0,
     save_path: "",
+    path_space: false,
     category: "",
     tags: "",
     interval_min: 10,
@@ -126,6 +127,7 @@ export function configOf(task: BrushTask): BrushTaskForm {
   for (const key of Object.keys(base) as (keyof BrushTaskConfig)[]) {
     (out as Record<string, unknown>)[key] = task[key];
   }
+  out.path_space = task.path_space === true;
   out.run_windows = copyWindows(task.run_windows ?? []);
   out.run_window_mode = windowModeOf(task.run_window_mode);
   out.low_yield_rules = (task.low_yield_rules ?? []).map((r) => ({ ...r }));

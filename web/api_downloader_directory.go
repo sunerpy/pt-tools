@@ -8,18 +8,22 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
 	"github.com/sunerpy/pt-tools/global"
 	"github.com/sunerpy/pt-tools/models"
+	"github.com/sunerpy/pt-tools/thirdpart/downloader"
 )
 
 // DownloaderDirectoryRequest 下载器目录请求结构
 type DownloaderDirectoryRequest struct {
-	Path      string `json:"path"`
-	Alias     string `json:"alias"`
-	IsDefault bool   `json:"is_default"`
+	Path        string  `json:"path"`
+	Alias       string  `json:"alias"`
+	IsDefault   bool    `json:"is_default"`
+	VolumeGroup *string `json:"volume_group,omitempty"`
 }
 
 // DownloaderDirectoryResponse 下载器目录响应结构
@@ -29,6 +33,46 @@ type DownloaderDirectoryResponse struct {
 	Path         string `json:"path"`
 	Alias        string `json:"alias"`
 	IsDefault    bool   `json:"is_default"`
+	VolumeGroup  string `json:"volume_group"`
+}
+
+func directoryView(d models.DownloaderDirectory) DownloaderDirectoryResponse {
+	return DownloaderDirectoryResponse{
+		ID: d.ID, DownloaderID: d.DownloaderID, Path: d.Path, Alias: d.Alias, IsDefault: d.IsDefault, VolumeGroup: d.VolumeGroup,
+	}
+}
+
+// 同路径只改别名时，旧页面没带组名就保留。换目录时不能假定仍在原卷。
+func (req DownloaderDirectoryRequest) setDirectoryVolume(w http.ResponseWriter, d *models.DownloaderDirectory) bool {
+	if req.Path != "" && req.Path != d.Path {
+		d.Path = req.Path
+		d.VolumeGroup = ""
+	}
+	if req.VolumeGroup == nil {
+		return true
+	}
+	group := strings.TrimSpace(*req.VolumeGroup)
+	if group != "" {
+		if utf8.RuneCountInString(group) > 64 || strings.IndexFunc(group, unicode.IsControl) >= 0 {
+			http.Error(w, "卷组名称不能超过 64 个字或含控制字符", http.StatusBadRequest)
+			return false
+		}
+		if !downloader.ValidVolumePath(d.Path) || utf8.RuneCountInString(d.Path) > 500 {
+			http.Error(w, "请填写下载器内的绝对目录，最多 500 个字", http.StatusBadRequest)
+			return false
+		}
+		var ds models.DownloaderSetting
+		if err := global.GlobalDB.DB.Select("type").First(&ds, d.DownloaderID).Error; err != nil {
+			http.Error(w, "读取下载器设置失败", http.StatusInternalServerError)
+			return false
+		}
+		if ds.Type != string(downloader.DownloaderQBittorrent) {
+			http.Error(w, "仅 qBittorrent 支持按卷组核算空间", http.StatusBadRequest)
+			return false
+		}
+	}
+	d.VolumeGroup = group
+	return true
 }
 
 // apiDownloaderRouter 路由分发器，处理下载器相关的所有路由
@@ -151,13 +195,7 @@ func (s *Server) listDownloaderDirectories(w http.ResponseWriter, _ *http.Reques
 
 	responses := make([]DownloaderDirectoryResponse, len(directories))
 	for i, dir := range directories {
-		responses[i] = DownloaderDirectoryResponse{
-			ID:           dir.ID,
-			DownloaderID: dir.DownloaderID,
-			Path:         dir.Path,
-			Alias:        dir.Alias,
-			IsDefault:    dir.IsDefault,
-		}
+		responses[i] = directoryView(dir)
 	}
 
 	writeJSON(w, responses)
@@ -179,6 +217,11 @@ func (s *Server) createDownloaderDirectory(w http.ResponseWriter, r *http.Reques
 
 	db := global.GlobalDB.DB
 
+	directory := models.DownloaderDirectory{DownloaderID: downloaderID, Alias: req.Alias}
+	if !req.setDirectoryVolume(w, &directory) {
+		return
+	}
+
 	// 检查路径是否已存在
 	var pathCount int64
 	db.Model(&models.DownloaderDirectory{}).Where("downloader_id = ? AND path = ?", downloaderID, req.Path).Count(&pathCount)
@@ -199,12 +242,7 @@ func (s *Server) createDownloaderDirectory(w http.ResponseWriter, r *http.Reques
 		db.Model(&models.DownloaderDirectory{}).Where("downloader_id = ? AND is_default = ?", downloaderID, true).Update("is_default", false)
 	}
 
-	directory := models.DownloaderDirectory{
-		DownloaderID: downloaderID,
-		Path:         req.Path,
-		Alias:        req.Alias,
-		IsDefault:    req.IsDefault,
-	}
+	directory.IsDefault = req.IsDefault
 
 	if err := db.Create(&directory).Error; err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -213,13 +251,7 @@ func (s *Server) createDownloaderDirectory(w http.ResponseWriter, r *http.Reques
 
 	global.GetSlogger().Infof("[DownloaderDirectory] 创建目录: downloader_id=%d, path=%s, alias=%s", downloaderID, req.Path, req.Alias)
 
-	writeJSON(w, DownloaderDirectoryResponse{
-		ID:           directory.ID,
-		DownloaderID: directory.DownloaderID,
-		Path:         directory.Path,
-		Alias:        directory.Alias,
-		IsDefault:    directory.IsDefault,
-	})
+	writeJSON(w, directoryView(directory))
 }
 
 // updateDownloaderDirectory 更新目录
@@ -234,6 +266,10 @@ func (s *Server) updateDownloaderDirectory(w http.ResponseWriter, r *http.Reques
 	var directory models.DownloaderDirectory
 	if err := db.Where("id = ? AND downloader_id = ?", dirID, downloaderID).First(&directory).Error; err != nil {
 		http.Error(w, "目录不存在", http.StatusNotFound)
+		return
+	}
+
+	if !req.setDirectoryVolume(w, &directory) {
 		return
 	}
 
@@ -253,9 +289,6 @@ func (s *Server) updateDownloaderDirectory(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 更新字段
-	if req.Path != "" {
-		directory.Path = req.Path
-	}
 	directory.Alias = req.Alias
 	directory.IsDefault = req.IsDefault
 
@@ -266,13 +299,7 @@ func (s *Server) updateDownloaderDirectory(w http.ResponseWriter, r *http.Reques
 
 	global.GetSlogger().Infof("[DownloaderDirectory] 更新目录: id=%d, path=%s, alias=%s", dirID, directory.Path, directory.Alias)
 
-	writeJSON(w, DownloaderDirectoryResponse{
-		ID:           directory.ID,
-		DownloaderID: directory.DownloaderID,
-		Path:         directory.Path,
-		Alias:        directory.Alias,
-		IsDefault:    directory.IsDefault,
-	})
+	writeJSON(w, directoryView(directory))
 }
 
 // deleteDownloaderDirectory 删除目录
@@ -340,13 +367,7 @@ func (s *Server) setDefaultDirectory(w http.ResponseWriter, r *http.Request, dow
 	// 重新查询以获取最新状态
 	db.First(&directory, dirID)
 
-	writeJSON(w, DownloaderDirectoryResponse{
-		ID:           directory.ID,
-		DownloaderID: directory.DownloaderID,
-		Path:         directory.Path,
-		Alias:        directory.Alias,
-		IsDefault:    directory.IsDefault,
-	})
+	writeJSON(w, directoryView(directory))
 }
 
 // apiAllDownloaderDirectories 获取所有下载器的目录映射（用于前端选择）
@@ -374,13 +395,7 @@ func (s *Server) apiAllDownloaderDirectories(w http.ResponseWriter, r *http.Requ
 
 		dirResponses := make([]DownloaderDirectoryResponse, len(directories))
 		for i, dir := range directories {
-			dirResponses[i] = DownloaderDirectoryResponse{
-				ID:           dir.ID,
-				DownloaderID: dir.DownloaderID,
-				Path:         dir.Path,
-				Alias:        dir.Alias,
-				IsDefault:    dir.IsDefault,
-			}
+			dirResponses[i] = directoryView(dir)
 		}
 
 		result[dl.ID] = dirResponses

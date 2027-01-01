@@ -35,11 +35,13 @@ const (
 
 // BrushTaskRequest 是新建 / 修改刷流任务的请求体；字段含义见 models.BrushTask。
 type BrushTaskRequest struct {
-	Name                        string  `json:"name"`
-	Enabled                     bool    `json:"enabled"`
-	SiteName                    string  `json:"site_name"`
-	DownloaderID                uint    `json:"downloader_id"`
-	SavePath                    string  `json:"save_path"`
+	Name         string `json:"name"`
+	Enabled      bool   `json:"enabled"`
+	SiteName     string `json:"site_name"`
+	DownloaderID uint   `json:"downloader_id"`
+	SavePath     string `json:"save_path"`
+	// 旧客户端整份保存时不带 path_space，继续使用已有的磁盘保护方式。
+	PathSpace                   *bool   `json:"path_space,omitempty"`
 	Category                    string  `json:"category"`
 	Tags                        string  `json:"tags"`
 	IntervalMin                 int     `json:"interval_min"`
@@ -184,6 +186,7 @@ func parseBrushStatsQuery(q interface{ Get(string) string }) (string, int, error
 }
 
 func (s *Server) registerBrushRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/brush/path-space", s.auth(s.apiBrushPathSpace))
 	mux.HandleFunc("/api/brush/tasks", s.auth(s.apiBrushTasks))
 	mux.HandleFunc("/api/brush/tasks/", s.auth(s.apiBrushTaskDetail))
 	mux.HandleFunc("/api/brush/stats", s.auth(s.apiBrushStats))
@@ -249,7 +252,7 @@ func (s *Server) apiBrushTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, views)
 	case http.MethodPost:
-		task, status, err := decodeBrushTask(r, &models.BrushTask{})
+		task, status, err := s.decodeBrushTask(r, &models.BrushTask{})
 		if err != nil {
 			http.Error(w, err.Error(), status)
 			return
@@ -309,21 +312,28 @@ func (s *Server) brushTaskCRUD(w http.ResponseWriter, r *http.Request, repo *mod
 	case http.MethodGet:
 		s.writeBrushTask(w, repo, id, http.StatusOK)
 	case http.MethodPut:
-		existing, err := repo.GetTask(id)
-		if err != nil {
-			http.Error(w, err.Error(), brushLookupStatus(err))
-			return
-		}
-		task, status, err := decodeBrushTask(r, existing)
-		if err != nil {
-			http.Error(w, err.Error(), status)
-			return
-		}
-		// 一轮运行用的是开始时读到的配置：正在运行时不改，免得关掉的任务在这一轮里还接着加种
-		err = s.brushMonitor().WithTaskLock(id, func() error { return repo.SaveTask(task) })
+		// 查看原值、探测保存目录、写回配置都占用本任务的 busy 标记，避免慢探测覆盖期间的修改。
+		// WithTaskLock 不会在访问下载器期间持有管理器的互斥锁，其他任务照常运行。
+		var status int
+		err := s.brushMonitor().WithTaskLock(id, func() error {
+			existing, lookupErr := repo.GetTask(id)
+			if lookupErr != nil {
+				status = brushLookupStatus(lookupErr)
+				return lookupErr
+			}
+			task, code, decodeErr := s.decodeBrushTask(r, existing)
+			if decodeErr != nil {
+				status = code
+				return decodeErr
+			}
+			return repo.SaveTask(task)
+		})
 		switch {
 		case errors.Is(err, scheduler.ErrBrushBusy):
-			http.Error(w, "任务正在运行一轮，稍后再保存", http.StatusConflict)
+			http.Error(w, "任务正在运行或保存，稍后再试", http.StatusConflict)
+			return
+		case status != 0:
+			http.Error(w, err.Error(), status)
 			return
 		case err != nil:
 			http.Error(w, brushSaveError(err), brushSaveStatus(err))
@@ -645,7 +655,7 @@ func brushTaskViews(tasks []models.BrushTask) ([]BrushTaskView, error) {
 }
 
 // decodeBrushTask 解析请求体、校验后写到 into 上（保留 ID 与运行状态列）；返回出错时的 HTTP 状态码。
-func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask, int, error) {
+func (s *Server) decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask, int, error) {
 	var req BrushTaskRequest
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64<<10)).Decode(&req); err != nil {
 		return nil, http.StatusBadRequest, fmt.Errorf("请求格式错误: %w", err)
@@ -656,6 +666,9 @@ func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask
 	t := into
 	t.Name, t.Enabled, t.SiteName, t.DownloaderID = req.Name, req.Enabled, req.SiteName, req.DownloaderID
 	t.SavePath, t.Category, t.Tags, t.IntervalMin = req.SavePath, req.Category, req.Tags, req.IntervalMin
+	if req.PathSpace != nil {
+		t.PathSpace = *req.PathSpace
+	}
 	t.Section = req.Section
 	t.Discounts, t.MinFreeRemainMin, t.MinSizeGB, t.MaxSizeGB = req.Discounts, req.MinFreeRemainMin, req.MinSizeGB, req.MaxSizeGB
 	t.MaxSeeders, t.MinLeechers, t.MaxPublishAgeMin, t.ExcludeHR = req.MaxSeeders, req.MinLeechers, req.MaxPublishAgeMin, req.ExcludeHR
@@ -701,6 +714,12 @@ func decodeBrushTask(r *http.Request, into *models.BrushTask) (*models.BrushTask
 		}
 		if t.SmartMaxMBPerGBH <= 0 {
 			t.SmartMaxMBPerGBH = models.DefaultBrushSmartMaxMBPerGBH
+		}
+	}
+	// 禁用时仍检查已选下载器的类型和目录格式，但不连下载器，以便在下载器离线时也能关掉任务。
+	if t.PathSpace {
+		if _, status, err := s.brushPathSpace(r.Context(), t.DownloaderID, t.SavePath, t.Enabled); err != nil {
+			return nil, status, err
 		}
 	}
 	return t, 0, nil

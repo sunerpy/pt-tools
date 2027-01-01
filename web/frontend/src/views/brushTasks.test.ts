@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   list: vi.fn(),
   get: vi.fn(),
   calendar: vi.fn(),
+  pathSpace: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
@@ -69,6 +70,8 @@ vi.mock("@/api", async (orig) => {
             is_default: true,
             enabled: true,
           },
+          { id: 3, name: "tr", type: "transmission", enabled: true },
+          { id: 4, name: "qb-other", type: "qbittorrent", enabled: true },
         ]),
       ),
     },
@@ -537,6 +540,7 @@ describe("刷流任务页", () => {
     expect(body.name).toBe("hdsky 刷流");
     expect(body).not.toHaveProperty("id");
     expect(body.smart_replace, "择优刷流默认关").toBe(false);
+    expect(body.path_space).toBe(false);
   });
 
   it("择优刷流：没设任务总体积时不能勾；勾上以后多两个数，随任务保存", async () => {
@@ -645,7 +649,7 @@ describe("刷流任务页", () => {
   });
 
   it("开关只翻 enabled，其余配置原样带回", async () => {
-    const t = task({ remove_ratio: 3 });
+    const t = task({ remove_ratio: 3, path_space: true, save_path: "/data/brush" });
     await mountPage([t]);
     api.update.mockImplementation((_id: number, body: unknown) =>
       Promise.resolve({ ...t, ...(body as object) }),
@@ -657,6 +661,7 @@ describe("刷流任务页", () => {
     expect(id).toBe(1);
     expect(body.enabled).toBe(false);
     expect(body.remove_ratio).toBe(3);
+    expect(body.path_space).toBe(true);
     await vi.waitFor(() =>
       expect(ui.success).toHaveBeenCalledWith(
         expect.stringContaining("已加入的种子继续按规则删除"),
@@ -2126,5 +2131,139 @@ describe("删除刷流任务", () => {
     confirmBtn().click();
     await vi.waitFor(() => expect(api.remove).toHaveBeenCalledWith(1, "handover"));
     await vi.waitFor(() => expect(ui.success).toHaveBeenCalledWith("已删除"));
+  });
+});
+
+describe("按保存目录检查空间", () => {
+  const inspect = () =>
+    document.querySelector<HTMLButtonElement>("[data-testid=path-space-check]")!;
+  const save = () => document.querySelector<HTMLButtonElement>("[data-testid=brush-save]")!.click();
+  const snapshot = {
+    free_bytes: 200 * GB,
+    pending_bytes: 30 * GB,
+    reserved_bytes: 5 * GB,
+    floor_bytes: 80 * GB,
+    available_bytes: 85 * GB,
+    volume_group: "group-a",
+  };
+  async function open() {
+    await mountPage([task({ save_path: "/one", path_space: true })]);
+    const edit = () => document.querySelector<HTMLButtonElement>("[aria-label='编辑 HDSky 刷流']");
+    await vi.waitFor(() => expect(edit()).toBeTruthy());
+    edit()!.click();
+    await vi.waitFor(() => expect(inspect()).toBeTruthy());
+  }
+  async function path(value: string) {
+    const el = document.querySelector<HTMLInputElement>(
+      "[data-testid=brush-save-path] input, input[data-testid=brush-save-path]",
+    )!;
+    el.value = value;
+    el.dispatchEvent(new Event("input"));
+    await flush();
+  }
+  async function select(name: string) {
+    const el = document.querySelector<HTMLElement>("[data-testid=brush-downloader]")!;
+    (el.querySelector<HTMLElement>(".el-select__wrapper") ?? el).click();
+    const id = el.querySelector("input")!.getAttribute("aria-controls")!;
+    const item = () =>
+      [
+        ...(document
+          .getElementById(id)
+          ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+      ].find((el) => el.textContent?.trim() === name);
+    await vi.waitFor(() => expect(item()).toBeTruthy());
+    item()!.click();
+    await flush();
+  }
+  it("新任务打开按目录模式后提交已有路径，不点检测也可先保存关闭的任务", async () => {
+    await mountPage([]);
+    api.create.mockResolvedValue(task({ id: 9, enabled: false }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("任务默认关闭"));
+    await flush();
+    button("新建任务").click();
+    const box = () => document.querySelector<HTMLElement>("[data-testid=brush-path-space]");
+    await vi.waitFor(() => expect(box()).toBeTruthy());
+    box()!.querySelector<HTMLInputElement>("input")!.click();
+    await path(" /data/brush ");
+    expect(inspect()).toBeTruthy();
+    save();
+    await vi.waitFor(() =>
+      expect(api.create).toHaveBeenCalledWith(
+        expect.objectContaining({ save_path: "/data/brush", path_space: true, enabled: false }),
+      ),
+    );
+    expect(api.pathSpace).not.toHaveBeenCalled();
+  });
+  it("检查显示卷组、可用、下载待占用、预留、保护线与可刷量，切换目录即清除旧值", async () => {
+    await open();
+    api.pathSpace.mockResolvedValueOnce(snapshot);
+    inspect().click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("group-a"));
+    expect(api.pathSpace.mock.calls[0].slice(0, 2)).toEqual([2, "/one"]);
+    const panel = document.querySelector("[data-testid=path-space-info]")!;
+    for (const n of [200, 30, 5, 80, 85]) expect(panel.textContent).toContain(n + " GB");
+    await path("/second");
+    expect(document.body.textContent).not.toContain("group-a");
+    api.pathSpace.mockRejectedValueOnce(new Error("需要 qBittorrent 5.3"));
+    inspect().click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=path-space-error]")?.textContent).toContain(
+        "需要 qBittorrent 5.3",
+      ),
+    );
+    expect(document.querySelector("[data-testid=path-space-info]")).toBeNull();
+    api.pathSpace.mockResolvedValueOnce({ ...snapshot, available_bytes: 0, volume_group: "" });
+    inspect().click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-testid=path-space-info]")?.textContent).toContain("0 B"),
+    );
+    expect(document.body.textContent).toContain("未分组");
+    api.update.mockResolvedValueOnce(task());
+    save();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalled());
+    expect(api.update.mock.calls[0][1]).toMatchObject({ path_space: true, save_path: "/second" });
+  });
+  it("空目录、相对路径和上级引用均不能检测和保存", async () => {
+    await open();
+    for (const value of [
+      "",
+      "folder",
+      "/path/../other",
+      "//media",
+      "D:folder",
+      "/" + "a".repeat(500),
+    ]) {
+      await path(value);
+      expect(inspect().disabled).toBe(true);
+      save();
+      expect(ui.warning).toHaveBeenCalledWith(expect.stringContaining("绝对路径"));
+      expect(api.update).not.toHaveBeenCalled();
+      ui.warning.mockClear();
+    }
+    for (const value of ["/home/dl", "C:\\Download", "\\\\nas\\media"]) {
+      await path(value);
+      expect(inspect().disabled).toBe(false);
+    }
+  });
+  it("换到另一个下载器，晚到的探测结果不覆盖新选择，Transmission 不保留按路径选项", async () => {
+    await open();
+    let complete!: (data: typeof snapshot) => void;
+    api.pathSpace.mockReturnValueOnce(
+      new Promise((r) => {
+        complete = r;
+      }),
+    );
+    inspect().click();
+    await flush();
+    await select("qb-other");
+    complete(snapshot);
+    await flush();
+    expect(document.body.textContent).not.toContain("group-a");
+    await select("tr");
+    expect(document.querySelector("[data-testid=brush-path-space]")).toBeNull();
+    api.update.mockResolvedValueOnce(task());
+    save();
+    await vi.waitFor(() => expect(api.update).toHaveBeenCalled());
+    expect(api.update.mock.calls[0][1]).toMatchObject({ downloader_id: 3, path_space: false });
   });
 });

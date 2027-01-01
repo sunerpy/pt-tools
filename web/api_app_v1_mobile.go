@@ -135,7 +135,9 @@ func (s *Server) appBrushPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 和保存（appBrushChange）一样，null 是不改：不然预览写着清空，按预览确认后保存的却是保留
-	dropNullValues(in.Values)
+	if !appBrushInput(w, in.Values) {
+		return
+	}
 	out, err := s.ConfigPreview(r.Context(), "brush_tasks", in)
 	if err != nil {
 		configWriteError(w, err)
@@ -177,7 +179,9 @@ func (s *Server) appBrushChange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	dropNullValues(in.Values)
+	if !appBrushInput(w, in.Values) {
+		return
+	}
 	appSetAuditArgs(r, map[string]any{"resource": "brush_tasks", "op": in.Op, "id": in.ID})
 	out, err := s.ConfigApply(r.Context(), "brush_tasks", in)
 	if err != nil {
@@ -248,9 +252,22 @@ func (s *Server) appStatsSummary(w http.ResponseWriter, r *http.Request) {
 	appMobileJSON(w, r, s.apiUserInfoSummary)
 }
 
+// path_space 只在网页和配置网关中提供。App v1 未声明该字段，修改其他选项时保留它。
+func appBrushInput(w http.ResponseWriter, values map[string]any) bool {
+	dropNullValues(values)
+	if _, ok := values["path_space"]; ok {
+		appError(w, http.StatusBadRequest, "invalid_argument", "请在网页的刷流任务中设置按目录检查空间")
+		return false
+	}
+	return true
+}
+
 func appBrushConfigView(item map[string]any) map[string]any {
 	out := map[string]any{"id": item["id"]}
 	for _, key := range jsonFields[BrushTaskRequest]() {
+		if key == "path_space" {
+			continue
+		}
 		if value, ok := item[key]; ok {
 			out[key] = value
 		}

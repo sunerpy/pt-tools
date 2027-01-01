@@ -1460,6 +1460,8 @@ export const siteLevelsApi = {
 // ============== 下载器目录管理 ==============
 
 export interface DownloaderDirectory {
+  /** 容量共用的目录填写相同的卷组。空值按未知卷处理。 */
+  volume_group?: string;
   id?: number;
   downloader_id: number;
   path: string;
@@ -2928,6 +2930,8 @@ export type BrushOffHoursIncomplete = "" | "remove" | "pause";
 
 /** 刷流任务的配置（与 models.BrushTask 同名字段；体积单位 GB，时长单位见字段名） */
 export interface BrushTaskConfig {
+  /** qBittorrent 5.3+ 按保存目录检查容量，直接写入该目录。 */
+  path_space?: boolean;
   name: string;
   enabled: boolean;
   site_name: string;
@@ -3148,7 +3152,22 @@ export interface BrushDeleteResult {
   failed?: BrushKeepFailure[];
 }
 
+export interface BrushPathSpace {
+  free_bytes: number;
+  pending_bytes: number;
+  reserved_bytes: number;
+  floor_bytes: number;
+  available_bytes: number;
+  volume_group: string;
+}
+
 export const brushApi = {
+  pathSpace: (downloaderId: number, savePath: string, signal?: AbortSignal) =>
+    request<BrushPathSpace>("/api/brush/path-space", {
+      method: "POST",
+      body: JSON.stringify({ downloader_id: downloaderId, save_path: savePath }),
+      signal,
+    }),
   list: () => api.get<BrushTask[]>("/api/brush/tasks"),
   get: (id: number) => api.get<BrushTask>(`/api/brush/tasks/${id}`),
   /** 内置的节假日日历（#932 P2） */

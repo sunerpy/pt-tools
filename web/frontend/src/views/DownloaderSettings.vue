@@ -9,6 +9,7 @@ import {
   globalApi,
   type SiteDownloaderSummaryItem,
 } from "@/api";
+import PathSpaceCheck from "@/components/downloader/PathSpaceCheck.vue";
 import PtIcon from "@/components/PtIcon";
 import PtBreakdown, { type BreakdownRow } from "@/components/ui/PtBreakdown.vue";
 import PtDataState from "@/components/ui/PtDataState.vue";
@@ -20,6 +21,7 @@ import PtTag from "@/components/ui/PtTag.vue";
 import PtToolbar from "@/components/ui/PtToolbar.vue";
 import { useDataState } from "@/composables/useDataState";
 import { useIsMobile } from "@/composables/useIsMobile";
+import { validVolumePath } from "@/utils/volumePath";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, ref } from "vue";
 
@@ -55,6 +57,7 @@ const healthTimeoutIds = ref<number[]>([]);
 const showDirDialog = ref(false);
 const currentDownloader = ref<DownloaderSetting | null>(null);
 const directories = ref<DownloaderDirectory[]>([]);
+const qbitDirs = computed(() => currentDownloader.value?.type === "qbittorrent");
 const showAddDirDialog = ref(false);
 const editDirMode = ref(false);
 const savingDir = ref(false);
@@ -533,6 +536,7 @@ const dirNote = computed(() => {
 
 async function openDirDialog(dl: DownloaderSetting) {
   currentDownloader.value = dl;
+  directories.value = [];
   showDirDialog.value = true;
   await loadDirectories(dl.id!);
 }
@@ -566,6 +570,7 @@ function openAddDirDialog() {
     path: "",
     alias: "",
     is_default: directories.value.length === 0,
+    volume_group: "",
   };
   showAddDirDialog.value = true;
 }
@@ -576,31 +581,41 @@ function openEditDirDialog(dir: DownloaderDirectory) {
   showAddDirDialog.value = true;
 }
 
+// 路径可能改到了另一块盘，不能把旧组名当作已核实的归属。
+function changeDirectoryPath() {
+  if (editDirMode.value && qbitDirs.value) dirForm.value.volume_group = "";
+}
+
 async function saveDirectory() {
-  if (!dirForm.value.path) {
+  const path = dirForm.value.path.trim();
+  if (!path) {
     ElMessage.error("路径为必填项");
     return;
   }
 
+  const { id, downloader_id, alias, is_default } = dirForm.value;
+  const volume = dirForm.value.volume_group?.trim() ?? "";
+  if (qbitDirs.value && (Array.from(volume).length > 64 || /\p{Cc}/u.test(volume))) {
+    ElMessage.error("卷组名称不能超过 64 个字或含控制字符");
+    return;
+  }
+  if (qbitDirs.value && volume && !validVolumePath(path)) {
+    ElMessage.error("设置卷组时请填写下载器中的绝对路径，最多 500 个字");
+    return;
+  }
+  const data = { path, alias, is_default, ...(qbitDirs.value ? { volume_group: volume } : {}) };
   savingDir.value = true;
   try {
-    if (editDirMode.value && dirForm.value.id) {
-      await downloaderDirectoriesApi.update(
-        dirForm.value.downloader_id,
-        dirForm.value.id,
-        dirForm.value,
-      );
+    if (editDirMode.value && id) {
+      await downloaderDirectoriesApi.update(downloader_id, id, data);
       ElMessage.success("更新成功");
     } else {
-      await downloaderDirectoriesApi.create(currentDownloader.value!.id!, {
-        path: dirForm.value.path,
-        alias: dirForm.value.alias,
-        is_default: dirForm.value.is_default,
-      });
+      await downloaderDirectoriesApi.create(downloader_id, data);
       ElMessage.success("添加成功");
     }
+    if (currentDownloader.value?.id !== downloader_id) return;
     showAddDirDialog.value = false;
-    await loadDirectories(currentDownloader.value!.id!);
+    await loadDirectories(downloader_id);
   } catch (e: unknown) {
     ElMessage.error((e as Error).message || "保存失败");
   } finally {
@@ -1126,7 +1141,7 @@ function toggleSiteSelection(siteId: number, checked: boolean) {
       v-model="showDirDialog"
       class="pt-dialog"
       :title="`保存目录 · ${currentDownloader?.name || ''}`"
-      :width="isMobile ? '94vw' : '720px'"
+      :width="isMobile ? '94vw' : qbitDirs ? 'min(860px, 94vw)' : '720px'"
       align-center>
       <PtToolbar :note="dirNote">
         <template #right>
@@ -1172,8 +1187,14 @@ function toggleSiteSelection(siteId: number, checked: boolean) {
           </template>
         </el-table-column>
 
-        <el-table-column label="别名" min-width="120" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.alias || "-" }}</template>
+        <el-table-column
+          :label="qbitDirs ? '别名 / 卷组' : '别名'"
+          min-width="120"
+          show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.alias || "-" }}
+            <div v-if="qbitDirs" class="volume-group">{{ row.volume_group || "未指定" }}</div>
+          </template>
         </el-table-column>
 
         <el-table-column
@@ -1183,6 +1204,17 @@ function toggleSiteSelection(siteId: number, checked: boolean) {
           class-name="pt-cell-strong">
           <template #default="{ row }">
             <code class="url">{{ row.path }}</code>
+          </template>
+        </el-table-column>
+
+        <el-table-column v-if="qbitDirs" label="目录空间" width="178">
+          <template #default="{ row }">
+            <PathSpaceCheck
+              v-if="showDirDialog && currentDownloader?.enabled && !loadingDirs"
+              compact
+              :downloader-id="row.downloader_id"
+              :save-path="row.path" />
+            <span v-else-if="!currentDownloader?.enabled">下载器未启用</span>
           </template>
         </el-table-column>
 
@@ -1238,8 +1270,19 @@ function toggleSiteSelection(siteId: number, checked: boolean) {
 
           <template #title>{{ dir.alias || dir.path }}</template>
 
-          <template v-if="dir.alias" #meta>
-            <code class="url">{{ dir.path }}</code>
+          <template v-if="dir.alias || qbitDirs" #meta>
+            <code v-if="dir.alias" class="url">{{ dir.path }}</code>
+            <span v-if="qbitDirs" class="volume-group">{{
+              dir.volume_group ? "卷组 " + dir.volume_group : "未指定"
+            }}</span>
+          </template>
+          <template v-if="qbitDirs" #progress>
+            <PathSpaceCheck
+              v-if="showDirDialog && currentDownloader?.enabled && !loadingDirs"
+              compact
+              :downloader-id="dir.downloader_id"
+              :save-path="dir.path" />
+            <span v-else-if="!currentDownloader?.enabled">下载器未启用</span>
           </template>
 
           <template #actions>
@@ -1264,8 +1307,15 @@ function toggleSiteSelection(siteId: number, checked: boolean) {
       append-to-body>
       <el-form :model="dirForm" class="pt-form" label-position="top" @submit.prevent>
         <el-form-item label="路径" required>
-          <el-input v-model="dirForm.path" placeholder="/downloads/movies" />
-          <div class="field-tip">下载器容器内看到的路径，不是本机路径</div>
+          <el-input
+            v-model="dirForm.path"
+            placeholder="/downloads/movies"
+            @input="changeDirectoryPath" />
+          <div class="field-tip">
+            填写下载器看到的保存目录。<template v-if="qbitDirs && editDirMode"
+              >修改路径会清空原卷组。</template
+            >
+          </div>
         </el-form-item>
 
         <el-form-item label="别名">
@@ -1273,6 +1323,18 @@ function toggleSiteSelection(siteId: number, checked: boolean) {
           <div class="field-tip">推送时下拉框里显示的名字，留空就显示路径</div>
         </el-form-item>
 
+        <el-form-item v-if="qbitDirs" label="卷组">
+          <el-input
+            v-model="dirForm.volume_group"
+            maxlength="64"
+            placeholder="例如 数据盘 A"
+            data-testid="dir-volume-group"
+            clearable />
+          <div class="field-tip">
+            同一块盘的目录填相同组名，包括其他 qBittorrent
+            下载器中的目录。留空时沿用最近的上级目录卷组，找不到卷组时扣减这台下载器的全部未完成下载。
+          </div>
+        </el-form-item>
         <label class="opt">
           <el-switch v-model="dirForm.is_default" size="small" />
           <span class="opt__body">
@@ -1455,6 +1517,12 @@ function toggleSiteSelection(siteId: number, checked: boolean) {
 
 /* 行卡里的地址没有列宽兜着，长 URL 允许在任意位置断行，别把卡片撑破 */
 .cards .url {
+  overflow-wrap: anywhere;
+}
+
+.volume-group {
+  font-size: var(--pt-fz-label);
+  color: var(--pt-t3);
   overflow-wrap: anywhere;
 }
 
