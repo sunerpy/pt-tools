@@ -608,7 +608,7 @@ export function modeDesc(mode: DeleteMode): string {
   if (mode === "downloader")
     return "只删下载器里的种子与数据，库里的文件留着；库里是硬链接时，空间腾不出来";
   if (mode === "purge")
-    return "库里的文件、种子连数据、用着同一份文件的辅种，以及在 pt-tools 看得到的目录里找到的其他硬链接一起删，把空间腾出来";
+    return "核实后可一并删除库文件、种子及其数据、辅种和其他位置的硬链接。请在删除前核对清单。";
   return "逐项选要删的";
 }
 
@@ -718,6 +718,18 @@ function foundHow(s: LinkScan, held: Set<string>): string {
   return `删其中 ${s.extra_links - keep} 个，${keep} 个还有种子在用、不删`;
 }
 
+function scanFinding(s: LinkScan, held: Set<string>): string {
+  if (s.extra_links)
+    return `找到其他位置的 ${s.extra_links} 个硬链接（${shortSize(s.extra_bytes)}），${foundHow(s, held)}`;
+  // 文件的链接数即使对得上，仍可能有其他种子共用同一路径。
+  if (scanBlocked(s)) return "尚未确认是否有其他种子在用这些文件";
+  if (s.unsupported) return "这个系统上找不了其他位置的硬链接";
+  const where = onlyIn(s);
+  return where
+    ? `没有其他位置的硬链接：这些文件只在${where}（见下面「会删掉这些位置的内容」）`
+    : "没有找到其他位置的硬链接";
+}
+
 /**
  * 查找结果的说明：找到了几个其他位置的链接、删其中几个（held 是不删的路径，见 heldLinks）；做不了的原因（有下载器读不到、
  * 目录有重复挂载）、别的整理记录在用的文件（不删）、只删种子、数据留着的种子（names 是种子的名字，按 torrentKey）、
@@ -730,14 +742,7 @@ export function scanNotes(
   held: Set<string> = heldLinks(s),
   req?: DeleteRequest | null,
 ): { found: string; warn: string[] } {
-  const where = s.extra_links || s.unsupported ? "" : onlyIn(s);
-  const found = s.extra_links
-    ? `找到其他位置的 ${s.extra_links} 个硬链接（${shortSize(s.extra_bytes)}），${foundHow(s, held)}`
-    : s.unsupported
-      ? "这个系统上找不了其他位置的硬链接"
-      : where
-        ? `没有其他位置的硬链接：这些文件只在${where}（见下面「会删掉这些位置的内容」）`
-        : "没有找到其他位置的硬链接";
+  const found = scanFinding(s, held);
   const warn: string[] = [];
   const blocked = s.unreachable ?? [];
   if (blocked.length) {
