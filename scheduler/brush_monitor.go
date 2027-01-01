@@ -1245,6 +1245,7 @@ func (m *BrushMonitor) admit(ctx context.Context, task *models.BrushTask, dl dow
 			Category:     task.Category,
 			Tags:         strings.Join(task.TagList(), ","),
 			SavePath:     task.SavePath,
+			PathSpace:    task.PathSpace,
 			DownloaderID: task.DownloaderID,
 			Source:       brushSource,
 			IMDbID:       it.IMDbID,

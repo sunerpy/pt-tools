@@ -214,7 +214,10 @@ Each downloader can have several download folders:
 | ---------------------------------------- | ------------------------------------------- | ------------------------ |
 | **Path (路径)**                          | The folder's actual path                    | `/data/downloads/movies` |
 | **Alias (别名)**                         | The name shown for the folder               | `Movies`                 |
+| **Volume group (卷组)**                  | Optional, for qBittorrent only              | `media`                  |
 | **Set as default folder (设为默认目录)** | Whether this is the default download folder | Yes/No                   |
+
+qBittorrent 5.3 and later support [checking space by save path](guide/brush.md#check-space-by-save-path). Give folders sharing capacity the same group name, up to 64 characters. Editing the path clears its group, so check whether you need to enter a new one. A blank group inherits the nearest grouped parent folder. Click **Check space** (检测空间) in the download folder list to see how much space is available for a folder.
 
 **Keep in mind**:
 

@@ -103,7 +103,9 @@ const subOnlyID = computed(() => {
 });
 const purging = computed(() => mode.value === "purge");
 const scanDone = computed(() => scan.value?.status === "done");
-const blocked = computed(() => purging.value && scanBlocked(scan.value));
+const blocked = computed(
+  () => purging.value && (Boolean(scanError.value) || scanBlocked(scan.value)),
+);
 const linked = computed(() => (purging.value ? linkedRows(scan.value) : []));
 
 function stopScan() {
@@ -256,12 +258,12 @@ const ready = computed(() =>
     req.value &&
     preview.value &&
     canDelete(req.value, preview.value, held.value) &&
-    (!purging.value || (scanDone.value && !scanError.value && !blocked.value)),
+    (!purging.value || (scanDone.value && !blocked.value)),
   ),
 );
 const summary = computed(() =>
   blocked.value
-    ? "暂不能彻底删除，请核实查找结果"
+    ? "删除范围未核实，暂不能彻底删除"
     : req.value && preview.value
       ? deleteSummary(
           req.value,
@@ -577,7 +579,7 @@ async function run() {
           class="md-row__sub is-danger md-links__line"
           data-testid="delete-links-error">
           <span>{{ scanError }}</span>
-          <button type="button" class="md-link" @click="startScan">重新查找</button>
+          <button type="button" class="md-link" :disabled="running" @click="load">重新查找</button>
         </div>
         <div
           v-else-if="!scanDone"
@@ -610,6 +612,21 @@ async function run() {
               {{ showLinks ? "收起" : "看路径" }}
             </button>
           </div>
+          <div v-if="blocked" class="md-links__line">
+            <button
+              type="button"
+              class="md-link"
+              :disabled="running"
+              data-testid="delete-links-retry"
+              @click="load">
+              重新查找
+            </button>
+            <span class="md-row__sub">
+              重新查找会重置勾选。<template v-if="subOnlyID"
+                >如需保留种子和文件，可选「只删订阅」。</template
+              >
+            </span>
+          </div>
           <ul v-if="showLinks" class="md-files" data-testid="delete-link-list">
             <li v-for="l in links" :key="l" class="md-file">
               <span class="md-file__path">{{ l }}</span>
@@ -623,7 +640,7 @@ async function run() {
       <section class="md-sec md-sec--torrents" data-testid="delete-torrents">
         <div class="md-sec__title">种子（每台下载器分开判断）</div>
         <div v-if="!preview.torrents.length && !linked.length" class="md-row__sub md-empty">
-          下载器里没有关联的种子
+          {{ purging && (!scanDone || blocked) ? "关联种子尚未核实" : "下载器里没有关联的种子" }}
         </div>
         <div
           v-for="t in preview.torrents"
@@ -1202,6 +1219,10 @@ async function run() {
 }
 
 @media (max-width: 768px) {
+  .md-links__line .md-link {
+    min-height: 44px;
+  }
+
   .md-summary {
     flex-basis: 100%;
   }

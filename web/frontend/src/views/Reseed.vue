@@ -83,6 +83,7 @@ const form = ref({
   token: "",
   interval_hours: 12,
   downloader_ids: [] as number[],
+  excluded_paths: "",
   max_per_site_per_day: 20,
   iyuu_min_interval_seconds: 3,
   iyuu_max_calls_per_day: 0,
@@ -183,6 +184,7 @@ function fill(s: ReseedSettings, resetForm = true) {
     token: "",
     interval_hours: s.interval_hours,
     downloader_ids: [...(s.downloader_ids ?? [])],
+    excluded_paths: (s.excluded_paths ?? []).join("\n"),
     max_per_site_per_day: s.max_per_site_per_day,
     iyuu_min_interval_seconds: s.iyuu_min_interval_seconds ?? 3,
     iyuu_max_calls_per_day: s.iyuu_max_calls_per_day ?? 0,
@@ -417,11 +419,16 @@ async function save(clearToken = false) {
   saving.value = true;
   try {
     const token = form.value.token.trim();
+    const excluded = form.value.excluded_paths
+      .split(/\r?\n/)
+      .map((path) => path.trim())
+      .filter(Boolean);
     const s = await reseedApi.saveSettings({
       enabled: form.value.enabled,
       ...(clearToken ? { token: "" } : token ? { token } : {}),
       interval_hours: form.value.interval_hours,
       downloader_ids: form.value.downloader_ids,
+      excluded_paths: [...new Set(excluded)],
       max_per_site_per_day: form.value.max_per_site_per_day,
       iyuu_min_interval_seconds: form.value.iyuu_min_interval_seconds,
       iyuu_max_calls_per_day: form.value.iyuu_max_calls_per_day,
@@ -726,6 +733,21 @@ onBeforeUnmount(() => {
               </el-select>
             </el-form-item>
             <div class="field-tip rs-sites-tip">参与辅种的站点在「站点」里用开关设置。</div>
+            <el-form-item label="排除的保存目录">
+              <el-input
+                v-model="form.excluded_paths"
+                type="textarea"
+                :rows="3"
+                placeholder="每行一个目录，例如 /downloads/brush"
+                data-testid="rs-excluded-paths" />
+              <div class="field-tip">
+                填下载器里的保存目录，包含子目录。所有参与辅种的下载器都适用，包括推送前辅种。Unix
+                路径区分大小写。
+              </div>
+              <div class="field-tip">
+                即使留空，刷流任务管理的种子和能追溯到刷流的辅种也不会用作原种。不影响刷流推送前的查重，不会删除已有辅种。
+              </div>
+            </el-form-item>
             <h3 class="rs-form-title">IYUU 请求</h3>
             <div class="rs-row">
               <el-form-item label="两次请求至少隔（秒）">

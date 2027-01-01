@@ -23,6 +23,26 @@ Each round of an enabled task does three things in order: samples the task's tor
 
 A task that is off can still be started with **Run now** (立即运行). That round only handles the torrents it has already added: it samples them, removes them by the removal rules and resumes the ones brushing paused. It does not read the site's list or add torrents. The run result says 任务已关闭，不加种，这一轮没读列表 (task is off, not adding; the list was not read this round), and the message is yellow. The task adds torrents only after you turn it on. A round outside the run windows, or one that starts with a limit already reached, does not read the list either: the run result gives the reason first, then 这一轮没读列表, instead of 列表 0 个 (0 listed). The same goes for a site whose [ratio guard](ratio-guard.md) has tripped: each round only handles the torrents already added, reads no list and adds nothing, and the run result says 分享率保护已停止加种，这一轮没读列表 (the ratio guard stopped adding; the list was not read this round). The task's switch is left as it is, and the first round after the guard is resumed adds torrents again.
 
+## Check space by save path
+
+When the default download disk is nearly full, you can direct a brush task to another disk with space to spare. This option requires **qBittorrent 5.3 or later** and is off by default. Existing tasks, older qBittorrent clients and Transmission keep their previous disk checks.
+
+1. Create a dedicated brush folder on the target disk. If your NAS media disk is mounted at `/media` inside the qBittorrent container, you could use `/media/brush`. Confirm that qBittorrent can read and write there.
+2. Under **Download → Downloader settings**, open **Download folders** (下载目录, or 目录 on mobile) for that client. Click **Add folder** (添加目录) or edit a folder, then enter the path and **Volume group** (卷组). After saving, click **Check space** (检测空间) to see the free space and how much is available for brushing.
+3. Under **Download → Brush tasks**, create or edit a task. Select this client, select or enter `/media/brush` as the save path and tick **Check space by save path** (按保存目录检查空间). Click **Check space** to review the group, pending downloads, reservations and protection threshold before saving and enabling the task.
+
+Each task uses one folder. New torrents download and seed there directly. Category rules cannot redirect them, and they skip the global incomplete folder in qBittorrent. Existing torrents stay where they are and other tasks keep their settings. To use several volumes, choose different folders for different tasks.
+
+Use **exactly the same volume group name** for folders that share free space, even across qBittorrent clients pointing to the same storage pool. For example, if `/media` and another client's `/videos` both point to the media disk, label both `media`. If `/media/ssd` is a separate SSD mount, label it `ssd`. The longest grouped path matching whole path components wins. This puts `/media/ssd/brush` in `ssd` while `/media/ssd2` stays in `media`. Using different groups for folders that share space may overestimate what is available.
+
+**Available for brushing** (可刷流) is the free space on the selected volume minus pending downloads, reservations for newly pushed torrents that the client has yet to list, and the [protection threshold](auto-cleanup.md#disk-space-protection), with a minimum of zero. Free space from several folders is never added together.
+
+- On one volume, unfinished downloads count by their remaining bytes. For existing downloads that use a different temporary volume, the temporary volume needs the remaining bytes and the destination needs room for the whole transfer. Torrents currently moving count at full size as a precaution.
+- A folder without a matching group still works. The check conservatively counts all unfinished downloads on that client. To include pending downloads on other clients, assign the same group name on each client. If another enabled client in that group is unreachable, the task stops adding torrents.
+- The check only reads information. It creates no folders and reserves no space. Saving an enabled task checks the folder, and each actual push checks again. If the folder is missing, or free space, pending downloads or torrent size cannot be verified, the current round stops adding torrents without falling back to the default disk.
+
+> After a Docker or NAS restart, verify the actual mount and write permissions. A failed mount can leave a readable empty folder behind. The space check may then report space on a different disk.
+
 ## Entry conditions
 
 Each round reads the site's torrent lists (subject to the site's own rate limit) and checks every item locally. Which lists are read follows **Discount types**:
@@ -53,6 +73,8 @@ On sites with site-wide H&R and few discounts, a free-only task often takes noth
 For M-Team tasks, the run result starts with the sections that were read, for example "M-Team 综合区、成人区第 1 页：列表 200 个、符合条件 3 个、加入 2 个" (general and adult sections, page 1: 200 listed, 3 eligible, 2 added). It sums up both lists; it is not the verdict on any single torrent.
 
 Matching torrents are added in order of most leechers, then fewest seeders. A torrent any brush task has pushed from this site before (including ones already removed) is never added again, so two tasks never add the same torrent; torrents already in the downloader are skipped too. With [reseed before push](reseed.md#reseed-before-push) on and Brush (刷流) among its sources, a torrent is not added either in these cases: the same torrent is already in a downloader reseed before push searches (not counting this brush task's downloader or torrents another brush task manages; finished or not, paused or not); a torrent with exactly the same files exists there (a finished copy counts even when paused, but not in an error state; an unfinished one only while downloading, queued or checking); or the torrent already has a cross-seed job in progress. For a torrent whose cross-seed failed before (rolled back, cancelled or failed the check), only the same torrent elsewhere counts. Its torrent file is then not downloaded again for 24 hours (pt-tools forgets this on restart, and does not skip it while reseed before push does not check brushing); brushing only skips such torrents, it does not cross-seed them.
+
+Torrents managed by brushing and existing cross-seeds that can be traced back to them are excluded as originals for new cross-seeds. Brushing still checks for duplicates in folders excluded from IYUU cross-seeding. Excluding a folder leaves existing cross-seeds in place. See [Eligible originals](reseed.md#eligible-originals).
 
 ## Limits
 
@@ -134,7 +156,7 @@ Each task keeps its latest 500 entries from the last 14 days, and they are delet
 
 ## Relation to auto cleanup
 
-The torrents a brush task is managing are handled by the task's own removal rules; the auto-delete deletion conditions (seeding time, ratio, seeding competition, and so on) skip them, so the two sets of rules never compete. Ownership is recognised by the brush task's records, not by the `pt-tools-brush` tag: once the task is deleted or a torrent is handed back to you (task tag removed, or kept), auto-delete handles it by its rules even if it still carries `pt-tools-brush`. The emergency cleanup that runs when free disk space drops below the minimum still covers every torrent, brush torrents included, except those with the keep tag or a protected tag.
+The torrents a brush task is managing are handled by the task's own removal rules; the auto-delete deletion conditions (seeding time, ratio, seeding competition, and so on) skip them, so the two sets of rules never compete. Ownership is recognised by the brush task's records, not by the `pt-tools-brush` tag: once the task is deleted or a torrent is handed back to you (task tag removed, or kept), auto-delete handles it by its rules even if it still carries `pt-tools-brush`. When the default disk drops below the minimum, [emergency cleanup](auto-cleanup.md#disk-space-protection) can still pick brush torrents. On a client with volume groups or a task set to check space by save path, emergency cleanup only picks extra completed torrents confirmed to share the default disk's group. Keep and protected tags still apply.
 
 ## Turning off and deleting a task
 
@@ -193,8 +215,11 @@ pt-tools does not support Vertex's custom script rules. To combine several remov
 | `GET /api/brush/tasks/<id>/torrents?state=active\|removed\|gone` | The task's torrents                                                                                                  |
 | `GET /api/brush/stats?granularity=<period>&periods=<count>`      | Earnings per task and in total, grouped by period; see below                                                         |
 | `GET /api/brush/calendar`                                        | Built-in holiday calendar: years and source notices                                                                  |
+| `POST /api/brush/path-space`                                     | Read-only space check for a folder on the specified downloader                                                       |
 
 All of these require a logged-in session.
+
+Check space by save path uses the boolean task field `path_space`. Omitting it on update preserves its value. Folder presets use `volume_group`. To check space, send `{"downloader_id":1,"save_path":"/media/brush"}`. The response includes `volume_group` and byte counts for `free_bytes` (disk space), `pending_bytes` (pending downloads), `reserved_bytes` (reservations), `floor_bytes` (protection threshold) and `available_bytes` (available for brushing).
 
 A task's pause dates are `pause_dates`, an array of ranges written as `{"from": "2026-12-24", "to": "2026-12-26"}` (both days included); `off_hours_incomplete` says what happens to unfinished torrents while adding is paused: empty keeps downloading them, `remove` removes them, `pause` pauses them and resumes them when adding is allowed. In a task's torrent list, a torrent paused by brush has `paused_at` (when it was paused), and one that brush resumed has `resumed_at`. Leaving these out of an update keeps the current values; only an empty `pause_dates` array clears the dates. A task's run windows are `run_windows` and `run_window_mode`. `run_windows` is an array of windows written as `{"days": [1, 2, 3, 4, 5], "start": "17:30", "end": "02:00"}`: `days` are days of the week (0 is Sunday) and an empty array means every day; `start` and `end` are `HH:MM`. To pick days by the holiday calendar, set `day_type` (`workday`, `weekend` or `holiday`) and leave `days` empty. `GET /api/brush/calendar` returns the built-in years (`years`) and the notice each year comes from (`notices`). `run_window_mode` is `inside` (add during the windows; an empty value means the same) or `outside` (pause during the windows). When updating a task, leaving out these two keeps the current values; only an empty `run_windows` array clears the windows. In the task list, a task with windows or pause dates has a read-only `run_window_state`: `can_add` (whether it may add now), `reason` (the note when it may not) and `next_change` (when the allowed state next changes, in UTC).
 

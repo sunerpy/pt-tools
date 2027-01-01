@@ -1015,40 +1015,60 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 		out.unreachable = append(out.unreachable, "下载器服务没有启动，判断不了别的种子在不在用这些文件")
 		return out
 	}
+	// 预览、执行前与删完后的复查各有独立的时限，每次都按当时的下载器快照从头核对。
+	ctx, cancel := context.WithTimeout(ctx, linkCheckTimeout)
+	defer cancel()
+	stopped := func() bool {
+		if err := ctx.Err(); err != nil {
+			out.unreachable = append(out.unreachable, linkCheckStopped(err))
+			return true
+		}
+		return false
+	}
+	if stopped() {
+		return out
+	}
 	settings, err := s.cfg.Downloaders.List(ctx)
+	if stopped() {
+		return out
+	}
 	if err != nil {
 		out.unreachable = append(out.unreachable, "读不到下载器列表："+err.Error())
 		return out
 	}
-	left := downloader.MediaFileListLimit
 	for _, setting := range settings {
-		if ctx.Err() != nil {
-			out.unreachable = append(out.unreachable, "查找被取消了")
+		dl, _, gerr := s.cfg.Downloaders.Get(ctx, setting.ID)
+		if stopped() {
 			return out
 		}
-		dl, _, gerr := s.cfg.Downloaders.Get(ctx, setting.ID)
 		if gerr != nil {
 			out.unreachable = append(out.unreachable, fmt.Sprintf("连不上下载器「%s」", setting.Name))
 			continue
 		}
 		all, lerr := dl.GetAllTorrents()
+		if stopped() {
+			return out
+		}
 		if lerr != nil {
 			out.unreachable = append(out.unreachable, fmt.Sprintf("读不到下载器「%s」的种子", setting.Name))
 			continue
 		}
 		maps, merr := s.pathMaps(ctx, setting.ID)
+		if stopped() {
+			return out
+		}
 		if merr != nil {
 			out.unreachable = append(out.unreachable, fmt.Sprintf("读不到下载器「%s」的路径映射", setting.Name))
 			continue
 		}
 		// 没有内容路径时，只能按保存目录过滤候选。共用一个保存目录的任务只核对一次目录范围。
 		saveDirs := map[string]linkScopePaths{}
-		unmapped, guessed, unchecked := 0, 0, 0
-		for _, t := range all {
-			if ctx.Err() != nil {
-				out.unreachable = append(out.unreachable, "查找被取消了")
+		var candidates []linkCandidate
+		for i := range all {
+			if stopped() {
 				return out
 			}
+			t := &all[i]
 			if skip[LinkTorrent{DownloaderID: setting.ID, Hash: t.InfoHash}.key()] {
 				continue
 			}
@@ -1067,71 +1087,11 @@ func (s *Service) detectLinked(ctx context.Context, targets hardlink.Targets, sk
 			if scope.visible && len(scope.under) == 0 {
 				continue
 			}
-			if content == "" || !scope.visible {
-				if left == 0 {
-					unchecked++
-					continue
-				}
-				left--
-			}
-			files, ferr := dl.GetTorrentFiles(t.ID)
-			if ctx.Err() != nil {
-				out.unreachable = append(out.unreachable, "查找被取消了")
-				return out
-			}
-			ref := LinkedTorrent{DownloaderID: setting.ID, Downloader: setting.Name, Hash: strings.ToLower(t.InfoHash), Name: t.Name}
-			if !scope.visible {
-				unmapped++
-				paths, checked := idx.possiblePaths(files)
-				if ferr != nil || !checked {
-					unchecked++
-				} else if len(paths) > 0 {
-					ref.Paths, ref.Reason = paths, "路径换不成本地路径，文件名与大小对得上"
-					out.unknown = append(out.unknown, ref)
-					guessed++
-				}
-				continue
-			}
-			if ferr != nil || len(files) == 0 || strings.TrimSpace(t.SavePath) == "" || slices.ContainsFunc(files, func(f downloader.TorrentFile) bool { return strings.TrimSpace(f.Name) == "" }) {
-				ref.Paths, ref.Reason = scope.under, "读不到文件列表或缺少路径信息"
-				out.unknown = append(out.unknown, ref)
-				continue
-			}
-			for _, f := range files {
-				fl, _ := models.MapTransferPath(maps, joinRemote(t.SavePath, f.Name))
-				p := hardlink.Canon(fl)
-				if want, ok := idx.fileID[p]; ok {
-					if cur, ierr := transfer.FileID(p); ierr == nil && cur == want {
-						if !slices.Contains(ref.Paths, p) {
-							ref.Paths = append(ref.Paths, p)
-						}
-						continue
-					}
-				}
-				if info, serr := os.Lstat(p); serr == nil && info.Mode().IsRegular() {
-					ref.Other++
-					ref.OtherBytes += f.Size
-				}
-			}
-			if len(ref.Paths) == 0 {
-				continue
-			}
-			sort.Strings(ref.Paths)
-			if ref.Other > 0 {
-				out.partial = append(out.partial, ref)
-			} else {
-				ref.location = PurgeLocationOf(t)
-				out.linked = append(out.linked, ref)
-			}
+			candidates = append(candidates, linkCandidate{torrent: t, scope: scope})
 		}
-		// 只有每个文件列表都已读到并比对过，才能报告没有匹配。范围不明时沿用彻底删除的阻止机制。
-		switch {
-		case unchecked > 0:
-			out.unreachable = append(out.unreachable, fmt.Sprintf("下载器「%s」有 %d 个种子的文件列表未核实（读取失败、信息不全或超过每轮 %d 个的核对上限），请检查下载器和路径映射", setting.Name, unchecked, downloader.MediaFileListLimit))
-		case unmapped > 0 && guessed == 0:
-			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子在 pt-tools 看不到的目录里（没挂进 pt-tools，或者没配路径映射）：逐个核对文件名和大小后均未匹配，不影响这次删除", setting.Name, unmapped))
-		case unmapped > 0:
-			out.notes = append(out.notes, fmt.Sprintf("下载器「%s」有 %d 个种子的路径换不成本地路径（没有对应的路径映射）：逐个核对文件名和大小后，其中 %d 个可能在用这些文件，配上路径映射才能确认", setting.Name, unmapped, guessed))
+		out.checkFiles(ctx, setting, dl, maps, idx, candidates)
+		if stopped() {
+			return out
 		}
 	}
 	return out

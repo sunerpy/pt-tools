@@ -18,6 +18,7 @@ import {
 import BrushRunsDrawer from "@/components/brush/BrushRunsDrawer.vue";
 import BrushTrendChart, { type TrendPoint } from "@/components/brush/BrushTrendChart.vue";
 import DownloaderPathInput from "@/components/downloader/DownloaderPathInput.vue";
+import PathSpaceCheck from "@/components/downloader/PathSpaceCheck.vue";
 import PtIcon from "@/components/PtIcon";
 import PtDataState from "@/components/ui/PtDataState.vue";
 import PtHeadSub from "@/components/ui/PtHeadSub.vue";
@@ -84,6 +85,7 @@ import {
 } from "@/utils/brushPeriods";
 import { formatBytes, formatRatio, formatShortDateTime } from "@/utils/format";
 import { recordHRLabel } from "@/utils/hr";
+import { validVolumePath } from "@/utils/volumePath";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 
@@ -512,6 +514,20 @@ function cardTone(t: BrushTask): "ok" | "warn" | "dang" | "neutral" {
 const showDialog = ref(false);
 const editingId = ref<number | null>(null);
 const form = ref<BrushTaskForm>(defaultBrushConfig());
+const selectedDownloader = computed(() =>
+  downloaders.value.find((d) => d.id === form.value.downloader_id),
+);
+const isQbit = computed(() => selectedDownloader.value?.type === "qbittorrent");
+
+function changeDownloader() {
+  if (!form.value.path_space) return;
+  // 另一台下载器里的同名目录未必在同一个卷，需重新指定。
+  form.value.save_path = "";
+  if (!isQbit.value) {
+    form.value.path_space = false;
+    ElMessage.warning("已切换下载器，请重新选择保存目录。按目录检查空间仅适用于 qBittorrent");
+  }
+}
 const formDiscounts = ref<string[]>(taskDiscounts(form.value.discounts));
 /** 勾了非免费的优惠类型（含「无优惠」）：推送不要求免费，下载量按种子的优惠计入账号（#941） */
 const formAllowsPaid = computed(() => allowsPaidDiscounts(formDiscounts.value));
@@ -719,6 +735,17 @@ async function saveTask() {
     ElMessage.warning("选择站点和下载器");
     return;
   }
+  if (body.path_space) {
+    if (!isQbit.value) {
+      ElMessage.warning("按目录检查空间需要选择 qBittorrent 下载器");
+      return;
+    }
+    if (!validVolumePath(body.save_path)) {
+      ElMessage.warning("请填写 qBittorrent 中已有保存目录的绝对路径，最多 500 个字");
+      return;
+    }
+    body.save_path = body.save_path.trim();
+  }
   if (!formDiscounts.value.length) {
     ElMessage.warning("至少选一种优惠类型");
     return;
@@ -920,6 +947,7 @@ function progressText(t: BrushTorrent): string {
             <div class="brush-sub">
               {{ row.site_name
               }}<span v-if="!row.site_enabled" class="brush-warn"> · 站点未启用</span>
+              <span v-if="row.path_space" :title="row.save_path"> · 按目录检查</span>
             </div>
             <div
               v-if="guardReason(row)"
@@ -1068,6 +1096,9 @@ function progressText(t: BrushTorrent): string {
           <template #meta>
             <PtTag>{{ task.site_name }}</PtTag>
             <span>{{ task.downloader_name || "下载器已删除" }}</span>
+            <span v-if="task.path_space" class="brush-row-full"
+              >按目录检查 {{ task.save_path }}</span
+            >
             <span>在做 {{ task.downloading_count }} / {{ task.active_count }}</span>
             <span>{{ period.current }} {{ taskPeriodShort(task) }}</span>
             <span>上次 {{ lastRunText(task) }}</span>
@@ -1204,7 +1235,7 @@ function progressText(t: BrushTorrent): string {
       v-model="showDialog"
       class="pt-dialog brush-dialog"
       :title="editingId === null ? '新建刷流任务' : '编辑刷流任务'"
-      width="720px"
+      :width="isMobile ? '94vw' : '720px'"
       align-center>
       <el-form :model="form" class="pt-form" label-position="top">
         <div class="field-head">基本</div>
@@ -1242,7 +1273,8 @@ function progressText(t: BrushTorrent): string {
               v-model="form.downloader_id"
               placeholder="选择下载器"
               style="width: 100%"
-              data-testid="brush-downloader">
+              data-testid="brush-downloader"
+              @change="changeDownloader">
               <el-option
                 v-for="d in downloaders"
                 :key="d.id"
@@ -1264,17 +1296,35 @@ function progressText(t: BrushTorrent): string {
           </div>
         </el-form-item>
         <div class="field-row">
-          <el-form-item label="保存路径">
+          <el-form-item label="保存路径" :required="form.path_space">
             <DownloaderPathInput
               v-model="form.save_path"
               :downloader-ids="form.downloader_id"
-              placeholder="留空用下载器的默认路径"
+              :placeholder="form.path_space ? '填写或选择已有的绝对路径' : '留空用下载器的默认路径'"
               data-testid="brush-save-path" />
           </el-form-item>
           <el-form-item label="分类">
             <el-input v-model="form.category" placeholder="可选" />
           </el-form-item>
         </div>
+        <el-form-item v-if="isQbit || form.path_space">
+          <el-checkbox v-model="form.path_space" data-testid="brush-path-space">
+            按保存目录检查空间
+          </el-checkbox>
+          <div class="field-tip">
+            需 qBittorrent 5.3
+            或更高版本。请先建好可读写的目录。开启后，本任务直接下载到该目录，跳过全局临时目录。
+          </div>
+          <template v-if="form.path_space">
+            <div v-if="!selectedDownloader?.enabled || !isQbit" class="field-tip field-tip--warn">
+              请先选择已启用的 qBittorrent 下载器。
+            </div>
+            <PathSpaceCheck
+              v-else-if="showDialog"
+              :downloader-id="form.downloader_id"
+              :save-path="form.save_path" />
+          </template>
+        </el-form-item>
         <el-form-item label="额外标签">
           <el-input v-model="form.tags" placeholder="逗号分隔，可选" />
           <div class="field-tip">站点名、pt-tools-brush 和任务专属标签总会带上</div>
@@ -2128,6 +2178,7 @@ function progressText(t: BrushTorrent): string {
 .brush-row-full {
   flex: 1 1 100%;
   white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* 运行时段（#932）：每段一个框，星期按钮与快捷选择一行，开始、结束一行；窄的时候各自折行 */
@@ -2569,6 +2620,16 @@ function progressText(t: BrushTorrent): string {
 }
 
 @media (max-width: 768px) {
+  .brush-dialog .pt-form .el-checkbox {
+    height: auto;
+    min-height: var(--pt-m-touch);
+    white-space: normal;
+  }
+  .brush-dialog .pt-form .el-checkbox__label {
+    white-space: normal;
+    line-height: var(--pt-lh-body);
+  }
+
   .brush-dialog .pt-form .field-row,
   .brush-dialog .pt-form .field-row--3 {
     grid-template-columns: minmax(0, 1fr);

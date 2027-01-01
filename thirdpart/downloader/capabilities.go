@@ -18,6 +18,22 @@ var ErrTrackerNotFound = errors.New("种子里没有这个 tracker 地址")
 type PendingSnapshot struct {
 	Bytes  int64
 	Hashes map[string]struct{}
+	// Items 只在 PathPendingSnapshot 中填。用同一次读取的路径、待下载量和文件大小按卷核算空间。
+	Items []PendingItem
+}
+
+// PendingItem 是一个未完成下载，或一个仍在搬移数据的任务。路径均为下载器内的路径。
+// DownloadPath 为空表示直接下载到 SavePath。Moving 为真时，即使 Remaining 为零，目标卷仍可能需要容纳整份数据。
+type PendingItem struct {
+	SavePath, DownloadPath, ContentPath string
+	Remaining, Size                     int64
+	Moving                              bool
+}
+
+// PathSpaceClient 支持按保存目录读取空间和各任务的待占用。不支持时返回 ErrCapabilityUnsupported。
+type PathSpaceClient interface {
+	GetFreeSpaceAtPath(ctx context.Context, path string) (int64, error)
+	PathPendingSnapshot(ctx context.Context) (PendingSnapshot, error)
 }
 
 // PendingSnapshotter 用一次请求读出 PendingSnapshot（qBittorrent 与 Transmission 都实现）。磁盘保护用它丢掉

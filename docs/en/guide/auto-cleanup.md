@@ -112,6 +112,10 @@ A torrent with many seeders and few leechers rarely uploads much more. With Act 
 | **Extra space kept from brushing (刷流额外保留空间（GB）)**           | 30 GB   | Brush tasks add only while this much is free on top of the minimum; 0 off    |
 | **Emergency cleanup when below the minimum (空间低于下限时紧急清理)** | On      | Below the minimum, delete extra torrents by priority and start a check early |
 
+Brush tasks on qBittorrent 5.3 and later can [check space by save path](brush.md#check-space-by-save-path). With this option enabled, the task checks the disk holding that folder before adding torrents. Turning off global disk protection sets the threshold to zero for these tasks. Pending downloads and reservations still count.
+
+**Emergency cleanup with multiple volumes** uses the minimum free space on the disk holding the client's default save folder. Low space on another brush volume stops additions there without triggering emergency cleanup. If the client has a volume group or any task with **Check space by save path** selected (even a disabled task), emergency cleanup can only add a completed torrent to its list when both the save folder and the content path match the default disk's group. Assign a group to the default save folder too. If its group cannot be determined, extra cleanup is skipped. Regular deletion rules still apply.
+
 Disk space protection works in **two ways**:
 
 1. **Push blocking** (at the entrance): when an RSS download or a manual push finds that the downloader's free space is below the threshold, the push is skipped and no more torrents are added to the downloader. As soon as a batch finds that space is short, it stops processing the remaining torrents. Free space is the downloader's reported free space, minus what unfinished torrents still have to download, minus the size of newly pushed torrents the downloader doesn't list yet (once listed they count by the downloader's remaining size, not twice; one never listed stops counting after 15 minutes).

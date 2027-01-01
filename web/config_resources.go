@@ -318,6 +318,7 @@ func (s *Server) configResources() []*configResource {
 			Hints: map[string]string{
 				"discounts": "逗号分隔的优惠类型：FREE、2XFREE、2X50、PERCENT_50、PERCENT_30、PERCENT_70、2XUP、NONE（没有优惠的普通种）；空着等于 FREE,2XFREE", "remove_with_data": "删种时连数据一起删",
 				"interval_min": "多久挑一轮（分钟）",
+				"path_space":   "仅 qBittorrent 5.3 及以上，按 save_path 检查空间并直接下载到该目录，不使用默认临时目录。填写下载器内已存在的绝对路径。",
 				"section":      "只对 M-Team：normal 综合区、adult 成人区、all 两个都读；空着等于 normal",
 				"run_windows": "运行时段（按服务器时区）：数组，每段 {\"days\": [星期几，0 是星期日，空数组是每天], \"start\": \"17:30\", \"end\": \"02:00\"}；" +
 					"结束不晚于开始表示到次日，开始等于结束是 24 小时；最多 14 段；空数组是全天都能加种。" +
@@ -343,7 +344,7 @@ func (s *Server) configResources() []*configResource {
 			// 免得预览写着清空、保存时却保留了
 			before: func(_ string, _, values map[string]any) error {
 				for k, empty := range map[string]any{
-					"run_windows": []any{}, "run_window_mode": "", "low_yield_rules": []any{}, "pause_dates": []any{}, "off_hours_incomplete": "",
+					"run_windows": []any{}, "run_window_mode": "", "low_yield_rules": []any{}, "pause_dates": []any{}, "off_hours_incomplete": "", "path_space": false,
 				} {
 					if v, ok := values[k]; ok && v == nil {
 						values[k] = empty

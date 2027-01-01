@@ -5,10 +5,14 @@ package organize
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,14 +121,23 @@ func TestLinkScanShowsDisabledPaths(t *testing.T) {
 
 type unmappedDLProbe struct {
 	downloader.Downloader
-	reads int
-	stop  context.CancelFunc
+	reads atomic.Int32
+	files func(id string) ([]downloader.TorrentFile, error)
 }
 
-func (d *unmappedDLProbe) GetTorrentFiles(string) ([]downloader.TorrentFile, error) {
-	d.reads++
-	if d.stop != nil {
-		d.stop()
+func (d *unmappedDLProbe) GetAllTorrents() ([]downloader.Torrent, error) {
+	all, err := d.Downloader.GetAllTorrents()
+	sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+	return all, err
+}
+
+func (d *unmappedDLProbe) GetTorrentFiles(id string) ([]downloader.TorrentFile, error) {
+	if id == "aaaa" {
+		return d.Downloader.GetTorrentFiles(id)
+	}
+	d.reads.Add(1)
+	if d.files != nil {
+		return d.files(id)
 	}
 	return []downloader.TorrentFile{{Name: "different.mkv", Size: 2 << 20}}, nil
 }
@@ -138,6 +151,86 @@ func (c unmappedClients) Get(context.Context, uint) (downloader.Downloader, mode
 	return c.probe, c.setting, nil
 }
 
+type cancelOnConnect struct {
+	*fakeDLs
+	cancel context.CancelFunc
+}
+
+func (c cancelOnConnect) Get(ctx context.Context, id uint) (downloader.Downloader, models.DownloaderSetting, error) {
+	c.cancel()
+	return c.fakeDLs.Get(ctx, id)
+}
+
+func TestLinkDetectStopsBeforeListing(t *testing.T) {
+	e := newEnv(t)
+	e.addTorrent("aaaa", "A", map[string]int{"A/e01.mkv": 2}, nil)
+	main := filepath.Join(e.dlDir, "A", "e01.mkv")
+	targets, problems := hardlink.Inspect([]hardlink.Source{{Path: main, Kind: hardlink.SourceTorrent}})
+	require.Empty(t, problems)
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	e.svc.cfg.Downloaders = cancelOnConnect{e.dls, cancel}
+	e.dl.listErr = errors.New("不该调用 GetAllTorrents")
+	v := e.svc.detectLinked(ctx, targets, nil)
+	assert.Contains(t, strings.Join(v.unreachable, ""), "取消")
+	assert.NotContains(t, strings.Join(v.unreachable, ""), "读不到下载器")
+}
+
+// 现场有 448 个路径不可见的候选。最后一个种子如果在第二批里才发现，三次核对都要看到它当时的文件列表。
+func TestLinkScanRechecksAll448Candidates(t *testing.T) {
+	e := newEnv(t)
+	e.addTorrent("aaaa", "A", map[string]int{"A/e01.mkv": 2}, nil)
+	main := filepath.Join(e.dlDir, "A", "e01.mkv")
+	extra := filepath.Join(e.dlDir, "copy", "e01.mkv")
+	e.link(main, extra)
+	for i := range 448 {
+		id := fmt.Sprintf("u%03d", i)
+		e.putTorrent(downloader.Torrent{ID: id, InfoHash: id, Name: "改名", SavePath: "/outside", ContentPath: filepath.Join(e.root, "unmounted", id)})
+	}
+	probe := &unmappedDLProbe{Downloader: e.dl}
+	e.svc.cfg.Downloaders = unmappedClients{e.dls, probe}
+	e.svc.Start()
+	t.Cleanup(e.svc.Stop)
+	scan, err := e.svc.StartLinkScan(e.ctx, LinkScope{Key: "test", Torrents: []LinkTorrent{{DownloaderID: 1, Hash: "aaaa"}}})
+	require.NoError(t, err)
+	v := e.waitLink(scan.ID)
+	require.Equal(t, LinkDone, v.Status, v.Error)
+	require.Empty(t, v.Unreachable)
+	require.Empty(t, v.Unknown)
+	assert.Contains(t, strings.Join(v.Notes, ""), "448 个")
+	assert.EqualValues(t, 448, probe.reads.Load())
+
+	// 查找后才出现的同名同大小种子要保留。使用顺序固定的下载器，保证命中在第二批。
+	probe.files = func(id string) ([]downloader.TorrentFile, error) {
+		name := "different.mkv"
+		if id == "u447" {
+			name = "S01/e01.mkv"
+		}
+		return []downloader.TorrentFile{{Name: name, Size: 2 << 20}}, nil
+	}
+	check, err := e.svc.PurgeCheck(e.ctx, v.ID)
+	require.NoError(t, err)
+	require.Empty(t, check.Unreachable)
+	require.Len(t, check.Unknown, 1)
+	assert.ElementsMatch(t, []string{main, extra}, check.Unknown[0].Paths)
+	assert.EqualValues(t, 2*448, probe.reads.Load())
+
+	// 下载器删除后再读不到最后一个种子的文件表时，其他位置的链接也不能删。
+	e.dl.remove("aaaa")
+	probe.files = func(id string) ([]downloader.TorrentFile, error) {
+		if id == "u447" {
+			return nil, errors.New("private-path")
+		}
+		return []downloader.TorrentFile{{Name: "different.mkv", Size: 2 << 20}}, nil
+	}
+	res, err := e.svc.PurgeLinks(e.ctx, v.ID, nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3*448, probe.reads.Load())
+	assert.Contains(t, stepOf(res, extra).Message, "读取失败 1 个")
+	assert.NotContains(t, stepOf(res, extra).Message, "private-path")
+	assert.FileExists(t, extra)
+}
+
 func TestUnmappedLinkScanChecksLimits(t *testing.T) {
 	e := newEnv(t)
 	e.addTorrent("aaaa", "A", map[string]int{"A/e01.mkv": 2}, nil)
@@ -149,18 +242,36 @@ func TestUnmappedLinkScanChecksLimits(t *testing.T) {
 		id := fmt.Sprintf("u%d", i)
 		e.putTorrent(downloader.Torrent{ID: id, InfoHash: id, Name: "改名", SavePath: unmounted})
 	}
-	probe := &unmappedDLProbe{Downloader: e.dl}
+	probe := &unmappedDLProbe{Downloader: e.dl, files: func(id string) ([]downloader.TorrentFile, error) {
+		switch id {
+		case "u0":
+			return nil, errors.New("private-path")
+		case "u1":
+			return nil, nil
+		}
+		return []downloader.TorrentFile{{Name: "different.mkv", Size: 2 << 20}}, nil
+	}}
 	e.svc.cfg.Downloaders = unmappedClients{e.dls, probe}
 	skip := map[string]bool{TorrentUseKey(1, "aaaa"): true}
 	v := e.svc.detectLinked(e.ctx, targets, skip)
-	assert.Less(t, probe.reads, 300)
-	assert.Contains(t, strings.Join(v.unreachable, ""), "未核实")
+	assert.EqualValues(t, 256, probe.reads.Load(), "未映射的文件表无法核对时，不再启动下一批")
+	msg := strings.Join(v.unreachable, "")
+	for _, part := range []string{"46 个种子的文件列表未核实", "读取失败 1 个", "信息不完整 1 个", "未读取 44 个", "目录挂载", "路径映射"} {
+		assert.Contains(t, msg, part)
+	}
+	assert.NotContains(t, msg, "private-path")
 	assert.NotContains(t, strings.Join(v.notes, ""), "不影响")
+	// 串行下载器取消时不能再发第二个请求。
+	e.dls.setting.Type = "transmission"
 	ctx, cancel := context.WithCancel(e.ctx)
 	defer cancel()
-	probe.reads, probe.stop = 0, cancel
+	probe.reads.Store(0)
+	probe.files = func(string) ([]downloader.TorrentFile, error) {
+		cancel()
+		return nil, ctx.Err()
+	}
 	v = e.svc.detectLinked(ctx, targets, skip)
-	assert.Equal(t, 1, probe.reads)
+	assert.EqualValues(t, 1, probe.reads.Load())
 	assert.Contains(t, strings.Join(v.unreachable, ""), "取消")
 }
 
@@ -261,20 +372,40 @@ func TestLinkDetectMissingContentPathBounded(t *testing.T) {
 	}
 	v := e.svc.detectLinked(e.ctx, targets, skip)
 	assert.Empty(t, v.unreachable)
-	assert.Zero(t, probe.reads, "保存目录不相交或已有独立内容路径时不用列文件")
+	assert.Zero(t, probe.reads.Load(), "保存目录不相交或已有独立内容路径时不用列文件")
 	for i := range 300 {
 		id := fmt.Sprintf("candidate%d", i)
 		e.putTorrent(downloader.Torrent{ID: id, InfoHash: id, Name: "改名", SavePath: "/downloads"})
 	}
 	v = e.svc.detectLinked(e.ctx, targets, skip)
-	assert.Equal(t, 256, probe.reads)
-	assert.Contains(t, strings.Join(v.unreachable, ""), "未核实")
-	ctx, cancel := context.WithCancel(e.ctx)
+	assert.EqualValues(t, 300, probe.reads.Load())
+	assert.Empty(t, v.unreachable)
+	// qB 同时最多四个请求。全部在途时取消，必须等已发出的请求结束，不能再发新的。
+	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
 	defer cancel()
-	probe.reads, probe.stop = 0, cancel
+	probe.reads.Store(0)
+	var active atomic.Int32
+	probe.files = func(string) ([]downloader.TorrentFile, error) {
+		if active.Add(1) == 4 {
+			cancel()
+		}
+		defer active.Add(-1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	v = e.svc.detectLinked(ctx, targets, skip)
-	assert.Equal(t, 1, probe.reads)
+	assert.EqualValues(t, 4, probe.reads.Load())
+	assert.Zero(t, active.Load())
 	assert.Contains(t, strings.Join(v.unreachable, ""), "取消")
+	assert.NotContains(t, strings.Join(v.notes, ""), "不影响")
+
+	// 请求已经超时，连第一批也不能再发。
+	probe.reads.Store(0)
+	expired, stop := context.WithDeadline(e.ctx, time.Unix(0, 0))
+	defer stop()
+	v = e.svc.detectLinked(expired, targets, skip)
+	assert.Zero(t, probe.reads.Load())
+	assert.Contains(t, strings.Join(v.unreachable, ""), "超时")
 }
 
 func TestLinkDetectWithoutContentPathBoundaries(t *testing.T) {

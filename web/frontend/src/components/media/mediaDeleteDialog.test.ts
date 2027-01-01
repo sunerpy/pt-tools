@@ -619,6 +619,8 @@ describe("删除方式", () => {
     await vi.waitFor(() => expect(q("delete-links-error")).not.toBeNull());
     expect(text("delete-links-error")).toContain("整理入库服务停了");
     expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+    expect(text("delete-summary")).not.toContain("将删除");
+    expect(q("delete-where")).toBeNull();
 
     api.startLinkScan.mockResolvedValue(
       scanOf({
@@ -1038,6 +1040,64 @@ it("文件列表未核实时不报会删除的位置，仍能切回只删订阅"
   await flush();
   expect(text("delete-summary")).toBe("只删除订阅");
   expect((q("delete-run") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("硬链接数量对得上但种子未核实时不下结论，重新查找只更新预览并重新核对保护", async () => {
+  const reason =
+    "下载器「qb」有 3 个种子的文件列表未核实（读取失败 2 个、信息不完整 1 个），请检查下载器连接、目录挂载和路径映射";
+  api.startLinkScan
+    .mockResolvedValueOnce(
+      scanOf({
+        targets: [{ ...scanOf().targets[0]!, nlink: 2, extra: [], missing: 0 }],
+        extra_links: 0,
+        extra_bytes: 0,
+        linked_torrents: [],
+        unreachable: [reason],
+      }),
+    )
+    .mockResolvedValueOnce(scanOf({ id: "s2" }));
+  await mountDialog(itemTarget({ preset: { kind: "item", subscription: 5 } }), {
+    ...board,
+    torrents: [],
+  });
+  segment("彻底删除").click();
+  await vi.waitFor(() => expect(q("delete-links-found")).not.toBeNull());
+  expect(text("delete-links")).toContain(reason);
+  expect(text("delete-links-found")).toContain("尚未确认是否有其他种子在用这些文件");
+  expect(text("delete-links")).not.toContain("没有其他位置的硬链接");
+  expect(text("delete-links")).not.toContain("会删掉这些位置的内容");
+  expect(text("delete-torrents")).not.toContain("没有关联的种子");
+  expect(text("delete-links")).toContain("只删订阅");
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+
+  api.deletePreview.mockResolvedValue(board);
+  q("delete-links-retry")!.click();
+  await vi.waitFor(() => expect(api.startLinkScan).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(q("delete-linked")).not.toBeNull());
+  expect(api.deletePreview).toHaveBeenCalledTimes(2);
+  expect(q("delete-links-retry")).toBeNull();
+  expect(text("delete-links")).not.toContain(reason);
+  expect(box(qa("delete-torrent-check")[1]!).disabled).toBe(true);
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(false);
+  expect(api.deleteItem).not.toHaveBeenCalled();
+  expect(api.remove).not.toHaveBeenCalled();
+});
+
+it("重新查找时订阅已更换，停止查找且不允许用旧预览删除", async () => {
+  api.startLinkScan.mockResolvedValue(scanOf({ unreachable: ["文件列表未核实"] }));
+  await mountDialog(itemTarget({ preset: { kind: "item", subscription: 5 } }));
+  segment("彻底删除").click();
+  await vi.waitFor(() => expect(q("delete-links-retry")).not.toBeNull());
+  api.deletePreview.mockResolvedValue({
+    ...board,
+    subscriptions: [{ ...board.subscriptions[0]!, id: 6 }],
+  });
+  q("delete-links-retry")!.click();
+  await vi.waitFor(() => expect(text("delete-error")).toContain("订阅已变化"));
+  expect(api.startLinkScan).toHaveBeenCalledTimes(1);
+  expect(q("delete-sub-only")).toBeNull();
+  expect((q("delete-run") as HTMLButtonElement).disabled).toBe(true);
+  expect(api.deleteItem).not.toHaveBeenCalled();
 });
 
 it("库内做种的辅种必须与同一位置的库文件同时确认，不同路径的硬链接仍能独立删除", async () => {
