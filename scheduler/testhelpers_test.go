@@ -5,6 +5,8 @@ package scheduler
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -19,12 +21,14 @@ import (
 // without a live client. Call counters and configurable errors let tests assert
 // the exact side effects (removed IDs, pause calls, etc.).
 type schedFakeDownloader struct {
-	name     string
-	dlType   downloader.DownloaderType
-	healthy  bool
-	torrents []downloader.Torrent
-	trackers map[string][]downloader.TorrentTracker
-	diskInfo downloader.DiskInfo
+	// 重启时进度检查和到期暂停会并行，列表快照也不能引用暂停时会改写的底层切片。
+	torrentMu sync.Mutex
+	name      string
+	dlType    downloader.DownloaderType
+	healthy   bool
+	torrents  []downloader.Torrent
+	trackers  map[string][]downloader.TorrentTracker
+	diskInfo  downloader.DiskInfo
 
 	getAllErr   error
 	diskErr     error
@@ -83,18 +87,24 @@ func (f *schedFakeDownloader) GetIncompletePendingBytes(_ context.Context) (int6
 }
 
 func (f *schedFakeDownloader) GetAllTorrents() ([]downloader.Torrent, error) {
+	f.torrentMu.Lock()
+	defer f.torrentMu.Unlock()
 	f.listCalls++
 	if f.listCalls == 2 && f.beforeSecondList != nil {
 		f.beforeSecondList()
 	}
-	return f.torrents, f.getAllErr
+	return slices.Clone(f.torrents), f.getAllErr
 }
 
 func (f *schedFakeDownloader) GetTorrentsBy(_ downloader.TorrentFilter) ([]downloader.Torrent, error) {
-	return f.torrents, f.getAllErr
+	f.torrentMu.Lock()
+	defer f.torrentMu.Unlock()
+	return slices.Clone(f.torrents), f.getAllErr
 }
 
 func (f *schedFakeDownloader) GetTorrent(id string) (downloader.Torrent, error) {
+	f.torrentMu.Lock()
+	defer f.torrentMu.Unlock()
 	if f.getErr != nil {
 		return downloader.Torrent{}, f.getErr
 	}
@@ -118,6 +128,8 @@ func (f *schedFakeDownloader) AddTorrentFileEx(_ []byte, _ downloader.AddTorrent
 }
 
 func (f *schedFakeDownloader) PauseTorrent(id string) error {
+	f.torrentMu.Lock()
+	defer f.torrentMu.Unlock()
 	if f.pauseErr != nil {
 		return f.pauseErr
 	}
@@ -270,4 +282,28 @@ func newTestFreeEndMonitor(t *testing.T, db *gorm.DB, dm *downloader.DownloaderM
 		m.wg.Wait()
 	})
 	return m
+}
+
+// 模拟重启时的到期暂停、进度查询同时访问同一台下载器。快照在暂停以后仍应保持读取时的状态。
+func TestSchedFakeDownloaderConcurrentPause(t *testing.T) {
+	dl := newSchedFakeDownloader("qb")
+	task := downloader.Torrent{ID: "due", InfoHash: "hash", State: downloader.TorrentDownloading}
+	dl.torrentByID[task.ID] = task
+	dl.torrents = []downloader.Torrent{task}
+	all, err := dl.GetAllTorrents()
+	require.NoError(t, err)
+	by, err := dl.GetTorrentsBy(downloader.TorrentFilter{})
+	require.NoError(t, err)
+	start := make(chan struct{})
+	paused := make(chan error, 1)
+	go func() { <-start; paused <- dl.PauseTorrent(task.ID) }()
+	close(start)
+	_, err = dl.GetTorrent(task.ID)
+	require.NoError(t, err)
+	require.NoError(t, <-paused)
+	after, err := dl.GetTorrent(task.ID)
+	require.NoError(t, err)
+	require.Equal(t, downloader.TorrentPaused, after.State)
+	require.Equal(t, downloader.TorrentDownloading, all[0].State)
+	require.Equal(t, downloader.TorrentDownloading, by[0].State)
 }

@@ -173,6 +173,7 @@ func TestFreeEnd_RestartRebuildsMonitoring(t *testing.T) {
 	assert.False(t, m2.pending(unknown.ID), "结束时间未知的不预约")
 	require.Eventually(t, func() bool { return reload(t, m2, due.ID).IsPausedBySystem }, 5*time.Second, 10*time.Millisecond,
 		"重启前已经到期、还没暂停的立刻处理")
+	m2.Stop() // 等暂停与进度检查都退出再读记录的调用
 	assert.Contains(t, fake.pausedIDs, "task-d1")
 }
 
