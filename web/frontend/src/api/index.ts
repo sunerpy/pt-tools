@@ -548,7 +548,7 @@ export interface SiteAttendance {
   last_attempt_at?: number;
 }
 
-export type AttendanceChallenge = "hdsky_captcha" | "opencd_captcha" | "baka_quiz";
+export type AttendanceChallenge = "hdsky_captcha" | "opencd_captcha" | "baka_quiz" | "u2_image";
 
 /** 每日签到设置：时间窗（HH:MM，服务端时区）与 AI 签到 */
 export interface AttendanceSettings {

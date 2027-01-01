@@ -36,7 +36,8 @@ type NexusPHPRequest struct {
 	// Method is the HTTP method (default: GET)
 	Method string
 	// Referer 不为空时作为 Referer 请求头；以 / 开头的按站点地址补全（签到的验证码接口会看它）
-	Referer string
+	Referer    string
+	SendOrigin bool // 同源表单要求 Origin 时使用站点地址
 	// FillPromotions 为真时，取到页面后照站点的 PromotionAJAX 补上优惠状态（搜索、取详情时；见 promotion_ajax.go）
 	FillPromotions bool
 }
@@ -415,6 +416,9 @@ func (d *NexusPHPDriver) executeDirectly(ctx context.Context, req NexusPHPReques
 	if post {
 		// POST 时参数作为表单提交（目前只有配置了 POST 的签到会走这里）。
 		headers["Content-Type"] = "application/x-www-form-urlencoded"
+		if req.SendOrigin {
+			headers["Origin"] = baseURL
+		}
 	}
 	resp, err := d.sendWithCookie(headers, func(h map[string]string) (*HTTPResponse, error) {
 		if post {

@@ -42,7 +42,7 @@ type attendanceAISolver struct {
 
 func (s attendanceAISolver) ReadCaptcha(ctx context.Context, img v2.CaptchaImage) (string, error) {
 	return s.svc.ReadCaptcha(withAttendanceUsage(ctx), s.vision, assistant.CaptchaRequest{
-		Image: img.Data, MIME: img.MIME, Length: img.Length, UpperOnly: img.UpperOnly,
+		Image: img.Data, MIME: img.MIME, Length: img.Length, UpperOnly: img.UpperOnly, Options: img.Options,
 	})
 }
 

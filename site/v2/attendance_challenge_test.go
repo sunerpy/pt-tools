@@ -3,9 +3,12 @@ package v2
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/gif"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -576,4 +579,99 @@ func TestAttendanceChallengeOf(t *testing.T) {
 	ok, reason := AttendanceSupport(def)
 	assert.True(t, ok, "要过一关的站点也算支持：有 AI 时能签")
 	assert.Empty(t, reason)
+}
+
+func TestU2ImageAttendance(t *testing.T) {
+	pngBytes := testCaptchaPNG(t)
+	inline := func(kind string, b []byte) string {
+		return "data:image/" + kind + ";base64," + base64.StdEncoding.EncodeToString(b)
+	}
+	palette := color.Palette{color.Black, color.White}
+	first := image.NewPaletted(image.Rect(0, 0, 2, 1), palette)
+	first.SetColorIndex(0, 0, 1)
+	second := image.NewPaletted(first.Bounds(), palette)
+	second.SetColorIndex(1, 0, 1)
+	var anim bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&anim, &gif.GIF{Image: []*image.Paletted{first, second}, Delay: []int{1, 1}}))
+	large := bytes.Clone(anim.Bytes())
+	// GIF logical screen: 2048 x 2048, beyond the 4 MP limit.
+	copy(large[6:10], []byte{0, 8, 0, 8})
+	for _, tc := range []struct {
+		name, src, answer string
+		reject            bool
+	}{
+		{"relative", "question.png", "2", false},
+		{"inlinePNG", inline("png", pngBytes), "2", false},
+		{"animatedGIF", inline("gif", anim.Bytes()), "2", false},
+		{"uncertain", "question.png", "0", false},
+		{"outOfRange", "question.png", "3", false},
+		{"invalidBase64", "data:image/png;base64,%%%", "", true},
+		{"notImage", inline("png", []byte("<html>")), "", true},
+		{"oversizedGIF", inline("gif", large), "", true},
+		{"truncatedGIF", inline("gif", anim.Bytes()[:14]), "", true},
+		{"foreign", "https://example.invalid/q.png", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signed := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/question.png":
+					assert.Equal(t, "question.png", tc.src)
+					assert.Equal(t, "http://"+r.Host+"/showup.php", r.Referer())
+					_, _ = w.Write(pngBytes)
+				case r.Method == "POST":
+					assert.Equal(t, "2", tc.answer)
+					assert.Equal(t, "show", r.URL.Query().Get("action"))
+					assert.Equal(t, "第二部", r.PostFormValue("choice2"))
+					if len([]rune(r.PostFormValue("message"))) < 5 {
+						t.Error("U2 requires at least five characters, not bytes")
+						fmt.Fprint(w, `<h2>留言至少5个字符</h2>`)
+						return
+					}
+					assert.Equal(t, "token", r.PostFormValue("_csrf"))
+					assert.NotEmpty(t, r.Header.Get("Origin"))
+					signed = true
+				case signed:
+					fmt.Fprint(w, `<a href="logout.php">退出</a><h2>感谢，今天已签到。</h2>`)
+				default:
+					assert.Equal(t, "/showup.php", r.URL.Path)
+					fmt.Fprintf(w, `<a href="logout.php">退出</a><form action="showup.php?action=show"><input name="req" value="req"><input name="hash" value="hash"><input name="form" value="form"><input name="_csrf" value="token"><img src="%s"><input type="submit" name="choice1" value="第一部"><input type="submit" name="choice2" value="第二部"></form>`, tc.src)
+				}
+			}))
+			defer srv.Close()
+			solver := &fakeSolver{captchas: []string{tc.answer}}
+			driver := challengeDriver(srv.URL, ChallengeU2Image)
+			res, err := driver.Attend(WithAttendanceSolver(context.Background(), solver))
+			if tc.reject {
+				require.Error(t, err)
+				assert.Empty(t, solver.images)
+				assert.False(t, signed)
+				return
+			}
+			if tc.answer != "2" {
+				require.ErrorIs(t, err, ErrAttendanceChallengeFailed)
+				assert.False(t, signed)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, AttendSigned, res.Status)
+			require.Len(t, solver.images, 1)
+			img := solver.images[0]
+			require.Equal(t, "image/png", img.MIME)
+			if tc.name == "animatedGIF" {
+				decoded, e := png.Decode(bytes.NewReader(img.Data))
+				require.NoError(t, e)
+				require.Equal(t, first.Bounds(), decoded.Bounds())
+				for x := 0; x < 2; x++ {
+					assert.Equal(t, color.GrayModel.Convert(first.At(x, 0)), color.GrayModel.Convert(decoded.At(x, 0)))
+				}
+			} else {
+				assert.Equal(t, pngBytes, img.Data)
+			}
+			assert.Equal(t, []string{"第一部", "第二部"}, solver.images[0].Options)
+			res, err = driver.Attend(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, AttendAlready, res.Status)
+		})
+	}
 }

@@ -102,6 +102,7 @@ describe("attendanceView", () => {
 describe("attendanceChallengeText", () => {
   it("要过验证码或答题的站点写明用 AI，其余站点不写", () => {
     expect(attendanceChallengeText("hdsky_captcha")).toContain("识别验证码");
+    expect(attendanceChallengeText("u2_image")).toContain("作品选项");
     expect(attendanceChallengeText("opencd_captcha")).toContain("看图模型");
     expect(attendanceChallengeText("baka_quiz")).toContain("答题");
     expect(attendanceChallengeText(undefined)).toBe("");

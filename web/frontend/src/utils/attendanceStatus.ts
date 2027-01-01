@@ -102,6 +102,8 @@ export function attendanceChallengeText(c?: AttendanceChallenge): string {
     case "hdsky_captcha":
     case "opencd_captcha":
       return "这个站点签到要识别验证码，用 AI 助手的看图模型";
+    case "u2_image":
+      return "用看图模型识别签到题图，题图和作品选项会发给模型";
     case "baka_quiz":
       return "这个站点签到要答题，用 AI 助手的模型";
     default:
