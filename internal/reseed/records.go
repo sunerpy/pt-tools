@@ -335,8 +335,9 @@ func (s *Service) CheckRetry(ctx context.Context, ids []uint) error {
 
 // retryDownloader 是重试轮次里读过的一台下载器（每台只读一次）。
 type retryDownloader struct {
-	sources map[string]source
-	present map[string]bool
+	excluded map[string]string
+	sources  map[string]source
+	present  map[string]bool
 }
 
 // Retry 是重试轮次：重试选中的记录。不查 IYUU，用记录里的站点、站内 ID 与 info hash；在记录的下载器里找原种子，
@@ -397,6 +398,9 @@ func (s *Service) Retry(ctx context.Context, opts RunOptions, ids []uint) (RunRe
 		hash := strings.ToLower(v.InfoHash)
 		src, ok := d.sources[strings.ToLower(v.SourceHash)]
 		switch {
+		case !ok && d.excluded[strings.ToLower(v.SourceHash)] != "":
+			skip(d.excluded[strings.ToLower(v.SourceHash)])
+			continue
 		case !ok && moving[transferKey{v.DownloaderID, strings.ToLower(v.SourceHash)}]:
 			skip(SkipTransferring)
 			continue
@@ -468,9 +472,8 @@ func (s *Service) retryDownloader(ctx context.Context, cache map[uint]*retryDown
 		}
 	}
 	d := &retryDownloader{sources: map[string]source{}, present: map[string]bool{}}
-	done, busy := addTorrents(id, dl, torrents, d.sources, d.present, moving)
+	d.excluded = s.addTorrents(ctx, id, set.Name, dl, torrents, d.sources, d.present, moving, res)
 	res.Downloaders++
-	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
 	cache[id] = d
 	return d
 }

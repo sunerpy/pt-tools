@@ -144,6 +144,7 @@ type Settings struct {
 	PushSources       []string `json:"push_sources"`
 	PushDownloaderIDs []uint   `json:"push_downloader_ids"`
 	PushIncomplete    string   `json:"push_incomplete"`
+	ExcludedPaths     []string `json:"excluded_paths"`
 	// SkipHashCheck 是「辅种跳过校验」（#1033，见 models.ReseedSetting.SkipHashCheck）
 	SkipHashCheck bool `json:"skip_hash_check"`
 }
@@ -169,6 +170,7 @@ type SettingsUpdate struct {
 	PushSources       *[]string `json:"push_sources,omitempty"`
 	PushDownloaderIDs *[]uint   `json:"push_downloader_ids,omitempty"`
 	PushIncomplete    *string   `json:"push_incomplete,omitempty"`
+	ExcludedPaths     *[]string `json:"excluded_paths,omitempty"`
 	// SkipHashCheck 为 nil 时保留原来的（旧页面保存时不改它）
 	SkipHashCheck *bool `json:"skip_hash_check,omitempty"`
 }
@@ -227,6 +229,7 @@ func view(r models.ReseedSetting) Settings {
 		IYUUMinIntervalSeconds: int(minInterval(r) / time.Second), IYUUMaxCallsPerDay: r.IYUUMaxCallsPerDay,
 		NotifyMode: notifyModeOf(r.NotifyMode), NotifyChannelIDs: decodeUints(r.NotifyChannelIDs), DailyReport: r.DailyReport,
 		PushEnabled: r.PushEnabled, PushSources: pushSourcesOf(r), PushDownloaderIDs: decodeUints(r.PushDownloaderIDs),
+		ExcludedPaths:  decodeStrings(r.ExcludedPaths),
 		PushIncomplete: pushIncompleteOf(r), SkipHashCheck: r.SkipHashCheck,
 	}
 	out.SiteMode = models.ReseedSiteModeOf(r.SiteMode, out.SiteNames)
@@ -267,6 +270,17 @@ func (s *Service) SaveSettings(ctx context.Context, u SettingsUpdate) (Settings,
 	}
 	if u.IYUUMinIntervalSeconds != nil {
 		cols["iyuu_min_interval_seconds"] = *u.IYUUMinIntervalSeconds
+	}
+	if u.ExcludedPaths != nil {
+		dirs := dedupeStrings(*u.ExcludedPaths)
+		for _, dir := range dirs {
+			drive := len(dir) >= 3 && 'a' <= dir[0]|0x20 && dir[0]|0x20 <= 'z' && dir[1] == ':' && (dir[2] == '/' || dir[2] == '\\')
+			absolute := strings.HasPrefix(dir, "/") || strings.HasPrefix(dir, `\\`) || drive
+			if !absolute || strings.ContainsAny(dir, "\x00\n\r") {
+				return Settings{}, fmt.Errorf("%w：排除的保存目录请填写下载器里的绝对路径，每行一个", ErrInvalid)
+			}
+		}
+		cols["excluded_paths"] = encode(dirs)
 	}
 	if u.SkipHashCheck != nil {
 		cols["skip_hash_check"] = *u.SkipHashCheck

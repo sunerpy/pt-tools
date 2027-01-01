@@ -15,7 +15,7 @@ func TestReseedPush_UpgradeAddsColumns(t *testing.T) {
 		model any
 		cols  []string
 	}{
-		{&ReseedSetting{}, []string{"push_enabled", "push_sources", "push_downloader_ids", "push_incomplete"}},
+		{&ReseedSetting{}, []string{"push_enabled", "push_sources", "push_downloader_ids", "push_incomplete", "excluded_paths"}},
 		{&ReseedRecord{}, []string{"origin", "wait_until"}},
 		{&TorrentTransferJob{}, []string{"origin"}},
 	}
@@ -43,6 +43,7 @@ func TestReseedPush_UpgradeAddsColumns(t *testing.T) {
 	assert.False(t, s.PushEnabled)
 	assert.Empty(t, s.PushSources)
 	assert.Empty(t, s.PushIncomplete)
+	assert.Empty(t, s.ExcludedPaths)
 	var r ReseedRecord
 	require.NoError(t, db.First(&r).Error)
 	assert.Empty(t, r.Origin, "旧记录是 IYUU 的")

@@ -45,9 +45,35 @@ func (s *Service) enqueueHeld(ctx context.Context, dl downloader.Downloader, src
 	dctx, cancel := context.WithTimeout(ctx, sourceCheckTimeout)
 	defer cancel()
 	hash := strings.ToLower(strings.TrimSpace(srcHash))
-	ok, err := withCtx(dctx, func() (bool, error) { return dl.CheckTorrentExists(hash) })
+	// 配了排除目录时还要核实保存位置。推送前查找可能读了 90 秒前的缓存，不能在移动前的位置建任务。
+	cfg, err := s.row(dctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errSourceUnknown, err)
+	}
+	checkPath := len(decodeStrings(cfg.ExcludedPaths)) > 0
+	ok, err := withCtx(dctx, func() (bool, error) {
+		if !checkPath {
+			return dl.CheckTorrentExists(hash)
+		}
+		torrents, listErr := dl.GetAllTorrents()
+		if listErr != nil {
+			return false, listErr
+		}
+		for _, t := range torrents {
+			if strings.EqualFold(t.InfoHash, hash) {
+				if t.SavePath == "" || t.SavePath != job.SourceSavePath {
+					return false, errors.New("原种子保存目录不明或已变化")
+				}
+				return true, nil
+			}
+		}
+		return false, nil
+	})
 	switch {
 	case err != nil:
+		if checkPath {
+			s.ForgetPushList(job.TargetDownloaderID)
+		}
 		return fmt.Errorf("%w: %w", errSourceUnknown, err)
 	case !ok:
 		return errSourceGone
@@ -55,5 +81,20 @@ func (s *Service) enqueueHeld(ctx context.Context, dl downloader.Downloader, src
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", errSourceUnknown, err)
 	}
-	return s.cfg.Transfer.EnqueueReseed(ctx, job, link)
+	return s.cfg.Transfer.EnqueueReseed(ctx, job, func(tx *gorm.DB) error {
+		filter, err := loadSourceFilter(tx, job.TargetDownloaderID)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errSourceUnknown, err)
+		}
+		if !checkPath && len(filter.paths) > 0 {
+			return fmt.Errorf("%w: 排除目录已变化", errSourceUnknown)
+		}
+		if why := filter.reason(hash, job.SourceSavePath); why != "" {
+			return fmt.Errorf("%w：%s", errExcluded, why)
+		}
+		if link != nil {
+			return link(tx)
+		}
+		return nil
+	})
 }

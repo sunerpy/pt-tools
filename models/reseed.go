@@ -73,6 +73,8 @@ type ReseedSetting struct {
 	PushDownloaderIDs string `gorm:"type:text;default:''" json:"-"`
 	// PushIncomplete 是相同文件的原种子还没下完时怎么办：ReseedPushWait（空串也是）或 ReseedPushDownload。
 	PushIncomplete string `gorm:"size:16;not null;default:''" json:"-"`
+	// ExcludedPaths 是不作为辅种来源的下载器保存目录（JSON 数组，含子目录）。
+	ExcludedPaths string `gorm:"type:text;default:''" json:"-"`
 	// SkipHashCheck 是「辅种跳过校验」（#1033）：辅种加进 qBittorrent 时不校验、按完整数据加入，马上开始做种。默认关。
 	// 只对 qBittorrent、原种子每个文件都下完的辅种生效（IYUU 辅种、推送前辅种、重试都算）；转移做种照常校验
 	SkipHashCheck bool      `gorm:"not null;default:false" json:"-"`

@@ -85,7 +85,23 @@ func reseedLinks() (map[string]string, error) {
 // downloaderID 不为 0 时只取加进这台下载器的（辅种和原种子在同一台）。站点做种容量（同一份数据只算一次）和
 // 自动删种（辅种跟着原种子）都按它认辅种。
 func ReseedLinks(db *gorm.DB, downloaderID uint) (map[string]string, error) {
-	q := db.Table("reseed_records AS rr").Select("rr.info_hash", "rr.source_hash").
+	rows, err := ReseedRelations(db, downloaderID)
+	if err != nil {
+		return nil, err
+	}
+	links := make(map[string]string, len(rows))
+	for _, r := range rows {
+		h, src := strings.ToLower(strings.TrimSpace(r.InfoHash)), strings.ToLower(strings.TrimSpace(r.SourceHash))
+		if h != "" && src != "" {
+			links[h] = src
+		}
+	}
+	return links, nil
+}
+
+// ReseedRelations 保留有效辅种关系的时间和全部父种。不同站点可能给同一个 hash 留下不同来源。
+func ReseedRelations(db *gorm.DB, downloaderID uint) ([]models.ReseedRecord, error) {
+	q := db.Table("reseed_records AS rr").Select("rr.info_hash", "rr.source_hash", "rr.updated_at").
 		Joins("LEFT JOIN torrent_transfer_jobs j ON j.id = rr.job_id").
 		Where("rr.source_hash != ''").
 		Where("(rr.state = ? OR (rr.state = ? AND j.id IS NOT NULL AND j.state NOT IN ?))", models.ReseedDone, models.ReseedQueued,
@@ -97,14 +113,7 @@ func ReseedLinks(db *gorm.DB, downloaderID uint) (map[string]string, error) {
 	if err := q.Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("读取辅种记录失败: %w", err)
 	}
-	links := make(map[string]string, len(rows))
-	for _, r := range rows {
-		h, src := strings.ToLower(strings.TrimSpace(r.InfoHash)), strings.ToLower(strings.TrimSpace(r.SourceHash))
-		if h != "" && src != "" {
-			links[h] = src
-		}
-	}
-	return links, nil
+	return rows, nil
 }
 
 // sharedDataSkips 按辅种记录 links 把下载器里共用同一份数据的种子连成一组，每组只算一个种子的体积：

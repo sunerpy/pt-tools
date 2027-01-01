@@ -335,6 +335,38 @@ describe("IYUU 辅种", () => {
     expect(api.saveSettings.mock.calls[0][0]).not.toHaveProperty("site_names");
   });
 
+  it("排除的保存目录每行一个，保留大小写和路径内空格，清空后发送空数组", async () => {
+    await mountPage(
+      settings({ has_token: true, excluded_paths: ["/downloads/Brush", "D:\\PT\\刷流"] }),
+    );
+    await chooseTab("设置");
+    const field = testid("rs-excluded-paths");
+    const input = field instanceof HTMLTextAreaElement ? field : field.querySelector("textarea")!;
+    expect(input.value).toBe("/downloads/Brush\nD:\\PT\\刷流");
+    expect(document.body.textContent).toContain("子目录");
+    expect(document.body.textContent).toContain("刷流推送前的查重");
+    expect(document.body.textContent).toContain("不会删除已有辅种");
+
+    const paths = ["/downloads/Brush", "/downloads/brush", "/media/Movies 4K, HD"];
+    input.value =
+      " /downloads/Brush \r\n/downloads/brush\n\n /media/Movies 4K, HD  \n/downloads/brush";
+    input.dispatchEvent(new Event("input"));
+    await flush();
+    api.saveSettings.mockResolvedValue(settings({ has_token: true, excluded_paths: paths }));
+    testid("rs-save").click();
+    await vi.waitFor(() => expect(api.saveSettings).toHaveBeenCalledTimes(1));
+    expect(api.saveSettings.mock.calls[0][0].excluded_paths).toEqual(paths);
+    await vi.waitFor(() => expect(input.value).toBe(paths.join("\n")));
+
+    input.value = "  \n ";
+    input.dispatchEvent(new Event("input"));
+    await flush();
+    api.saveSettings.mockResolvedValue(settings({ has_token: true, excluded_paths: [] }));
+    testid("rs-save").click();
+    await vi.waitFor(() => expect(api.saveSettings).toHaveBeenCalledTimes(2));
+    expect(api.saveSettings.mock.calls[1][0].excluded_paths).toEqual([]);
+  });
+
   it("记录写明结果与原因；立即运行在后台跑", async () => {
     await mountPage(
       settings({

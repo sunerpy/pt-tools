@@ -207,6 +207,12 @@ func (s *Service) CheckPushReseed(ctx context.Context, q ptinternal.PushReseedQu
 				res, err = s.enqueuePushReseed(ctx, q, hash, site, again, lay, now)
 			}
 		}
+		if errors.Is(err, errExcluded) {
+			if waiting && q.Mode != ptinternal.ReseedCheckForce {
+				s.endPushWait(ctx, rec.ID, err.Error()+"，照常推送")
+			}
+			return ptinternal.PushReseedResult{Message: err.Error()}, nil
+		}
 		if errors.Is(err, errSourceGone) || errors.Is(err, errSourceUnknown) {
 			// 照常推送，在等原种子下完的记录结束等待；用户选了改为辅种时不推、写明原因，也不动别的入口在等的记录
 			msg := fmt.Sprintf("下载器 %s 里的「%s」刚删掉了", full.d.name, full.t.Name)
@@ -322,6 +328,8 @@ func (s *Service) forceChosen(ctx context.Context, q ptinternal.PushReseedQuery,
 	}
 	res, err := s.enqueuePushReseed(ctx, q, hash, site, &pushCand{d: d, t: *t}, lay, now)
 	switch {
+	case errors.Is(err, errExcluded):
+		return missed("%s", err)
 	case errors.Is(err, errSourceGone):
 		return missed("下载器 %s 里已经没有弹窗里的那个种子", d.name)
 	case errors.Is(err, errSourceUnknown):
@@ -763,10 +771,30 @@ func (s *Service) findSameFiles(ctx context.Context, q ptinternal.PushReseedQuer
 		if holds[d.id] {
 			continue
 		}
+		var filter sourceFilter
+		checked := false
+		var checkErr error
 		for _, t := range d.torrents {
 			h := strings.ToLower(t.InfoHash)
 			if h == "" || h == hash || t.TotalSize != total || t.State == downloader.TorrentError {
 				continue
+			}
+			// 刷流推送前只查重，排除目录里的相同文件也不能重复下载。
+			if q.Mode != ptinternal.ReseedCheckSkip {
+				if !checked {
+					filter, checkErr = loadSourceFilter(s.cfg.DB.WithContext(ctx), d.id)
+					checked = true
+					if checkErr != nil {
+						s.cfg.Logger.Warnf("[推送前辅种] 核实 %s 的辅种来源失败: %v", d.name, checkErr)
+					}
+				}
+				if checkErr != nil {
+					unchecked[candKey{d.id, h}] = true
+					continue
+				}
+				if filter.reason(h, t.SavePath) != "" {
+					continue
+				}
 			}
 			cands = append(cands, pushCand{d: d, t: t, inTarget: targets[d.id]})
 			hashes = append(hashes, h)
@@ -904,6 +932,8 @@ func (s *Service) enqueuePushReseed(ctx context.Context, q ptinternal.PushReseed
 	case errors.Is(err, transfer.ErrJobActive):
 		res.Message = fmt.Sprintf("这个种子已经有进行中的任务（下载器 %s），这次没有推送", a.d.name)
 		return res, nil
+	case errors.Is(err, errExcluded):
+		return ptinternal.PushReseedResult{}, err
 	case errors.Is(err, transfer.ErrSourceTransferring):
 		// 原种子正在转移：拿它辅种，新种子会和转走或撤回的那份跨下载器共用数据。照常推送
 		s.cfg.Logger.Infof("[推送前辅种] %s %s：原种子「%s」正在转移，照常推送", site, q.TorrentID, src.Name)
@@ -937,7 +967,23 @@ func (s *Service) waitForSource(ctx context.Context, q ptinternal.PushReseedQuer
 		DownloaderID: a.d.id, Name: cmp.Or(q.Title, a.t.Name), State: models.ReseedWaiting, Message: msg, Origin: q.Source,
 		WaitUntil: &until,
 	}
-	if err := upsertPushRecord(s.cfg.DB.WithContext(context.WithoutCancel(ctx)), &row, now); err != nil {
+	err := s.cfg.DB.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
+		filter, err := loadSourceFilter(tx, a.d.id)
+		if err != nil {
+			return err
+		}
+		if why := filter.reason(row.SourceHash, a.t.SavePath); why != "" {
+			return fmt.Errorf("%w：%s", errExcluded, why)
+		}
+		return upsertPushRecord(tx, &row, now)
+	})
+	if errors.Is(err, errExcluded) {
+		if rec.State == models.ReseedWaiting {
+			s.endPushWait(ctx, rec.ID, err.Error()+"，照常推送")
+		}
+		return ptinternal.PushReseedResult{Message: err.Error()}, nil
+	}
+	if err != nil {
 		return ptinternal.PushReseedResult{}, fmt.Errorf("记录推送前辅种失败: %w", err)
 	}
 	return ptinternal.PushReseedResult{
@@ -1045,7 +1091,11 @@ func (s *Service) waitReady(ctx context.Context, rec models.ReseedRecord) bool {
 	}
 	for _, t := range torrents {
 		if strings.EqualFold(t.InfoHash, rec.SourceHash) {
-			return !stillComing(t)
+			if !stillComing(t) {
+				return true
+			}
+			filter, err := loadSourceFilter(s.cfg.DB.WithContext(ctx), rec.DownloaderID)
+			return err == nil && filter.reason(t.InfoHash, t.SavePath) != ""
 		}
 	}
 	return true

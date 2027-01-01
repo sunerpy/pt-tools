@@ -54,6 +54,8 @@ For M-Team tasks, the run result starts with the sections that were read, for ex
 
 Matching torrents are added in order of most leechers, then fewest seeders. A torrent any brush task has pushed from this site before (including ones already removed) is never added again, so two tasks never add the same torrent; torrents already in the downloader are skipped too. With [reseed before push](reseed.md#reseed-before-push) on and Brush (刷流) among its sources, a torrent is not added either in these cases: the same torrent is already in a downloader reseed before push searches (not counting this brush task's downloader or torrents another brush task manages; finished or not, paused or not); a torrent with exactly the same files exists there (a finished copy counts even when paused, but not in an error state; an unfinished one only while downloading, queued or checking); or the torrent already has a cross-seed job in progress. For a torrent whose cross-seed failed before (rolled back, cancelled or failed the check), only the same torrent elsewhere counts. Its torrent file is then not downloaded again for 24 hours (pt-tools forgets this on restart, and does not skip it while reseed before push does not check brushing); brushing only skips such torrents, it does not cross-seed them.
 
+Torrents managed by brushing and existing cross-seeds that can be traced back to them are excluded as originals for new cross-seeds. Brushing still checks for duplicates in folders excluded from IYUU cross-seeding. Excluding a folder leaves existing cross-seeds in place. See [Eligible originals](reseed.md#eligible-originals).
+
 ## Limits
 
 | Limit                | Meaning                                                                 |

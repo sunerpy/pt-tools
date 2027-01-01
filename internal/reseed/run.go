@@ -363,8 +363,7 @@ func (s *Service) collect(ctx context.Context, r models.ReseedSetting, res *RunR
 			continue
 		}
 		res.Downloaders++
-		done, busy := addTorrents(id, dl, torrents, sources, present, moving)
-		res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", set.Name, len(torrents), done+busy, movingNote(busy))
+		s.addTorrents(ctx, id, set.Name, dl, torrents, sources, present, moving, res)
 	}
 	s.addOutOfScope(ctx, rows, ids, present, res, "不在辅种范围里，只看里面已经有哪些种子", nil)
 	return sources, present
@@ -451,10 +450,16 @@ func (s *Service) downloader(ctx context.Context, id uint) (downloader.Downloade
 }
 
 // addTorrents 把一台下载器里的种子记进 present（全部）与 sources（已经下完的，按小写 info hash，先读到的为准），
-// 返回新记进 sources 的个数，与已经下完、但在转移（moving）所以没记进 sources 的个数。
-func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torrent, sources map[string]source, present map[string]bool,
-	moving map[transferKey]bool,
-) (done, busy int) {
+// 无法核实来源时仍保留查重信息，不拿这台下载器的种子辅种。
+func (s *Service) addTorrents(ctx context.Context, id uint, name string, dl downloader.Downloader, torrents []downloader.Torrent, sources map[string]source, present map[string]bool,
+	moving map[transferKey]bool, res *RunResult,
+) map[string]string {
+	filter, err := loadSourceFilter(s.cfg.DB.WithContext(ctx), id)
+	if err != nil {
+		res.addError(fmt.Sprintf("核实 %s 的辅种来源失败: %v", name, err))
+	}
+	excluded := map[string]string{}
+	var done, busy, brushed, byPath int
 	for _, t := range torrents {
 		h := strings.ToLower(t.InfoHash)
 		if h == "" {
@@ -462,6 +467,18 @@ func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torren
 		}
 		present[h] = true
 		if !(t.IsCompleted || t.Progress >= 1) || t.State == downloader.TorrentError || t.State == downloader.TorrentChecking {
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		if why := filter.reason(h, t.SavePath); why != "" {
+			excluded[h] = why
+			if why == skipBrush {
+				brushed++
+			} else {
+				byPath++
+			}
 			continue
 		}
 		if moving[transferKey{id, h}] {
@@ -473,7 +490,11 @@ func addTorrents(id uint, dl downloader.Downloader, torrents []downloader.Torren
 			done++
 		}
 	}
-	return done, busy
+	res.log.add(stepList, "读取下载器 %s：%d 个种子，%d 个已经下完%s", name, len(torrents), done+busy+brushed+byPath, movingNote(busy))
+	if brushed+byPath > 0 {
+		res.log.add(stepSkip, "%s 不参与辅种的原种子中，刷流及其辅种 %d 个，排除目录 %d 个", name, brushed, byPath)
+	}
+	return excluded
 }
 
 // sidSha1 返回查询要带的站点哈希：报告的站点没变、7 天之内就用缓存的；force 时重新报告。
@@ -757,6 +778,10 @@ func (s *Service) attempt(ctx context.Context, p *pass, src source, c iyuu.Candi
 			// 种子已经下载、核对过了：名额照占，统计里算跳过，不算失败
 			res.skip(SkipActive)
 			finish(models.ReseedAttemptActive, SkipActive)
+		case errors.Is(err, errExcluded):
+			res.skip(err.Error())
+			finish(models.ReseedAttemptActive, err.Error())
+			res.log.add(stepSkip, "%s：%v", label, err)
 		case errors.Is(err, transfer.ErrSourceTransferring):
 			// 同上，不写记录：转移结束以后的轮次再试
 			res.skip(SkipTransferring)
