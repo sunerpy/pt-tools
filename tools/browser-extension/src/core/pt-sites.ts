@@ -110,7 +110,7 @@ const NEXUSPHP_DOMAINS: string[] = [
   "npupt.com",
   "ob.m-team.cc",
   "open.cd",
-  "our.kelu.one",
+  "our.kelu.ovh",
   "ourbits.club",
   "p.t-baozi.cc",
   "pandapt.net",

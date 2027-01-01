@@ -293,6 +293,18 @@ func testKeluUserInfo(t *testing.T) {
 
 // --- Standalone Tests ---
 
+func TestKeluDomainMigration(t *testing.T) {
+	def := getKeluDef(t)
+	require.Equal(t, []string{"https://our.kelu.ovh/"}, def.URLs)
+	require.Equal(t, []string{"https://our.kelu.one/"}, def.LegacyURLs)
+	resolver := v2.NewTrackerResolver()
+	for _, host := range []string{"our.kelu.ovh", "our.kelu.one"} {
+		id, ok := resolver.Resolve("https://" + host + "/announce.php")
+		require.True(t, ok, host)
+		assert.Equal(t, "kelu", id)
+	}
+}
+
 func TestKelu_Fixtures_NoSecrets(t *testing.T) {
 	fixtures := map[string]string{
 		"search":          keluSearchFixture,

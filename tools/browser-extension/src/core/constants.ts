@@ -689,7 +689,7 @@ export const KNOWN_SITES: KnownSite[] = [
   {
     id: "kelu",
     name: "Kelu",
-    domains: ["our.kelu.one"],
+    domains: ["our.kelu.ovh"],
     schema: "NexusPHP",
     authMethod: "cookie",
     cookieNames: ["c_secure_uid", "c_secure_pass", "c_secure_tracker_ssl"],
