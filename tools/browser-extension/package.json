@@ -1,6 +1,6 @@
 {
   "name": "pt-tools-browser-extension",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "private": true,
   "description": "PT Tools Helper browser extension",
   "type": "module",
