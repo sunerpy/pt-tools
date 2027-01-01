@@ -209,15 +209,11 @@ func (s *Server) appSites(w http.ResponseWriter, r *http.Request) {
 	for i := range states {
 		stateByName[states[i].SiteName] = states[i]
 	}
-	day := s.attendanceDay()
-	logs, err := models.NewSiteAttendanceRepository(db).ListDay(day)
+	attendanceNow := s.attendanceNow()
+	logByName, err := v2.CurrentAttendanceLogs(models.NewSiteAttendanceRepository(db), attendanceNow)
 	if err != nil {
 		appError(w, http.StatusInternalServerError, "internal", "读取签到记录失败: "+err.Error())
 		return
-	}
-	logByName := make(map[string]models.SiteAttendanceLog, len(logs))
-	for _, l := range logs {
-		logByName[l.SiteName] = l
 	}
 	users := map[string]v2.UserInfo{}
 	userErr := ""
@@ -248,7 +244,7 @@ func (s *Server) appSites(w http.ResponseWriter, r *http.Request) {
 		if l, ok := logByName[st.Name]; ok {
 			today = &l
 		}
-		att := buildAttendanceResponse(st, day, today)
+		att := buildAttendanceResponse(st, v2.AttendanceDay(st.Name, attendanceNow), today)
 		item := AppSite{
 			Name: st.Name, DisplayName: login.DisplayName, Enabled: st.Enabled,
 			Login: AppSiteLogin{

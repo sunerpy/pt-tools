@@ -13,6 +13,7 @@ import (
 
 	"github.com/sunerpy/pt-tools/internal/health"
 	"github.com/sunerpy/pt-tools/models"
+	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
 // 待处理的类别（TodoGroup.Kind、TodoItem.Kind），也是首页上 chip 的顺序。
@@ -256,12 +257,15 @@ func (b *todoBuilder) attendance() error {
 		return err
 	}
 	var logs []models.SiteAttendanceLog
-	day := b.in.Now.In(time.Local).Format(time.DateOnly)
-	if err := b.db.Where("day = ? AND status = ?", day, models.AttendanceFailed).Order("site_name").Find(&logs).Error; err != nil {
+	now := b.in.Now.In(time.Local)
+	if err := b.db.Where("day IN ? AND status = ?", []string{now.Format(time.DateOnly), now.UTC().Format(time.DateOnly)}, models.AttendanceFailed).Order("site_name").Find(&logs).Error; err != nil {
 		return fmt.Errorf("读取签到结果失败: %w", err)
 	}
 	var items []TodoItem
 	for _, l := range logs {
+		if l.Day != v2.AttendanceDay(l.SiteName, now) {
+			continue
+		}
 		s, ok := sites[strings.ToLower(l.SiteName)]
 		if !ok {
 			continue

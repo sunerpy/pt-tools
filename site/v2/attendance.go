@@ -19,6 +19,8 @@ import (
 // NexusPHP 站点不配置时使用 DefaultNexusPHPAttendance；签到要识别验证码或答题、而 pt-tools 写好了流程的站点
 // 设置 Challenge（要有 AI，见 attendance_challenge.go）；没有签到或流程没写的站点设置 Unsupported，值是界面上显示的原因。
 type AttendanceConfig struct {
+	// UTCDay 表示站点按 UTC 零点切换签到日，默认按进程时区。
+	UTCDay bool `json:"utcDay,omitempty"`
 	// Path 是签到请求的路径，可以带查询参数（如 /attendance-ajax.php?act=sign）。
 	Path string `json:"path,omitempty"`
 	// Method 是请求方法，GET（默认）或 POST；POST 时 Path 里的查询参数作为表单提交。

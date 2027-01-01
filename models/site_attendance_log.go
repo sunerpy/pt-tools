@@ -19,7 +19,7 @@ const (
 )
 
 // SiteAttendanceLog 记录每个站点每天的签到，(site_name, day) 唯一，一天一行。
-// Day 是进程时区（Docker 的 TZ）的日期 YYYY-MM-DD；时间列一律以 UTC 写入。
+// Day 是站点签到日（默认按进程时区）的日期 YYYY-MM-DD；时间列一律以 UTC 写入。
 type SiteAttendanceLog struct {
 	ID            uint       `gorm:"primaryKey;autoIncrement" json:"id"`
 	SiteName      string     `gorm:"size:64;not null;uniqueIndex:idx_site_attendance_day,priority:1" json:"site_name"`

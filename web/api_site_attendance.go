@@ -84,11 +84,13 @@ func (s *Server) attendanceMonitor() *scheduler.AttendanceMonitor {
 	return s.mgr.GetAttendanceMonitor()
 }
 
-func (s *Server) attendanceDay() string {
+func (s *Server) attendanceDay() string { return s.attendanceNow().Format(time.DateOnly) }
+
+func (s *Server) attendanceNow() time.Time {
 	if mon := s.attendanceMonitor(); mon != nil {
-		return mon.Today()
+		return mon.AttendanceNow()
 	}
-	return time.Now().Format("2006-01-02")
+	return time.Now()
 }
 
 func (s *Server) apiAttendanceList(w http.ResponseWriter, r *http.Request) {
@@ -106,15 +108,11 @@ func (s *Server) apiAttendanceList(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, fmt.Sprintf("加载站点失败: %v", err), http.StatusInternalServerError)
 		return
 	}
-	day := s.attendanceDay()
-	rows, err := models.NewSiteAttendanceRepository(db).ListDay(day)
+	now := s.attendanceNow()
+	byName, err := v2.CurrentAttendanceLogs(models.NewSiteAttendanceRepository(db), now)
 	if err != nil {
 		writeJSONError(w, fmt.Sprintf("加载签到记录失败: %v", err), http.StatusInternalServerError)
 		return
-	}
-	byName := make(map[string]models.SiteAttendanceLog, len(rows))
-	for _, row := range rows {
-		byName[row.SiteName] = row
 	}
 	out := make([]SiteAttendanceResponse, 0, len(sites))
 	for _, site := range sites {
@@ -122,7 +120,7 @@ func (s *Server) apiAttendanceList(w http.ResponseWriter, r *http.Request) {
 		if row, ok := byName[site.Name]; ok {
 			today = &row
 		}
-		out = append(out, buildAttendanceResponse(site, day, today))
+		out = append(out, buildAttendanceResponse(site, v2.AttendanceDay(site.Name, now), today))
 	}
 	writeJSON(w, out)
 }
@@ -209,7 +207,7 @@ func (s *Server) handleAttendanceToggle(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	site.AttendanceEnabled = *req.Enabled
-	writeJSON(w, buildAttendanceResponse(site, s.attendanceDay(), nil))
+	writeJSON(w, buildAttendanceResponse(site, v2.AttendanceDay(site.Name, s.attendanceNow()), nil))
 }
 
 func (s *Server) attendanceSettings(r *http.Request) (AttendanceSettingsDTO, error) {
