@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.3](https://github.com/sunerpy/pt-tools/compare/v1.6.2...v1.6.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **brush:** 按 qB 保存目录核算空间，隔离刷流辅种并修复大批量彻底删除 ([#1095](https://github.com/sunerpy/pt-tools/issues/1095)) ([4e3b68a](https://github.com/sunerpy/pt-tools/commit/4e3b68ab012bbc44054d768a1499e4956f89738e))
+* **media:** 取消硬链接核实时停止派发新的文件列表请求 ([#1098](https://github.com/sunerpy/pt-tools/issues/1098)) ([c4fb6f0](https://github.com/sunerpy/pt-tools/commit/c4fb6f07456531c3080371b79946b8368960ff52))
+
 ## [1.6.2](https://github.com/sunerpy/pt-tools/compare/v1.6.1...v1.6.2) (2026-12-31)
 
 
