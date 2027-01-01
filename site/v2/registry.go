@@ -198,6 +198,11 @@ func (r *SiteRegistry) CreateSite(siteID string, creds SiteCredentials, customBa
 			return nil, fmt.Errorf("site %s requires passkey", siteID)
 		}
 		options, err = json.Marshal(RousiOptions{Passkey: creds.Passkey, Cookie: creds.Cookie})
+	case SiteGayTorrent:
+		if creds.Cookie == "" {
+			return nil, fmt.Errorf("site %s requires cookie", siteID)
+		}
+		options, err = json.Marshal(map[string]string{"cookie": creds.Cookie})
 	case SiteIPTorrents:
 		if creds.Cookie == "" {
 			return nil, fmt.Errorf("site %s requires cookie", siteID)

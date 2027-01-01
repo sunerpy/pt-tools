@@ -165,6 +165,7 @@ var typeToSchemaMap = map[string]Schema{
 	"nexusphp":   SchemaNexusPHP,
 	"mtorrent":   SchemaMTorrent,
 	"unit3d":     SchemaUnit3D,
+	"gtru":       SchemaGayTorrent,
 	"gazelle":    SchemaGazelle,
 	"hddolby":    SchemaHDDolby,
 	"rousi":      SchemaRousi,

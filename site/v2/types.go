@@ -66,6 +66,8 @@ const (
 	SiteHDDolby SiteKind = "hddolby"
 	// SiteRousi represents Rousi-based sites using passkey auth
 	SiteRousi SiteKind = "rousi"
+	// SiteGayTorrent identifies the GayTorrent.ru cookie driver.
+	SiteGayTorrent SiteKind = "gtru"
 	// SiteIPTorrents 是 IPTorrents 自己写的站点程序（网页 + Cookie）
 	SiteIPTorrents SiteKind = "iptorrents"
 	// SiteFireFly 是 Star-space 自己写的站点程序 FireFly（网页 + Cookie）
@@ -121,6 +123,8 @@ const (
 	SchemaHDDolby Schema = "HDDolby"
 	// SchemaRousi is RousiPro's custom architecture
 	SchemaRousi Schema = "Rousi"
+	// SchemaGayTorrent is the custom GayTorrent.ru HTML layout.
+	SchemaGayTorrent Schema = "GayTorrent"
 	// SchemaIPTorrents 是 IPTorrents（iptorrents.com）自己写的站点程序：不是 NexusPHP、Gazelle 或 Unit3D，
 	// 没有给第三方用的 API，用 Cookie 读网页；驱动由站点定义的 CreateDriver 提供（definitions/iptorrents.go）
 	SchemaIPTorrents Schema = "IPTorrents"
@@ -139,6 +143,9 @@ const (
 
 // IsValid checks if the schema is a known valid value
 func (s Schema) IsValid() bool {
+	if s == SchemaGayTorrent {
+		return true
+	}
 	switch s {
 	case SchemaNexusPHP, SchemaMTorrent, SchemaUnit3D, SchemaGazelle, SchemaHDDolby, SchemaRousi, SchemaIPTorrents, SchemaFireFly, SchemaPigGo, SchemaTTG:
 		return true
@@ -167,6 +174,8 @@ func (s Schema) ToSiteKind() SiteKind {
 		return SiteHDDolby
 	case SchemaRousi:
 		return SiteRousi
+	case SchemaGayTorrent:
+		return SiteGayTorrent
 	case SchemaIPTorrents:
 		return SiteIPTorrents
 	case SchemaFireFly:

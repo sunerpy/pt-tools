@@ -78,6 +78,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("GayTorrent.ru 只将可能的登录 Cookie 交给服务端验证", async () => {
+  const site = KNOWN_SITES.find((entry) => entry.id === "gtru") as KnownSite;
+  jar["www.gaytor.rent"] = [cookie("theme", "dark")];
+  expect((await checkCookieHealth(site)).status).toBe("missing");
+  jar["www.gaytor.rent"] = [cookie("example_session", "synthetic")];
+  const health = await checkCookieHealth(site);
+  expect(health.status).toBe("unverified");
+  expect(health.cookieString).toBe("example_session=synthetic");
+});
+
 /*
  * 多域站点：健康检查原来把所有域的必需 Cookie 合在一起判定，发送的却是「第一个有任意 Cookie 的域」的全部 Cookie。
  * 旧域只剩统计 Cookie、新域有完整登录态时，状态显示有效，同步却把统计 Cookie 写进后端，替换掉原来有效的凭证。

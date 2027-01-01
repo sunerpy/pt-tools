@@ -39,6 +39,8 @@ func (HTTPTransport) FetchUserInfo(ctx context.Context, def *v2.SiteDefinition, 
 		// IPTorrents 的驱动从资料页「Last seen」、FireFly（Star-space）的驱动从用户详情页「最近访问」、TTG 的驱动从
 		// 用户详情页「上次访问」取最近访问时间，取不到就是解析失败，不用 NexusPHP 的按探测时间兜底
 		return ProbeNexusPHP(ctx, site, clock, ProbeSourceHTTPCookie)
+	case v2.SchemaGayTorrent:
+		return ProbeNexusPHP(ctx, site, clock, ProbeSourceHTTPCookie)
 	case v2.SchemaRousi, v2.SchemaPigGo:
 		// 猪猪的驱动用存取令牌读实验室接口的 /me：接口给了最近访问时间才算探测成功，不按探测时间兜底
 		return ProbeNexusPHP(ctx, site, clock, ProbeSourceHTTPAPIKey)
@@ -64,6 +66,9 @@ func ClassifyUserInfo(def *v2.SiteDefinition, info v2.UserInfo, err error, clock
 		result, _ := classifyNexusPHPResult(info, err, clock, ProbeSourceHTTPCookie)
 		return withNexusPHPAccessFallback(result, info, err, clock)
 	case v2.SchemaHDDolby, v2.SchemaIPTorrents, v2.SchemaFireFly, v2.SchemaTTG:
+		result, _ := classifyNexusPHPResult(info, err, clock, ProbeSourceHTTPCookie)
+		return result
+	case v2.SchemaGayTorrent:
 		result, _ := classifyNexusPHPResult(info, err, clock, ProbeSourceHTTPCookie)
 		return result
 	case v2.SchemaRousi, v2.SchemaPigGo:
