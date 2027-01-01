@@ -267,13 +267,14 @@ func (d *gtruDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
 		return info, e
 	}
 	info.Username = strings.TrimSpace(p.doc.Find(".ud-profile-name").First().Text())
-	p.doc.Find("a[href*='userdetails.php?id=']").Each(func(_ int, a *goquery.Selection) {
-		if strings.TrimSpace(a.Text()) == info.Username {
-			if u, e := d.local(a.AttrOr("href", "")); e == nil {
-				info.UserID = u.Query().Get("id")
-			}
-		}
-	})
+	// Profile navigation identifies the account even when badges change the displayed name.
+	a := p.doc.Find(".dc-profile-nav a.dc-btn-active[href*='userdetails.php?id=']").First()
+	if a.Length() == 0 {
+		a = p.doc.Find("nav a[href*='userdetails.php?id=']").First()
+	}
+	if u, err := d.local(a.AttrOr("href", "")); err == nil && u.Path == "/userdetails.php" && gtruValid.MatchString(u.Query().Get("id")) {
+		info.UserID = u.Query().Get("id")
+	}
 	var hasUp, hasDown bool
 	p.doc.Find(".ud-stat-row").Each(func(_ int, row *goquery.Selection) {
 		value := strings.TrimSpace(row.Find(".ud-stat-value").Text())

@@ -155,3 +155,11 @@ func TestGayTorrentEnglishStats(t *testing.T) {
 		assert.Equal(t, "Sample_ID-1", id)
 	}
 }
+
+func TestGayTorrentProfileNavigation(t *testing.T) {
+	html := `<nav><a href="userdetails.php?id=11">Other</a></nav><div class="dc-profile-nav"><a class="dc-btn-active" href="userdetails.php?id=12345">Profile</a></div>` + strings.ReplaceAll(gtruUser, ">SampleUser</a>", ">Account</a>")
+	site := gtruFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, html) })
+	info, err := site.GetUserInfo(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "12345", info.UserID)
+}
