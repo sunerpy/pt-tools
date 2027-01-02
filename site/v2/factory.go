@@ -162,16 +162,18 @@ func NewSiteFactory(logger *zap.Logger) *SiteFactory {
 }
 
 var typeToSchemaMap = map[string]Schema{
-	"nexusphp":     SchemaNexusPHP,
-	"mtorrent":     SchemaMTorrent,
-	"unit3d":       SchemaUnit3D,
-	"gazelle":      SchemaGazelle,
-	"hddolby":      SchemaHDDolby,
-	"rousi":        SchemaRousi,
-	"iptorrents":   SchemaIPTorrents,
-	"firefly":      SchemaFireFly,
-	"piggo":        SchemaPigGo,
-	"ttg":          SchemaTTG,
+	"nexusphp":   SchemaNexusPHP,
+	"mtorrent":   SchemaMTorrent,
+	"unit3d":     SchemaUnit3D,
+	"gazelle":    SchemaGazelle,
+	"hddolby":    SchemaHDDolby,
+	"rousi":      SchemaRousi,
+	"iptorrents": SchemaIPTorrents,
+	"firefly":    SchemaFireFly,
+	"piggo":      SchemaPigGo,
+	"ttg":        SchemaTTG,
+
+	// Both SkyeySnow login domains use the same driver.
 	"skyeysnow":    SchemaSkyeySnow,
 	"skyeysnowalt": SchemaSkyeySnow,
 }
