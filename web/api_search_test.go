@@ -19,7 +19,7 @@ import (
 
 // ==== merged from api_search_cov2_test.go ====
 func TestUnknownPromotionResponse(t *testing.T) {
-	for _, site := range []string{"kelu", "u2dmhy", "skyeysnow", "gtru"} {
+	for _, site := range []string{"kelu", "u2dmhy", "skyeysnow", "skyeysnowalt", "gtru"} {
 		t.Run(site, func(t *testing.T) {
 			item := v2.TorrentItem{SourceSite: site, SizeBytes: 1024, DiscountLevel: v2.DiscountUnknown, DiscountErr: "detail timeout"}
 			data, err := json.Marshal(toTorrentItemResponse(item))
@@ -33,9 +33,11 @@ func TestUnknownPromotionResponse(t *testing.T) {
 			assert.NotContains(t, got, "estimatedDownloadBytes")
 			assert.NotContains(t, string(data), "detail timeout")
 			item.DiscountLevel = v2.DiscountFree
+			item.DiscountEndTime = time.Now().Add(time.Hour)
 			cached := toTorrentItemResponse(item)
 			assert.False(t, cached.IsFree)
 			assert.Equal(t, "UNKNOWN", cached.DiscountLevel)
+			assert.Zero(t, cached.DiscountEndTime)
 		})
 	}
 }
