@@ -418,3 +418,29 @@ func TestSkyeySnowAmbiguousPromotion(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, items)
 }
+
+func TestSkyeySnowDisplayedRatio(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		want  float64
+	}{
+		{"<em>分享率</em><span>1.99</span>", 1.99},
+		{"<em>分享率：</em>0.00", 0},
+		{"积分 123.00 分享率: 1.97 做种 3", 1.97},
+		{"<em>分享率</em>1,234.56", 1234.56},
+		{"", 2},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" {
+					fmt.Fprint(w, skyeysnowSearch)
+					return
+				}
+				fmt.Fprint(w, strings.Replace(skyeysnowUser, "<em>分享率</em>2.00", tc.label, 1))
+			})
+			info, err := site.GetUserInfo(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info.Ratio)
+		})
+	}
+}

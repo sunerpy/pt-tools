@@ -143,6 +143,7 @@ func (d *skyeysnowDriver) Execute(ctx context.Context, r skyeysnowRequest) (skye
 }
 
 var skyeysnowValid = regexp.MustCompile(`^[0-9]+$`)
+var skyeysnowRatioRE = regexp.MustCompile(`分享率[：:\s]*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)`)
 var skyeysnowSizeRE = regexp.MustCompile(`(?i)([0-9.,]+)\s*([KMGTPE]?)i?B\b`)
 
 func skyeysnowNumber(s string) float64 {
@@ -451,7 +452,19 @@ func (d *skyeysnowDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) 
 	if info.Username == "" || !hasUp || !hasDown {
 		return v2.UserInfo{}, v2.ErrParseError
 	}
-	if info.Ratio == 0 && info.Downloaded > 0 {
+	// Prefer the displayed ratio, including zero. Transfer volumes are rounded.
+	// Discuz may render the label inline with other account statistics.
+	var displayed string
+	p.doc.Find(".u_profile li").EachWithBreak(func(_ int, li *goquery.Selection) bool {
+		if m := skyeysnowRatioRE.FindStringSubmatch(li.Text()); m != nil {
+			displayed = m[1]
+			return false
+		}
+		return true
+	})
+	if displayed != "" {
+		info.Ratio = skyeysnowNumber(displayed)
+	} else if info.Downloaded > 0 {
 		info.Ratio = float64(info.Uploaded) / float64(info.Downloaded)
 	}
 	info.LastUpdate = time.Now().Unix()
