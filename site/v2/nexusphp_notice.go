@@ -49,7 +49,8 @@ func listCampaignEnd(doc *goquery.Document, site string, now time.Time) int64 {
 }
 
 func matchesListCampaign(site string, row, icons *goquery.Selection) bool {
-	if icons.Length() != 1 || !icons.Is("table.torrentname img.pro_free") {
+	// The site selector may omit unknown icons or match several classes on one image.
+	if icons.Length() != 1 || !icons.Is("table.torrentname img.pro_free") || ambiguousPromotionIcons(row, icons) {
 		return false
 	}
 	if site == "audiences" && row.Find(`table.torrentname .tags.tgf[title^="官方"]`).Length() == 0 {
