@@ -94,10 +94,11 @@ type NexusPHPDetailParser interface {
 
 // NexusPHPParser 通用 NexusPHP 详情页解析器
 type NexusPHPParser struct {
-	config      NexusPHPParserConfig
-	sizeRegex   *regexp.Regexp
-	imdbRegex   *regexp.Regexp
-	doubanRegex *regexp.Regexp
+	ratioDiscount bool
+	config        NexusPHPParserConfig
+	sizeRegex     *regexp.Regexp
+	imdbRegex     *regexp.Regexp
+	doubanRegex   *regexp.Regexp
 }
 
 // NewNexusPHPParser 创建通用解析器
@@ -162,7 +163,9 @@ func NewNexusPHPParserFromDefinition(def *SiteDefinition) *NexusPHPParser {
 		config.DoubanRegex = dp.DoubanRegex
 	}
 
-	return newNexusPHPParser(config)
+	p := newNexusPHPParser(config)
+	p.ratioDiscount = def.Selectors != nil && def.Selectors.RatioDiscount
+	return p
 }
 
 func (p *NexusPHPParser) ParseTitleAndID(doc *goquery.Selection) (title, torrentID string) {
@@ -274,6 +277,10 @@ func (p *NexusPHPParser) ParseDiscount(doc *goquery.Selection) (DiscountLevel, t
 func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, time.Time, string) {
 	discount := DiscountNone
 	doc.Find(p.config.DiscountSelector).EachWithBreak(func(_ int, el *goquery.Selection) bool {
+		if p.ratioDiscount && el.Is("img.pro_custom") {
+			discount = parseRatioDiscount(el)
+			return false
+		}
 		class, exists := el.Attr("class")
 		if exists {
 			// Handle multiple classes and whitespace: class="free highlight" or class="free "
@@ -383,4 +390,42 @@ type (
 // 兼容旧选项函数
 func WithParserTimeLayout(layout string) NexusPHPParserOption {
 	return WithTimeLayout(layout)
+}
+
+var ratioLabel = regexp.MustCompile(`^[0-9]+[.][0-9]{2}X$`)
+
+// Use the download multiplier for billing. Preserve the upload bonus only
+// when the discount enum represents the exact combination.
+func parseRatioDiscount(icon *goquery.Selection) DiscountLevel {
+	up := icon.Next()
+	down := up.Next().Next()
+	if !up.Is("img.arrowup") || !up.Next().Is("b") || !down.Is("img.arrowdown") || !down.Next().Is("b") {
+		return DiscountNone
+	}
+	u := strings.TrimSpace(up.Next().Text())
+	d := strings.TrimSpace(down.Next().Text())
+	if !ratioLabel.MatchString(u) {
+		return DiscountNone
+	}
+	switch d {
+	case "0.00X":
+		if u == "2.00X" {
+			return Discount2xFree
+		}
+		return DiscountFree
+	case "0.30X":
+		return DiscountPercent30
+	case "0.50X":
+		if u == "2.00X" {
+			return Discount2x50
+		}
+		return DiscountPercent50
+	case "0.70X":
+		return DiscountPercent70
+	case "1.00X":
+		if u == "2.00X" {
+			return Discount2xUp
+		}
+	}
+	return DiscountNone
 }

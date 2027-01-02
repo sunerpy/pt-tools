@@ -34,6 +34,7 @@ func mergeSelectors(dst, src *SiteSelectors) {
 	}
 	if src.DiscountIcon != "" {
 		dst.DiscountIcon = src.DiscountIcon
+		dst.RatioDiscount = src.RatioDiscount
 	}
 	if src.DiscountMapping != nil {
 		dst.DiscountMapping = src.DiscountMapping
