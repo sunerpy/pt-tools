@@ -273,6 +273,11 @@ func toMultiSiteSearchResponse(result *v2.MultiSiteSearchResult) MultiSiteSearch
 }
 
 func toTorrentItemResponse(item v2.TorrentItem) TorrentItemResponse {
+	if item.PromotionUnknown() {
+		item.DiscountLevel = v2.DiscountUnknown
+		item.DiscountEndTime = time.Time{}
+		item.PromotionRatios = nil
+	}
 	var discountEndTime int64
 	if !item.DiscountEndTime.IsZero() {
 		discountEndTime = item.DiscountEndTime.Unix()

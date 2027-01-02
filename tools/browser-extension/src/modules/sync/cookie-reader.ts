@@ -218,7 +218,7 @@ export async function readSiteCookies(domain: string): Promise<string> {
 export async function checkCookieHealth(site: KnownSite): Promise<CookieHealthResult> {
   // 对于 passkey / api_key 站点（cookieNames 为空），保号仍依赖浏览器登录态，
   // 因此只要检测到跨域的任意 cookie 即视为已获取，否则标记 missing。
-  if (site.cookieNames.length === 0) {
+  if (site.cookieNames.length === 0 && site.syncField !== "cookie") {
     const allCookies = await getCookiesAcrossDomains(site);
     const crossDomainHasCookie = allCookies.length > 0;
     return {

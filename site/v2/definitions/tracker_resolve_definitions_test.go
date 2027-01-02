@@ -90,7 +90,7 @@ func TestTorrentPageURLAllDefinitions(t *testing.T) {
 		got, ok := v2.TorrentPageURL(def, "", "123")
 		switch {
 		case def.Schema == v2.SchemaNexusPHP, def.Schema == v2.SchemaHDDolby, def.Schema == v2.SchemaIPTorrents,
-			def.Schema == v2.SchemaTTG, def.Schema == v2.SchemaPigGo,
+			def.Schema == v2.SchemaSkyeySnow, def.Schema == v2.SchemaTTG, def.Schema == v2.SchemaPigGo,
 			def.Schema == v2.SchemaMTorrent && def.CreateDriver == nil:
 			require.True(t, ok, "%s (%s) 应当拼得出详情页", def.ID, def.Schema)
 		default:

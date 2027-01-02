@@ -172,6 +172,10 @@ var typeToSchemaMap = map[string]Schema{
 	"firefly":    SchemaFireFly,
 	"piggo":      SchemaPigGo,
 	"ttg":        SchemaTTG,
+
+	// Both SkyeySnow login domains use the same driver.
+	"skyeysnow":    SchemaSkyeySnow,
+	"skyeysnowalt": SchemaSkyeySnow,
 }
 
 func typeToSchema(t string) Schema {

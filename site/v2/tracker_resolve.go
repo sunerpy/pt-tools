@@ -200,7 +200,7 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 		}
 		return "", false
 	}
-	if def == nil || (def.Schema != SchemaFireFly && def.Schema != SchemaPigGo && def.Schema != SchemaTTG) {
+	if def == nil {
 		return "", false
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -208,6 +208,10 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 		return "", false
 	}
 	switch def.Schema {
+	case SchemaSkyeySnow:
+		if u.Path == "/forum.php" && u.Query().Get("mod") == "viewthread" && numericID.MatchString(u.Query().Get("tid")) {
+			return u.Query().Get("tid"), true
+		}
 	case SchemaFireFly:
 		path := strings.TrimRight(u.EscapedPath(), "/")
 		if !strings.HasSuffix(path, "/p_torrent/video_detail.php") && !strings.HasSuffix(path, "/p_music/music_detail.php") {
@@ -262,6 +266,8 @@ func TorrentPageURL(def *SiteDefinition, baseURL, torrentID string) (string, boo
 			return root + path + "?" + params.Encode(), true
 		}
 		return root + path, true
+	case SchemaSkyeySnow:
+		return root + "/forum.php?mod=viewthread&tid=" + torrentID, true
 	case SchemaHDDolby:
 		return root + "/details.php?id=" + torrentID, true
 	case SchemaIPTorrents:
@@ -322,6 +328,9 @@ func IsTorrentPageLink(def *SiteDefinition, raw string) bool {
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
 		return false
+	}
+	if def.Schema == SchemaSkyeySnow {
+		return u.Path == "/forum.php" && len(q) == 2 && len(q["mod"]) == 1 && q.Get("mod") == "viewthread" && len(q["tid"]) == 1 && numericID.MatchString(q.Get("tid"))
 	}
 	for k := range q {
 		if !torrentPageParams[strings.ToLower(k)] {
