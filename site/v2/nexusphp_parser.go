@@ -94,10 +94,11 @@ type NexusPHPDetailParser interface {
 
 // NexusPHPParser 通用 NexusPHP 详情页解析器
 type NexusPHPParser struct {
-	config      NexusPHPParserConfig
-	sizeRegex   *regexp.Regexp
-	imdbRegex   *regexp.Regexp
-	doubanRegex *regexp.Regexp
+	strictPromotion bool
+	config          NexusPHPParserConfig
+	sizeRegex       *regexp.Regexp
+	imdbRegex       *regexp.Regexp
+	doubanRegex     *regexp.Regexp
 }
 
 // NewNexusPHPParser 创建通用解析器
@@ -162,7 +163,9 @@ func NewNexusPHPParserFromDefinition(def *SiteDefinition) *NexusPHPParser {
 		config.DoubanRegex = dp.DoubanRegex
 	}
 
-	return newNexusPHPParser(config)
+	parser := newNexusPHPParser(config)
+	parser.strictPromotion = def.ID == "kelu"
+	return parser
 }
 
 func (p *NexusPHPParser) ParseTitleAndID(doc *goquery.Selection) (title, torrentID string) {
@@ -287,12 +290,21 @@ func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, t
 		return true
 	})
 
+	if p.strictPromotion {
+		badges := doc.Find(p.config.DiscountSelector)
+		if badges.Length() > 1 || (badges.Length() == 1 && discount == DiscountNone) {
+			return DiscountUnknown, time.Time{}, "unverified promotion"
+		}
+	}
 	value := strings.TrimSpace(doc.Find(p.config.EndTimeSelector).First().AttrOr("title", ""))
 	if value == "" {
 		return discount, time.Time{}, ""
 	}
 	endTime, err := ParseTimeInCST(p.config.TimeLayout, value)
 	if err != nil {
+		if p.strictPromotion {
+			return DiscountUnknown, time.Time{}, DiscountTimeParseNote("discountEndTime")
+		}
 		if discount == DiscountNone {
 			return discount, time.Time{}, ""
 		}

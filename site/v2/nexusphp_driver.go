@@ -725,6 +725,14 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 			NoteDiscountTimeUnparsable(&item, "discountEndTime")
 		}
 
+		if d.getSiteID() == "kelu" && (item.DiscountErr != "" || item.DiscountLevel == DiscountUnknown || ambiguousPromotionIcons(s, discountElem)) {
+			item.DiscountLevel = DiscountUnknown
+			item.DiscountValidity = FreeUnknown
+
+			if item.DiscountErr == "" {
+				item.DiscountErr = "unverified promotion"
+			}
+		}
 		// Parse download link - use proxy URL instead of direct link for authentication handling
 		// The backend proxy will handle cookie/passkey authentication
 		if item.ID != "" {

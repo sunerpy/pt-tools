@@ -72,6 +72,20 @@ type TorrentItemResponse struct {
 	Block *SearchBlockResponse `json:"block,omitempty"`
 }
 
+// MarshalJSON keeps an unknown estimate distinct from a confirmed zero.
+// Shadow optional billing fields on the wire without changing the file size.
+func (item TorrentItemResponse) MarshalJSON() ([]byte, error) {
+	type wire TorrentItemResponse
+	if item.DiscountLevel != string(v2.DiscountUnknown) {
+		return json.Marshal(wire(item))
+	}
+	return json.Marshal(struct {
+		wire
+		Upload   *int64 `json:"estimatedUploadBytes,omitempty"`
+		Download *int64 `json:"estimatedDownloadBytes,omitempty"`
+	}{wire: wire(item)})
+}
+
 // SearchBlockResponse 是拉黑的记录：ID 用来移出黑名单。
 type SearchBlockResponse struct {
 	ID     uint   `json:"id"`
@@ -273,6 +287,11 @@ func toMultiSiteSearchResponse(result *v2.MultiSiteSearchResult) MultiSiteSearch
 }
 
 func toTorrentItemResponse(item v2.TorrentItem) TorrentItemResponse {
+	if item.PromotionUnknown() {
+		item.DiscountLevel = v2.DiscountUnknown
+		item.DiscountEndTime = time.Time{}
+
+	}
 	var discountEndTime int64
 	if !item.DiscountEndTime.IsZero() {
 		discountEndTime = item.DiscountEndTime.Unix()
