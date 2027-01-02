@@ -98,6 +98,7 @@ func testSkyeySnowUserInfo(t *testing.T) {
 	assert.Equal(t, 2.0, info.Ratio)
 	assert.Equal(t, 3, info.Seeding)
 	assert.Equal(t, 1000.0, info.Bonus)
+	assert.Equal(t, "Lv.4 小雪", info.Rank)
 	assert.Positive(t, info.LastAccess)
 	assert.Positive(t, info.JoinDate)
 	result, err := sitelogin.Probe(t.Context(), SkyeySnowDefinition, site, sitelogin.NewFakeClock(time.Now()))
@@ -217,4 +218,17 @@ func TestSkyeySnowSearchPageStates(t *testing.T) {
 			require.Empty(t, items)
 		})
 	}
+}
+
+func TestSkyeySnowProfilePointsUnit(t *testing.T) {
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			fmt.Fprint(w, skyeysnowSearch)
+			return
+		}
+		fmt.Fprint(w, strings.Replace(skyeysnowUser, "</em>1000</li>", "</em>1,234.5&nbsp;G</li>", 1))
+	})
+	info, err := site.GetUserInfo(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1234.5, info.Bonus)
 }

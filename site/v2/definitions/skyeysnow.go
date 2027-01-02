@@ -329,7 +329,8 @@ func (d *skyeysnowDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) 
 		case "做种数估计":
 			info.Seeding = int(skyeysnowNumber(value))
 		case "保种积分":
-			info.Bonus = skyeysnowNumber(value)
+			// The profile may append a G unit after the grouped points value.
+			info.Bonus = skyeysnowNumber(strings.TrimSuffix(value, "G"))
 		case "注册时间":
 			info.JoinDate = skyeysnowTime(value)
 		case "最后访问":
