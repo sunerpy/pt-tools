@@ -18,6 +18,28 @@ import (
 )
 
 // ==== merged from api_search_cov2_test.go ====
+func TestUnknownPromotionResponse(t *testing.T) {
+	for _, site := range []string{"kelu", "u2dmhy", "skyeysnow", "gtru"} {
+		t.Run(site, func(t *testing.T) {
+			item := v2.TorrentItem{SourceSite: site, SizeBytes: 1024, DiscountLevel: v2.DiscountUnknown, DiscountErr: "detail timeout"}
+			data, err := json.Marshal(toTorrentItemResponse(item))
+			require.NoError(t, err)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(data, &got))
+			assert.Equal(t, "UNKNOWN", got["discountLevel"])
+			assert.Equal(t, false, got["isFree"])
+			assert.EqualValues(t, 1024, got["sizeBytes"])
+			assert.NotContains(t, got, "estimatedUploadBytes")
+			assert.NotContains(t, got, "estimatedDownloadBytes")
+			assert.NotContains(t, string(data), "detail timeout")
+			item.DiscountLevel = v2.DiscountFree
+			cached := toTorrentItemResponse(item)
+			assert.False(t, cached.IsFree)
+			assert.Equal(t, "UNKNOWN", cached.DiscountLevel)
+		})
+	}
+}
+
 func TestApiMultiSiteSearch_WithOrchestrator(t *testing.T) {
 	withOrchestrator(t, &fakeV2Site{id: "hdsky", name: "HDSky"})
 	server, _ := setupTestServer(t)
