@@ -543,3 +543,17 @@ func TestToTorrentItemResponse_BillingEstimates(t *testing.T) {
 		assert.EqualValues(t, 1000, result["sizeBytes"])
 	}
 }
+
+func TestToTorrentItemResponse_ExpiredOffer(t *testing.T) {
+	end := time.Now().Add(-time.Minute)
+	for _, pair := range []*v2.PromotionRatios{nil, {Upload: 2.33, Download: 0}} {
+		item := v2.TorrentItem{SizeBytes: 1000, DiscountLevel: v2.DiscountFree, DiscountEndTime: end, PromotionRatios: pair}
+		got := toTorrentItemResponse(item)
+		assert.False(t, got.IsFree)
+		assert.Nil(t, got.PromotionRatios)
+		assert.Equal(t, string(v2.DiscountNone), got.DiscountLevel)
+		assert.Equal(t, end.Unix(), got.DiscountEndTime)
+		assert.EqualValues(t, 1000, got.EstimatedUploadBytes)
+		assert.EqualValues(t, 1000, got.EstimatedDownloadBytes)
+	}
+}

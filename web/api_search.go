@@ -307,7 +307,14 @@ func toTorrentItemResponse(item v2.TorrentItem) TorrentItemResponse {
 		parsed = &m
 	}
 
-	upload, download := item.BillingRatios(time.Now()).EstimateTraffic(item.SizeBytes, item.SizeBytes)
+	// Cached rows can outlive their promotion. Keep the expiry timestamp,
+	// but do not advertise a free transfer while estimating full traffic.
+	now := time.Now()
+	if !item.DiscountEndTime.IsZero() && !item.DiscountEndTime.After(now) {
+		item.DiscountLevel = v2.DiscountNone
+		item.PromotionRatios = nil
+	}
+	upload, download := item.BillingRatios(now).EstimateTraffic(item.SizeBytes, item.SizeBytes)
 	return TorrentItemResponse{
 		EstimatedUploadBytes:   upload,
 		EstimatedDownloadBytes: download,

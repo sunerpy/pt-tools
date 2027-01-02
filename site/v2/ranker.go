@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"math"
 	"sort"
 	"time"
 )
@@ -69,8 +70,10 @@ func (r *Ranker) Rank(items []TorrentItem) []TorrentItem {
 	for i, item := range items {
 		ratios := item.BillingRatios(now)
 		scored[i] = scoredItem{
-			item:   item,
-			score:  r.score(item, ratios),
+			item: item,
+			// Quantize the sort key once so floating-point noise cannot
+			// break ties. Pairwise epsilon comparisons are not transitive.
+			score:  math.Round(r.score(item, ratios) * 1e9),
 			upload: ratios.Upload,
 		}
 	}
