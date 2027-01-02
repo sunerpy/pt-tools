@@ -287,6 +287,9 @@ func TestSkyeySnowFreeUntil(t *testing.T) {
 		{"[FREE,直到 12-32 20:00:00]", false},
 		{"[FREE,直到 01-01 01:00:00][FREE,直到 01-02 01:00:00]", false},
 		{"2x优惠", false},
+		{"[HTTPS]", false},
+		{`<a href="#">[未知优惠]</a>`, false},
+		{`<a href="#">[搜索字幕]</a>[优惠待确认]`, false},
 		{"", false},
 	} {
 		html := `<div id="um"><strong class="vwmy">Demo</strong></div><div id="postlist"><div class="pct"><div class="pi"><a href="download.php?id=1">link</a><b>` + tc.label + `</b></div><p>[FREE,直到 01-01 01:00:00]</p></div></div>`
@@ -305,6 +308,11 @@ func TestSkyeySnowFreeUntil(t *testing.T) {
 	}
 }
 
+// Both domains use bold text for these controls next to the promotion.
+const skyeysnowToolbar = `<b>[<a href="#">HTTPS</a>]</b>
+<b><span>[<a href="#">显示做种列表</a>]</span><span hidden>[<a href="#">隐藏做种列表</a>]</span></b>
+<b><a href="#">[搜索萌百]</a><a href="#">[搜索字幕]</a></b>`
+
 func TestSkyeySnowOrdinaryPromotions(t *testing.T) {
 	end := time.Now().In(v2.CSTLocation).Add(time.Hour).Truncate(time.Second)
 	_, tail, _ := strings.Cut(skyeysnowSearch, "</tr>")
@@ -318,9 +326,9 @@ func TestSkyeySnowOrdinaryPromotions(t *testing.T) {
 		case "viewthread":
 			switch r.URL.Query().Get("tid") {
 			case "123":
-				fmt.Fprint(w, skyeysnowDetail)
+				fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a>"+skyeysnowToolbar+"</div>", 1))
 			case "124":
-				fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a><b>[FREE,直到 "+end.Format("01-02 15:04:05")+"]</b></div>", 1))
+				fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a><b>[FREE,直到 "+end.Format("01-02 15:04:05")+"]</b>"+skyeysnowToolbar+"</div>", 1))
 			default:
 				t.Error("unknown thread")
 			}
@@ -334,6 +342,8 @@ func TestSkyeySnowOrdinaryPromotions(t *testing.T) {
 	require.Equal(t, "123", items[0].ID)
 	require.Empty(t, items[0].DiscountErr)
 	require.Equal(t, v2.DiscountNone, items[0].DiscountLevel)
+	require.False(t, items[0].IsFree())
+	require.Equal(t, items[0].SizeBytes, v2.CalculateEffectiveDownload(items[0].SizeBytes, items[0].DiscountLevel))
 	require.Equal(t, "124", items[1].ID)
 	require.Equal(t, v2.DiscountFree, items[1].DiscountLevel)
 	require.True(t, end.Equal(items[1].DiscountEndTime))
@@ -408,7 +418,7 @@ func TestSkyeySnowAmbiguousPromotion(t *testing.T) {
 			fmt.Fprint(w, skyeysnowSearch)
 			return
 		}
-		fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a><b>[FREE,直到 ?]</b></div>", 1))
+		fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a>"+skyeysnowToolbar+"<b>[FREE,直到 ?]</b></div>", 1))
 	})
 	items, err := site.Search(t.Context(), v2.SearchQuery{})
 	require.NoError(t, err)

@@ -187,7 +187,16 @@ func skyeysnowFreeUntil(doc *goquery.Document, now time.Time) (time.Time, error)
 	if meta.Length() == 0 {
 		return time.Time{}, v2.ErrParseError
 	}
-	label := strings.TrimSpace(meta.ChildrenFiltered("b").Text())
+	// The tracker toolbar also uses bold elements. Ignore only known
+	// linked controls, including the hidden toggle in the same element.
+	badges := meta.ChildrenFiltered("b").FilterFunction(func(_ int, b *goquery.Selection) bool {
+		switch strings.Join(strings.Fields(b.Text()), "") {
+		case "[HTTPS]", "[显示做种列表][隐藏做种列表]", "[搜索萌百][搜索字幕]":
+			return b.Find("a").Length() == 0
+		}
+		return true
+	})
+	label := strings.TrimSpace(badges.Text())
 	if label == "" {
 		return time.Time{}, nil
 	}
