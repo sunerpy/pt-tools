@@ -484,3 +484,20 @@ func TestToTorrentItemResponse_ZeroDiscountEndTime(t *testing.T) {
 
 	assert.Equal(t, int64(0), response.DiscountEndTime)
 }
+
+func TestToTorrentItemResponse_PromotionRatios(t *testing.T) {
+	for _, pair := range []*v2.PromotionRatios{nil, {Upload: 2.33, Download: 0}, {Upload: 2, Download: 0.3}, {Upload: 0, Download: 1}} {
+		item := v2.TorrentItem{PromotionRatios: pair}
+		data, err := json.Marshal(toTorrentItemResponse(item))
+		require.NoError(t, err)
+		var result map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &result))
+		if pair == nil {
+			require.NotContains(t, result, "promotionRatios")
+			continue
+		}
+		var values map[string]float64
+		require.NoError(t, json.Unmarshal(result["promotionRatios"], &values))
+		assert.Equal(t, map[string]float64{"upload": pair.Upload, "download": pair.Download}, values)
+	}
+}

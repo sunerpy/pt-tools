@@ -2,10 +2,12 @@ package definitions
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -359,6 +361,7 @@ func TestU2RatioDiscount(t *testing.T) {
 		{"2.00X", "1.00X", v2.Discount2xUp},
 		{"0.00X", "1.00X", v2.DiscountNone},
 		{"2.00X", "0.01X", v2.DiscountNone},
+		{"1.67X", "0.25X", v2.DiscountNone},
 		{"", "0.00X", v2.DiscountNone},
 		{"2.00X", "", v2.DiscountNone},
 	} {
@@ -369,7 +372,18 @@ func TestU2RatioDiscount(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, items, 4)
 			assert.Equal(t, tc.want, items[0].DiscountLevel)
+			assert.Nil(t, items[1].PromotionRatios)
+			pair := items[0].PromotionRatios
+			if tc.up == "" || tc.down == "" {
+				assert.Nil(t, pair)
+			} else {
+				require.NotNil(t, pair)
+				assert.Equal(t, tc.up, fmt.Sprintf("%.2fX", pair.Upload))
+				assert.Equal(t, tc.down, fmt.Sprintf("%.2fX", pair.Download))
+			}
+			assert.Equal(t, pair, items[0].Promotion(time.Now()).PromotionRatios)
 			doc := FixtureDoc(t, "u2_detail_ratio", `<table><tr><td class="rowhead">流量优惠</td><td>`+icon+`</td></tr></table>`)
+			assert.Equal(t, pair, parser.ParseAll(doc.Selection).PromotionRatios)
 			level, _ := parser.ParseDiscount(doc.Selection)
 			assert.Equal(t, tc.want, level)
 		})

@@ -1546,6 +1546,7 @@ export interface SearchTorrentItem {
   tags?: string[];
   isFree: boolean;
   discountLevel?: string;
+  promotionRatios?: { upload: number; download: number };
   discountEndTime?: number;
   /** 关键字搜索的 hasHR 只表示单种标记 */
   hasHR?: boolean;

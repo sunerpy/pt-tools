@@ -703,7 +703,8 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		}
 		if discountElem.Length() > 0 {
 			if d.Selectors.RatioDiscount && discountElem.First().Is("img.pro_custom") {
-				item.DiscountLevel = parseRatioDiscount(discountElem.First())
+				item.PromotionRatios = parseRatioDiscount(discountElem.First())
+				item.DiscountLevel = item.PromotionRatios.level()
 			} else {
 				item.DiscountLevel = parseDiscountFromElement(discountElem, d.Selectors.DiscountMapping)
 			}
@@ -2909,6 +2910,7 @@ func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ str
 		Title:           detailInfo.Title,
 		SizeBytes:       int64(detailInfo.SizeMB * 1024 * 1024),
 		DiscountLevel:   detailInfo.DiscountLevel,
+		PromotionRatios: detailInfo.PromotionRatios,
 		DiscountEndTime: detailInfo.DiscountEnd,
 		HasHR:           detailInfo.HasHR,
 		SourceSite:      d.getSiteID(),

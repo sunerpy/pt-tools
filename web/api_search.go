@@ -45,27 +45,28 @@ type MultiSiteSearchResponse struct {
 
 // TorrentItemResponse represents a torrent item in API response
 type TorrentItemResponse struct {
-	ID              string   `json:"id"`
-	URL             string   `json:"url,omitempty"`
-	Title           string   `json:"title"`
-	Subtitle        string   `json:"subtitle,omitempty"`
-	InfoHash        string   `json:"infoHash,omitempty"`
-	Magnet          string   `json:"magnet,omitempty"`
-	SizeBytes       int64    `json:"sizeBytes"`
-	Seeders         int      `json:"seeders"`
-	Leechers        int      `json:"leechers"`
-	Snatched        int      `json:"snatched,omitempty"`
-	UploadedAt      int64    `json:"uploadedAt,omitempty"`
-	Tags            []string `json:"tags,omitempty"`
-	SourceSite      string   `json:"sourceSite"`
-	DiscountLevel   string   `json:"discountLevel"`
-	DiscountEndTime int64    `json:"discountEndTime,omitempty"`
-	HasHR           bool     `json:"hasHR"`
-	HRSite          bool     `json:"hr_site"`
-	HRMarkOnly      bool     `json:"hr_mark_only"`
-	DownloadURL     string   `json:"downloadUrl,omitempty"`
-	Category        string   `json:"category,omitempty"`
-	IsFree          bool     `json:"isFree"`
+	ID              string              `json:"id"`
+	URL             string              `json:"url,omitempty"`
+	Title           string              `json:"title"`
+	Subtitle        string              `json:"subtitle,omitempty"`
+	InfoHash        string              `json:"infoHash,omitempty"`
+	Magnet          string              `json:"magnet,omitempty"`
+	SizeBytes       int64               `json:"sizeBytes"`
+	Seeders         int                 `json:"seeders"`
+	Leechers        int                 `json:"leechers"`
+	Snatched        int                 `json:"snatched,omitempty"`
+	UploadedAt      int64               `json:"uploadedAt,omitempty"`
+	Tags            []string            `json:"tags,omitempty"`
+	SourceSite      string              `json:"sourceSite"`
+	DiscountLevel   string              `json:"discountLevel"`
+	PromotionRatios *v2.PromotionRatios `json:"promotionRatios,omitempty"`
+	DiscountEndTime int64               `json:"discountEndTime,omitempty"`
+	HasHR           bool                `json:"hasHR"`
+	HRSite          bool                `json:"hr_site"`
+	HRMarkOnly      bool                `json:"hr_mark_only"`
+	DownloadURL     string              `json:"downloadUrl,omitempty"`
+	Category        string              `json:"category,omitempty"`
+	IsFree          bool                `json:"isFree"`
 	// Meta 是标题与副标题解析出的信息（分辨率、来源、平台、编码、HDR、制作组、中字、季集），页面按它筛选；没有标题时不带
 	Meta *meta.Meta `json:"meta,omitempty"`
 	// Block 是这个种子对所有条目拉黑了（关键字搜索里点的「不要」）；没拉黑时不带
@@ -298,6 +299,7 @@ func toTorrentItemResponse(item v2.TorrentItem) TorrentItemResponse {
 		Tags:            item.Tags,
 		SourceSite:      item.SourceSite,
 		DiscountLevel:   string(item.DiscountLevel),
+		PromotionRatios: item.PromotionRatios,
 		DiscountEndTime: discountEndTime,
 		HasHR:           item.HasHR,
 		DownloadURL:     item.DownloadURL,

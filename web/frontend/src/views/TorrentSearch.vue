@@ -955,11 +955,23 @@ function formatTime(timestamp?: number): string {
   return formatShortDateTime(timestamp * 1000);
 }
 
+const discountColumnWidth = computed(() =>
+  searchResults.value.some((item) => item.promotionRatios) ? 166 : 82,
+);
+
 function getDiscountTag(torrent: SearchTorrentItem): {
   text: string;
   type: "success" | "warning" | "danger" | "info";
 } {
   const level = (torrent.discountLevel || "").toUpperCase();
+
+  if (torrent.promotionRatios) {
+    const { upload, download } = torrent.promotionRatios;
+    return {
+      text: `↑${upload.toFixed(2)}× ↓${download.toFixed(2)}×`,
+      type: download === 0 ? "success" : download < 1 ? "warning" : "info",
+    };
+  }
 
   // Handle specific discount levels
   switch (level) {
@@ -2539,7 +2551,7 @@ onUnmounted(() => {
             <template #default="{ row }">{{ formatSize(row.sizeBytes) }}</template>
           </el-table-column>
 
-          <el-table-column label="优惠" width="82" align="center">
+          <el-table-column label="优惠" :width="discountColumnWidth" align="center">
             <template #default="{ row }">
               <PtStatusPill :tone="discountTone(row)" size="sm">
                 {{ getDiscountTag(row).text }}

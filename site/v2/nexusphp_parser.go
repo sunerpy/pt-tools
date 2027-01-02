@@ -71,11 +71,12 @@ func WithHRKeywords(keywords []string) NexusPHPParserOption {
 
 // TorrentDetailInfo 解析后的种子详情
 type TorrentDetailInfo struct {
-	TorrentID     string
-	Title         string
-	SizeMB        float64
-	DiscountLevel DiscountLevel
-	DiscountEnd   time.Time
+	TorrentID       string
+	Title           string
+	SizeMB          float64
+	DiscountLevel   DiscountLevel
+	PromotionRatios *PromotionRatios
+	DiscountEnd     time.Time
 	// DiscountErr 是读取优惠时遇到的问题：有优惠、结束时间元素也在，但值无法解析（只写字段名与错误类型）
 	DiscountErr string
 	HasHR       bool
@@ -268,17 +269,19 @@ func renderedPromotionAliases(level DiscountLevel) []string {
 }
 
 func (p *NexusPHPParser) ParseDiscount(doc *goquery.Selection) (DiscountLevel, time.Time) {
-	discount, endTime, _ := p.parseDiscount(doc)
+	discount, _, endTime, _ := p.parseDiscount(doc)
 	return discount, endTime
 }
 
 // parseDiscount 返回优惠级别、结束时间与读取问题。有优惠、结束时间元素的 title 非空却无法解析时，
 // 结束时间留空并返回诊断说明——不能悄悄当成「没有结束时间」。没有优惠时结束时间无关，不记问题。
-func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, time.Time, string) {
+func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, *PromotionRatios, time.Time, string) {
+	var ratios *PromotionRatios
 	discount := DiscountNone
 	doc.Find(p.config.DiscountSelector).EachWithBreak(func(_ int, el *goquery.Selection) bool {
 		if p.ratioDiscount && el.Is("img.pro_custom") {
-			discount = parseRatioDiscount(el)
+			ratios = parseRatioDiscount(el)
+			discount = ratios.level()
 			return false
 		}
 		class, exists := el.Attr("class")
@@ -296,16 +299,16 @@ func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, t
 
 	value := strings.TrimSpace(doc.Find(p.config.EndTimeSelector).First().AttrOr("title", ""))
 	if value == "" {
-		return discount, time.Time{}, ""
+		return discount, ratios, time.Time{}, ""
 	}
 	endTime, err := ParseTimeInCST(p.config.TimeLayout, value)
 	if err != nil {
 		if discount == DiscountNone {
-			return discount, time.Time{}, ""
+			return discount, ratios, time.Time{}, ""
 		}
-		return discount, time.Time{}, DiscountTimeParseNote("discountEndTime")
+		return discount, ratios, time.Time{}, DiscountTimeParseNote("discountEndTime")
 	}
-	return discount, endTime, ""
+	return discount, ratios, endTime, ""
 }
 
 func (p *NexusPHPParser) ParseHR(doc *goquery.Selection) bool {
@@ -360,18 +363,19 @@ func (p *NexusPHPParser) ParseExternalIDs(doc *goquery.Selection) (imdbID, douba
 
 func (p *NexusPHPParser) ParseAll(doc *goquery.Selection) *TorrentDetailInfo {
 	title, torrentID := p.ParseTitleAndID(doc)
-	discount, endTime, discountErr := p.parseDiscount(doc)
+	discount, ratios, endTime, discountErr := p.parseDiscount(doc)
 	imdbID, doubanID := p.ParseExternalIDs(doc)
 	return &TorrentDetailInfo{
-		TorrentID:     torrentID,
-		Title:         title,
-		SizeMB:        p.ParseSizeMB(doc),
-		DiscountLevel: discount,
-		DiscountEnd:   endTime,
-		DiscountErr:   discountErr,
-		HasHR:         p.ParseHR(doc),
-		IMDbID:        imdbID,
-		DoubanID:      doubanID,
+		TorrentID:       torrentID,
+		Title:           title,
+		SizeMB:          p.ParseSizeMB(doc),
+		DiscountLevel:   discount,
+		PromotionRatios: ratios,
+		DiscountEnd:     endTime,
+		DiscountErr:     discountErr,
+		HasHR:           p.ParseHR(doc),
+		IMDbID:          imdbID,
+		DoubanID:        doubanID,
 	}
 }
 
@@ -394,36 +398,46 @@ func WithParserTimeLayout(layout string) NexusPHPParserOption {
 
 var ratioLabel = regexp.MustCompile(`^[0-9]+[.][0-9]{2}X$`)
 
-// Use the download multiplier for billing. Preserve the upload bonus only
-// when the discount enum represents the exact combination.
-func parseRatioDiscount(icon *goquery.Selection) DiscountLevel {
+func parseRatioDiscount(icon *goquery.Selection) *PromotionRatios {
 	up := icon.Next()
 	down := up.Next().Next()
 	if !up.Is("img.arrowup") || !up.Next().Is("b") || !down.Is("img.arrowdown") || !down.Next().Is("b") {
+		return nil
+	}
+	u, d := strings.TrimSpace(up.Next().Text()), strings.TrimSpace(down.Next().Text())
+	if !ratioLabel.MatchString(u) || !ratioLabel.MatchString(d) {
+		return nil
+	}
+	upload, eu := strconv.ParseFloat(strings.TrimSuffix(u, "X"), 64)
+	download, ed := strconv.ParseFloat(strings.TrimSuffix(d, "X"), 64)
+	if eu != nil || ed != nil {
+		return nil
+	}
+	return &PromotionRatios{Upload: upload, Download: download}
+}
+
+// Keep the existing discount categories for filtering and older clients.
+func (r *PromotionRatios) level() DiscountLevel {
+	if r == nil {
 		return DiscountNone
 	}
-	u := strings.TrimSpace(up.Next().Text())
-	d := strings.TrimSpace(down.Next().Text())
-	if !ratioLabel.MatchString(u) {
-		return DiscountNone
-	}
-	switch d {
-	case "0.00X":
-		if u == "2.00X" {
+	switch r.Download {
+	case 0:
+		if r.Upload == 2 {
 			return Discount2xFree
 		}
 		return DiscountFree
-	case "0.30X":
+	case 0.30:
 		return DiscountPercent30
-	case "0.50X":
-		if u == "2.00X" {
+	case 0.50:
+		if r.Upload == 2 {
 			return Discount2x50
 		}
 		return DiscountPercent50
-	case "0.70X":
+	case 0.70:
 		return DiscountPercent70
-	case "1.00X":
-		if u == "2.00X" {
+	case 1:
+		if r.Upload == 2 {
 			return Discount2xUp
 		}
 	}
