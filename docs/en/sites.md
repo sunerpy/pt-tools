@@ -170,7 +170,7 @@
 | **IPTorrents** | IPTorrents (the site's own software) | Cookie (`uid`, `pass`)             | RSS, search, user info, class requirements          | ✅     | English site at iptorrents.com; site-wide H&R; no daily sign-in; see the note below                                  |
 | **Star-space** | FireFly (the site's own software)    | Cookie (`ffid`, `ff1`, `ff2`)      | RSS, search, user info, class requirements          | ✅     | Film, TV and music site at star-space.net; no daily sign-in, no H&R; see the note below                              |
 | **PigGo**      | PigGo (the site's own software)      | API key (access token)             | Search, user info                                   | ✅     | 猪猪 (piggo.me); moved to new software in 2026-11; see the note below                                                |
-| **SkyeySnow** | Discuz | Cookie | Search (timed freeleech via first post), user info | ✅ | www.skyey2.com (skyeysnow), skyeysnow.com (skyeysnowalt). Separate sessions per host. Enable one for routine searches (no daily sign-in) |
+| **SkyeySnow** | Discuz | Cookie | Search (freeleech with or without an expiry and 70% download via first post), user info | ✅ | www.skyey2.com (skyeysnow), skyeysnow.com (skyeysnowalt). Separate sessions per host. Enable one for routine searches (no daily sign-in) |
 | **TTG**        | TTG (the site's own software)        | Cookie                             | RSS, search, user info, sign-in, class requirements | ✅     | General tracker at totheglory.im; some torrents carry H&R; see the note below                                        |
 
 > [!NOTE]

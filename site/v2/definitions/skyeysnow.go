@@ -205,50 +205,72 @@ func skyeysnowTime(s string) int64 {
 }
 
 var errSkyeySnowPromotion = errors.New("skyeysnow: ambiguous promotion")
-var skyeysnowFreeRE = regexp.MustCompile(`\[FREE,直到\s+([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})\]`)
+var skyeysnowToggleSuffix = regexp.MustCompile(`\[显示做种列表\]\s*\[隐藏做种列表\]$`)
+var skyeysnowFreeRE = regexp.MustCompile(`^\[FREE,直到\s+([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})\]$`)
 
 // Only trust the first post's tracker metadata, never a title or reply.
 // The timestamp omits the year. Only December -> January implies rollover.
-func skyeysnowFreeUntil(doc *goquery.Document, now time.Time) (time.Time, error) {
+func skyeysnowPromotion(doc *goquery.Document, now time.Time) (v2.DiscountLevel, time.Time, error) {
 	if doc.Find("#um strong.vwmy").Length() == 0 {
-		return time.Time{}, v2.ErrSessionExpired
+		return v2.DiscountUnknown, time.Time{}, v2.ErrSessionExpired
 	}
 	meta := doc.Find("#postlist .pct").First().Find(".pi").FilterFunction(func(_ int, s *goquery.Selection) bool {
 		return s.Find("a[href*='download.php?id=']").Length() > 0
 	}).First()
 	if meta.Length() == 0 {
-		return time.Time{}, v2.ErrParseError
+		return v2.DiscountUnknown, time.Time{}, v2.ErrParseError
 	}
-	// The tracker toolbar also uses bold elements. Ignore only known
-	// linked controls, including the hidden toggle in the same element.
-	badges := meta.ChildrenFiltered("b").FilterFunction(func(_ int, b *goquery.Selection) bool {
-		switch strings.Join(strings.Fields(b.Text()), "") {
-		case "[HTTPS]", "[显示做种列表][隐藏做种列表]", "[搜索萌百][搜索字幕]":
-			return b.Find("a").Length() == 0
+	// A badge can share a bold element with the two seeder toggles.
+	// Strip only a verified pair of links, never arbitrary trailing text.
+	var label string
+	for _, b := range meta.ChildrenFiltered("b").EachIter() {
+		text := strings.TrimSpace(b.Text())
+		compact := strings.Join(strings.Fields(text), "")
+		links := b.Find("a")
+		switch compact {
+		case "[HTTPS]", "[搜索萌百][搜索字幕]":
+			if links.Length() > 0 {
+				continue
+			}
 		}
-		return true
-	})
-	label := strings.TrimSpace(badges.Text())
-	if label == "" {
-		return time.Time{}, nil
+		if links.Length() == 2 &&
+			strings.Trim(strings.TrimSpace(links.Eq(0).Text()), "[]") == "显示做种列表" &&
+			strings.Trim(strings.TrimSpace(links.Eq(1).Text()), "[]") == "隐藏做种列表" {
+			text = strings.TrimSpace(skyeysnowToggleSuffix.ReplaceAllString(text, ""))
+		}
+		if text == "" {
+			continue
+		}
+		if label != "" {
+			return v2.DiscountUnknown, time.Time{}, errSkyeySnowPromotion
+		}
+		label = text
 	}
-	matches := skyeysnowFreeRE.FindAllStringSubmatch(label, -1)
-	if len(matches) != 1 || strings.Count(strings.ToUpper(label), "FREE") != 1 {
-		return time.Time{}, errSkyeySnowPromotion
+	switch label {
+	case "":
+		return v2.DiscountNone, time.Time{}, nil
+	case "[FREE]":
+		return v2.DiscountFree, time.Time{}, nil
+	case "[70%下载]":
+		return v2.DiscountPercent70, time.Time{}, nil
+	}
+	match := skyeysnowFreeRE.FindStringSubmatch(label)
+	if match == nil {
+		return v2.DiscountUnknown, time.Time{}, errSkyeySnowPromotion
 	}
 	local := now.In(v2.CSTLocation)
 	year := local.Year()
-	if local.Month() == time.December && strings.HasPrefix(matches[0][1], "01-") {
+	if local.Month() == time.December && strings.HasPrefix(match[1], "01-") {
 		year++
 	}
-	end, err := v2.ParseTimeInCST("2006-01-02 15:04:05", strconv.Itoa(year)+"-"+matches[0][1])
+	end, err := v2.ParseTimeInCST("2006-01-02 15:04:05", strconv.Itoa(year)+"-"+match[1])
 	if err != nil || end.Sub(now) > 31*24*time.Hour {
-		return time.Time{}, errSkyeySnowPromotion
+		return v2.DiscountUnknown, time.Time{}, errSkyeySnowPromotion
 	}
 	if !end.After(now) {
-		return time.Time{}, nil
+		return v2.DiscountNone, time.Time{}, nil
 	}
-	return end, nil
+	return v2.DiscountFree, end, nil
 }
 
 // The list has no reliable promotion badge. Both modes read the first post
@@ -276,7 +298,7 @@ func (s *skyeysnowSite) Search(ctx context.Context, q v2.SearchQuery) ([]v2.Torr
 	}
 	results := items[:0]
 	for i, item := range items {
-		end, err := s.threadFreeUntil(detailCtx, item.ID)
+		level, end, err := s.threadPromotion(detailCtx, item.ID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -297,11 +319,16 @@ func (s *skyeysnowSite) Search(ctx context.Context, q v2.SearchQuery) ([]v2.Torr
 			}
 			item.DiscountLevel = v2.DiscountUnknown
 			item.DiscountErr = "skyeysnow: unavailable promotion metadata"
-		} else if !end.IsZero() {
-			item.DiscountLevel = v2.DiscountFree
+		} else {
+			if q.FreeOnly && level != v2.DiscountFree {
+				continue
+			}
+			item.DiscountLevel = level
 			item.DiscountEndTime = end.UTC()
-		} else if q.FreeOnly {
-			continue
+			if level == v2.DiscountFree && end.IsZero() {
+				// Current search result only. Never authorize automation as permanent freeleech.
+				item.DiscountValidity = v2.FreeUnknown
+			}
 		}
 		results = append(results, item)
 		if q.PageSize > 0 && len(results) >= q.PageSize {
@@ -311,19 +338,19 @@ func (s *skyeysnowSite) Search(ctx context.Context, q v2.SearchQuery) ([]v2.Torr
 	return results, nil
 }
 
-func (s *skyeysnowSite) threadFreeUntil(ctx context.Context, id string) (time.Time, error) {
+func (s *skyeysnowSite) threadPromotion(ctx context.Context, id string) (v2.DiscountLevel, time.Time, error) {
 	if err := s.GetRateLimiter().Wait(ctx); err != nil {
 		// Wait can reject a reservation before the deadline actually expires.
 		if _, ok := ctx.Deadline(); ok && ctx.Err() == nil {
-			return time.Time{}, context.DeadlineExceeded
+			return v2.DiscountUnknown, time.Time{}, context.DeadlineExceeded
 		}
-		return time.Time{}, err
+		return v2.DiscountUnknown, time.Time{}, err
 	}
 	detail, err := s.GetDriver().Execute(ctx, skyeysnowRequest{path: "/forum.php?mod=viewthread&tid=" + id})
 	if err != nil {
-		return time.Time{}, err
+		return v2.DiscountUnknown, time.Time{}, err
 	}
-	return skyeysnowFreeUntil(detail.doc, time.Now())
+	return skyeysnowPromotion(detail.doc, time.Now())
 }
 
 func (d *skyeysnowDriver) PrepareSearch(q v2.SearchQuery) (skyeysnowRequest, error) {

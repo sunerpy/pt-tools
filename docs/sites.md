@@ -170,7 +170,7 @@
 | **IPTorrents** | IPTorrents（站点自己写的程序） | Cookie（uid、pass）             | RSS、搜索、用户信息、等级要求       | ✅       | 英文站 iptorrents.com；整站 H&R；没有签到，见下方说明       |
 | **Star-space** | FireFly（站点自己写的程序）    | Cookie（ffid、ff1、ff2）        | RSS、搜索、用户信息、等级要求       | ✅       | 影视与音乐站 star-space.net；没有签到，没有 H&R，见下方说明 |
 | **PigGo**      | PigGo（站点自己写的程序）      | API Key（存取令牌）             | 搜索、用户信息                      | ✅       | 猪猪（piggo.me）；2026-11 换了新程序，见下方说明            |
-| **SkyeySnow** | Discuz | Cookie | 搜索（首帖限时免费识别）、用户信息 | ✅ | www.skyey2.com (skyeysnow), skyeysnow.com (skyeysnowalt). 两个入口分别同步登录态，日常搜索建议只启用一个（无需签到） |
+| **SkyeySnow** | Discuz | Cookie | 搜索（首帖免费、限时免费及 70% 下载）、用户信息 | ✅ | www.skyey2.com (skyeysnow), skyeysnow.com (skyeysnowalt). 两个入口分别同步登录态，日常搜索建议只启用一个（无需签到） |
 | **TTG**        | TTG（站点自己的程序）          | Cookie                          | RSS、搜索、用户信息、签到、等级要求 | ✅       | 综合站 totheglory.im；部分种子有 H&R，见下方说明            |
 
 > [!NOTE]

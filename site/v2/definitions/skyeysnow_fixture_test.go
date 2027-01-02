@@ -301,6 +301,14 @@ func TestSkyeySnowFreeUntil(t *testing.T) {
 		{"[FREE,直到 12-32 20:00:00]", false},
 		{"[FREE,直到 01-01 01:00:00][FREE,直到 01-02 01:00:00]", false},
 		{"2x优惠", false},
+		{"[FREE][70%下载]", false},
+		{"[FREE,直到 01-01 01:00:00][70%下载]", false},
+		{"[FREE][显示做种列表][隐藏做种列表]", false},
+		{`[FREE,直到 01-01 01:00:00]<a>[显示做种列表]</a> <a>[隐藏做种列表]</a>`, true},
+		{`[FREE]<a>[显示做种列表]</a><a>[隐藏做种列表]</a>[70%下载]`, false},
+		{"[70%下载][其他]", false},
+		{"[FREE]</b><b>[70%下载]", false},
+		{`[70%下载]<a>[显示做种列表]</a><a>[未知]</a>`, false},
 		{"[HTTPS]", false},
 		{`<a href="#">[未知优惠]</a>`, false},
 		{`<a href="#">[搜索字幕]</a>[优惠待确认]`, false},
@@ -309,7 +317,7 @@ func TestSkyeySnowFreeUntil(t *testing.T) {
 		html := `<div id="um"><strong class="vwmy">Demo</strong></div><div id="postlist"><div class="pct"><div class="pi"><a href="download.php?id=1">link</a><b>` + tc.label + `</b></div><p>[FREE,直到 01-01 01:00:00]</p></div></div>`
 		doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 		require.NoError(t, err)
-		end, err := skyeysnowFreeUntil(doc, now)
+		_, end, err := skyeysnowPromotion(doc, now)
 		if tc.valid || tc.label == "" || tc.label == "[FREE,直到 12-31 20:00:00]" {
 			require.NoError(t, err)
 		} else {
@@ -480,5 +488,54 @@ func TestSkyeySnowOriginIsolation(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, site.Close())
 		}
+	}
+}
+
+func TestSkyeySnowInlinePromotions(t *testing.T) {
+	_, tail, _ := strings.Cut(skyeysnowSearch, "</tr>")
+	row, _, _ := strings.Cut(tail, "</tbody></table></body>")
+	listing := strings.Replace(skyeysnowSearch, row, row+strings.Replace(row, "tid=123", "tid=124", 1)+strings.Replace(row, "tid=123", "tid=125", 1), 1)
+	for _, def := range []*v2.SiteDefinition{SkyeySnowDefinition, SkyeySnowAltDefinition} {
+		t.Run(def.ID, func(t *testing.T) {
+			site := skyeysnowFixtureFor(t, def, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/forum.php" {
+					t.Error("unexpected route")
+					return
+				}
+				switch r.URL.Query().Get("mod") {
+				case "torrents":
+					fmt.Fprint(w, listing)
+				case "viewthread":
+					badge := map[string]string{"123": "", "124": "[70%下载]", "125": "[FREE]"}[r.URL.Query().Get("tid")]
+					toolbar := strings.Replace(skyeysnowToolbar, "<b><span>", "<b>"+badge+"<span>", 1)
+					fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a>"+toolbar+"</div>", 1))
+				default:
+					t.Error("unexpected request")
+				}
+			})
+			site.(*skyeysnowSite).GetRateLimiter().SetLimit(1000)
+			items, err := site.Search(t.Context(), v2.SearchQuery{Keyword: "sample"})
+			require.NoError(t, err)
+			require.Len(t, items, 3)
+			for i, want := range []v2.DiscountLevel{v2.DiscountNone, v2.DiscountPercent70, v2.DiscountFree} {
+				it := items[i]
+				assert.Equal(t, want, it.DiscountLevel)
+				assert.Equal(t, def.ID, it.SourceSite)
+				assert.True(t, it.DiscountEndTime.IsZero())
+				assert.Empty(t, it.DiscountErr)
+				assert.Positive(t, it.SizeBytes)
+				assert.Equal(t, it.SizeBytes, v2.CalculateEffectiveUpload(it.SizeBytes, it.DiscountLevel))
+				assert.Equal(t, it.SizeBytes*[]int64{100, 70, 0}[i]/100, v2.CalculateEffectiveDownload(it.SizeBytes, it.DiscountLevel))
+			}
+			assert.True(t, items[2].IsFree())
+			assert.Nil(t, items[2].Promotion(time.Now()).EndsAt)
+			assert.Equal(t, v2.FreeUnknown, items[2].Promotion(time.Now()).Validity)
+			ranked := v2.NewRanker(v2.RankerConfig{}).Rank(items)
+			assert.Equal(t, []string{"125", "124", "123"}, []string{ranked[0].ID, ranked[1].ID, ranked[2].ID})
+			free, err := site.Search(t.Context(), v2.SearchQuery{FreeOnly: true})
+			require.NoError(t, err)
+			require.Len(t, free, 1)
+			require.Equal(t, "125", free[0].ID)
+		})
 	}
 }
