@@ -314,6 +314,7 @@ func (d *gtruDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
 	info.Seeding = int(gtruNumber(p.doc.Find("#activeseed").Text()))
 	info.Leeching = int(gtruNumber(p.doc.Find("#activeleech").Text()))
 	meta := p.doc.Find(".ud-profile-meta")
+	info.Rank = strings.TrimSpace(meta.Find("gt-rank[title]").First().AttrOr("title", ""))
 	info.JoinDate = gtruTime(meta.Find(".fa-calendar-o").Parent().Text())
 	info.LastAccess = gtruTime(meta.Find(".fa-clock-o").Parent().Text())
 	if info.Username == "" || !hasUp || !hasDown {

@@ -191,3 +191,18 @@ func TestGtruSearchWithoutGrid(t *testing.T) {
 		})
 	}
 }
+
+func TestGtruProfileRank(t *testing.T) {
+	for _, tc := range []struct{ name, tag, want string }{
+		{"title", `<span><gt-rank title=" Example Rank "></gt-rank></span>`, "Example Rank"},
+		{"missing", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			html := `<gt-rank title="Other"></gt-rank>` + strings.Replace(gtruUser, `<div class="ud-profile-meta">`, `<div class="ud-profile-meta">`+tc.tag, 1)
+			site := gtruFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, html) })
+			info, err := site.GetUserInfo(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info.Rank)
+		})
+	}
+}
