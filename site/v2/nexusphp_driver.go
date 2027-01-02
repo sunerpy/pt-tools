@@ -76,6 +76,9 @@ type SiteSelectors struct {
 	Snatched string `json:"snatched"`
 	// RatioDiscount enables pro_custom followed by explicit upload and download ratios.
 	RatioDiscount bool `json:"ratioDiscount,omitempty"`
+	// StrictPromotion marks ambiguous promotion data as unknown.
+	StrictPromotion bool `json:"strictPromotion,omitempty"`
+
 	// DiscountIcon selects the discount icon element
 	DiscountIcon string `json:"discountIcon"`
 	// DiscountMapping maps keywords to discount levels (optional, uses default if nil)
@@ -742,7 +745,7 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 			NoteDiscountTimeUnparsable(&item, "discountEndTime")
 		}
 
-		if d.Selectors.RatioDiscount && (item.DiscountErr != "" || item.DiscountLevel == DiscountUnknown || ambiguousPromotionIcons(s, discountElem)) {
+		if d.Selectors.StrictPromotion && (item.DiscountErr != "" || item.DiscountLevel == DiscountUnknown || ambiguousPromotionIcons(s, discountElem)) {
 			item.DiscountLevel = DiscountUnknown
 			item.DiscountValidity = FreeUnknown
 			item.PromotionRatios = nil

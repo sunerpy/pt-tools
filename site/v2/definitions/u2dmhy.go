@@ -173,8 +173,9 @@ var U2DMHYDefinition = &v2.SiteDefinition{
 		Leechers: "td.rowfollow:nth-child(7)",
 		Snatched: "td.rowfollow:nth-child(8)",
 		// 自定义促销按箭头后的上传、下载倍率识别。
-		RatioDiscount: true,
-		DiscountIcon:  "img.pro_custom, img.pro_free, img.pro_free2up, img.pro_2up, img.pro_50pctdown, img.pro_50pctdown2up, img.pro_30pctdown",
+		StrictPromotion: true,
+		RatioDiscount:   true,
+		DiscountIcon:    "img.pro_custom, img.pro_free, img.pro_free2up, img.pro_2up, img.pro_50pctdown, img.pro_50pctdown2up, img.pro_30pctdown",
 		// 促销剩余时间在名称子表内的 [剩余 <time title="...">]，用 <time> 而非 <span>；
 		// 限定在 table.torrentname 内，避免误取第 4 列的生存时间
 		DiscountEndTime: "table.torrentname time[title]",

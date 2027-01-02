@@ -95,11 +95,12 @@ type NexusPHPDetailParser interface {
 
 // NexusPHPParser 通用 NexusPHP 详情页解析器
 type NexusPHPParser struct {
-	ratioDiscount bool
-	config        NexusPHPParserConfig
-	sizeRegex     *regexp.Regexp
-	imdbRegex     *regexp.Regexp
-	doubanRegex   *regexp.Regexp
+	ratioDiscount   bool
+	strictPromotion bool
+	config          NexusPHPParserConfig
+	sizeRegex       *regexp.Regexp
+	imdbRegex       *regexp.Regexp
+	doubanRegex     *regexp.Regexp
 }
 
 // NewNexusPHPParser 创建通用解析器
@@ -165,6 +166,7 @@ func NewNexusPHPParserFromDefinition(def *SiteDefinition) *NexusPHPParser {
 	}
 
 	p := newNexusPHPParser(config)
+	p.strictPromotion = def.Selectors != nil && def.Selectors.StrictPromotion
 	p.ratioDiscount = def.Selectors != nil && def.Selectors.RatioDiscount
 	return p
 }
@@ -297,7 +299,7 @@ func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, *
 		return true
 	})
 
-	if p.ratioDiscount {
+	if p.strictPromotion {
 		icons := doc.Find(p.config.DiscountSelector)
 		if icons.Length() > 1 || discount == DiscountUnknown || (icons.Length() > 0 && discount == DiscountNone && ratios == nil) {
 			return DiscountUnknown, nil, time.Time{}, "unverified promotion"
@@ -309,7 +311,7 @@ func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, *
 	}
 	endTime, err := ParseTimeInCST(p.config.TimeLayout, value)
 	if err != nil {
-		if p.ratioDiscount {
+		if p.strictPromotion {
 			return DiscountUnknown, nil, time.Time{}, DiscountTimeParseNote("discountEndTime")
 		}
 		if discount == DiscountNone {

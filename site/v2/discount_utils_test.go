@@ -7,6 +7,36 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestCustomBillingRatios(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		item     TorrentItem
+		up, down int64
+	}{
+		{"unknown", TorrentItem{DiscountLevel: DiscountUnknown}, -1, -1},
+		{"free", TorrentItem{DiscountLevel: DiscountFree, PromotionRatios: &PromotionRatios{Upload: 2.33, Download: 0}}, 233, 0},
+		{"discount", TorrentItem{DiscountLevel: DiscountPercent30, PromotionRatios: &PromotionRatios{Upload: 2, Download: 0.3}}, 200, 30},
+		{"custom", TorrentItem{PromotionRatios: &PromotionRatios{Upload: 0, Download: 0.29}}, 0, 29},
+		{"standard", TorrentItem{DiscountLevel: Discount2x50}, 200, 50},
+		{"expired", TorrentItem{DiscountEndTime: now, PromotionRatios: &PromotionRatios{Upload: 2.33, Download: 0}}, 100, 100},
+		{"invalid", TorrentItem{DiscountErr: "invalid time", DiscountLevel: DiscountFree}, 100, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rates := tc.item.BillingRatios(now)
+			up, down := rates.EstimateTraffic(100, 100)
+			assert.Equal(t, tc.up, up)
+			assert.Equal(t, tc.down, down)
+			assert.InDelta(t, float64(100+tc.up)/float64(100+tc.down)-1, rates.RatioImpact(100, 100, 100, 1), 1e-10)
+		})
+	}
+	rates := PromotionRatios{Upload: 2, Download: 0.3}
+	up, down := rates.EstimateTraffic(250, 1000)
+	assert.EqualValues(t, 500, up)
+	assert.EqualValues(t, 300, down)
+	assert.EqualValues(t, int64(1<<63-1), billedBytes(1<<62, 2.33))
+}
+
 func TestCanDownloadInTime(t *testing.T) {
 	now := time.Now()
 
@@ -269,35 +299,6 @@ func TestSuggestBestDiscount_Cov5(t *testing.T) {
 // ---------------------------------------------------------------------------
 // hddolby Search error + getOrRefreshDetailCache array fallback
 // ---------------------------------------------------------------------------
-
-func TestCustomBillingRatios(t *testing.T) {
-	now := time.Now()
-	for _, tc := range []struct {
-		name     string
-		item     TorrentItem
-		up, down int64
-	}{
-		{"free", TorrentItem{DiscountLevel: DiscountFree, PromotionRatios: &PromotionRatios{Upload: 2.33, Download: 0}}, 233, 0},
-		{"discount", TorrentItem{DiscountLevel: DiscountPercent30, PromotionRatios: &PromotionRatios{Upload: 2, Download: 0.3}}, 200, 30},
-		{"custom", TorrentItem{PromotionRatios: &PromotionRatios{Upload: 0, Download: 0.29}}, 0, 29},
-		{"standard", TorrentItem{DiscountLevel: Discount2x50}, 200, 50},
-		{"expired", TorrentItem{DiscountEndTime: now, PromotionRatios: &PromotionRatios{Upload: 2.33, Download: 0}}, 100, 100},
-		{"invalid", TorrentItem{DiscountErr: "invalid time", DiscountLevel: DiscountFree}, 100, 100},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rates := tc.item.BillingRatios(now)
-			up, down := rates.EstimateTraffic(100, 100)
-			assert.Equal(t, tc.up, up)
-			assert.Equal(t, tc.down, down)
-			assert.InDelta(t, float64(100+tc.up)/float64(100+tc.down)-1, rates.RatioImpact(100, 100, 100, 1), 1e-10)
-		})
-	}
-	rates := PromotionRatios{Upload: 2, Download: 0.3}
-	up, down := rates.EstimateTraffic(250, 1000)
-	assert.EqualValues(t, 500, up)
-	assert.EqualValues(t, 300, down)
-	assert.EqualValues(t, int64(1<<63-1), billedBytes(1<<62, 2.33))
-}
 
 func TestCustomSearchRanking(t *testing.T) {
 	ranked := NewRanker(RankerConfig{}).Rank([]TorrentItem{
