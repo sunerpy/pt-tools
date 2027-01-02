@@ -188,6 +188,7 @@ var KeluDefinition = &v2.SiteDefinition{
 		Leechers: "td.rowfollow:nth-child(7)",
 		Snatched: "td.rowfollow:nth-child(8)",
 		// 实测抓取到 pro_free / pro_50pctdown / pro_50pctdown2up，其余为 NexusPHP 通用促销图标类名
+		StrictPromotion:    true,
 		DiscountIcon:       "img.pro_free, img.pro_free2up, img.pro_2up, img.pro_50pctdown, img.pro_50pctdown2up, img.pro_30pctdown",
 		DownloadLink:       "a[href*='download.php']",
 		Category:           "td.rowfollow:nth-child(1) img[alt]",
