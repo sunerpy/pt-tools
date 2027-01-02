@@ -1547,6 +1547,8 @@ export interface SearchTorrentItem {
   isFree: boolean;
   discountLevel?: string;
   discountEndTime?: number;
+  /** 站点活动截止时间（Unix 秒），仅展示，不作为单种免费期限。 */
+  campaignEndAt?: number;
   /** 关键字搜索的 hasHR 只表示单种标记 */
   hasHR?: boolean;
   hr_site?: boolean;

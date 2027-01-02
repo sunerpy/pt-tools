@@ -83,6 +83,7 @@ import {
   type SiteFilterSelection,
   visibleSiteCategories,
 } from "@/utils/siteFilters";
+import { useIntervalFn } from "@vueuse/core";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { routeLocationKey, routerKey } from "vue-router";
@@ -950,6 +951,17 @@ function formatSize(bytes: number): string {
 }
 
 /** 发布时间：全站统一的短格式（今年省掉年份、不带秒），与任务列表、暂停任务这些页一致 */
+const campaignClock = ref(Date.now());
+useIntervalFn(() => {
+  campaignClock.value = Date.now();
+}, 10000);
+
+function showCampaign(item: SearchTorrentItem) {
+  return (
+    item.isFree && !item.discountEndTime && (item.campaignEndAt ?? 0) * 1000 > campaignClock.value
+  );
+}
+
 function formatTime(timestamp?: number): string {
   if (!timestamp) return "-";
   return formatShortDateTime(timestamp * 1000);
@@ -2490,6 +2502,7 @@ onUnmounted(() => {
                 <div
                   v-if="
                     row.block ||
+                    showCampaign(row) ||
                     row.category ||
                     isReadOnlyColaPT(row) ||
                     keywordHRLabel(row) ||
@@ -2515,6 +2528,7 @@ onUnmounted(() => {
                   <PtTag v-for="t in parsedTags(row.meta)" :key="`m-${t.label}`" :tone="t.tone">
                     {{ t.label }}
                   </PtTag>
+                  <PtTag v-if="showCampaign(row)">活动至 {{ formatTime(row.campaignEndAt) }}</PtTag>
                   <PtTag v-if="row.category">{{ row.category }}</PtTag>
                   <PtTag v-for="tag in row.tags || []" :key="tag">{{ tag }}</PtTag>
                   <PtStatusPill
@@ -2761,6 +2775,7 @@ onUnmounted(() => {
               <PtTag v-for="t in parsedTags(torrent.meta)" :key="`m-${t.label}`" :tone="t.tone">
                 {{ t.label }}
               </PtTag>
+              <PtTag v-if="showCampaign(torrent)">活动至 {{ formatTime(torrent.campaignEndAt) }}</PtTag>
               <PtTag v-if="torrent.category">{{ torrent.category }}</PtTag>
               <span>{{ formatSize(torrent.sizeBytes) }}</span>
               <span class="card-peers">
