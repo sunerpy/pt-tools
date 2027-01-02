@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -199,37 +200,73 @@ func skyeysnowFreeUntil(doc *goquery.Document, now time.Time) (time.Time, error)
 	return end, nil
 }
 
-// Search rows do not contain the promotion. Only explicit FreeOnly searches
-// read thread pages, sequentially and under the same site's rate limiter.
+// The list has no reliable promotion badge. Both modes read the first post
+// under the site's rate limit. Keep time for returning ordinary search rows.
 func (s *skyeysnowSite) Search(ctx context.Context, q v2.SearchQuery) ([]v2.TorrentItem, error) {
 	items, err := s.BaseSite.Search(ctx, q)
-	if err != nil || !q.FreeOnly {
+	if err != nil || len(items) == 0 {
 		return items, err
 	}
-	free := items[:0]
-	for _, item := range items {
-		if err := s.GetRateLimiter().Wait(ctx); err != nil {
-			return nil, err
+	detailCtx := ctx
+	if !q.FreeOnly {
+		if q.PageSize > 0 && q.PageSize < len(items) {
+			items = items[:q.PageSize]
 		}
-		detail, err := s.GetDriver().Execute(ctx, skyeysnowRequest{path: "/forum.php?mod=viewthread&tid=" + item.ID})
+		deadline := time.Now().Add(30 * time.Second)
+		if until, ok := ctx.Deadline(); ok {
+			reserve := min(time.Second, time.Until(until)/10)
+			if until.Add(-reserve).Before(deadline) {
+				deadline = until.Add(-reserve)
+			}
+		}
+		var cancel context.CancelFunc
+		detailCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	results := items[:0]
+	for i, item := range items {
+		end, err := s.threadFreeUntil(detailCtx, item.ID)
 		if err != nil {
-			return nil, err
-		}
-		end, err := skyeysnowFreeUntil(detail.doc, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		if end.IsZero() {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if !q.FreeOnly && (detailCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
+				for j := i; j < len(items); j++ {
+					items[j].DiscountErr = "skyeysnow: detail timeout"
+				}
+				return items, nil
+			}
+			if q.FreeOnly || (!errors.Is(err, v2.ErrParseError) && !errors.Is(err, v2.ErrTorrentNotFound)) {
+				return nil, err
+			}
+			item.DiscountErr = "skyeysnow: unavailable promotion metadata"
+		} else if !end.IsZero() {
+			item.DiscountLevel = v2.DiscountFree
+			item.DiscountEndTime = end.UTC()
+		} else if q.FreeOnly {
 			continue
 		}
-		item.DiscountLevel = v2.DiscountFree
-		item.DiscountEndTime = end
-		free = append(free, item)
-		if q.PageSize > 0 && len(free) >= q.PageSize {
+		results = append(results, item)
+		if q.PageSize > 0 && len(results) >= q.PageSize {
 			break
 		}
 	}
-	return free, nil
+	return results, nil
+}
+
+func (s *skyeysnowSite) threadFreeUntil(ctx context.Context, id string) (time.Time, error) {
+	if err := s.GetRateLimiter().Wait(ctx); err != nil {
+		// Wait can reject a reservation before the deadline actually expires.
+		if _, ok := ctx.Deadline(); ok && ctx.Err() == nil {
+			return time.Time{}, context.DeadlineExceeded
+		}
+		return time.Time{}, err
+	}
+	detail, err := s.GetDriver().Execute(ctx, skyeysnowRequest{path: "/forum.php?mod=viewthread&tid=" + id})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return skyeysnowFreeUntil(detail.doc, time.Now())
 }
 
 func (d *skyeysnowDriver) PrepareSearch(q v2.SearchQuery) (skyeysnowRequest, error) {

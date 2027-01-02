@@ -43,6 +43,11 @@ func skyeysnowFixture(t *testing.T, handler http.HandlerFunc) v2.Site {
 func testSkyeySnowSearch(t *testing.T) {
 	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/forum.php", r.URL.Path)
+		if r.URL.Query().Get("mod") == "viewthread" {
+			assert.Equal(t, "123", r.URL.Query().Get("tid"))
+			fmt.Fprint(w, skyeysnowDetail)
+			return
+		}
 		assert.Equal(t, "torrents", r.URL.Query().Get("mod"))
 		assert.Equal(t, "A & B", r.URL.Query().Get("search"))
 		assert.Equal(t, "2", r.URL.Query().Get("page"))
@@ -236,7 +241,13 @@ func TestSkyeySnowProfilePointsUnit(t *testing.T) {
 
 func TestSkyeySnowNegativePeers(t *testing.T) {
 	html := strings.NewReplacer(">1</td>", ">-2</td>", ">3</td>", ">-1</td>").Replace(skyeysnowSearch)
-	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, html) })
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("mod") == "viewthread" {
+			fmt.Fprint(w, skyeysnowDetail)
+			return
+		}
+		fmt.Fprint(w, html)
+	})
 	items, err := site.Search(t.Context(), v2.SearchQuery{})
 	require.NoError(t, err)
 	require.Len(t, items, 1)
@@ -288,4 +299,90 @@ func TestSkyeySnowFreeUntil(t *testing.T) {
 			require.Equal(t, 2*time.Hour, end.Sub(now))
 		}
 	}
+}
+
+func TestSkyeySnowOrdinaryPromotions(t *testing.T) {
+	end := time.Now().In(v2.CSTLocation).Add(time.Hour).Truncate(time.Second)
+	_, tail, _ := strings.Cut(skyeysnowSearch, "</tr>")
+	row, _, _ := strings.Cut(tail, "</tbody></table></body>")
+	listing := strings.Replace(skyeysnowSearch, row, row+strings.Replace(row, "tid=123", "tid=124", 1), 1)
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/forum.php", r.URL.Path)
+		switch r.URL.Query().Get("mod") {
+		case "torrents":
+			fmt.Fprint(w, listing)
+		case "viewthread":
+			switch r.URL.Query().Get("tid") {
+			case "123":
+				fmt.Fprint(w, skyeysnowDetail)
+			case "124":
+				fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a><b>[FREE,直到 "+end.Format("01-02 15:04:05")+"]</b></div>", 1))
+			default:
+				t.Error("unknown thread")
+			}
+		default:
+			t.Error("unexpected request")
+		}
+	})
+	items, err := site.Search(t.Context(), v2.SearchQuery{Keyword: "sample"})
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	require.Equal(t, "123", items[0].ID)
+	require.Empty(t, items[0].DiscountErr)
+	require.Equal(t, v2.DiscountNone, items[0].DiscountLevel)
+	require.Equal(t, "124", items[1].ID)
+	require.Equal(t, v2.DiscountFree, items[1].DiscountLevel)
+	require.True(t, end.Equal(items[1].DiscountEndTime))
+	require.Zero(t, v2.CalculateEffectiveDownload(items[1].SizeBytes, items[1].DiscountLevel))
+	require.Equal(t, items[1].SizeBytes, v2.CalculateEffectiveUpload(items[1].SizeBytes, items[1].DiscountLevel))
+	require.Equal(t, "124", v2.NewRanker(v2.RankerConfig{}).Rank(items)[0].ID)
+}
+
+func TestSkyeySnowOrdinaryDetailErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   error
+	}{
+		{"missing", 404, nil}, {"malformed", 200, nil}, {"login", 403, v2.ErrInvalidCredentials}, {"throttled", 429, v2.ErrRateLimited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("mod") == "torrents" {
+					fmt.Fprint(w, skyeysnowSearch)
+					return
+				}
+				assert.Equal(t, "/forum.php?mod=viewthread&tid=123", r.URL.RequestURI())
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, "<div id='um'><strong class='vwmy'>Demo</strong></div>")
+			})
+			items, err := site.Search(t.Context(), v2.SearchQuery{})
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, items, 1)
+			require.NotEmpty(t, items[0].DiscountErr)
+			require.False(t, items[0].IsFree())
+		})
+	}
+}
+
+func TestSkyeySnowOrdinaryDetailBudget(t *testing.T) {
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "torrents", r.URL.Query().Get("mod"))
+		fmt.Fprint(w, skyeysnowSearch)
+	})
+	// Leave a single token for the list. The next reservation is beyond the deadline.
+	limiter := site.(*skyeysnowSite).GetRateLimiter()
+	limiter.SetLimit(0.001)
+	limiter.SetBurst(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	items, err := site.Search(ctx, v2.SearchQuery{})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NotEmpty(t, items[0].DiscountErr)
+	require.False(t, items[0].IsFree())
 }
