@@ -108,10 +108,12 @@ func (d *NexusPHPDriver) attendU2(ctx context.Context, solver AttendanceSolver) 
 		fields.Set(key, value)
 	}
 	var names, values, options []string
+	invalidChoice := false
 	form.Find("input[type=submit][name]").Each(func(_ int, button *goquery.Selection) {
 		name := button.AttrOr("name", "")
 		value := button.AttrOr("value", "")
-		if name == "" || value == "" {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(value) == "" {
+			invalidChoice = true
 			return
 		}
 		names = append(names, name)
@@ -123,7 +125,7 @@ func (d *NexusPHPDriver) attendU2(ctx context.Context, solver AttendanceSolver) 
 		options = append(options, label)
 	})
 	pictures := form.Find("img[src]")
-	if len(options) < 2 || len(options) > 12 || pictures.Length() != 1 {
+	if invalidChoice || len(options) < 2 || len(options) > 12 || pictures.Length() != 1 {
 		return AttendResult{}, fmt.Errorf("%w: U2 题图或作品选项无法确认", ErrAttendanceChallengeFailed)
 	}
 	img, err := d.u2Image(ctx, pictures.AttrOr("src", ""))

@@ -675,3 +675,16 @@ func TestU2ImageAttendance(t *testing.T) {
 		})
 	}
 }
+
+func TestU2BlankChoiceStopsBeforeRecognition(t *testing.T) {
+	img := base64.StdEncoding.EncodeToString(testCaptchaPNG(t))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		fmt.Fprintf(w, `<form><input name="req" value="a"><input name="hash" value="b"><input name="form" value="c"><input name="_csrf" value="d"><img src="data:image/png;base64,%s"><input type="submit" name="first" value=""><input type="submit" name="second" value="作品甲"><input type="submit" name="third" value="作品乙"></form>`, img)
+	}))
+	defer srv.Close()
+	solver := &fakeSolver{captchas: []string{"1"}}
+	_, err := challengeDriver(srv.URL, ChallengeU2Image).Attend(WithAttendanceSolver(t.Context(), solver))
+	require.ErrorIs(t, err, ErrAttendanceChallengeFailed)
+	require.Empty(t, solver.images)
+}

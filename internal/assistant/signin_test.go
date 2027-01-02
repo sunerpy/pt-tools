@@ -159,3 +159,18 @@ func TestRenderCaptcha(t *testing.T) {
 		assert.True(t, ok, "字符 %c 没有字形", r)
 	}
 }
+
+func TestReadCaptchaU2Composite(t *testing.T) {
+	e := newEnv(t)
+	e.llm.push(reply{text: "0"})
+	got, err := e.svc.ReadCaptcha(t.Context(), "vision-model", CaptchaRequest{
+		Image: renderCaptcha("AB"), MIME: "image/png", Options: []string{"作品甲", "作品乙"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "0", got)
+	calls := e.llm.requests()
+	require.Len(t, calls, 1)
+	for _, part := range []string{"上下或左右", "圆点所在画面", "返回 0", "1. 作品甲", "2. 作品乙"} {
+		assert.Contains(t, calls[0].Raw, part)
+	}
+}
