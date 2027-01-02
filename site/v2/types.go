@@ -451,7 +451,7 @@ func (t TorrentItem) PromotionUnknown() bool {
 	}
 	if t.DiscountErr != "" {
 		switch t.SourceSite {
-		case "u2dmhy", "kelu", "gtru", "skyeysnow":
+		case "u2dmhy", "kelu", "gtru", "skyeysnow", "skyeysnowalt":
 			return true
 		}
 	}
