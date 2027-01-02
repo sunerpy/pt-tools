@@ -205,21 +205,27 @@ var gtruRemaining = regexp.MustCompile(`^([0-9]{1,5})h:([0-5]?[0-9])m left$`)
 
 // The listing gives a relative countdown, not a permanent discount.
 // Anchor it to the start of the request so network latency cannot extend it.
-func gtruFreeUntil(row *goquery.Selection, start time.Time) time.Time {
+func gtruFreeUntil(row *goquery.Selection, start time.Time) (time.Time, bool) {
 	badge := row.Find("span.dc-grid-card-fl")
+	if badge.Length() == 0 {
+		return time.Time{}, row.Find(".dc-grid-ribbon-fl").Length() == 0
+	}
+	if badge.Length() == 1 && strings.EqualFold(strings.TrimSpace(badge.Text()), "expired") {
+		return time.Time{}, true
+	}
 	if badge.Length() != 1 || !strings.HasPrefix(badge.AttrOr("title", ""), "Freeleech ") || start.IsZero() {
-		return time.Time{}
+		return time.Time{}, false
 	}
 	m := gtruRemaining.FindStringSubmatch(strings.TrimSpace(badge.Text()))
 	if m == nil {
-		return time.Time{}
+		return time.Time{}, false
 	}
 	hours, _ := strconv.Atoi(m[1])
 	minutes, _ := strconv.Atoi(m[2])
 	if hours == 0 && minutes == 0 {
-		return time.Time{}
+		return time.Time{}, true
 	}
-	return start.Add(time.Duration(hours*60+minutes) * time.Minute)
+	return start.Add(time.Duration(hours*60+minutes) * time.Minute), true
 }
 
 func (d *gtruDriver) ParseSearch(r gtruResponse) ([]v2.TorrentItem, error) {
@@ -248,7 +254,10 @@ func (d *gtruDriver) ParseSearch(r gtruResponse) ([]v2.TorrentItem, error) {
 		}
 		item := v2.TorrentItem{ID: id, Title: title, SourceSite: "gtru", URL: d.base.Scheme + "://" + d.base.Host + "/details.php?id=" + id,
 			DownloadURL: "/api/site/gtru/torrent/" + id + "/download", DiscountLevel: v2.DiscountNone}
-		if end := gtruFreeUntil(row, r.requestedAt); end.After(time.Now()) {
+		if end, known := gtruFreeUntil(row, r.requestedAt); !known {
+			item.DiscountLevel = v2.DiscountUnknown
+			item.DiscountErr = "invalid freeleech countdown"
+		} else if end.After(time.Now()) {
 			item.DiscountLevel = v2.DiscountFree
 			item.DiscountEndTime = end
 		}

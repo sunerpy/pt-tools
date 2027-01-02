@@ -484,3 +484,21 @@ func TestToTorrentItemResponse_ZeroDiscountEndTime(t *testing.T) {
 
 	assert.Equal(t, int64(0), response.DiscountEndTime)
 }
+
+func TestUnknownPromotionResponse(t *testing.T) {
+	item := v2.TorrentItem{SourceSite: "gtru", SizeBytes: 1024, DiscountLevel: v2.DiscountUnknown, DiscountErr: "detail timeout"}
+	data, err := json.Marshal(toTorrentItemResponse(item))
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(data, &got))
+	assert.Equal(t, "UNKNOWN", got["discountLevel"])
+	assert.Equal(t, false, got["isFree"])
+	assert.EqualValues(t, 1024, got["sizeBytes"])
+	assert.NotContains(t, got, "estimatedUploadBytes")
+	assert.NotContains(t, got, "estimatedDownloadBytes")
+	assert.NotContains(t, string(data), "detail timeout")
+	item.DiscountLevel = v2.DiscountFree
+	cached := toTorrentItemResponse(item)
+	assert.False(t, cached.IsFree)
+	assert.Equal(t, "UNKNOWN", cached.DiscountLevel)
+}

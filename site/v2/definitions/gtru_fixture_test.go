@@ -222,6 +222,7 @@ func TestGtruFreeleech(t *testing.T) {
 				`<span class="dc-grid-card-fl" title="Freeleech - expired">expired</span>`,
 				`<span class="dc-grid-card-fl" title="Freeleech - 0h:00m left">0h:00m left</span>`,
 				`<span class="dc-grid-card-fl" title="Freeleech - unknown">2h:90m left</span>`,
+				`<span class="dc-grid-ribbon-fl">Freeleech</span>`,
 			} {
 				fmt.Fprintf(w, `<article class="dc-grid-card"><a class="dc-grid-card-title" href="/details.php?id=%d">Freeleech demo</a>%s</article>`, n+1, badge)
 			}
@@ -233,7 +234,7 @@ func TestGtruFreeleech(t *testing.T) {
 		if only {
 			require.Len(t, items, 1)
 		} else {
-			require.Len(t, items, 5)
+			require.Len(t, items, 6)
 		}
 		require.Equal(t, "1", items[0].ID)
 		require.Equal(t, v2.DiscountFree, items[0].DiscountLevel)
@@ -242,6 +243,12 @@ func TestGtruFreeleech(t *testing.T) {
 		require.False(t, end.Before(start.Add(123*time.Minute)))
 		require.False(t, end.After(time.Now().Add(123*time.Minute)))
 		for _, item := range items[1:] {
+			if item.ID == "5" || item.ID == "6" {
+				require.Equal(t, v2.DiscountUnknown, item.DiscountLevel)
+				require.NotEmpty(t, item.DiscountErr)
+				require.False(t, item.IsFree())
+				continue
+			}
 			require.Equal(t, v2.DiscountNone, item.DiscountLevel)
 		}
 	}

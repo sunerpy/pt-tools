@@ -963,6 +963,8 @@ function getDiscountTag(torrent: SearchTorrentItem): {
 
   // Handle specific discount levels
   switch (level) {
+    case "UNKNOWN":
+      return { text: "优惠未知", type: "warning" };
     case "2XFREE":
     case "_2X_FREE":
       return { text: "2xFree", type: "success" };
