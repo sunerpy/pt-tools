@@ -116,8 +116,9 @@ func (r *Ranker) score(item TorrentItem, ratios PromotionRatios) float64 {
 	}
 
 	// Discount bonus (proportional to discount level)
-	discountBonus := r.config.FreeBonus * (1 - ratios.Download)
-	score += discountBonus
+	if ratios.Download >= 0 {
+		score += r.config.FreeBonus * (1 - ratios.Download)
+	}
 
 	// Site reliability bonus
 	if reliability, ok := r.config.SiteReliability[item.SourceSite]; ok {

@@ -269,3 +269,35 @@ it("计费排序使用数值，保留零值并将缺少预估的旧缓存排在�
   await vi.waitFor(() => expect(cards()[0]).toContain("剧集丙"));
   expect(cards()[2]).toContain("电影甲");
 });
+
+it.each([true, false])("详情优惠未知保留大小并独立标记 (mobile=%s)", async (mobile) => {
+  if (mobile) mobileViewport();
+  const rows = [
+    { ...item("1", "待核对", "HD", false), discountLevel: "UNKNOWN" },
+    { ...item("2", "已核对", "HD", false), discountLevel: "NONE" },
+    { ...item("3", "已减免", "HD", true), discountLevel: "FREE" },
+  ].map((row) => ({ ...row, sourceSite: "u2dmhy" }));
+  sessionStorage.setItem(
+    "pt-tools-search-cache",
+    JSON.stringify({
+      keyword: "测试",
+      results: rows,
+      siteResultCounts: { u2dmhy: 3 },
+      errors: [],
+      searchTime: 120,
+      totalResults: 3,
+      selectedSites: [],
+      categoryFilters: {},
+      timestamp: Date.now(),
+    }),
+  );
+  view = mountView((await import("./TorrentSearch.vue")).default);
+  const row = (title: string) =>
+    [...document.querySelectorAll(mobile ? ".pt-rowcard" : ".el-table__row")].find((el) =>
+      el.textContent?.includes(title),
+    )?.textContent;
+  await vi.waitFor(() => expect(row("待核对")).toContain("优惠未知"));
+  expect(row("待核对")).not.toMatch(/普通|Free|预计计费/);
+  expect(row("已核对")).toContain("普通");
+  expect(row("已减免")).toContain("Free");
+});

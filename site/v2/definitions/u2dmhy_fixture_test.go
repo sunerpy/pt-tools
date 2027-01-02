@@ -326,7 +326,7 @@ func TestU2PromotionDetailLevels(t *testing.T) {
 		{"pro_free", v2.DiscountFree}, {"pro_free2up", v2.Discount2xFree},
 		{"pro_50pctdown2up", v2.Discount2x50}, {"pro_50pctdown", v2.DiscountPercent50},
 		{"pro_30pctdown", v2.DiscountPercent30}, {"pro_2up", v2.Discount2xUp},
-		{"pro_unknown", v2.DiscountNone},
+		{"pro_unknown", v2.DiscountUnknown},
 	} {
 		t.Run(tc.icon, func(t *testing.T) {
 			doc := FixtureDoc(t, "u2dmhy_offer", `<table><tr><td class="rowhead">流量優惠</td><td><img class="`+tc.icon+`"></td></tr></table>`)
@@ -362,8 +362,8 @@ func TestU2RatioDiscount(t *testing.T) {
 		{"0.00X", "1.00X", v2.DiscountNone},
 		{"2.00X", "0.01X", v2.DiscountNone},
 		{"1.67X", "0.25X", v2.DiscountNone},
-		{"", "0.00X", v2.DiscountNone},
-		{"2.00X", "", v2.DiscountNone},
+		{"", "0.00X", v2.DiscountUnknown},
+		{"2.00X", "", v2.DiscountUnknown},
 	} {
 		t.Run(tc.up+"_"+tc.down, func(t *testing.T) {
 			icon := `<img class="pro_custom"> <img class="arrowup"><b>` + tc.up + `</b> <img class="arrowdown"><b>` + tc.down + `</b>`
@@ -376,6 +376,11 @@ func TestU2RatioDiscount(t *testing.T) {
 			pair := items[0].PromotionRatios
 			if tc.up == "" || tc.down == "" {
 				assert.Nil(t, pair)
+				assert.NotEmpty(t, items[0].DiscountErr)
+				up, down := items[0].BillingRatios(time.Now()).EstimateTraffic(100, 100)
+				assert.Equal(t, v2.UnknownTrafficBytes, up)
+				assert.Equal(t, v2.UnknownTrafficBytes, down)
+				assert.False(t, items[0].IsFree())
 			} else {
 				require.NotNil(t, pair)
 				assert.Equal(t, tc.up, fmt.Sprintf("%.2fX", pair.Upload))

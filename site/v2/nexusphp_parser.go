@@ -297,12 +297,21 @@ func (p *NexusPHPParser) parseDiscount(doc *goquery.Selection) (DiscountLevel, *
 		return true
 	})
 
+	if p.ratioDiscount {
+		icons := doc.Find(p.config.DiscountSelector)
+		if icons.Length() > 1 || discount == DiscountUnknown || (icons.Length() > 0 && discount == DiscountNone && ratios == nil) {
+			return DiscountUnknown, nil, time.Time{}, "unverified promotion"
+		}
+	}
 	value := strings.TrimSpace(doc.Find(p.config.EndTimeSelector).First().AttrOr("title", ""))
 	if value == "" {
 		return discount, ratios, time.Time{}, ""
 	}
 	endTime, err := ParseTimeInCST(p.config.TimeLayout, value)
 	if err != nil {
+		if p.ratioDiscount {
+			return DiscountUnknown, nil, time.Time{}, DiscountTimeParseNote("discountEndTime")
+		}
 		if discount == DiscountNone {
 			return discount, ratios, time.Time{}, ""
 		}
@@ -419,7 +428,7 @@ func parseRatioDiscount(icon *goquery.Selection) *PromotionRatios {
 // Keep the existing discount categories for filtering and older clients.
 func (r *PromotionRatios) level() DiscountLevel {
 	if r == nil {
-		return DiscountNone
+		return DiscountUnknown
 	}
 	switch r.Download {
 	case 0:

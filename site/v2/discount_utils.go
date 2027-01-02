@@ -30,6 +30,10 @@ type DownloadFeasibility struct {
 // Returns DownloadFeasibility with detailed information
 func CanDownloadInTime(sizeBytes, downloadSpeedBps int64, discountLevel DiscountLevel, discountEndTime time.Time) DownloadFeasibility {
 	result := DownloadFeasibility{}
+	if discountLevel == DiscountUnknown {
+		result.EffectiveSize = UnknownTrafficBytes
+		return result
+	}
 
 	// If no discount or permanent discount, always feasible
 	if discountLevel == DiscountNone {
@@ -93,9 +97,15 @@ func EstimateDownloadTime(sizeBytes, downloadSpeedBps int64) time.Duration {
 	return time.Duration(seconds * float64(time.Second))
 }
 
+// UnknownTrafficBytes is an unavailable estimate, distinct from freeleech.
+const UnknownTrafficBytes int64 = -1
+
 // BillingRatios resolves both sides together. An explicit zero is meaningful.
 // Expired or unreadable promotions get no credit in search estimates.
 func (t TorrentItem) BillingRatios(at time.Time) PromotionRatios {
+	if t.PromotionUnknown() {
+		return PromotionRatios{Upload: -1, Download: -1}
+	}
 	if t.DiscountErr != "" || (!t.DiscountEndTime.IsZero() && !t.DiscountEndTime.After(at)) {
 		return PromotionRatios{Upload: 1, Download: 1}
 	}
@@ -129,28 +139,40 @@ func billedBytes(size int64, multiplier float64) int64 {
 
 // EstimateTraffic scales the actual expected payload in each direction.
 func (r PromotionRatios) EstimateTraffic(uploadBytes, downloadBytes int64) (upload, download int64) {
+	if r.Upload < 0 || r.Download < 0 {
+		return UnknownTrafficBytes, UnknownTrafficBytes
+	}
 	return billedBytes(uploadBytes, r.Upload), billedBytes(downloadBytes, r.Download)
 }
 
 // CalculateEffectiveDownload calculates the effective download size based on discount
 func CalculateEffectiveDownload(sizeBytes int64, discountLevel DiscountLevel) int64 {
+	if discountLevel == DiscountUnknown {
+		return UnknownTrafficBytes
+	}
 	return billedBytes(sizeBytes, discountLevel.GetDownloadRatio())
 }
 
 // CalculateEffectiveUpload calculates the effective upload size based on discount
 func CalculateEffectiveUpload(sizeBytes int64, discountLevel DiscountLevel) int64 {
+	if discountLevel == DiscountUnknown {
+		return UnknownTrafficBytes
+	}
 	return billedBytes(sizeBytes, discountLevel.GetUploadRatio())
 }
 
 // CalculateRatioImpact calculates the ratio impact of downloading a torrent
 // Returns the change in ratio (positive = ratio increases, negative = ratio decreases)
 func CalculateRatioImpact(currentUploaded, currentDownloaded, torrentSize int64, discountLevel DiscountLevel, expectedUploadRatio float64) float64 {
+	if discountLevel == DiscountUnknown {
+		return 0
+	}
 	return discountLevel.billingRatios().RatioImpact(currentUploaded, currentDownloaded, torrentSize, expectedUploadRatio)
 }
 
 // RatioImpact accepts the expected raw upload as a fraction of the torrent size.
 func (r PromotionRatios) RatioImpact(currentUploaded, currentDownloaded, torrentSize int64, expectedUploadRatio float64) float64 {
-	if currentDownloaded == 0 && currentUploaded == 0 {
+	if r.Upload < 0 || r.Download < 0 || (currentDownloaded == 0 && currentUploaded == 0) {
 		return 0
 	}
 
@@ -197,6 +219,8 @@ func SuggestBestDiscount(currentDiscount DiscountLevel, discountEndTime time.Tim
 // Higher priority = better discount
 func DiscountPriority(level DiscountLevel) int {
 	switch level {
+	case DiscountUnknown:
+		return -1
 	case Discount2xFree:
 		return 100 // Best: free download + 2x upload
 	case DiscountFree:

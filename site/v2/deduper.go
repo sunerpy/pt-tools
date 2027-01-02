@@ -59,7 +59,10 @@ func (d *Deduper) mergeDuplicates(items []TorrentItem) TorrentItem {
 		now := time.Now()
 		for i := 1; i < len(items); i++ {
 			a, b := items[i].BillingRatios(now), items[winner].BillingRatios(now)
-			if a.Download < b.Download || (a.Download == b.Download && a.Upload > b.Upload) {
+			if a.Download < 0 {
+				continue
+			}
+			if b.Download < 0 || a.Download < b.Download || (a.Download == b.Download && a.Upload > b.Upload) {
 				winner = i
 			}
 		}
