@@ -293,6 +293,18 @@ func testKeluUserInfo(t *testing.T) {
 
 // --- Standalone Tests ---
 
+func TestKeluDomainMigration(t *testing.T) {
+	def := getKeluDef(t)
+	require.Equal(t, []string{"https://our.kelu.ovh/"}, def.URLs)
+	require.Equal(t, []string{"https://our.kelu.one/"}, def.LegacyURLs)
+	resolver := v2.NewTrackerResolver()
+	for _, host := range []string{"our.kelu.ovh", "our.kelu.one"} {
+		id, ok := resolver.Resolve("https://" + host + "/announce.php")
+		require.True(t, ok, host)
+		assert.Equal(t, "kelu", id)
+	}
+}
+
 func TestKelu_Fixtures_NoSecrets(t *testing.T) {
 	fixtures := map[string]string{
 		"search":          keluSearchFixture,
@@ -305,5 +317,27 @@ func TestKelu_Fixtures_NoSecrets(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			RequireNoSecrets(t, name, data)
 		})
+	}
+}
+
+func TestKeluUnknownPromotion(t *testing.T) {
+	def := getKeluDef(t)
+	driver := v2.NewNexusPHPDriver(v2.NexusPHPDriverConfig{BaseURL: "https://our.kelu.ovh/", Selectors: def.Selectors})
+	driver.SetSiteDefinition(def)
+	for _, badge := range []string{"pro_unrecognized", "pro_free pro_50pctdown"} {
+		html := strings.Replace(keluSearchFixture, "pro_50pctdown", badge, 1)
+		items, err := driver.ParseSearch(v2.NexusPHPResponse{Document: FixtureDoc(t, "kelu_uncertain", html)})
+		require.NoError(t, err)
+		require.Len(t, items, 3)
+		require.Equal(t, v2.DiscountUnknown, items[0].DiscountLevel)
+		require.NotEmpty(t, items[0].DiscountErr)
+		require.False(t, items[0].IsFree())
+		require.Equal(t, v2.DiscountFree, items[1].DiscountLevel)
+	}
+	parser := v2.NewNexusPHPParserFromDefinition(def)
+	for _, html := range []string{strings.Replace(keluDetailFixture, "class='free'", "class='unverified'", 1), strings.Replace(keluDetailFixture, "</h1>", `<font><span title="bad">?</span></font></h1>`, 1)} {
+		info := parser.ParseAll(FixtureDoc(t, "kelu_unknown", html).Selection)
+		require.Equal(t, v2.DiscountUnknown, info.DiscountLevel)
+		require.NotEmpty(t, info.DiscountErr)
 	}
 }

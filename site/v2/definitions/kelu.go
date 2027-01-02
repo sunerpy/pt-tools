@@ -4,7 +4,7 @@ import (
 	v2 "github.com/sunerpy/pt-tools/site/v2"
 )
 
-// KeluDefinition 描述 Kelu（our.kelu.one）站点（issue #861）。
+// KeluDefinition 描述 Kelu（our.kelu.ovh）站点（issue #861）。
 //
 // 架构为新版 NexusPHP（CHD/scenetorrents 分类图标皮肤，页头「[签到已得N, 补签卡: M]」），
 // 详情页保留 input[name='torrent_name'] / input[name='detail_torrent_id'] 隐藏域，
@@ -22,11 +22,12 @@ import (
 var KeluDefinition = &v2.SiteDefinition{
 	ID:             "kelu",
 	Name:           "Kelu",
-	Aka:            []string{"our.kelu.one"},
+	Aka:            []string{"our.kelu.ovh", "our.kelu.one"},
 	Description:    "成人内容 PT 站点",
 	Schema:         v2.SchemaNexusPHP,
-	URLs:           []string{"https://our.kelu.one/"},
-	FaviconURL:     "https://our.kelu.one/favicon.ico",
+	URLs:           []string{"https://our.kelu.ovh/"},
+	LegacyURLs:     []string{"https://our.kelu.one/"},
+	FaviconURL:     "https://our.kelu.ovh/favicon.ico",
 	AuthMethod:     v2.AuthMethodCookie,
 	TimezoneOffset: "+0800",
 	RateLimit:      0.5,
@@ -50,7 +51,7 @@ var KeluDefinition = &v2.SiteDefinition{
 			},
 		},
 		Selectors: map[string]v2.FieldSelector{
-			// info_block 里的用户链接是绝对地址（https://our.kelu.one/userdetails.php?id=...）
+			// info_block 里的用户链接是绝对地址（https://our.kelu.ovh/userdetails.php?id=...）
 			"id": {
 				Selector: []string{
 					"#info_block a[href*='userdetails.php']",
@@ -187,6 +188,7 @@ var KeluDefinition = &v2.SiteDefinition{
 		Leechers: "td.rowfollow:nth-child(7)",
 		Snatched: "td.rowfollow:nth-child(8)",
 		// 实测抓取到 pro_free / pro_50pctdown / pro_50pctdown2up，其余为 NexusPHP 通用促销图标类名
+		StrictPromotion:    true,
 		DiscountIcon:       "img.pro_free, img.pro_free2up, img.pro_2up, img.pro_50pctdown, img.pro_50pctdown2up, img.pro_30pctdown",
 		DownloadLink:       "a[href*='download.php']",
 		Category:           "td.rowfollow:nth-child(1) img[alt]",

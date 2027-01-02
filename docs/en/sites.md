@@ -72,7 +72,7 @@
 | **杏坛**              | Cookie  | RSS, search, user info                         | ✅     | XingTan (xingtan.one; books and courses; the bonus points are called 杏仁值; issue #880)                                  |
 | **HDKylin**           | Cookie  | RSS, search, user info                         | ✅     | 麒麟 (www.hdkyl.in; issue #881)                                                                                           |
 | **OshenPT**           | Cookie  | RSS, search, user info                         | ✅     | www.oshen.win (issue #882)                                                                                                |
-| **Kelu**              | Cookie  | RSS, search, user info                         | ✅     | our.kelu.one (adult content; H&R works as on 库非; issue #861)                                                            |
+| **Kelu**              | Cookie  | RSS, search, user info                         | ✅     | our.kelu.ovh (adult content; H&R works as on 库非; issue #861)                                                            |
 | **HDWinG**            | Cookie  | RSS, search, user info, class requirements     | ✅     | HDChina relaunched (hdwing.org; no H&R; no automatic sign-in yet; issue #910)                                             |
 | **葡萄**              | Cookie  | RSS, search, user info, class requirements     | ✅     | PuTao, the SJTU campus tracker (pt.sjtu.edu.cn; no H&R in its rules; free torrents show no end time; issue #931)          |
 | **烧包**              | Cookie  | RSS, search, user info, class requirements     | ✅     | PTSBao (ptsbao.club; newer NexusPHP; no sign that H&R is turned on; no automatic sign-in yet; issue #995)                 |

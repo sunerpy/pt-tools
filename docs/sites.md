@@ -72,7 +72,7 @@
 | **杏坛**              | Cookie   | RSS、搜索、用户信息            | ✅       | xingtan.one（书籍、课程资源，魔力值叫「杏仁值」，issue #880）                |
 | **HDKylin**           | Cookie   | RSS、搜索、用户信息            | ✅       | 麒麟（www.hdkyl.in，issue #881）                                             |
 | **OshenPT**           | Cookie   | RSS、搜索、用户信息            | ✅       | www.oshen.win（issue #882）                                                  |
-| **Kelu**              | Cookie   | RSS、搜索、用户信息            | ✅       | our.kelu.one（成人内容；H&R 情况同库非，issue #861）                         |
+| **Kelu**              | Cookie   | RSS、搜索、用户信息            | ✅       | our.kelu.ovh（成人内容；H&R 情况同库非，issue #861）                         |
 | **HDWinG**            | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | HDChina 重开（hdwing.org，没有 H&R，暂不支持自动签到，issue #910）           |
 | **葡萄**              | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | 上海交大 PT（pt.sjtu.edu.cn，规则里没有 H&R，免费不写结束时间，issue #931）  |
 | **烧包**              | Cookie   | RSS、搜索、用户信息、等级要求  | ✅       | ptsbao.club（新版 NexusPHP，没有看到开启 H&R，暂不支持自动签到，issue #995） |
