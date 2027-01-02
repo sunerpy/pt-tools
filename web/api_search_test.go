@@ -33,9 +33,11 @@ func TestUnknownPromotionResponse(t *testing.T) {
 			assert.NotContains(t, got, "estimatedDownloadBytes")
 			assert.NotContains(t, string(data), "detail timeout")
 			item.DiscountLevel = v2.DiscountFree
+			item.DiscountEndTime = time.Now().Add(time.Hour)
 			cached := toTorrentItemResponse(item)
 			assert.False(t, cached.IsFree)
 			assert.Equal(t, "UNKNOWN", cached.DiscountLevel)
+			assert.Zero(t, cached.DiscountEndTime)
 		})
 	}
 }
