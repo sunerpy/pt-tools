@@ -28,6 +28,10 @@ type DownloadFeasibility struct {
 // Returns DownloadFeasibility with detailed information
 func CanDownloadInTime(sizeBytes, downloadSpeedBps int64, discountLevel DiscountLevel, discountEndTime time.Time) DownloadFeasibility {
 	result := DownloadFeasibility{}
+	if discountLevel == DiscountUnknown {
+		result.EffectiveSize = UnknownTrafficBytes
+		return result
+	}
 
 	// If no discount or permanent discount, always feasible
 	if discountLevel == DiscountNone {
@@ -91,20 +95,29 @@ func EstimateDownloadTime(sizeBytes, downloadSpeedBps int64) time.Duration {
 	return time.Duration(seconds * float64(time.Second))
 }
 
+// UnknownTrafficBytes distinguishes unavailable estimates from zero-byte freeleech.
+const UnknownTrafficBytes int64 = -1
+
 // CalculateEffectiveDownload calculates the effective download size based on discount
 func CalculateEffectiveDownload(sizeBytes int64, discountLevel DiscountLevel) int64 {
+	if discountLevel == DiscountUnknown {
+		return UnknownTrafficBytes
+	}
 	return int64(float64(sizeBytes) * discountLevel.GetDownloadRatio())
 }
 
 // CalculateEffectiveUpload calculates the effective upload size based on discount
 func CalculateEffectiveUpload(sizeBytes int64, discountLevel DiscountLevel) int64 {
+	if discountLevel == DiscountUnknown {
+		return UnknownTrafficBytes
+	}
 	return int64(float64(sizeBytes) * discountLevel.GetUploadRatio())
 }
 
 // CalculateRatioImpact calculates the ratio impact of downloading a torrent
 // Returns the change in ratio (positive = ratio increases, negative = ratio decreases)
 func CalculateRatioImpact(currentUploaded, currentDownloaded, torrentSize int64, discountLevel DiscountLevel, expectedUploadRatio float64) float64 {
-	if currentDownloaded == 0 && currentUploaded == 0 {
+	if discountLevel == DiscountUnknown || (currentDownloaded == 0 && currentUploaded == 0) {
 		return 0
 	}
 
@@ -151,6 +164,8 @@ func SuggestBestDiscount(currentDiscount DiscountLevel, discountEndTime time.Tim
 // Higher priority = better discount
 func DiscountPriority(level DiscountLevel) int {
 	switch level {
+	case DiscountUnknown:
+		return -1
 	case Discount2xFree:
 		return 100 // Best: free download + 2x upload
 	case DiscountFree:

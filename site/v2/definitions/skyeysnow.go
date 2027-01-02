@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -170,6 +171,7 @@ func skyeysnowTime(s string) int64 {
 	return 0
 }
 
+var errSkyeySnowPromotion = errors.New("skyeysnow: ambiguous promotion")
 var skyeysnowFreeRE = regexp.MustCompile(`\[FREE,直到\s+([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})\]`)
 
 // Only trust the first post's tracker metadata, never a title or reply.
@@ -184,9 +186,13 @@ func skyeysnowFreeUntil(doc *goquery.Document, now time.Time) (time.Time, error)
 	if meta.Length() == 0 {
 		return time.Time{}, v2.ErrParseError
 	}
-	matches := skyeysnowFreeRE.FindAllStringSubmatch(meta.ChildrenFiltered("b").Text(), -1)
-	if len(matches) != 1 {
+	label := strings.TrimSpace(meta.ChildrenFiltered("b").Text())
+	if label == "" {
 		return time.Time{}, nil
+	}
+	matches := skyeysnowFreeRE.FindAllStringSubmatch(label, -1)
+	if len(matches) != 1 || strings.Count(strings.ToUpper(label), "FREE") != 1 {
+		return time.Time{}, errSkyeySnowPromotion
 	}
 	local := now.In(v2.CSTLocation)
 	year := local.Year()
@@ -194,7 +200,10 @@ func skyeysnowFreeUntil(doc *goquery.Document, now time.Time) (time.Time, error)
 		year++
 	}
 	end, err := v2.ParseTimeInCST("2006-01-02 15:04:05", strconv.Itoa(year)+"-"+matches[0][1])
-	if err != nil || !end.After(now) || end.Sub(now) > 31*24*time.Hour {
+	if err != nil || end.Sub(now) > 31*24*time.Hour {
+		return time.Time{}, errSkyeySnowPromotion
+	}
+	if !end.After(now) {
 		return time.Time{}, nil
 	}
 	return end, nil
@@ -230,15 +239,21 @@ func (s *skyeysnowSite) Search(ctx context.Context, q v2.SearchQuery) ([]v2.Torr
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if !q.FreeOnly && (detailCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
+			if q.FreeOnly && errors.Is(err, errSkyeySnowPromotion) {
+				continue
+			}
+			var timeout net.Error
+			if !q.FreeOnly && (detailCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())) {
 				for j := i; j < len(items); j++ {
+					items[j].DiscountLevel = v2.DiscountUnknown
 					items[j].DiscountErr = "skyeysnow: detail timeout"
 				}
 				return items, nil
 			}
-			if q.FreeOnly || (!errors.Is(err, v2.ErrParseError) && !errors.Is(err, v2.ErrTorrentNotFound)) {
+			if q.FreeOnly || (!errors.Is(err, v2.ErrParseError) && !errors.Is(err, v2.ErrTorrentNotFound) && !errors.Is(err, errSkyeySnowPromotion)) {
 				return nil, err
 			}
+			item.DiscountLevel = v2.DiscountUnknown
 			item.DiscountErr = "skyeysnow: unavailable promotion metadata"
 		} else if !end.IsZero() {
 			item.DiscountLevel = v2.DiscountFree

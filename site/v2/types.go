@@ -202,6 +202,8 @@ func (s Schema) DefaultAuthMethod() AuthMethod {
 type DiscountLevel string
 
 const (
+	// DiscountUnknown means the promotion could not be verified.
+	DiscountUnknown DiscountLevel = "UNKNOWN"
 	// DiscountNone represents no discount (normal download/upload counting)
 	DiscountNone DiscountLevel = "NONE"
 	// DiscountFree represents free download (0% download counting)
@@ -269,6 +271,10 @@ func (t *TorrentItem) Promotion(verifiedAt time.Time) PromotionSnapshot {
 	if !t.DiscountEndTime.IsZero() {
 		end := t.DiscountEndTime.UTC()
 		s.EndsAt = &end
+	}
+	if t.DiscountLevel == DiscountUnknown {
+		s.Validity = FreeUnknown
+		return s
 	}
 	if !IsFreeTorrent(t.DiscountLevel) {
 		s.Validity = FreeNotFree
@@ -441,7 +447,7 @@ func (t *TorrentItem) IsFree() bool {
 
 // IsDiscountActive returns true if the discount is still active
 func (t *TorrentItem) IsDiscountActive() bool {
-	if t.DiscountLevel == DiscountNone {
+	if t.DiscountLevel == DiscountNone || t.DiscountLevel == DiscountUnknown {
 		return false
 	}
 	if t.DiscountEndTime.IsZero() {

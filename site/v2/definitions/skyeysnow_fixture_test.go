@@ -293,7 +293,11 @@ func TestSkyeySnowFreeUntil(t *testing.T) {
 		doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 		require.NoError(t, err)
 		end, err := skyeysnowFreeUntil(doc, now)
-		require.NoError(t, err)
+		if tc.valid || tc.label == "" || tc.label == "[FREE,直到 12-31 20:00:00]" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, errSkyeySnowPromotion)
+		}
 		require.Equal(t, tc.valid, !end.IsZero(), tc.label)
 		if tc.valid {
 			require.Equal(t, 2*time.Hour, end.Sub(now))
@@ -363,7 +367,7 @@ func TestSkyeySnowOrdinaryDetailErrors(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Len(t, items, 1)
-			require.NotEmpty(t, items[0].DiscountErr)
+			checkSkyeySnowUnknown(t, items[0])
 			require.False(t, items[0].IsFree())
 		})
 	}
@@ -383,6 +387,34 @@ func TestSkyeySnowOrdinaryDetailBudget(t *testing.T) {
 	items, err := site.Search(ctx, v2.SearchQuery{})
 	require.NoError(t, err)
 	require.Len(t, items, 1)
-	require.NotEmpty(t, items[0].DiscountErr)
+	checkSkyeySnowUnknown(t, items[0])
 	require.False(t, items[0].IsFree())
+}
+
+func checkSkyeySnowUnknown(t *testing.T, item v2.TorrentItem) {
+	t.Helper()
+	require.NotEmpty(t, item.DiscountErr)
+	require.Equal(t, v2.DiscountUnknown, item.DiscountLevel)
+	require.False(t, item.IsDiscountActive())
+	require.Equal(t, v2.FreeUnknown, item.Promotion(time.Now()).Validity)
+	require.Equal(t, v2.UnknownTrafficBytes, v2.CalculateEffectiveDownload(item.SizeBytes, item.DiscountLevel))
+	require.Equal(t, v2.UnknownTrafficBytes, v2.CalculateEffectiveUpload(item.SizeBytes, item.DiscountLevel))
+	require.False(t, v2.CanDownloadInTimeSimple(item.SizeBytes, 1024, item.DiscountLevel, time.Time{}))
+}
+
+func TestSkyeySnowAmbiguousPromotion(t *testing.T) {
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("mod") == "torrents" {
+			fmt.Fprint(w, skyeysnowSearch)
+			return
+		}
+		fmt.Fprint(w, strings.Replace(skyeysnowDetail, "</a></div>", "</a><b>[FREE,直到 ?]</b></div>", 1))
+	})
+	items, err := site.Search(t.Context(), v2.SearchQuery{})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	checkSkyeySnowUnknown(t, items[0])
+	items, err = site.Search(t.Context(), v2.SearchQuery{FreeOnly: true})
+	require.NoError(t, err)
+	require.Empty(t, items)
 }
