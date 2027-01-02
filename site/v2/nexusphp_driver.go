@@ -627,6 +627,8 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		}
 	}
 
+	siteID := d.getSiteID()
+	campaignEnd := listCampaignEnd(res.Document, siteID, time.Now())
 	var items []TorrentItem
 
 	res.Document.Find(d.Selectors.TableRows).Each(func(i int, s *goquery.Selection) {
@@ -766,6 +768,11 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 		// Check for H&R
 		hrElem := s.Find(d.Selectors.HRIcon)
 		item.HasHR = hrElem.Length() > 0
+
+		if campaignEnd != 0 && item.DiscountLevel == DiscountFree && item.DiscountEndTime.IsZero() &&
+			!endTimeUnparsable && endTimeElem.Length() == 0 && matchesListCampaign(siteID, s, discountElem) {
+			item.CampaignEndAt = campaignEnd
+		}
 
 		items = append(items, item)
 	})

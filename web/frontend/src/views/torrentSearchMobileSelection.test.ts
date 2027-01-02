@@ -204,6 +204,27 @@ describe("移动端：筛选之后按当前结果修剪已选", () => {
   });
 });
 
+it.each([true, false])("公告只提示有效活动，单种时间优先 mobile=%s", async (mobile) => {
+  if (mobile) mobileViewport();
+  const now = Math.floor(Date.now() / 1000);
+  const results = [
+    { ...item("1", "甲", "", true), campaignEndAt: now + 3600 },
+    { ...item("2", "乙", "", true), campaignEndAt: now - 1 },
+    { ...item("3", "丙", "", false), campaignEndAt: now + 3600 },
+    { ...item("4", "丁", "", true), campaignEndAt: now + 3600, discountEndTime: now + 600 },
+  ];
+  sessionStorage.setItem(
+    "pt-tools-search-cache",
+    JSON.stringify({
+      keyword: "测试", results, siteResultCounts: { mteam: 4 }, errors: [], searchTime: 120,
+      totalResults: 4, selectedSites: [], categoryFilters: {}, timestamp: Date.now(),
+    }),
+  );
+  view = mountView((await import("./TorrentSearch.vue")).default);
+  await vi.waitFor(() => expect(document.body.textContent?.match(/活动至/g)).toHaveLength(1));
+  expect(api.batchPush).not.toHaveBeenCalled();
+});
+
 describe("批量推送的免费期提示（#1062）", () => {
   it("只选免费种子也要在确认前提示到期风险，并指出批量等免费入口", async () => {
     await mountWithResults();

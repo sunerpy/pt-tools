@@ -68,6 +68,8 @@ type TorrentItemResponse struct {
 	IsFree          bool     `json:"isFree"`
 	// Meta 是标题与副标题解析出的信息（分辨率、来源、平台、编码、HDR、制作组、中字、季集），页面按它筛选；没有标题时不带
 	Meta *meta.Meta `json:"meta,omitempty"`
+	// CampaignEndAt is informational only; never substitute it for DiscountEndTime.
+	CampaignEndAt int64 `json:"campaignEndAt,omitempty"`
 	// Block 是这个种子对所有条目拉黑了（关键字搜索里点的「不要」）；没拉黑时不带
 	Block *SearchBlockResponse `json:"block,omitempty"`
 }
@@ -247,10 +249,14 @@ func (s *Server) apiSearchCacheStats(w http.ResponseWriter, r *http.Request) {
 // Helper functions
 
 func toMultiSiteSearchResponse(result *v2.MultiSiteSearchResult) MultiSiteSearchResponse {
+	now := time.Now().Unix()
 	policies := internal.HRPolicies(nil)
 	items := make([]TorrentItemResponse, len(result.Items))
 	for i, item := range result.Items {
 		items[i] = toTorrentItemResponse(item)
+		if item.IsFree() && item.DiscountEndTime.IsZero() && item.CampaignEndAt > now {
+			items[i].CampaignEndAt = item.CampaignEndAt
+		}
 		p := policies(item.SourceSite)
 		items[i].HRSite, items[i].HRMarkOnly = p.SiteWide, p.MarkOnly
 	}

@@ -416,6 +416,8 @@ type TorrentItem struct {
 	DiscountErr string `json:"discountErr,omitempty"`
 	// FetchedAt 是底层数据实际取得的时间（缓存命中时是缓存刷新的时间）；为零时调用方按调用时间算
 	FetchedAt time.Time `json:"fetchedAt,omitempty"`
+	// CampaignEndAt is the list announcement's Unix deadline, for display only.
+	CampaignEndAt int64 `json:"campaignEndAt,omitempty"`
 	// HasHR indicates if the torrent has H&R requirements
 	HasHR bool `json:"hasHR,omitempty"`
 	// DownloadURL is the direct download URL

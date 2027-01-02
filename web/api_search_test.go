@@ -197,6 +197,24 @@ func TestApiMultiSiteSearch(t *testing.T) {
 	assert.Equal(t, 2, response.TotalResults)
 }
 
+func TestSearchCampaignEndIsDisplayOnly(t *testing.T) {
+	now := time.Now()
+	end := now.Add(time.Hour).Unix()
+	item := v2.TorrentItem{SourceSite: "ourbits", DiscountLevel: v2.DiscountFree, CampaignEndAt: end}
+	expired, individual, half := item, item, item
+	expired.CampaignEndAt = now.Add(-time.Minute).Unix()
+	individual.DiscountEndTime = now.Add(time.Minute)
+	half.DiscountLevel = v2.DiscountPercent50
+	got := toMultiSiteSearchResponse(&v2.MultiSiteSearchResult{Items: []v2.TorrentItem{item, expired, individual, half}})
+	require.Len(t, got.Items, 4)
+	assert.Equal(t, end, got.Items[0].CampaignEndAt)
+	assert.Zero(t, got.Items[0].DiscountEndTime)
+	for _, row := range got.Items[1:] {
+		assert.Zero(t, row.CampaignEndAt)
+	}
+	assert.Equal(t, individual.DiscountEndTime.Unix(), got.Items[2].DiscountEndTime)
+}
+
 func TestApiMultiSiteSearch_MethodNotAllowed(t *testing.T) {
 	orchestrator := setupTestSearchOrchestrator()
 	InitSearchOrchestrator(orchestrator)
