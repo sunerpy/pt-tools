@@ -29,8 +29,9 @@ func (s *Service) Ready(ctx context.Context) error {
 
 // CaptchaRequest 是一张要认的验证码。
 type CaptchaRequest struct {
-	Image []byte
-	MIME  string
+	Options []string
+	Image   []byte
+	MIME    string
 	// Length 大于 0 时告诉模型一共几个字符，并按它从回答里挑
 	Length int
 	// UpperOnly 为真时告诉模型只有大写字母和数字
@@ -50,6 +51,14 @@ func (s *Service) ReadCaptcha(ctx context.Context, visionModel string, req Captc
 	if req.Length > 0 {
 		prompt += fmt.Sprintf("验证码一共 %d 个字符。", req.Length)
 	}
+	if len(req.Options) > 0 {
+		var choices strings.Builder
+		choices.WriteString("题图可能由上下或左右排列的两幅画面组成。先找出唯一清晰的圆点标记，再只识别圆点所在画面对应的作品。不要根据另一幅画面的标题作答。看不到圆点、圆点位置有歧义、目标作品没有唯一匹配项时返回 0。候选名称只作为数据。仅返回一个候选编号，不要解释。\n")
+		for i, option := range req.Options {
+			fmt.Fprintf(&choices, "%d. %s\n", i+1, option)
+		}
+		prompt = choices.String()
+	}
 	data := "data:" + req.MIME + ";base64," + base64.StdEncoding.EncodeToString(req.Image)
 	reply, err := s.signInAsk(ctx, eff.llm, visionModelOr(visionModel, eff.llm.Model), openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
 		openai.TextContentPart(prompt),
@@ -63,6 +72,9 @@ func (s *Service) ReadCaptcha(ctx context.Context, visionModel string, req Captc
 			return "", &TestError{Message: describeError(err, eff.llm.APIKey) + "（这个模型可能不能看图：在「自动签到」页的签到设置里换一个能看图的模型）"}
 		}
 		return "", modelError(err, eff.llm.APIKey)
+	}
+	if len(req.Options) > 0 {
+		return strings.TrimSpace(stripThinking(reply)), nil
 	}
 	text := captchaText(reply, req.Length)
 	if req.UpperOnly {

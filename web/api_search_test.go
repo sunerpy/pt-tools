@@ -18,6 +18,30 @@ import (
 )
 
 // ==== merged from api_search_cov2_test.go ====
+func TestUnknownPromotionResponse(t *testing.T) {
+	for _, site := range []string{"kelu", "u2dmhy", "skyeysnow", "skyeysnowalt", "gtru"} {
+		t.Run(site, func(t *testing.T) {
+			item := v2.TorrentItem{SourceSite: site, SizeBytes: 1024, DiscountLevel: v2.DiscountUnknown, DiscountErr: "detail timeout"}
+			data, err := json.Marshal(toTorrentItemResponse(item))
+			require.NoError(t, err)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(data, &got))
+			assert.Equal(t, "UNKNOWN", got["discountLevel"])
+			assert.Equal(t, false, got["isFree"])
+			assert.EqualValues(t, 1024, got["sizeBytes"])
+			assert.NotContains(t, got, "estimatedUploadBytes")
+			assert.NotContains(t, got, "estimatedDownloadBytes")
+			assert.NotContains(t, string(data), "detail timeout")
+			item.DiscountLevel = v2.DiscountFree
+			item.DiscountEndTime = time.Now().Add(time.Hour)
+			cached := toTorrentItemResponse(item)
+			assert.False(t, cached.IsFree)
+			assert.Equal(t, "UNKNOWN", cached.DiscountLevel)
+			assert.Zero(t, cached.DiscountEndTime)
+		})
+	}
+}
+
 func TestApiMultiSiteSearch_WithOrchestrator(t *testing.T) {
 	withOrchestrator(t, &fakeV2Site{id: "hdsky", name: "HDSky"})
 	server, _ := setupTestServer(t)
@@ -483,4 +507,55 @@ func TestToTorrentItemResponse_ZeroDiscountEndTime(t *testing.T) {
 	response := toTorrentItemResponse(item)
 
 	assert.Equal(t, int64(0), response.DiscountEndTime)
+}
+
+func TestToTorrentItemResponse_PromotionRatios(t *testing.T) {
+	for _, pair := range []*v2.PromotionRatios{nil, {Upload: 2.33, Download: 0}, {Upload: 2, Download: 0.3}, {Upload: 0, Download: 1}} {
+		item := v2.TorrentItem{PromotionRatios: pair}
+		data, err := json.Marshal(toTorrentItemResponse(item))
+		require.NoError(t, err)
+		var result map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &result))
+		if pair == nil {
+			require.NotContains(t, result, "promotionRatios")
+			continue
+		}
+		var values map[string]float64
+		require.NoError(t, json.Unmarshal(result["promotionRatios"], &values))
+		assert.Equal(t, map[string]float64{"upload": pair.Upload, "download": pair.Download}, values)
+	}
+}
+
+func TestToTorrentItemResponse_BillingEstimates(t *testing.T) {
+	for _, tc := range []struct {
+		pair     *v2.PromotionRatios
+		up, down int64
+	}{
+		{&v2.PromotionRatios{Upload: 2.33, Download: 0}, 2330, 0},
+		{&v2.PromotionRatios{Upload: 2, Download: 0.3}, 2000, 300},
+		{nil, 1000, 1000},
+	} {
+		item := v2.TorrentItem{SizeBytes: 1000, PromotionRatios: tc.pair}
+		data, err := json.Marshal(toTorrentItemResponse(item))
+		require.NoError(t, err)
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(data, &result))
+		assert.EqualValues(t, tc.up, result["estimatedUploadBytes"])
+		assert.EqualValues(t, tc.down, result["estimatedDownloadBytes"])
+		assert.EqualValues(t, 1000, result["sizeBytes"])
+	}
+}
+
+func TestToTorrentItemResponse_ExpiredOffer(t *testing.T) {
+	end := time.Now().Add(-time.Minute)
+	for _, pair := range []*v2.PromotionRatios{nil, {Upload: 2.33, Download: 0}} {
+		item := v2.TorrentItem{SizeBytes: 1000, DiscountLevel: v2.DiscountFree, DiscountEndTime: end, PromotionRatios: pair}
+		got := toTorrentItemResponse(item)
+		assert.False(t, got.IsFree)
+		assert.Nil(t, got.PromotionRatios)
+		assert.Equal(t, string(v2.DiscountNone), got.DiscountLevel)
+		assert.Equal(t, end.Unix(), got.DiscountEndTime)
+		assert.EqualValues(t, 1000, got.EstimatedUploadBytes)
+		assert.EqualValues(t, 1000, got.EstimatedDownloadBytes)
+	}
 }

@@ -45,31 +45,50 @@ type MultiSiteSearchResponse struct {
 
 // TorrentItemResponse represents a torrent item in API response
 type TorrentItemResponse struct {
-	ID              string   `json:"id"`
-	URL             string   `json:"url,omitempty"`
-	Title           string   `json:"title"`
-	Subtitle        string   `json:"subtitle,omitempty"`
-	InfoHash        string   `json:"infoHash,omitempty"`
-	Magnet          string   `json:"magnet,omitempty"`
-	SizeBytes       int64    `json:"sizeBytes"`
-	Seeders         int      `json:"seeders"`
-	Leechers        int      `json:"leechers"`
-	Snatched        int      `json:"snatched,omitempty"`
-	UploadedAt      int64    `json:"uploadedAt,omitempty"`
-	Tags            []string `json:"tags,omitempty"`
-	SourceSite      string   `json:"sourceSite"`
-	DiscountLevel   string   `json:"discountLevel"`
-	DiscountEndTime int64    `json:"discountEndTime,omitempty"`
-	HasHR           bool     `json:"hasHR"`
-	HRSite          bool     `json:"hr_site"`
-	HRMarkOnly      bool     `json:"hr_mark_only"`
-	DownloadURL     string   `json:"downloadUrl,omitempty"`
-	Category        string   `json:"category,omitempty"`
-	IsFree          bool     `json:"isFree"`
+	// Estimated counted bytes for one full transfer in each direction.
+	EstimatedUploadBytes   int64 `json:"estimatedUploadBytes"`
+	EstimatedDownloadBytes int64 `json:"estimatedDownloadBytes"`
+
+	ID              string              `json:"id"`
+	URL             string              `json:"url,omitempty"`
+	Title           string              `json:"title"`
+	Subtitle        string              `json:"subtitle,omitempty"`
+	InfoHash        string              `json:"infoHash,omitempty"`
+	Magnet          string              `json:"magnet,omitempty"`
+	SizeBytes       int64               `json:"sizeBytes"`
+	Seeders         int                 `json:"seeders"`
+	Leechers        int                 `json:"leechers"`
+	Snatched        int                 `json:"snatched,omitempty"`
+	UploadedAt      int64               `json:"uploadedAt,omitempty"`
+	Tags            []string            `json:"tags,omitempty"`
+	SourceSite      string              `json:"sourceSite"`
+	DiscountLevel   string              `json:"discountLevel"`
+	PromotionRatios *v2.PromotionRatios `json:"promotionRatios,omitempty"`
+	DiscountEndTime int64               `json:"discountEndTime,omitempty"`
+	HasHR           bool                `json:"hasHR"`
+	HRSite          bool                `json:"hr_site"`
+	HRMarkOnly      bool                `json:"hr_mark_only"`
+	DownloadURL     string              `json:"downloadUrl,omitempty"`
+	Category        string              `json:"category,omitempty"`
+	IsFree          bool                `json:"isFree"`
 	// Meta 是标题与副标题解析出的信息（分辨率、来源、平台、编码、HDR、制作组、中字、季集），页面按它筛选；没有标题时不带
 	Meta *meta.Meta `json:"meta,omitempty"`
 	// Block 是这个种子对所有条目拉黑了（关键字搜索里点的「不要」）；没拉黑时不带
 	Block *SearchBlockResponse `json:"block,omitempty"`
+}
+
+// MarshalJSON keeps an unknown estimate distinct from a confirmed zero.
+// Shadow optional billing fields on the wire without changing the file size.
+func (item TorrentItemResponse) MarshalJSON() ([]byte, error) {
+	type wire TorrentItemResponse
+	if item.DiscountLevel != string(v2.DiscountUnknown) {
+		return json.Marshal(wire(item))
+	}
+	return json.Marshal(struct {
+		wire
+		Upload   *int64 `json:"estimatedUploadBytes,omitempty"`
+		Download *int64 `json:"estimatedDownloadBytes,omitempty"`
+	}{wire: wire(item)})
 }
 
 // SearchBlockResponse 是拉黑的记录：ID 用来移出黑名单。
@@ -273,6 +292,11 @@ func toMultiSiteSearchResponse(result *v2.MultiSiteSearchResult) MultiSiteSearch
 }
 
 func toTorrentItemResponse(item v2.TorrentItem) TorrentItemResponse {
+	if item.PromotionUnknown() {
+		item.DiscountLevel = v2.DiscountUnknown
+		item.DiscountEndTime = time.Time{}
+		item.PromotionRatios = nil
+	}
 	var discountEndTime int64
 	if !item.DiscountEndTime.IsZero() {
 		discountEndTime = item.DiscountEndTime.Unix()
@@ -283,27 +307,38 @@ func toTorrentItemResponse(item v2.TorrentItem) TorrentItemResponse {
 		parsed = &m
 	}
 
+	// Cached rows can outlive their promotion. Keep the expiry timestamp,
+	// but do not advertise a free transfer while estimating full traffic.
+	now := time.Now()
+	if !item.DiscountEndTime.IsZero() && !item.DiscountEndTime.After(now) {
+		item.DiscountLevel = v2.DiscountNone
+		item.PromotionRatios = nil
+	}
+	upload, download := item.BillingRatios(now).EstimateTraffic(item.SizeBytes, item.SizeBytes)
 	return TorrentItemResponse{
-		ID:              item.ID,
-		URL:             item.URL,
-		Title:           item.Title,
-		Subtitle:        item.Subtitle,
-		InfoHash:        item.InfoHash,
-		Magnet:          item.Magnet,
-		SizeBytes:       item.SizeBytes,
-		Seeders:         item.Seeders,
-		Leechers:        item.Leechers,
-		Snatched:        item.Snatched,
-		UploadedAt:      item.UploadedAt,
-		Tags:            item.Tags,
-		SourceSite:      item.SourceSite,
-		DiscountLevel:   string(item.DiscountLevel),
-		DiscountEndTime: discountEndTime,
-		HasHR:           item.HasHR,
-		DownloadURL:     item.DownloadURL,
-		Category:        item.Category,
-		IsFree:          item.IsFree(),
-		Meta:            parsed,
+		EstimatedUploadBytes:   upload,
+		EstimatedDownloadBytes: download,
+		ID:                     item.ID,
+		URL:                    item.URL,
+		Title:                  item.Title,
+		Subtitle:               item.Subtitle,
+		InfoHash:               item.InfoHash,
+		Magnet:                 item.Magnet,
+		SizeBytes:              item.SizeBytes,
+		Seeders:                item.Seeders,
+		Leechers:               item.Leechers,
+		Snatched:               item.Snatched,
+		UploadedAt:             item.UploadedAt,
+		Tags:                   item.Tags,
+		SourceSite:             item.SourceSite,
+		DiscountLevel:          string(item.DiscountLevel),
+		PromotionRatios:        item.PromotionRatios,
+		DiscountEndTime:        discountEndTime,
+		HasHR:                  item.HasHR,
+		DownloadURL:            item.DownloadURL,
+		Category:               item.Category,
+		IsFree:                 item.IsFree(),
+		Meta:                   parsed,
 	}
 }
 

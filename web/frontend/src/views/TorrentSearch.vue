@@ -107,6 +107,46 @@ const mteamSelected = computed(() => selectedSites.value.some(hasBrushSection));
 
 // 搜索结果
 const searchResults = ref<SearchTorrentItem[]>([]);
+
+// 缓存可能比单种优惠活得更久。就地更新同一行，让筛选、排序、勾选和计费共用状态。
+// 只按单种期限处理。站点活动结束后，单种可能仍然免费。
+watch(
+  searchResults,
+  (rows, _, onCleanup) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function refresh() {
+      clearTimeout(timer);
+      const now = Date.now();
+      let next = Infinity;
+      for (const row of rows) {
+        const end = (row.discountEndTime ?? 0) * 1000;
+        if (!Number.isFinite(end) || end <= 0 || row.discountLevel === "UNKNOWN") continue;
+        if (end > now) {
+          next = Math.min(next, end);
+          continue;
+        }
+        row.isFree = false;
+        row.discountLevel = "NONE";
+        delete row.promotionRatios;
+        // 老缓存没有预估字段时继续留空，避免把缺失值当成零。
+        if (row.estimatedUploadBytes != null) row.estimatedUploadBytes = row.sizeBytes;
+        if (row.estimatedDownloadBytes != null) row.estimatedDownloadBytes = row.sizeBytes;
+      }
+      if (Number.isFinite(next)) {
+        timer = setTimeout(refresh, Math.min(next - now, 2_147_483_647));
+      }
+    }
+    refresh();
+    if (timer === undefined) return;
+    document.addEventListener("visibilitychange", refresh);
+    onCleanup(() => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    });
+  },
+  { flush: "sync" },
+);
+
 const siteResultCounts = ref<Record<string, number>>({});
 const searchErrors = ref<SearchErrorItem[]>([]);
 const searchTime = ref(0);
@@ -496,6 +536,8 @@ const SORT_OPTIONS = [
   { label: "下载数", value: "leechers" },
   { label: "完成数", value: "snatched" },
   { label: "大小", value: "size" },
+  { label: "计费上传", value: "estimatedUploadBytes" },
+  { label: "计费下载", value: "estimatedDownloadBytes" },
   { label: "发布时间", value: "publishTime" },
   { label: "站点", value: "sourceSite" },
 ] as const;
@@ -540,9 +582,11 @@ function toggleSearchCol(key: OptionalSearchCol) {
 
 const searchColShown = (key: OptionalSearchCol) => !hiddenSearchCols.value.has(key);
 
-const sortBy = ref<"sourceSite" | "publishTime" | "size" | "seeders" | "leechers" | "snatched">(
-  "sourceSite",
+const sortBy = ref<(typeof SORT_OPTIONS)[number]["value"]>("sourceSite");
+const sortingTraffic = computed(
+  () => sortBy.value === "estimatedUploadBytes" || sortBy.value === "estimatedDownloadBytes",
 );
+
 const orderDesc = ref(false);
 
 // 合并所有站点的种子列表（已排序）
@@ -556,6 +600,15 @@ const sortedResults = computed(() => {
       case "publishTime":
         cmp = (a.uploadedAt || 0) - (b.uploadedAt || 0);
         break;
+      case "estimatedUploadBytes":
+      case "estimatedDownloadBytes": {
+        const left = a[sortBy.value];
+        const right = b[sortBy.value];
+        // Older session caches have no estimate. Keep them last in either direction.
+        if (left == null || right == null) return Number(left == null) - Number(right == null);
+        cmp = left - right;
+        break;
+      }
       case "size":
         cmp = a.sizeBytes - b.sizeBytes;
         break;
@@ -826,8 +879,10 @@ async function doSearch() {
     const req: MultiSiteSearchRequest = {
       keyword: searchKeyword.value.trim(),
       sites: sitesToSearch,
-      sortBy: sortBy.value,
-      orderDesc: orderDesc.value,
+      // Estimated traffic is sorted locally after all sites have responded.
+      ...(sortBy.value === "estimatedUploadBytes" || sortBy.value === "estimatedDownloadBytes"
+        ? {}
+        : { sortBy: sortBy.value, orderDesc: orderDesc.value }),
       ...(siteParams ? { siteParams } : {}),
       ...sectionParam(),
       timeoutSecs: 30, // Set 30 second timeout for search
@@ -942,6 +997,11 @@ function handleSortChange({ prop, order }: { prop: string | null; order: string 
   }
 }
 
+function trafficEstimate(item: SearchTorrentItem): string {
+  if (item.estimatedUploadBytes == null || item.estimatedDownloadBytes == null) return "";
+  return `预计计费（按上传、下载各一份） ↑${formatSize(item.estimatedUploadBytes)} ↓${formatSize(item.estimatedDownloadBytes)}`;
+}
+
 function formatSize(bytes: number): string {
   if (bytes === 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -955,14 +1015,28 @@ function formatTime(timestamp?: number): string {
   return formatShortDateTime(timestamp * 1000);
 }
 
+const discountColumnWidth = computed(() =>
+  searchResults.value.some((item) => item.promotionRatios) ? 166 : 82,
+);
+
 function getDiscountTag(torrent: SearchTorrentItem): {
   text: string;
   type: "success" | "warning" | "danger" | "info";
 } {
   const level = (torrent.discountLevel || "").toUpperCase();
 
+  if (torrent.promotionRatios) {
+    const { upload, download } = torrent.promotionRatios;
+    return {
+      text: `↑${upload.toFixed(2)}× ↓${download.toFixed(2)}×`,
+      type: download === 0 ? "success" : download < 1 ? "warning" : "info",
+    };
+  }
+
   // Handle specific discount levels
   switch (level) {
+    case "UNKNOWN":
+      return { text: "优惠未知", type: "warning" };
     case "2XFREE":
     case "_2X_FREE":
       return { text: "2xFree", type: "success" };
@@ -2487,6 +2561,9 @@ onUnmounted(() => {
                   <span v-else class="ti__t ti__t--plain">{{ row.title }}</span>
                 </el-tooltip>
                 <p v-if="row.subtitle" class="ti__sub">{{ row.subtitle }}</p>
+                <div v-if="row.promotionRatios || sortingTraffic" class="traffic-estimate">
+                  {{ trafficEstimate(row) }}
+                </div>
                 <div
                   v-if="
                     row.block ||
@@ -2539,7 +2616,7 @@ onUnmounted(() => {
             <template #default="{ row }">{{ formatSize(row.sizeBytes) }}</template>
           </el-table-column>
 
-          <el-table-column label="优惠" width="82" align="center">
+          <el-table-column label="优惠" :width="discountColumnWidth" align="center">
             <template #default="{ row }">
               <PtStatusPill :tone="discountTone(row)" size="sm">
                 {{ getDiscountTag(row).text }}
@@ -2763,6 +2840,9 @@ onUnmounted(() => {
               </PtTag>
               <PtTag v-if="torrent.category">{{ torrent.category }}</PtTag>
               <span>{{ formatSize(torrent.sizeBytes) }}</span>
+              <span v-if="torrent.promotionRatios || sortingTraffic" class="traffic-estimate">{{
+                trafficEstimate(torrent)
+              }}</span>
               <span class="card-peers">
                 <span class="peers peers--up">做种 {{ torrent.seeders }}</span>
                 <span class="peers peers--down">下载 {{ torrent.leechers }}</span>
@@ -3397,6 +3477,12 @@ onUnmounted(() => {
 
 .ti__t--plain {
   color: var(--pt-t1);
+}
+
+.traffic-estimate {
+  font-size: var(--pt-fz-label);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .ti__sub {

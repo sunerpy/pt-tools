@@ -1,5 +1,10 @@
 package v2
 
+import (
+	"slices"
+	"time"
+)
+
 // Deduper removes duplicate torrents based on InfoHash
 type Deduper struct{}
 
@@ -46,11 +51,27 @@ func (d *Deduper) mergeDuplicates(items []TorrentItem) TorrentItem {
 		return items[0]
 	}
 
-	// Start with the first item
-	best := items[0]
-
-	for i := 1; i < len(items); i++ {
-		item := items[i]
+	// Custom ratios belong to a particular site. Keep its identity and
+	// links together with the winning offer instead of copying it to another site.
+	winner := 0
+	custom := slices.ContainsFunc(items, func(item TorrentItem) bool { return item.PromotionRatios != nil })
+	if custom {
+		now := time.Now()
+		for i := 1; i < len(items); i++ {
+			a, b := items[i].BillingRatios(now), items[winner].BillingRatios(now)
+			if a.Download < 0 {
+				continue
+			}
+			if b.Download < 0 || a.Download < b.Download || (a.Download == b.Download && a.Upload > b.Upload) {
+				winner = i
+			}
+		}
+	}
+	best := items[winner]
+	for i, item := range items {
+		if i == winner {
+			continue
+		}
 
 		// Keep the one with more seeders
 		if item.Seeders > best.Seeders {
@@ -72,6 +93,10 @@ func (d *Deduper) mergeDuplicates(items []TorrentItem) TorrentItem {
 			best.UploadedAt = item.UploadedAt
 		}
 
+		best.Tags = d.mergeTags(best.Tags, item.Tags)
+		if custom {
+			continue
+		}
 		// Prefer free torrents
 		if item.IsFree() && !best.IsFree() {
 			copyDiscount(&best, item)
@@ -81,9 +106,6 @@ func (d *Deduper) mergeDuplicates(items []TorrentItem) TorrentItem {
 		if DiscountPriority(item.DiscountLevel) > DiscountPriority(best.DiscountLevel) {
 			copyDiscount(&best, item)
 		}
-
-		// Merge tags
-		best.Tags = d.mergeTags(best.Tags, item.Tags)
 
 		// Keep download URL if missing
 		if best.DownloadURL == "" && item.DownloadURL != "" {
@@ -103,6 +125,7 @@ func (d *Deduper) mergeDuplicates(items []TorrentItem) TorrentItem {
 // 只换前两项会把 src 的 unknown 变成 free_until（或把 dst 旧的 unknown 留在新优惠上）。
 func copyDiscount(dst *TorrentItem, src TorrentItem) {
 	dst.DiscountLevel = src.DiscountLevel
+	dst.PromotionRatios = src.PromotionRatios
 	dst.DiscountEndTime = src.DiscountEndTime
 	dst.DiscountValidity = src.DiscountValidity
 	dst.DiscountSource = src.DiscountSource

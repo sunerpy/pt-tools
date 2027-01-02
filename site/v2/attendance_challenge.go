@@ -27,6 +27,8 @@ const (
 	// ChallengeOpenCDCaptcha 是 OpenCD 签到插件的验证码：GET /plugin_sign-in.php 取表单里的 csrf_token、imagehash 与验证码图片，
 	// POST /plugin_sign-in.php?cmd=signin 提交。
 	ChallengeOpenCDCaptcha AttendanceChallenge = "opencd_captcha"
+	// ChallengeU2Image 要根据签到题图选择作品。
+	ChallengeU2Image AttendanceChallenge = "u2_image"
 	// ChallengeBakaQuiz 是 CHDBits 的签到答题（bakatest.php）：单选或多选，选项的值是 1、2、4、8，
 	// 按「提交」答题；答错站点照样记签到，只是奖励少。
 	ChallengeBakaQuiz AttendanceChallenge = "baka_quiz"
@@ -34,12 +36,13 @@ const (
 
 // IsCaptcha 报告这一关是不是认验证码（要能看图的模型）；不是的话是答题（文字模型就行）。
 func (c AttendanceChallenge) IsCaptcha() bool {
-	return c == ChallengeHDSkyCaptcha || c == ChallengeOpenCDCaptcha
+	return c == ChallengeHDSkyCaptcha || c == ChallengeOpenCDCaptcha || c == ChallengeU2Image
 }
 
 // CaptchaImage 是一张验证码图片。
 type CaptchaImage struct {
-	Data []byte
+	Options []string // 题图候选作品，按网页顺序
+	Data    []byte
 	// MIME 是图片类型，如 image/png
 	MIME string
 	// Length 是验证码的字符数，0 表示不确定
@@ -159,6 +162,9 @@ const captchaTries = 3
 
 func (d *NexusPHPDriver) attendWithChallenge(ctx context.Context, c AttendanceChallenge) (AttendResult, error) {
 	solver := AttendanceSolverFrom(ctx)
+	if c == ChallengeU2Image {
+		return d.attendU2(ctx, solver)
+	}
 	if solver == nil {
 		return AttendResult{}, fmt.Errorf("%w: %s", ErrAttendanceNeedsAI, c.NeedsAIReason())
 	}

@@ -40,6 +40,7 @@ func newAttendanceServer(t *testing.T, withMonitor bool) (*Server, *http.ServeMu
 	for _, s := range []models.SiteSetting{
 		{Name: "hdtime", Enabled: true, AuthMethod: "cookie", Cookie: "c=1", IsBuiltin: true},
 		{Name: "hdsky", Enabled: true, AuthMethod: "cookie", Cookie: "c=1", IsBuiltin: true},
+		{Name: "btschool", Enabled: true, AuthMethod: "cookie", IsBuiltin: true},
 		{Name: "u2dmhy", Enabled: true, AuthMethod: "cookie", Cookie: "c=1", IsBuiltin: true},
 		{Name: "qa-dynamic", Enabled: true, AuthMethod: "cookie", Cookie: "c=1"},
 	} {
@@ -101,8 +102,8 @@ func TestAttendanceList_ReportsSupportAndToday(t *testing.T) {
 	assert.Equal(t, "hdsky_captcha", items["hdsky"].Challenge)
 	assert.Empty(t, items["hdsky"].Status, "no record today")
 	assert.Empty(t, items["hdtime"].Challenge)
-	assert.False(t, items["u2dmhy"].Supported)
-	assert.Contains(t, items["u2dmhy"].UnsupportedReason, "暂不支持")
+	assert.True(t, items["u2dmhy"].Supported)
+	assert.Equal(t, "u2_image", items["u2dmhy"].Challenge)
 	assert.False(t, items["qa-dynamic"].Supported)
 	assert.Contains(t, items["qa-dynamic"].UnsupportedReason, "内置定义")
 }
@@ -118,9 +119,9 @@ func TestAttendanceToggle(t *testing.T) {
 	require.NoError(t, db.Where("name = ?", "hdtime").First(&row).Error)
 	assert.True(t, row.AttendanceEnabled)
 
-	w = serveAuthed(mux, http.MethodPut, "/api/sites/u2dmhy/attendance", `{"enabled":true}`)
+	w = serveAuthed(mux, http.MethodPut, "/api/sites/btschool/attendance", `{"enabled":true}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "暂不支持")
+	assert.Contains(t, w.Body.String(), "签到方式")
 
 	// 要过验证码的站点可以打开（签到时要 AI）
 	w = serveAuthed(mux, http.MethodPut, "/api/sites/hdsky/attendance", `{"enabled":true}`)
@@ -425,8 +426,8 @@ func TestAttendanceEvents(t *testing.T) {
 	assert.Equal(t, models.AttendanceResultRetry, hdtime.Events[0].Result)
 	assert.Equal(t, models.AttendanceResultSigned, hdtime.Events[1].Result)
 	assert.Equal(t, at.Unix(), hdtime.Events[0].StartedAt)
-	// 没有尝试记录的站点：方式按站点的签到方式（u2 直接签到）
-	assert.Equal(t, models.AttendanceMethodDirect, got.Sites[2].Method)
+	// 没有尝试记录的站点：方式按站点的签到方式（U2 题图识别）
+	assert.Equal(t, models.AttendanceMethodAICaptcha, got.Sites[2].Method)
 	assert.Empty(t, got.Sites[2].Events)
 
 	// 不给日期：今天；今天什么也没有时是空的

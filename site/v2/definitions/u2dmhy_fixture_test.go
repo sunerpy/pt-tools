@@ -2,9 +2,12 @@ package definitions
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -310,6 +313,111 @@ func TestU2dmhy_Fixtures_NoSecrets(t *testing.T) {
 	for name, data := range fixtures {
 		t.Run(name, func(t *testing.T) {
 			RequireNoSecrets(t, name, data)
+		})
+	}
+}
+
+func TestU2PromotionDetailLevels(t *testing.T) {
+	parser := v2.NewNexusPHPParserFromDefinition(getU2DMHYDef(t))
+	for _, tc := range []struct {
+		icon  string
+		level v2.DiscountLevel
+	}{
+		{"pro_free", v2.DiscountFree}, {"pro_free2up", v2.Discount2xFree},
+		{"pro_50pctdown2up", v2.Discount2x50}, {"pro_50pctdown", v2.DiscountPercent50},
+		{"pro_30pctdown", v2.DiscountPercent30}, {"pro_2up", v2.Discount2xUp},
+		{"pro_unknown", v2.DiscountUnknown},
+	} {
+		t.Run(tc.icon, func(t *testing.T) {
+			doc := FixtureDoc(t, "u2dmhy_offer", `<table><tr><td class="rowhead">流量優惠</td><td><img class="`+tc.icon+`"></td></tr></table>`)
+			level, end := parser.ParseDiscount(doc.Selection)
+			assert.Equal(t, tc.level, level)
+			assert.True(t, end.IsZero())
+		})
+	}
+}
+
+func TestU2RatioDiscount(t *testing.T) {
+	def := getU2DMHYDef(t)
+	site, err := v2.NewSiteRegistry(nil).CreateSite("u2dmhy", v2.SiteCredentials{Cookie: "fixture=1"}, "https://example.org/")
+	require.NoError(t, err)
+	defer site.Close()
+	base, ok := site.(interface {
+		GetDriver() v2.Driver[v2.NexusPHPRequest, v2.NexusPHPResponse]
+	})
+	require.True(t, ok)
+	driver := base.GetDriver()
+	parser := v2.NewNexusPHPParserFromDefinition(def)
+	for _, tc := range []struct {
+		up, down string
+		want     v2.DiscountLevel
+	}{
+		{"2.33X", "0.00X", v2.DiscountFree},
+		{"2.00X", "0.30X", v2.DiscountPercent30},
+		{"2.00X", "0.50X", v2.Discount2x50},
+		{"2.00X", "0.00X", v2.Discount2xFree},
+		{"1.00X", "0.50X", v2.DiscountPercent50},
+		{"1.00X", "0.70X", v2.DiscountPercent70},
+		{"2.00X", "1.00X", v2.Discount2xUp},
+		{"0.00X", "1.00X", v2.DiscountNone},
+		{"2.00X", "0.01X", v2.DiscountNone},
+		{"1.67X", "0.25X", v2.DiscountNone},
+		{"", "0.00X", v2.DiscountUnknown},
+		{"2.00X", "", v2.DiscountUnknown},
+	} {
+		t.Run(tc.up+"_"+tc.down, func(t *testing.T) {
+			icon := `<img class="pro_custom"> <img class="arrowup"><b>` + tc.up + `</b> <img class="arrowdown"><b>` + tc.down + `</b>`
+			html := strings.Replace(u2dmhySearchFixture, `<img class="pro_free2up" src="pic/trans.gif" alt="2X Free" />`, icon, 1)
+			items, err := driver.ParseSearch(v2.NexusPHPResponse{Document: FixtureDoc(t, "u2_search_ratio", html)})
+			require.NoError(t, err)
+			require.Len(t, items, 4)
+			assert.Equal(t, tc.want, items[0].DiscountLevel)
+			assert.Nil(t, items[1].PromotionRatios)
+			pair := items[0].PromotionRatios
+			if tc.up == "" || tc.down == "" {
+				assert.Nil(t, pair)
+				assert.NotEmpty(t, items[0].DiscountErr)
+				up, down := items[0].BillingRatios(time.Now()).EstimateTraffic(100, 100)
+				assert.Equal(t, v2.UnknownTrafficBytes, up)
+				assert.Equal(t, v2.UnknownTrafficBytes, down)
+				assert.False(t, items[0].IsFree())
+			} else {
+				require.NotNil(t, pair)
+				assert.Equal(t, tc.up, fmt.Sprintf("%.2fX", pair.Upload))
+				assert.Equal(t, tc.down, fmt.Sprintf("%.2fX", pair.Download))
+			}
+			assert.Equal(t, pair, items[0].Promotion(time.Now()).PromotionRatios)
+			doc := FixtureDoc(t, "u2_detail_ratio", `<table><tr><td class="rowhead">流量优惠</td><td>`+icon+`</td></tr></table>`)
+			assert.Equal(t, pair, parser.ParseAll(doc.Selection).PromotionRatios)
+			level, _ := parser.ParseDiscount(doc.Selection)
+			assert.Equal(t, tc.want, level)
+		})
+	}
+}
+
+func TestU2FreeOnlyChecksRows(t *testing.T) {
+	for _, tc := range []struct {
+		end  string
+		want int
+	}{
+		{"2099-07-28 11:46:31", 1}, {"2000-07-28 11:46:31", 0}, {"invalid", 0},
+	} {
+		t.Run(tc.end, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/torrents.php", r.URL.Path)
+				assert.Equal(t, "2", r.URL.Query().Get("spstate"))
+				_, _ = w.Write([]byte(strings.ReplaceAll(u2dmhySearchFixture, "2026-07-28 11:46:31", tc.end)))
+			}))
+			defer server.Close()
+			site, err := v2.NewSiteRegistry(nil).CreateSite("u2dmhy", v2.SiteCredentials{Cookie: "fixture=1"}, server.URL)
+			require.NoError(t, err)
+			defer site.Close()
+			items, err := site.Search(t.Context(), v2.SearchQuery{FreeOnly: true})
+			require.NoError(t, err)
+			require.Len(t, items, tc.want)
+			if tc.want > 0 {
+				require.Equal(t, v2.Discount2xFree, items[0].DiscountLevel)
+			}
 		})
 	}
 }

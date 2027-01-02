@@ -239,7 +239,10 @@ func (m *AttendanceMonitor) loop(ctx context.Context) {
 	}
 }
 
-// Today 返回进程时区的当天日期（YYYY-MM-DD），签到记录按它分天。
+// AttendanceNow 返回带调度时区的当前时间，供各站计算签到日。
+func (m *AttendanceMonitor) AttendanceNow() time.Time { return m.clock.Now().In(m.loc) }
+
+// Today 返回汇总和历史日历使用的本地日期。
 func (m *AttendanceMonitor) Today() string {
 	return m.dayOf(m.clock.Now())
 }
@@ -258,19 +261,19 @@ func (m *AttendanceMonitor) RunOnce(ctx context.Context) {
 		m.logger.Warnw("attendance_list_sites_failed", "err", err)
 		return
 	}
-	now := m.clock.Now()
-	day := m.dayOf(now)
 	repo := models.NewSiteAttendanceRepository(m.db)
 	for _, site := range sites {
 		if ctx.Err() != nil {
 			return
 		}
-		row, err := m.ensureDay(repo, site.Name, day, now)
+		now := m.AttendanceNow()
+		siteDay := v2.AttendanceDay(site.Name, now)
+		row, err := m.ensureDay(repo, site.Name, siteDay, now)
 		if err != nil {
 			m.logger.Warnw("attendance_schedule_failed", "site", site.Name, "err", err)
 			continue
 		}
-		if row.Done() {
+		if row == nil || row.Done() {
 			continue
 		}
 		due := row.ScheduledAt
@@ -280,10 +283,12 @@ func (m *AttendanceMonitor) RunOnce(ctx context.Context) {
 		if now.Before(due) {
 			continue
 		}
-		if _, err := m.attempt(ctx, repo, site.Name, day, false); err != nil && !errors.Is(err, ErrAttendanceBusy) {
+		if _, err := m.attempt(ctx, repo, site.Name, siteDay, false); err != nil && !errors.Is(err, ErrAttendanceBusy) {
 			m.logger.Warnw("attendance_attempt_failed", "site", site.Name, "err", err)
 		}
 	}
+	now := m.clock.Now()
+	day := m.dayOf(now)
 	m.maybeNotifySummary(ctx, repo, day, sites)
 	m.maybePurgeEvents(repo, day, now)
 }
@@ -316,8 +321,8 @@ func (m *AttendanceMonitor) SignNow(ctx context.Context, siteName string) (*mode
 	if _, err := models.NewSiteRepository(m.db).GetSiteByName(siteName); err != nil {
 		return nil, fmt.Errorf("站点不存在: %s", siteName)
 	}
-	now := m.clock.Now()
-	day := m.dayOf(now)
+	now := m.AttendanceNow()
+	day := v2.AttendanceDay(siteName, now)
 	repo := models.NewSiteAttendanceRepository(m.db)
 	if err := repo.EnsureDay(models.SiteAttendanceLog{SiteName: siteName, Day: day, ScheduledAt: now.UTC()}); err != nil {
 		return nil, err
@@ -339,7 +344,6 @@ func (m *AttendanceMonitor) SignAllWithProgress(ctx context.Context, progress fu
 	if err != nil {
 		return nil, err
 	}
-	day := m.Today()
 	repo := models.NewSiteAttendanceRepository(m.db)
 	out := make([]models.SiteAttendanceLog, 0, len(sites))
 	report := func() {
@@ -352,6 +356,7 @@ func (m *AttendanceMonitor) SignAllWithProgress(ctx context.Context, progress fu
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
+		day := v2.AttendanceDay(site.Name, m.AttendanceNow())
 		if row, err := repo.GetDay(site.Name, day); err == nil && row.Done() {
 			out = append(out, *row)
 			report()
@@ -384,14 +389,19 @@ func (m *AttendanceMonitor) ensureDay(repo *models.SiteAttendanceRepository, sit
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	if err := repo.EnsureDay(models.SiteAttendanceLog{SiteName: siteName, Day: day, ScheduledAt: m.pickTime(now)}); err != nil {
+	scheduled := m.pickTime(siteName, now)
+	if scheduled.IsZero() {
+		// 本次窗口在下一签到日，等换日后再建行。
+		return nil, nil
+	}
+	if err := repo.EnsureDay(models.SiteAttendanceLog{SiteName: siteName, Day: day, ScheduledAt: scheduled}); err != nil {
 		return nil, err
 	}
 	return repo.GetDay(siteName, day)
 }
 
 // pickTime 在当天的时间窗内随机取一个时刻；已经进入时间窗时在剩下的部分里取，过了时间窗时在接下来 10 分钟内取。
-func (m *AttendanceMonitor) pickTime(now time.Time) time.Time {
+func (m *AttendanceMonitor) pickTime(siteName string, now time.Time) time.Time {
 	startText, endText := "08:00", "10:00"
 	if m.window != nil {
 		if s, e, err := m.window.AttendanceWindow(); err == nil && s < e {
@@ -401,6 +411,15 @@ func (m *AttendanceMonitor) pickTime(now time.Time) time.Time {
 	local := now.In(m.loc)
 	start := clockOn(local, startText)
 	end := clockOn(local, endText)
+	// 例如北京时间 01:00–02:00 对应前一个 UTC 日的傍晚。
+	// 本地时间窗已过时，若下一窗口仍在当前签到日内，就等到该窗口。
+	utcDay := v2.AttendanceUsesUTC(siteName)
+	if utcDay && !local.Before(end) {
+		next := start.AddDate(0, 0, 1)
+		if next.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {
+			start, end = next, end.AddDate(0, 0, 1)
+		}
+	}
 	var from, span time.Time
 	switch {
 	case local.Before(start):
@@ -409,6 +428,15 @@ func (m *AttendanceMonitor) pickTime(now time.Time) time.Time {
 		from, span = local, end
 	default:
 		from, span = local, local.Add(attendanceLateSpread)
+	}
+	if utcDay {
+		reset := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+		if span.After(reset) {
+			if !from.Before(reset) {
+				return time.Time{}
+			}
+			span = reset
+		}
 	}
 	offset := time.Duration(m.Rand(int64(span.Sub(from))))
 	return from.Add(offset).UTC()
@@ -435,7 +463,9 @@ func (m *AttendanceMonitor) attempt(ctx context.Context, repo *models.SiteAttend
 	if err != nil {
 		return nil, err
 	}
-	if row.Done() && !manual {
+	// U2 的已签结果在同一 UTC 日内复用，手动仍可重试失败的记录。
+	signed := row.Status == models.AttendanceSigned || row.Status == models.AttendanceAlready
+	if (!manual && row.Done()) || (signed && v2.AttendanceUsesUTC(siteName)) {
 		return row, nil
 	}
 

@@ -22,7 +22,7 @@ var U2DMHYDefinition = &v2.SiteDefinition{
 	Aka:            []string{"U2", "動漫花園"},
 	Description:    "以动漫资源为主的 PT 站点，使用 UCoin 经济体系",
 	Schema:         v2.SchemaNexusPHP,
-	Attendance:     &v2.AttendanceConfig{Unsupported: "签到要从动态图片验证码里认出番剧名，暂不支持自动签到"},
+	Attendance:     &v2.AttendanceConfig{Challenge: v2.ChallengeU2Image, UTCDay: true},
 	URLs:           []string{"https://u2.dmhy.org/"},
 	FaviconURL:     "https://u2.dmhy.org/favicon.ico",
 	AuthMethod:     v2.AuthMethodCookie,
@@ -172,13 +172,10 @@ var U2DMHYDefinition = &v2.SiteDefinition{
 		Seeders:  "td.rowfollow:nth-child(6)",
 		Leechers: "td.rowfollow:nth-child(7)",
 		Snatched: "td.rowfollow:nth-child(8)",
-		// 实际抓取到的促销图标只有 pro_free2up / pro_2up / pro_50pctdown，
-		// 其余为 NexusPHP 通用类名，一并保留以便站点后续启用
-		DiscountIcon: "img.pro_free, img.pro_free2up, img.pro_2up, img.pro_50pctdown, img.pro_50pctdown2up, img.pro_30pctdown",
-		// 故意不配置 DiscountMapping：搜索页解析走 parseDiscountFromElement，它用
-		// strings.Contains 遍历 map，而 "pro_free" 是 "pro_free2up" 的前缀，
-		// 显式映射会因 map 遍历顺序随机而把 2X Free 误判为 Free。
-		// 驱动内置的兜底判定按 free2up → free → 50pct → 2up 顺序短路，结果确定。
+		// 自定义促销按箭头后的上传、下载倍率识别。
+		StrictPromotion: true,
+		RatioDiscount:   true,
+		DiscountIcon:    "img.pro_custom, img.pro_free, img.pro_free2up, img.pro_2up, img.pro_50pctdown, img.pro_50pctdown2up, img.pro_30pctdown",
 		// 促销剩余时间在名称子表内的 [剩余 <time title="...">]，用 <time> 而非 <span>；
 		// 限定在 table.torrentname 内，避免误取第 4 列的生存时间
 		DiscountEndTime: "table.torrentname time[title]",
@@ -193,11 +190,12 @@ var U2DMHYDefinition = &v2.SiteDefinition{
 		TimeLayout: "2006-01-02 15:04:05",
 		// 详情页「流量优惠」行用 img.pro_* 表示促销，映射键即图标类名
 		DiscountMapping: map[string]v2.DiscountLevel{
-			"pro_free2up":   v2.Discount2xFree,
-			"pro_free":      v2.DiscountFree,
-			"pro_2up":       v2.Discount2xUp,
-			"pro_50pctdown": v2.DiscountPercent50,
-			"pro_30pctdown": v2.DiscountPercent30,
+			"pro_free2up":      v2.Discount2xFree,
+			"pro_free":         v2.DiscountFree,
+			"pro_2up":          v2.Discount2xUp,
+			"pro_50pctdown":    v2.DiscountPercent50,
+			"pro_50pctdown2up": v2.Discount2x50,
+			"pro_30pctdown":    v2.DiscountPercent30,
 		},
 		HRKeywords: []string{"hitandrun", "hit_run.gif", "Hit and Run", "Hit & Run"},
 		// 详情页无 torrent_name 隐藏域：标题取 h1#top 文本（共享解析器的文本兜底路径），
@@ -206,8 +204,6 @@ var U2DMHYDefinition = &v2.SiteDefinition{
 		IDSelector:       "input[name='detail_torrent_id']",
 		DiscountSelector: "td.rowhead:contains('流量优惠') + td img[class*='pro_'], td.rowhead:contains('流量優惠') + td img[class*='pro_']",
 		// 促销剩余时间同样限定在「流量优惠」行内，避免误取「基本信息」行的发布时间 <time>。
-		// 采集样本是永久 2X，该行未渲染剩余时间，故此选择器尚未在真实数据上验证过；
-		// 形态参照搜索页已确认的 [剩余 <time title="...">] 标记
 		EndTimeSelector: "td.rowhead:contains('流量优惠') + td time[title], td.rowhead:contains('流量優惠') + td time[title]",
 		SizeSelector:    "td.rowhead:contains('基本信息')",
 		// 「基本信息」行首字段是「发布时间:」，须跳到后面的「大小:」；

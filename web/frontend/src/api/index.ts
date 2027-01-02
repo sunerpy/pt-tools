@@ -548,7 +548,7 @@ export interface SiteAttendance {
   last_attempt_at?: number;
 }
 
-export type AttendanceChallenge = "hdsky_captcha" | "opencd_captcha" | "baka_quiz";
+export type AttendanceChallenge = "hdsky_captcha" | "opencd_captcha" | "baka_quiz" | "u2_image";
 
 /** 每日签到设置：时间窗（HH:MM，服务端时区）与 AI 签到 */
 export interface AttendanceSettings {
@@ -1546,6 +1546,9 @@ export interface SearchTorrentItem {
   tags?: string[];
   isFree: boolean;
   discountLevel?: string;
+  promotionRatios?: { upload: number; download: number };
+  estimatedUploadBytes?: number;
+  estimatedDownloadBytes?: number;
   discountEndTime?: number;
   /** 关键字搜索的 hasHR 只表示单种标记 */
   hasHR?: boolean;

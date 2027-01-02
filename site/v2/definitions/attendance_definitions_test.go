@@ -16,7 +16,6 @@ import (
 
 // 签到不走 attendance.php 通用流程、流程也没写的站点：标为不支持并写明原因，界面直接显示这句原因。
 var attendanceUnsupported = map[string]string{
-	"u2dmhy":       "动态图片验证码",
 	"btschool":     "签到方式",
 	"mteam":        "没有签到",
 	"springsunday": "没有签到",
@@ -45,6 +44,7 @@ var attendanceAPISites = map[string]bool{
 
 // 签到要过一关的站点：识别验证码或答题，要用 AI（流程见 site/v2/attendance_challenge.go）。
 var attendanceChallenges = map[string]v2.AttendanceChallenge{
+	"u2dmhy":    v2.ChallengeU2Image,
 	"hdsky":     v2.ChallengeHDSkyCaptcha,
 	"opencd":    v2.ChallengeOpenCDCaptcha,
 	"ptchdbits": v2.ChallengeBakaQuiz,

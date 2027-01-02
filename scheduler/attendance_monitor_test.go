@@ -659,3 +659,88 @@ func TestAttendance_SignAllWithProgress(t *testing.T) {
 	require.Len(t, rows, 2)
 	assert.Equal(t, [][2]int{{0, 2}, {1, 2}, {2, 2}}, seen)
 }
+
+func TestAttendance_U2UTCReset(t *testing.T) {
+	ctx := context.Background()
+	bj := time.FixedZone("UTC+8", 8*3600)
+	rig := newAttendanceRig(t, time.Date(2027, 1, 2, 7, 59, 59, 0, bj), "u2dmhy", "hdtime")
+	rig.mon.loc = bj
+	repo := models.NewSiteAttendanceRepository(rig.db)
+	rig.sites["u2dmhy"].result.Status = v2.AttendAlready
+	before, err := rig.mon.SignNow(ctx, "u2dmhy")
+	require.NoError(t, err)
+	require.Equal(t, "2027-01-01", before.Day)
+	require.Equal(t, models.AttendanceAlready, before.Status)
+	_, err = rig.mon.SignAll(ctx)
+	require.NoError(t, err)
+	_, err = rig.mon.SignNow(ctx, "u2dmhy")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), rig.sites["u2dmhy"].calls.Load())
+	current, err := v2.CurrentAttendanceLogs(repo, rig.mon.AttendanceNow())
+	require.NoError(t, err)
+	require.Equal(t, "2027-01-01", current["u2dmhy"].Day)
+	require.Equal(t, "2027-01-02", current["hdtime"].Day)
+
+	rig.clock.Advance(time.Second)
+	rig.sites["u2dmhy"].result.Status = v2.AttendSigned
+	rig.mon.RunOnce(ctx)
+	after := rig.row(t, "u2dmhy")
+	require.Equal(t, "2027-01-02", after.Day)
+	require.Equal(t, models.AttendancePending, after.Status)
+	require.True(t, after.ScheduledAt.Equal(time.Date(2027, 1, 2, 9, 0, 0, 0, bj)))
+	rig.clock.Advance(time.Hour)
+	rig.mon.RunOnce(ctx)
+	rig.mon.RunOnce(ctx)
+	_, err = rig.mon.SignAll(ctx)
+	require.NoError(t, err)
+	_, err = rig.mon.SignNow(ctx, "u2dmhy")
+	require.NoError(t, err)
+	require.Equal(t, int32(2), rig.sites["u2dmhy"].calls.Load())
+	require.Equal(t, int32(1), rig.sites["hdtime"].calls.Load())
+	require.Equal(t, models.AttendanceSigned, rig.row(t, "u2dmhy").Status)
+	var names []string
+	for _, event := range rig.events(t) {
+		names = append(names, event.SiteName)
+	}
+	require.ElementsMatch(t, []string{"u2dmhy", "hdtime"}, names)
+	previous, err := repo.ListEvents("2027-01-01")
+	require.NoError(t, err)
+	require.Len(t, previous, 1)
+	require.Equal(t, "u2dmhy", previous[0].SiteName)
+	rig.clock.Advance(15 * time.Hour)
+	rig.mon.RunOnce(ctx)
+	require.Equal(t, int32(2), rig.sites["u2dmhy"].calls.Load())
+	current, err = v2.CurrentAttendanceLogs(repo, rig.mon.AttendanceNow())
+	require.NoError(t, err)
+	require.Equal(t, models.AttendanceSigned, current["u2dmhy"].Status)
+	require.Equal(t, "2027-01-03", current["hdtime"].Day)
+}
+
+func TestAttendance_U2EarlyLocalWindow(t *testing.T) {
+	bj := time.FixedZone("UTC+8", 8*3600)
+	rig := newAttendanceRig(t, time.Date(2027, 1, 2, 8, 0, 0, 0, bj), "u2dmhy")
+	rig.mon.loc = bj
+	rig.mon.window = fixedWindow{"01:00", "02:00"}
+	rig.mon.RunOnce(context.Background())
+	require.True(t, rig.row(t, "u2dmhy").ScheduledAt.Equal(time.Date(2027, 1, 3, 1, 30, 0, 0, bj)))
+	rig.clock.Advance(17*time.Hour + 30*time.Minute)
+	rig.mon.RunOnce(context.Background())
+	require.Equal(t, models.AttendanceSigned, rig.row(t, "u2dmhy").Status)
+}
+
+func TestAttendance_U2StartupBeforeReset(t *testing.T) {
+	bj := time.FixedZone("UTC+8", 8*3600)
+	rig := newAttendanceRig(t, time.Date(2027, 1, 2, 7, 59, 59, 0, bj), "u2dmhy")
+	rig.mon.loc = bj
+	rig.mon.Rand = func(int64) int64 { return 0 }
+	ctx := context.Background()
+	rig.mon.RunOnce(ctx)
+	_, err := models.NewSiteAttendanceRepository(rig.db).GetDay("u2dmhy", "2027-01-01")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Zero(t, rig.sites["u2dmhy"].calls.Load())
+	rig.clock.Advance(time.Second)
+	rig.mon.RunOnce(ctx)
+	rig.mon.RunOnce(ctx)
+	require.Equal(t, int32(1), rig.sites["u2dmhy"].calls.Load())
+	require.Equal(t, models.AttendanceSigned, rig.row(t, "u2dmhy").Status)
+}

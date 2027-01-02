@@ -36,9 +36,11 @@ type NexusPHPRequest struct {
 	// Method is the HTTP method (default: GET)
 	Method string
 	// Referer 不为空时作为 Referer 请求头；以 / 开头的按站点地址补全（签到的验证码接口会看它）
-	Referer string
+	Referer    string
+	SendOrigin bool // 同源表单要求 Origin 时使用站点地址
 	// FillPromotions 为真时，取到页面后照站点的 PromotionAJAX 补上优惠状态（搜索、取详情时；见 promotion_ajax.go）
 	FillPromotions bool
+	verifyFree     bool
 }
 
 // NexusPHPResponse wraps a goquery document for parsing
@@ -53,6 +55,7 @@ type NexusPHPResponse struct {
 	Header http.Header
 	// RequestPath 是这次请求的路径（不含查询）：改过路由的站点下载时按它认出要的是哪个种子
 	RequestPath string
+	verifyFree  bool
 }
 
 // SiteSelectors defines CSS selectors for parsing NexusPHP pages
@@ -71,6 +74,11 @@ type SiteSelectors struct {
 	Leechers string `json:"leechers"`
 	// Snatched selects the snatch count
 	Snatched string `json:"snatched"`
+	// RatioDiscount enables pro_custom followed by explicit upload and download ratios.
+	RatioDiscount bool `json:"ratioDiscount,omitempty"`
+	// StrictPromotion marks ambiguous promotion data as unknown.
+	StrictPromotion bool `json:"strictPromotion,omitempty"`
+
 	// DiscountIcon selects the discount icon element
 	DiscountIcon string `json:"discountIcon"`
 	// DiscountMapping maps keywords to discount levels (optional, uses default if nil)
@@ -332,12 +340,14 @@ func (d *NexusPHPDriver) PrepareSearch(query SearchQuery) (NexusPHPRequest, erro
 			params.Set(k, v)
 		}
 	}
+	verifyFree := false
 	if v, ok := d.brushDiscountFilter(query.BrushDiscount); ok {
 		params.Set("spstate", v) // 刷流按优惠类型读的列表：站点定义里核实过的筛选值
 	} else if v, ok := filterSingle(query.Filters["spstate"]); ok {
 		params.Set("spstate", v) // 网页搜索在分类筛选里选的优惠
 	} else if query.FreeOnly {
 		params.Set("spstate", "2") // Free torrents in NexusPHP
+		verifyFree = d.Selectors.RatioDiscount
 	}
 	if query.Page > 0 {
 		params.Set("page", strconv.Itoa(query.Page-1)) // NexusPHP uses 0-indexed pages
@@ -345,6 +355,7 @@ func (d *NexusPHPDriver) PrepareSearch(query SearchQuery) (NexusPHPRequest, erro
 
 	return NexusPHPRequest{
 		Path:           "/torrents.php",
+		verifyFree:     verifyFree,
 		Params:         params,
 		Method:         "GET",
 		FillPromotions: d.promotionAJAX() != nil,
@@ -415,6 +426,9 @@ func (d *NexusPHPDriver) executeDirectly(ctx context.Context, req NexusPHPReques
 	if post {
 		// POST 时参数作为表单提交（目前只有配置了 POST 的签到会走这里）。
 		headers["Content-Type"] = "application/x-www-form-urlencoded"
+		if req.SendOrigin {
+			headers["Origin"] = baseURL
+		}
 	}
 	resp, err := d.sendWithCookie(headers, func(h map[string]string) (*HTTPResponse, error) {
 		if post {
@@ -431,6 +445,7 @@ func (d *NexusPHPDriver) executeDirectly(ctx context.Context, req NexusPHPReques
 		StatusCode:  resp.StatusCode,
 		Header:      resp.Headers,
 		RequestPath: req.Path,
+		verifyFree:  req.verifyFree,
 	}
 
 	if resp.IsCloudflareChallenge() {
@@ -690,7 +705,12 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 			discountElem = s.Filter(d.Selectors.DiscountIcon)
 		}
 		if discountElem.Length() > 0 {
-			item.DiscountLevel = parseDiscountFromElement(discountElem, d.Selectors.DiscountMapping)
+			if d.Selectors.RatioDiscount && discountElem.First().Is("img.pro_custom") {
+				item.PromotionRatios = parseRatioDiscount(discountElem.First())
+				item.DiscountLevel = item.PromotionRatios.level()
+			} else {
+				item.DiscountLevel = parseDiscountFromElement(discountElem, d.Selectors.DiscountMapping)
+			}
 		}
 
 		// Parse discount end time
@@ -725,6 +745,14 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 			NoteDiscountTimeUnparsable(&item, "discountEndTime")
 		}
 
+		if d.Selectors.StrictPromotion && (item.DiscountErr != "" || item.DiscountLevel == DiscountUnknown || ambiguousPromotionIcons(s, discountElem)) {
+			item.DiscountLevel = DiscountUnknown
+			item.DiscountValidity = FreeUnknown
+			item.PromotionRatios = nil
+			if item.DiscountErr == "" {
+				item.DiscountErr = "unverified promotion"
+			}
+		}
 		// Parse download link - use proxy URL instead of direct link for authentication handling
 		// The backend proxy will handle cookie/passkey authentication
 		if item.ID != "" {
@@ -763,6 +791,10 @@ func (d *NexusPHPDriver) ParseSearch(res NexusPHPResponse) ([]TorrentItem, error
 			}
 		}
 
+		// U2 may leave rows without an active free marker in its free listing.
+		if res.verifyFree && (!item.IsFree() || !item.IsDiscountActive() || item.DiscountErr != "") {
+			return
+		}
 		// Check for H&R
 		hrElem := s.Find(d.Selectors.HRIcon)
 		item.HasHR = hrElem.Length() > 0
@@ -2889,6 +2921,7 @@ func (d *NexusPHPDriver) GetTorrentDetail(ctx context.Context, guid, link, _ str
 		Title:           detailInfo.Title,
 		SizeBytes:       int64(detailInfo.SizeMB * 1024 * 1024),
 		DiscountLevel:   detailInfo.DiscountLevel,
+		PromotionRatios: detailInfo.PromotionRatios,
 		DiscountEndTime: detailInfo.DiscountEnd,
 		HasHR:           detailInfo.HasHR,
 		SourceSite:      d.getSiteID(),

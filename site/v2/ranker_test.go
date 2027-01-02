@@ -208,3 +208,14 @@ func TestLogScore(t *testing.T) {
 		assert.Equal(t, tt.expected, result)
 	}
 }
+
+func TestRankerStableDecimalTies(t *testing.T) {
+	// Both rows score 2.1, reached by different sums of peer weights.
+	a := TorrentItem{ID: "a", Seeders: 4, Leechers: 4, DiscountLevel: DiscountNone}
+	b := TorrentItem{ID: "b", Seeders: 11, DiscountLevel: DiscountNone}
+	r := NewRanker(RankerConfig{})
+	assert.Equal(t, []TorrentItem{a, b}, r.Rank([]TorrentItem{a, b}))
+	assert.Equal(t, []TorrentItem{b, a}, r.Rank([]TorrentItem{b, a}))
+	a.PromotionRatios = &PromotionRatios{Upload: 2, Download: 1}
+	assert.Equal(t, []TorrentItem{a, b}, r.Rank([]TorrentItem{b, a}))
+}
