@@ -107,6 +107,46 @@ const mteamSelected = computed(() => selectedSites.value.some(hasBrushSection));
 
 // 搜索结果
 const searchResults = ref<SearchTorrentItem[]>([]);
+
+// 缓存可能比单种优惠活得更久。就地更新同一行，让筛选、排序、勾选和计费共用状态。
+// 只按单种期限处理。站点活动结束后，单种可能仍然免费。
+watch(
+  searchResults,
+  (rows, _, onCleanup) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function refresh() {
+      clearTimeout(timer);
+      const now = Date.now();
+      let next = Infinity;
+      for (const row of rows) {
+        const end = (row.discountEndTime ?? 0) * 1000;
+        if (!Number.isFinite(end) || end <= 0 || row.discountLevel === "UNKNOWN") continue;
+        if (end > now) {
+          next = Math.min(next, end);
+          continue;
+        }
+        row.isFree = false;
+        row.discountLevel = "NONE";
+        delete row.promotionRatios;
+        // 老缓存没有预估字段时继续留空，避免把缺失值当成零。
+        if (row.estimatedUploadBytes != null) row.estimatedUploadBytes = row.sizeBytes;
+        if (row.estimatedDownloadBytes != null) row.estimatedDownloadBytes = row.sizeBytes;
+      }
+      if (Number.isFinite(next)) {
+        timer = setTimeout(refresh, Math.min(next - now, 2_147_483_647));
+      }
+    }
+    refresh();
+    if (timer === undefined) return;
+    document.addEventListener("visibilitychange", refresh);
+    onCleanup(() => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    });
+  },
+  { flush: "sync" },
+);
+
 const siteResultCounts = ref<Record<string, number>>({});
 const searchErrors = ref<SearchErrorItem[]>([]);
 const searchTime = ref(0);

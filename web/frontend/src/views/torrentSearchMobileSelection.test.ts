@@ -275,29 +275,108 @@ describe("批量推送带上 H&R 标记（#936）", () => {
   });
 });
 
+async function chooseSort(label: string) {
+  const sel = document.querySelector<HTMLElement>('[data-testid="search-sort-select"]')!;
+  (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
+  const id = sel.querySelector("input")?.getAttribute("aria-controls");
+  const option = () =>
+    [
+      ...(document
+        .getElementById(id ?? "")
+        ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+    ].find((el) => el.textContent?.includes(label));
+  await vi.waitFor(() => expect(option()).toBeDefined());
+  option()!.click();
+}
+
 it("计费排序使用数值，保留零值并将缺少预估的旧缓存排在最后", async () => {
   await mountWithResults();
-  const sel = document.querySelector<HTMLElement>('[data-testid="search-sort-select"]')!;
-  async function choose(label: string) {
-    (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
-    const id = sel.querySelector("input")?.getAttribute("aria-controls");
-    const option = () =>
-      [
-        ...(document
-          .getElementById(id ?? "")
-          ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
-      ].find((el) => el.textContent?.includes(label));
-    await vi.waitFor(() => expect(option()).toBeDefined());
-    option()!.click();
-  }
   const cards = () => [...document.querySelectorAll(".pt-rowcard")].map((el) => el.textContent);
-  await choose("计费下载");
+  await chooseSort("计费下载");
   await vi.waitFor(() => expect(cards()[0]).toContain("剧集丙"));
   expect(cards()[0]).toContain("↓0 B");
   expect(cards()[2]).toContain("电影甲");
-  await choose("计费上传");
+  await chooseSort("计费上传");
   await vi.waitFor(() => expect(cards()[0]).toContain("电影乙"));
   document.querySelector<HTMLElement>('[aria-label="改为降序"]')!.click();
   await vi.waitFor(() => expect(cards()[0]).toContain("剧集丙"));
   expect(cards()[2]).toContain("电影甲");
 });
+
+it.each([true, false])(
+  "缓存恢复和停留期间单种优惠到期，同步更新计费及仅免费 (mobile=%s)",
+  async (mobile) => {
+    if (mobile) mobileViewport();
+    const TorrentSearch = (await import("./TorrentSearch.vue")).default;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const results = [
+        {
+          ...item("1", "已过期", "HD", true),
+          discountLevel: "FREE",
+          discountEndTime: now - 10,
+          promotionRatios: { upload: 2, download: 0 },
+          estimatedUploadBytes: 2 * 1024 ** 3,
+          estimatedDownloadBytes: 0,
+        },
+        {
+          ...item("2", "即将结束", "HD", true),
+          discountLevel: "FREE",
+          discountEndTime: now + 30,
+          estimatedUploadBytes: 1024 ** 3,
+          estimatedDownloadBytes: 0,
+        },
+        { ...item("3", "未标时限", "HD", true), discountLevel: "FREE" },
+        { ...item("4", "后续到期", "HD", true), discountLevel: "FREE", discountEndTime: now + 60 },
+        {
+          ...item("5", "无法核实", "HD", false),
+          discountLevel: "UNKNOWN",
+          discountEndTime: now - 10,
+        },
+      ].map((row) => ({ ...row, sourceSite: "u2dmhy" }));
+      sessionStorage.setItem(
+        "pt-tools-search-cache",
+        JSON.stringify({
+          keyword: "测试",
+          results,
+          siteResultCounts: { u2dmhy: results.length },
+          errors: [],
+          searchTime: 120,
+          totalResults: results.length,
+          selectedSites: [],
+          categoryFilters: {},
+          timestamp: Date.now() - 60000,
+        }),
+      );
+      view = mountView(TorrentSearch);
+      const row = (title: string) =>
+        [...document.querySelectorAll(mobile ? ".pt-rowcard" : ".el-table__row")].find((el) =>
+          el.textContent?.includes(title),
+        )?.textContent;
+      await vi.waitFor(() => expect(row("已过期")).toContain("普通"));
+      expect(row("已过期")).not.toMatch(/↓0 B|×|Free/);
+      expect(row("无法核实")).toContain("优惠未知");
+      await chooseSort("计费下载");
+      await vi.waitFor(() => expect(row("已过期")).toContain("↑1.00 GB ↓1.00 GB"));
+      expect(row("即将结束")).toContain("↓0 B");
+      expect(row("未标时限")).not.toContain("预计计费");
+      buttonByText("仅免费").click();
+      await vi.waitFor(() => expect(row("已过期")).toBeUndefined());
+      expect(row("即将结束")).toContain("Free");
+      if (mobile) await pick("即将结束");
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(row("即将结束")).toBeUndefined();
+      if (mobile) expect(document.body.textContent).not.toContain("已选 1 个种子");
+      expect(row("后续到期")).toContain("Free");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(row("后续到期")).toBeUndefined();
+      expect(row("未标时限")).toContain("Free");
+      buttonByText("仅免费").click();
+      await vi.waitFor(() => expect(row("即将结束")).toContain("↑1.00 GB ↓1.00 GB"));
+      expect(api.batchPush).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
