@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -129,7 +130,7 @@ func TestSkyeySnowGuards(t *testing.T) {
 	_, e = v2.NewSiteRegistry(nil).CreateSite("skyeysnow", v2.SiteCredentials{}, "")
 	require.Error(t, e)
 	free, e := site.Search(t.Context(), v2.SearchQuery{FreeOnly: true})
-	require.NoError(t, e)
+	require.ErrorIs(t, e, v2.ErrSessionExpired)
 	require.Empty(t, free)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -231,4 +232,60 @@ func TestSkyeySnowProfilePointsUnit(t *testing.T) {
 	info, err := site.GetUserInfo(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, 1234.5, info.Bonus)
+}
+
+func TestSkyeySnowNegativePeers(t *testing.T) {
+	html := strings.NewReplacer(">1</td>", ">-2</td>", ">3</td>", ">-1</td>").Replace(skyeysnowSearch)
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, html) })
+	items, err := site.Search(t.Context(), v2.SearchQuery{})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Zero(t, items[0].Seeders)
+	require.Zero(t, items[0].Leechers)
+}
+
+func TestSkyeySnowFreeOnly(t *testing.T) {
+	end := time.Now().In(v2.CSTLocation).Add(time.Hour).Truncate(time.Second)
+	detail := strings.Replace(skyeysnowDetail, "</a></div>", "</a><b>[FREE,直到 "+end.Format("01-02 15:04:05")+"]</b></div>", 1)
+	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("mod") {
+		case "torrents":
+			fmt.Fprint(w, skyeysnowSearch)
+		case "viewthread":
+			assert.Equal(t, "123", r.URL.Query().Get("tid"))
+			fmt.Fprint(w, strings.Replace(detail, "<body>", `<body><div id="um"><strong class="vwmy">Demo</strong></div>`, 1))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	items, err := site.Search(t.Context(), v2.SearchQuery{FreeOnly: true, PageSize: 1})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, v2.DiscountFree, items[0].DiscountLevel)
+	require.True(t, end.Equal(items[0].DiscountEndTime))
+}
+
+func TestSkyeySnowFreeUntil(t *testing.T) {
+	now := time.Date(2026, 12, 31, 23, 0, 0, 0, v2.CSTLocation)
+	for _, tc := range []struct {
+		label string
+		valid bool
+	}{
+		{"[FREE,直到 01-01 01:00:00]", true},
+		{"[FREE,直到 12-31 20:00:00]", false},
+		{"[FREE,直到 12-32 20:00:00]", false},
+		{"[FREE,直到 01-01 01:00:00][FREE,直到 01-02 01:00:00]", false},
+		{"2x优惠", false},
+		{"", false},
+	} {
+		html := `<div id="um"><strong class="vwmy">Demo</strong></div><div id="postlist"><div class="pct"><div class="pi"><a href="download.php?id=1">link</a><b>` + tc.label + `</b></div><p>[FREE,直到 01-01 01:00:00]</p></div></div>`
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+		require.NoError(t, err)
+		end, err := skyeysnowFreeUntil(doc, now)
+		require.NoError(t, err)
+		require.Equal(t, tc.valid, !end.IsZero(), tc.label)
+		if tc.valid {
+			require.Equal(t, 2*time.Hour, end.Sub(now))
+		}
+	}
 }

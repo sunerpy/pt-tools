@@ -50,7 +50,6 @@ type skyeysnowResponse struct {
 
 type skyeysnowRequest struct {
 	path, id string
-	freeOnly bool
 }
 
 type skyeysnowSite struct {
@@ -127,10 +126,6 @@ func (d *skyeysnowDriver) Execute(ctx context.Context, r skyeysnowRequest) (skye
 	if err := ctx.Err(); err != nil {
 		return skyeysnowResponse{}, err
 	}
-	// No confirmed promotion markers in the samples. Never offer an unverified free download.
-	if r.freeOnly {
-		return skyeysnowResponse{}, nil
-	}
 	data, err := d.get(ctx, r.path)
 	if err != nil {
 		return skyeysnowResponse{}, err
@@ -174,12 +169,75 @@ func skyeysnowTime(s string) int64 {
 	return 0
 }
 
+var skyeysnowFreeRE = regexp.MustCompile(`\[FREE,直到\s+([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})\]`)
+
+// Only trust the first post's tracker metadata, never a title or reply.
+// The timestamp omits the year. Only December -> January implies rollover.
+func skyeysnowFreeUntil(doc *goquery.Document, now time.Time) (time.Time, error) {
+	if doc.Find("#um strong.vwmy").Length() == 0 {
+		return time.Time{}, v2.ErrSessionExpired
+	}
+	meta := doc.Find("#postlist .pct").First().Find(".pi").FilterFunction(func(_ int, s *goquery.Selection) bool {
+		return s.Find("a[href*='download.php?id=']").Length() > 0
+	}).First()
+	if meta.Length() == 0 {
+		return time.Time{}, v2.ErrParseError
+	}
+	matches := skyeysnowFreeRE.FindAllStringSubmatch(meta.ChildrenFiltered("b").Text(), -1)
+	if len(matches) != 1 {
+		return time.Time{}, nil
+	}
+	local := now.In(v2.CSTLocation)
+	year := local.Year()
+	if local.Month() == time.December && strings.HasPrefix(matches[0][1], "01-") {
+		year++
+	}
+	end, err := v2.ParseTimeInCST("2006-01-02 15:04:05", strconv.Itoa(year)+"-"+matches[0][1])
+	if err != nil || !end.After(now) || end.Sub(now) > 31*24*time.Hour {
+		return time.Time{}, nil
+	}
+	return end, nil
+}
+
+// Search rows do not contain the promotion. Only explicit FreeOnly searches
+// read thread pages, sequentially and under the same site's rate limiter.
+func (s *skyeysnowSite) Search(ctx context.Context, q v2.SearchQuery) ([]v2.TorrentItem, error) {
+	items, err := s.BaseSite.Search(ctx, q)
+	if err != nil || !q.FreeOnly {
+		return items, err
+	}
+	free := items[:0]
+	for _, item := range items {
+		if err := s.GetRateLimiter().Wait(ctx); err != nil {
+			return nil, err
+		}
+		detail, err := s.GetDriver().Execute(ctx, skyeysnowRequest{path: "/forum.php?mod=viewthread&tid=" + item.ID})
+		if err != nil {
+			return nil, err
+		}
+		end, err := skyeysnowFreeUntil(detail.doc, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if end.IsZero() {
+			continue
+		}
+		item.DiscountLevel = v2.DiscountFree
+		item.DiscountEndTime = end
+		free = append(free, item)
+		if q.PageSize > 0 && len(free) >= q.PageSize {
+			break
+		}
+	}
+	return free, nil
+}
+
 func (d *skyeysnowDriver) PrepareSearch(q v2.SearchQuery) (skyeysnowRequest, error) {
 	params := url.Values{"search": {q.Keyword}, "mod": {"torrents"}}
 	if q.Page > 1 {
 		params.Set("page", strconv.Itoa(q.Page))
 	}
-	return skyeysnowRequest{path: "/forum.php?" + params.Encode(), freeOnly: q.FreeOnly}, nil
+	return skyeysnowRequest{path: "/forum.php?" + params.Encode()}, nil
 }
 
 // Discuz can return a login prompt, an error message or an empty search
@@ -238,8 +296,8 @@ func (d *skyeysnowDriver) ParseSearch(r skyeysnowResponse) ([]v2.TorrentItem, er
 		item.Category = strings.TrimSpace(cells.Eq(0).Text())
 		item.UploadedAt = skyeysnowTime(cells.Eq(2).Text())
 		item.SizeBytes = skyeysnowSize(cells.Eq(3).Text())
-		item.Leechers = int(skyeysnowNumber(cells.Eq(5).Text()))
-		item.Seeders = int(skyeysnowNumber(cells.Eq(6).Text()))
+		item.Leechers = max(0, int(skyeysnowNumber(cells.Eq(5).Text())))
+		item.Seeders = max(0, int(skyeysnowNumber(cells.Eq(6).Text())))
 		items = append(items, item)
 	})
 	if len(items) == 0 {
