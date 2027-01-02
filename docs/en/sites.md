@@ -1,6 +1,6 @@
 # Supported sites
 
-**81** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
+**82** sites are supported, covering the main tracker platforms: NexusPHP, mTorrent, Gazelle, HDDolby and Rousi, plus sites that run their own software such as IPTorrents, Star-space, PigGo and TTG.
 
 ### NexusPHP sites (72)
 
@@ -167,6 +167,7 @@
 | **UHDDolby**   | HDDolby (derived from NexusPHP)      | API key (RSS key), cookie optional | RSS, search, user info, sign-in, class requirements | ✅     | HDDolby (高清杜比); the cookie is used for bonus per hour, sign-in and downloads by torrent ID such as cross-seeding |
 | **Rousi Pro**  | Rousi                                | Passkey                            | RSS, search, user info                              | ✅     | Supported; please open an issue if something is wrong                                                                |
 | **MooKo**      | Gazelle                              | Cookie                             | RSS, search, user info, class requirements          | ✅     | Supported; please open an issue if something is wrong                                                                |
+| **GayTorrent.ru** | GayTorrent | Cookie | Search, user info | ✅ | www.gaytor.rent (no daily sign-in) |
 | **IPTorrents** | IPTorrents (the site's own software) | Cookie (`uid`, `pass`)             | RSS, search, user info, class requirements          | ✅     | English site at iptorrents.com; site-wide H&R; no daily sign-in; see the note below                                  |
 | **Star-space** | FireFly (the site's own software)    | Cookie (`ffid`, `ff1`, `ff2`)      | RSS, search, user info, class requirements          | ✅     | Film, TV and music site at star-space.net; no daily sign-in, no H&R; see the note below                              |
 | **PigGo**      | PigGo (the site's own software)      | API key (access token)             | Search, user info                                   | ✅     | 猪猪 (piggo.me); moved to new software in 2026-11; see the note below                                                |

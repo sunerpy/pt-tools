@@ -356,6 +356,7 @@ const MANUAL_ONLY_DOMAINS: string[] = ["zhuque.in"];
 
 /** 站点自己写程序、单独一个架构的站点 */
 const IPTORRENTS_DOMAINS: string[] = ["iptorrents.com"];
+const GTRU_DOMAINS: string[] = ["www.gaytor.rent"];
 const PIGGO_DOMAINS: string[] = ["piggo.me"];
 
 /** Star-space 自己写的程序 FireFly（页脚「Powered by FireFly.」，2026-11-30 核实；以前列在 NexusPHP 里） */
@@ -372,6 +373,7 @@ const DOMAIN_SET_MAP: Array<[string[], SiteSchema]> = [
   [MANUAL_ONLY_DOMAINS, "Unknown"],
   [UNIT3D_DOMAINS, "Unit3D"],
   [GAZELLE_DOMAINS, "Gazelle"],
+  [GTRU_DOMAINS, "GayTorrent"],
   [IPTORRENTS_DOMAINS, "IPTorrents"],
   [FIREFLY_DOMAINS, "FireFly"],
   [PIGGO_DOMAINS, "PigGo"],
@@ -384,6 +386,7 @@ const ALL_PT_DOMAINS: Set<string> = new Set([
   ...MANUAL_ONLY_DOMAINS,
   ...UNIT3D_DOMAINS,
   ...GAZELLE_DOMAINS,
+  ...GTRU_DOMAINS,
   ...IPTORRENTS_DOMAINS,
   ...FIREFLY_DOMAINS,
   ...PIGGO_DOMAINS,

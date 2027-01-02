@@ -54,6 +54,8 @@ func TestParseDownloadURLAllDefinitions(t *testing.T) {
 			raw = base + "/torrents/download/123"
 		case v2.SchemaGazelle:
 			raw = base + "/torrents.php?action=download&id=123&authkey=a&torrent_pass=b"
+		case v2.SchemaGayTorrent:
+			raw = base + "/download.php/123/Sample.torrent"
 		case v2.SchemaIPTorrents:
 			raw = base + "/download.php/123/Some.Release-GRP.torrent"
 		case v2.SchemaFireFly:
@@ -89,6 +91,8 @@ func TestTorrentPageURLAllDefinitions(t *testing.T) {
 	for _, def := range v2.GetDefinitionRegistry().GetAll() {
 		got, ok := v2.TorrentPageURL(def, "", "123")
 		switch {
+		case def.Schema == v2.SchemaGayTorrent:
+			require.True(t, ok, def.ID)
 		case def.Schema == v2.SchemaNexusPHP, def.Schema == v2.SchemaHDDolby, def.Schema == v2.SchemaIPTorrents,
 			def.Schema == v2.SchemaTTG, def.Schema == v2.SchemaPigGo,
 			def.Schema == v2.SchemaMTorrent && def.CreateDriver == nil:

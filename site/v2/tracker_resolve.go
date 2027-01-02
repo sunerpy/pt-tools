@@ -103,6 +103,7 @@ func ResolveSiteByTracker(announceURL string) (string, bool) {
 }
 
 var (
+	gayTorrentID     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 	numericID        = regexp.MustCompile(`^\d+$`)
 	unit3dDownloadRe = regexp.MustCompile(`^/torrents?/download/(\d+)(?:\.[^/]*)?/?$`)
 	// iptDownloadRe 是 IPTorrents 的下载地址 /download.php/{id}/{文件名}.torrent（文件名可能编码过，也可能没有）
@@ -158,6 +159,15 @@ func ParseDownloadURL(def *SiteDefinition, rawURL string) (string, bool) {
 		if strings.HasSuffix(path, "/torrents.php") && q.Get("action") == "download" && numericID.MatchString(q.Get("id")) {
 			return q.Get("id"), true
 		}
+	case SchemaGayTorrent:
+		if path == "/download.php" && gayTorrentID.MatchString(q.Get("id")) {
+			return q.Get("id"), true
+		}
+		if rest, ok := strings.CutPrefix(path, "/download.php/"); ok {
+			if id, _, ok := strings.Cut(rest, "/"); ok && gayTorrentID.MatchString(id) {
+				return id, true
+			}
+		}
 	case SchemaIPTorrents:
 		if m := iptDownloadRe.FindStringSubmatch(u.EscapedPath()); m != nil {
 			return m[1], true
@@ -200,7 +210,7 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 		}
 		return "", false
 	}
-	if def == nil || (def.Schema != SchemaFireFly && def.Schema != SchemaPigGo && def.Schema != SchemaTTG) {
+	if def == nil {
 		return "", false
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -219,6 +229,10 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 	case SchemaPigGo:
 		if m := piggoPageRe.FindStringSubmatch(u.EscapedPath()); m != nil {
 			return m[1], true
+		}
+	case SchemaGayTorrent:
+		if u.Path == "/details.php" && gayTorrentID.MatchString(u.Query().Get("id")) {
+			return u.Query().Get("id"), true
 		}
 	case SchemaTTG:
 		if m := ttgPageRe.FindStringSubmatch(u.EscapedPath()); m != nil {
@@ -240,7 +254,7 @@ func ParseTorrentPageURL(def *SiteDefinition, rawURL string) (string, bool) {
 // 分不出；Rousi 的详情页用 UUID；Gazelle、Unit3D 与 ColaPT 的网页详情页没有核实。
 func TorrentPageURL(def *SiteDefinition, baseURL, torrentID string) (string, bool) {
 	torrentID = strings.TrimSpace(torrentID)
-	if def == nil || !numericID.MatchString(torrentID) {
+	if def == nil || !(numericID.MatchString(torrentID) || def.Schema == SchemaGayTorrent && gayTorrentID.MatchString(torrentID)) {
 		return "", false
 	}
 	base := strings.TrimSpace(baseURL)
@@ -268,6 +282,8 @@ func TorrentPageURL(def *SiteDefinition, baseURL, torrentID string) (string, boo
 		return root + "/t/" + torrentID, true
 	case SchemaTTG:
 		return root + "/t/" + torrentID + "/", true
+	case SchemaGayTorrent:
+		return root + "/details.php?id=" + torrentID, true
 	case SchemaPigGo:
 		if def.WebURL != "" {
 			return root + "/detail/" + torrentID, true

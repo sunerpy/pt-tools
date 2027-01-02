@@ -3,6 +3,7 @@ import type { KnownSite } from "./constants";
 export type SiteSchema =
   | "NexusPHP"
   | "mTorrent"
+  | "GayTorrent"
   | "Gazelle"
   | "Unit3D"
   | "HDDolby"
