@@ -45,6 +45,10 @@ type MultiSiteSearchResponse struct {
 
 // TorrentItemResponse represents a torrent item in API response
 type TorrentItemResponse struct {
+	// Estimated counted bytes for one full transfer in each direction.
+	EstimatedUploadBytes   int64 `json:"estimatedUploadBytes"`
+	EstimatedDownloadBytes int64 `json:"estimatedDownloadBytes"`
+
 	ID              string              `json:"id"`
 	URL             string              `json:"url,omitempty"`
 	Title           string              `json:"title"`
@@ -284,28 +288,31 @@ func toTorrentItemResponse(item v2.TorrentItem) TorrentItemResponse {
 		parsed = &m
 	}
 
+	upload, download := item.BillingRatios(time.Now()).EstimateTraffic(item.SizeBytes, item.SizeBytes)
 	return TorrentItemResponse{
-		ID:              item.ID,
-		URL:             item.URL,
-		Title:           item.Title,
-		Subtitle:        item.Subtitle,
-		InfoHash:        item.InfoHash,
-		Magnet:          item.Magnet,
-		SizeBytes:       item.SizeBytes,
-		Seeders:         item.Seeders,
-		Leechers:        item.Leechers,
-		Snatched:        item.Snatched,
-		UploadedAt:      item.UploadedAt,
-		Tags:            item.Tags,
-		SourceSite:      item.SourceSite,
-		DiscountLevel:   string(item.DiscountLevel),
-		PromotionRatios: item.PromotionRatios,
-		DiscountEndTime: discountEndTime,
-		HasHR:           item.HasHR,
-		DownloadURL:     item.DownloadURL,
-		Category:        item.Category,
-		IsFree:          item.IsFree(),
-		Meta:            parsed,
+		EstimatedUploadBytes:   upload,
+		EstimatedDownloadBytes: download,
+		ID:                     item.ID,
+		URL:                    item.URL,
+		Title:                  item.Title,
+		Subtitle:               item.Subtitle,
+		InfoHash:               item.InfoHash,
+		Magnet:                 item.Magnet,
+		SizeBytes:              item.SizeBytes,
+		Seeders:                item.Seeders,
+		Leechers:               item.Leechers,
+		Snatched:               item.Snatched,
+		UploadedAt:             item.UploadedAt,
+		Tags:                   item.Tags,
+		SourceSite:             item.SourceSite,
+		DiscountLevel:          string(item.DiscountLevel),
+		PromotionRatios:        item.PromotionRatios,
+		DiscountEndTime:        discountEndTime,
+		HasHR:                  item.HasHR,
+		DownloadURL:            item.DownloadURL,
+		Category:               item.Category,
+		IsFree:                 item.IsFree(),
+		Meta:                   parsed,
 	}
 }
 

@@ -2,6 +2,7 @@ package v2
 
 import (
 	"sort"
+	"time"
 )
 
 // Ranker scores and ranks torrent search results
@@ -58,20 +59,27 @@ func (r *Ranker) Rank(items []TorrentItem) []TorrentItem {
 
 	// Calculate scores
 	type scoredItem struct {
-		item  TorrentItem
-		score float64
+		item   TorrentItem
+		score  float64
+		upload float64
 	}
 
 	scored := make([]scoredItem, len(items))
+	now := time.Now()
 	for i, item := range items {
+		ratios := item.BillingRatios(now)
 		scored[i] = scoredItem{
-			item:  item,
-			score: r.Score(item),
+			item:   item,
+			score:  r.score(item, ratios),
+			upload: ratios.Upload,
 		}
 	}
 
 	// Sort by score descending
-	sort.Slice(scored, func(i, j int) bool {
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score == scored[j].score {
+			return scored[i].upload > scored[j].upload
+		}
 		return scored[i].score > scored[j].score
 	})
 
@@ -86,6 +94,10 @@ func (r *Ranker) Rank(items []TorrentItem) []TorrentItem {
 
 // Score calculates a score for a torrent item
 func (r *Ranker) Score(item TorrentItem) float64 {
+	return r.score(item, item.BillingRatios(time.Now()))
+}
+
+func (r *Ranker) score(item TorrentItem, ratios PromotionRatios) float64 {
 	var score float64
 
 	// Seeder score (logarithmic to prevent huge seeders from dominating)
@@ -99,12 +111,12 @@ func (r *Ranker) Score(item TorrentItem) float64 {
 	}
 
 	// Free bonus
-	if item.IsFree() {
+	if ratios.Download == 0 {
 		score += r.config.FreeBonus
 	}
 
 	// Discount bonus (proportional to discount level)
-	discountBonus := r.config.FreeBonus * (1 - item.DiscountLevel.GetDownloadRatio())
+	discountBonus := r.config.FreeBonus * (1 - ratios.Download)
 	score += discountBonus
 
 	// Site reliability bonus

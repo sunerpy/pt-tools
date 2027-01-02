@@ -501,3 +501,23 @@ func TestToTorrentItemResponse_PromotionRatios(t *testing.T) {
 		assert.Equal(t, map[string]float64{"upload": pair.Upload, "download": pair.Download}, values)
 	}
 }
+
+func TestToTorrentItemResponse_BillingEstimates(t *testing.T) {
+	for _, tc := range []struct {
+		pair     *v2.PromotionRatios
+		up, down int64
+	}{
+		{&v2.PromotionRatios{Upload: 2.33, Download: 0}, 2330, 0},
+		{&v2.PromotionRatios{Upload: 2, Download: 0.3}, 2000, 300},
+		{nil, 1000, 1000},
+	} {
+		item := v2.TorrentItem{SizeBytes: 1000, PromotionRatios: tc.pair}
+		data, err := json.Marshal(toTorrentItemResponse(item))
+		require.NoError(t, err)
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(data, &result))
+		assert.EqualValues(t, tc.up, result["estimatedUploadBytes"])
+		assert.EqualValues(t, tc.down, result["estimatedDownloadBytes"])
+		assert.EqualValues(t, 1000, result["sizeBytes"])
+	}
+}

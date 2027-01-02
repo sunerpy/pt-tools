@@ -496,6 +496,8 @@ const SORT_OPTIONS = [
   { label: "下载数", value: "leechers" },
   { label: "完成数", value: "snatched" },
   { label: "大小", value: "size" },
+  { label: "计费上传", value: "estimatedUploadBytes" },
+  { label: "计费下载", value: "estimatedDownloadBytes" },
   { label: "发布时间", value: "publishTime" },
   { label: "站点", value: "sourceSite" },
 ] as const;
@@ -540,9 +542,11 @@ function toggleSearchCol(key: OptionalSearchCol) {
 
 const searchColShown = (key: OptionalSearchCol) => !hiddenSearchCols.value.has(key);
 
-const sortBy = ref<"sourceSite" | "publishTime" | "size" | "seeders" | "leechers" | "snatched">(
-  "sourceSite",
+const sortBy = ref<(typeof SORT_OPTIONS)[number]["value"]>("sourceSite");
+const sortingTraffic = computed(
+  () => sortBy.value === "estimatedUploadBytes" || sortBy.value === "estimatedDownloadBytes",
 );
+
 const orderDesc = ref(false);
 
 // 合并所有站点的种子列表（已排序）
@@ -556,6 +560,15 @@ const sortedResults = computed(() => {
       case "publishTime":
         cmp = (a.uploadedAt || 0) - (b.uploadedAt || 0);
         break;
+      case "estimatedUploadBytes":
+      case "estimatedDownloadBytes": {
+        const left = a[sortBy.value];
+        const right = b[sortBy.value];
+        // Older session caches have no estimate. Keep them last in either direction.
+        if (left == null || right == null) return Number(left == null) - Number(right == null);
+        cmp = left - right;
+        break;
+      }
       case "size":
         cmp = a.sizeBytes - b.sizeBytes;
         break;
@@ -826,8 +839,10 @@ async function doSearch() {
     const req: MultiSiteSearchRequest = {
       keyword: searchKeyword.value.trim(),
       sites: sitesToSearch,
-      sortBy: sortBy.value,
-      orderDesc: orderDesc.value,
+      // Estimated traffic is sorted locally after all sites have responded.
+      ...(sortBy.value === "estimatedUploadBytes" || sortBy.value === "estimatedDownloadBytes"
+        ? {}
+        : { sortBy: sortBy.value, orderDesc: orderDesc.value }),
       ...(siteParams ? { siteParams } : {}),
       ...sectionParam(),
       timeoutSecs: 30, // Set 30 second timeout for search
@@ -940,6 +955,11 @@ function handleSortChange({ prop, order }: { prop: string | null; order: string 
     sortBy.value = propToSortBy[prop];
     orderDesc.value = order === "descending";
   }
+}
+
+function trafficEstimate(item: SearchTorrentItem): string {
+  if (item.estimatedUploadBytes == null || item.estimatedDownloadBytes == null) return "";
+  return `预计计费（按上传、下载各一份） ↑${formatSize(item.estimatedUploadBytes)} ↓${formatSize(item.estimatedDownloadBytes)}`;
 }
 
 function formatSize(bytes: number): string {
@@ -2499,6 +2519,9 @@ onUnmounted(() => {
                   <span v-else class="ti__t ti__t--plain">{{ row.title }}</span>
                 </el-tooltip>
                 <p v-if="row.subtitle" class="ti__sub">{{ row.subtitle }}</p>
+                <div v-if="row.promotionRatios || sortingTraffic" class="traffic-estimate">
+                  {{ trafficEstimate(row) }}
+                </div>
                 <div
                   v-if="
                     row.block ||
@@ -2775,6 +2798,9 @@ onUnmounted(() => {
               </PtTag>
               <PtTag v-if="torrent.category">{{ torrent.category }}</PtTag>
               <span>{{ formatSize(torrent.sizeBytes) }}</span>
+              <span v-if="torrent.promotionRatios || sortingTraffic" class="traffic-estimate">{{
+                trafficEstimate(torrent)
+              }}</span>
               <span class="card-peers">
                 <span class="peers peers--up">做种 {{ torrent.seeders }}</span>
                 <span class="peers peers--down">下载 {{ torrent.leechers }}</span>
@@ -3409,6 +3435,12 @@ onUnmounted(() => {
 
 .ti__t--plain {
   color: var(--pt-t1);
+}
+
+.traffic-estimate {
+  font-size: var(--pt-fz-label);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .ti__sub {

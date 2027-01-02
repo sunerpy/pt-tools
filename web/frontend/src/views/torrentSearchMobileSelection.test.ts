@@ -98,8 +98,18 @@ async function mountWithResults(hrIds: string[] = [], readOnly = false) {
           ...item("1", "电影甲", "电影/HD", true, hrIds.includes("1")),
           ...(readOnly ? { sourceSite: "colapt", downloadUrl: undefined } : {}),
         },
-        item("2", "电影乙", "电影/HD", false, hrIds.includes("2")),
-        item("3", "剧集丙", "影剧/综艺/HD", true, hrIds.includes("3")),
+        {
+          ...item("2", "电影乙", "电影/HD", false, hrIds.includes("2")),
+          promotionRatios: { upload: 2, download: 0.3 },
+          estimatedUploadBytes: 2000,
+          estimatedDownloadBytes: 300,
+        },
+        {
+          ...item("3", "剧集丙", "影剧/综艺/HD", true, hrIds.includes("3")),
+          promotionRatios: { upload: 2.33, download: 0 },
+          estimatedUploadBytes: 2330,
+          estimatedDownloadBytes: 0,
+        },
       ],
       siteResultCounts: { mteam: 3 },
       errors: [],
@@ -231,4 +241,31 @@ describe("批量推送带上 H&R 标记（#936）", () => {
       ["剧集丙", undefined],
     ]);
   });
+});
+
+it("计费排序使用数值，保留零值并将缺少预估的旧缓存排在最后", async () => {
+  await mountWithResults();
+  const sel = document.querySelector<HTMLElement>('[data-testid="search-sort-select"]')!;
+  async function choose(label: string) {
+    (sel.querySelector<HTMLElement>(".el-select__wrapper") ?? sel).click();
+    const id = sel.querySelector("input")?.getAttribute("aria-controls");
+    const option = () =>
+      [
+        ...(document
+          .getElementById(id ?? "")
+          ?.querySelectorAll<HTMLElement>(".el-select-dropdown__item") ?? []),
+      ].find((el) => el.textContent?.includes(label));
+    await vi.waitFor(() => expect(option()).toBeDefined());
+    option()!.click();
+  }
+  const cards = () => [...document.querySelectorAll(".pt-rowcard")].map((el) => el.textContent);
+  await choose("计费下载");
+  await vi.waitFor(() => expect(cards()[0]).toContain("剧集丙"));
+  expect(cards()[0]).toContain("↓0 B");
+  expect(cards()[2]).toContain("电影甲");
+  await choose("计费上传");
+  await vi.waitFor(() => expect(cards()[0]).toContain("电影乙"));
+  document.querySelector<HTMLElement>('[aria-label="改为降序"]')!.click();
+  await vi.waitFor(() => expect(cards()[0]).toContain("剧集丙"));
+  expect(cards()[2]).toContain("电影甲");
 });
