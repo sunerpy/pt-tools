@@ -125,7 +125,7 @@ func TestGayTorrentGuards(t *testing.T) {
 	_, e = v2.NewSiteRegistry(nil).CreateSite("gtru", v2.SiteCredentials{}, "")
 	require.Error(t, e)
 	free, e := site.Search(t.Context(), v2.SearchQuery{FreeOnly: true})
-	require.NoError(t, e)
+	require.ErrorIs(t, e, v2.ErrSessionExpired)
 	require.Empty(t, free)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -204,5 +204,45 @@ func TestGtruProfileRank(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, info.Rank)
 		})
+	}
+}
+
+func TestGtruFreeleech(t *testing.T) {
+	for _, only := range []bool{false, true} {
+		site := gtruFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, only, r.URL.Query().Has("infl"))
+			if only {
+				assert.Equal(t, "1", r.URL.Query().Get("infl"))
+			}
+			assert.Equal(t, "demo", r.URL.Query().Get("search"))
+			fmt.Fprint(w, `<div class="dc-search-grid">`)
+			for n, badge := range []string{
+				`<span class="dc-grid-ribbon dc-grid-ribbon-fl" title="Freeleech">Freeleech</span><span class="dc-grid-card-fl" title="Freeleech - 2h:03m left">2h:03m left</span>`,
+				`<span title="Freeleech">2h:03m left</span>`,
+				`<span class="dc-grid-card-fl" title="Freeleech - expired">expired</span>`,
+				`<span class="dc-grid-card-fl" title="Freeleech - 0h:00m left">0h:00m left</span>`,
+				`<span class="dc-grid-card-fl" title="Freeleech - unknown">2h:90m left</span>`,
+			} {
+				fmt.Fprintf(w, `<article class="dc-grid-card"><a class="dc-grid-card-title" href="/details.php?id=%d">Freeleech demo</a>%s</article>`, n+1, badge)
+			}
+			fmt.Fprint(w, "</div>")
+		})
+		start := time.Now()
+		items, err := site.Search(t.Context(), v2.SearchQuery{Keyword: "demo", FreeOnly: only})
+		require.NoError(t, err)
+		if only {
+			require.Len(t, items, 1)
+		} else {
+			require.Len(t, items, 5)
+		}
+		require.Equal(t, "1", items[0].ID)
+		require.Equal(t, v2.DiscountFree, items[0].DiscountLevel)
+		require.Equal(t, v2.FreeUntil, items[0].Promotion(start).Validity)
+		end := items[0].DiscountEndTime
+		require.False(t, end.Before(start.Add(123*time.Minute)))
+		require.False(t, end.After(time.Now().Add(123*time.Minute)))
+		for _, item := range items[1:] {
+			require.Equal(t, v2.DiscountNone, item.DiscountLevel)
+		}
 	}
 }

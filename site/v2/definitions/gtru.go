@@ -44,8 +44,10 @@ type gtruDriver struct {
 }
 
 type gtruResponse struct {
-	doc *goquery.Document
-	id  string
+	doc         *goquery.Document
+	id          string
+	freeOnly    bool
+	requestedAt time.Time
 }
 
 type gtruRequest struct {
@@ -127,10 +129,7 @@ func (d *gtruDriver) Execute(ctx context.Context, r gtruRequest) (gtruResponse, 
 	if err := ctx.Err(); err != nil {
 		return gtruResponse{}, err
 	}
-	// No confirmed promotion markers in the samples. Never offer an unverified free download.
-	if r.freeOnly {
-		return gtruResponse{}, nil
-	}
+	requestedAt := time.Now()
 	data, err := d.get(ctx, r.path)
 	if err != nil {
 		return gtruResponse{}, err
@@ -142,7 +141,7 @@ func (d *gtruDriver) Execute(ctx context.Context, r gtruRequest) (gtruResponse, 
 	if doc.Find("form input[type=password]").Length() > 0 && doc.Find(".ud-profile-name,.dc-search-grid,.dc-details-page").Length() == 0 {
 		return gtruResponse{}, v2.ErrSessionExpired
 	}
-	return gtruResponse{doc, r.id}, nil
+	return gtruResponse{doc: doc, id: r.id, freeOnly: r.freeOnly, requestedAt: requestedAt}, nil
 }
 
 var gtruValid = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -176,6 +175,9 @@ func gtruTime(s string) int64 {
 
 func (d *gtruDriver) PrepareSearch(q v2.SearchQuery) (gtruRequest, error) {
 	params := url.Values{"search": {q.Keyword}, "incldead": {"1"}}
+	if q.FreeOnly {
+		params.Set("infl", "1")
+	}
 	if q.Page > 1 {
 		params.Set("page", strconv.Itoa(q.Page))
 	}
@@ -197,6 +199,27 @@ func gtruEmptySearch(doc *goquery.Document) bool {
 		}
 	}
 	return true
+}
+
+var gtruRemaining = regexp.MustCompile(`^([0-9]{1,5})h:([0-5]?[0-9])m left$`)
+
+// The listing gives a relative countdown, not a permanent discount.
+// Anchor it to the start of the request so network latency cannot extend it.
+func gtruFreeUntil(row *goquery.Selection, start time.Time) time.Time {
+	badge := row.Find("span.dc-grid-card-fl")
+	if badge.Length() != 1 || !strings.HasPrefix(badge.AttrOr("title", ""), "Freeleech ") || start.IsZero() {
+		return time.Time{}
+	}
+	m := gtruRemaining.FindStringSubmatch(strings.TrimSpace(badge.Text()))
+	if m == nil {
+		return time.Time{}
+	}
+	hours, _ := strconv.Atoi(m[1])
+	minutes, _ := strconv.Atoi(m[2])
+	if hours == 0 && minutes == 0 {
+		return time.Time{}
+	}
+	return start.Add(time.Duration(hours*60+minutes) * time.Minute)
 }
 
 func (d *gtruDriver) ParseSearch(r gtruResponse) ([]v2.TorrentItem, error) {
@@ -225,6 +248,10 @@ func (d *gtruDriver) ParseSearch(r gtruResponse) ([]v2.TorrentItem, error) {
 		}
 		item := v2.TorrentItem{ID: id, Title: title, SourceSite: "gtru", URL: d.base.Scheme + "://" + d.base.Host + "/details.php?id=" + id,
 			DownloadURL: "/api/site/gtru/torrent/" + id + "/download", DiscountLevel: v2.DiscountNone}
+		if end := gtruFreeUntil(row, r.requestedAt); end.After(time.Now()) {
+			item.DiscountLevel = v2.DiscountFree
+			item.DiscountEndTime = end
+		}
 		field := func(key string) string { return row.Find(".dc-grid-card-" + key).First().Text() }
 		item.SizeBytes = gtruSize(field("size"))
 		item.Seeders = int(gtruNumber(field("seeders")))
@@ -236,6 +263,15 @@ func (d *gtruDriver) ParseSearch(r gtruResponse) ([]v2.TorrentItem, error) {
 	})
 	if rows.Length() > 0 && len(items) == 0 {
 		return nil, v2.ErrParseError
+	}
+	if r.freeOnly {
+		free := items[:0]
+		for _, item := range items {
+			if item.IsFree() {
+				free = append(free, item)
+			}
+		}
+		items = free
 	}
 	return items, nil
 }
