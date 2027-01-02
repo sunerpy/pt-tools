@@ -30,6 +30,7 @@ var attendanceUnsupported = map[string]string{
 	"keepfrds":     "没有找到签到入口",
 	"52pt":         "人机验证",
 	"skyeysnow":    "无需签到",
+	"skyeysnowalt": "无需签到",
 	"starspace":    "没有每日签到",
 	"ptsbao":       "签到回执",
 	"hdupt":        "签到回执",

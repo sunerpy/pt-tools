@@ -785,7 +785,16 @@ export const KNOWN_SITES: KnownSite[] = [
   {
     id: "skyeysnow",
     name: "SkyeySnow",
-    domains: ["www.skyey2.com", "skyeysnow.com"],
+    domains: ["www.skyey2.com"],
+    schema: "SkyeySnow",
+    authMethod: "cookie",
+    cookieNames: [],
+    syncField: "cookie",
+  },
+  {
+    id: "skyeysnowalt",
+    name: "SkyeySnow (skyeysnow.com)",
+    domains: ["skyeysnow.com"],
     schema: "SkyeySnow",
     authMethod: "cookie",
     cookieNames: [],

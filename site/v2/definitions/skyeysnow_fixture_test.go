@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,13 @@ import (
 )
 
 func init() {
-	RegisterFixtureSuite(FixtureSuite{SiteID: "skyeysnow", Search: testSkyeySnowSearch, Detail: testSkyeySnowDetail, UserInfo: testSkyeySnowUserInfo})
+	for _, def := range []*v2.SiteDefinition{SkyeySnowDefinition, SkyeySnowAltDefinition} {
+		RegisterFixtureSuite(FixtureSuite{SiteID: def.ID,
+			Search:   func(t *testing.T) { testSkyeySnowSearch(t, def) },
+			Detail:   func(t *testing.T) { testSkyeySnowDetail(t, def) },
+			UserInfo: func(t *testing.T) { testSkyeySnowUserInfo(t, def) },
+		})
+	}
 }
 
 // Reduced anonymous structure from #1102. All values are synthetic.
@@ -29,19 +36,24 @@ const skyeysnowFile = "d8:announce22:https://example.invalid4:infod6:lengthi1e4:
 
 func skyeysnowFixture(t *testing.T, handler http.HandlerFunc) v2.Site {
 	t.Helper()
+	return skyeysnowFixtureFor(t, SkyeySnowDefinition, handler)
+}
+func skyeysnowFixtureFor(t *testing.T, def *v2.SiteDefinition, handler http.HandlerFunc) v2.Site {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "fixture=1", r.Header.Get("Cookie"))
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
-	site, err := v2.NewSiteRegistry(nil).CreateSite("skyeysnow", v2.SiteCredentials{Cookie: "fixture=1"}, server.URL)
+	base, err := url.Parse(server.URL)
 	require.NoError(t, err)
+	site := newSkyeySnowSite(v2.SiteConfig{ID: def.ID, Name: def.Name}, nil, base, "fixture=1")
 	t.Cleanup(func() { _ = site.Close() })
 	return site
 }
 
-func testSkyeySnowSearch(t *testing.T) {
-	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+func testSkyeySnowSearch(t *testing.T, def *v2.SiteDefinition) {
+	site := skyeysnowFixtureFor(t, def, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/forum.php", r.URL.Path)
 		if r.URL.Query().Get("mod") == "viewthread" {
 			assert.Equal(t, "123", r.URL.Query().Get("tid"))
@@ -67,8 +79,8 @@ func testSkyeySnowSearch(t *testing.T) {
 	assert.True(t, strings.HasSuffix(item.URL, "/forum.php?mod=viewthread&tid=123"))
 }
 
-func testSkyeySnowDetail(t *testing.T) {
-	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+func testSkyeySnowDetail(t *testing.T, def *v2.SiteDefinition) {
+	site := skyeysnowFixtureFor(t, def, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.RequestURI() {
 		case "/forum.php?mod=viewthread&tid=123":
 			fmt.Fprint(w, skyeysnowDetail)
@@ -86,8 +98,8 @@ func testSkyeySnowDetail(t *testing.T) {
 	require.Error(t, e)
 }
 
-func testSkyeySnowUserInfo(t *testing.T) {
-	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
+func testSkyeySnowUserInfo(t *testing.T, def *v2.SiteDefinition) {
+	site := skyeysnowFixtureFor(t, def, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			fmt.Fprint(w, skyeysnowSearch)
 			return
@@ -107,7 +119,7 @@ func testSkyeySnowUserInfo(t *testing.T) {
 	assert.Equal(t, "Lv.4 小雪", info.Rank)
 	assert.Positive(t, info.LastAccess)
 	assert.Positive(t, info.JoinDate)
-	result, err := sitelogin.Probe(t.Context(), SkyeySnowDefinition, site, sitelogin.NewFakeClock(time.Now()))
+	result, err := sitelogin.Probe(t.Context(), def, site, sitelogin.NewFakeClock(time.Now()))
 	require.NoError(t, err)
 	require.Equal(t, sitelogin.OK, result.Status)
 	require.NotNil(t, result.LastAccessAt)
@@ -118,14 +130,15 @@ func TestSkyeySnowGuards(t *testing.T) {
 	ok, reason := v2.AttendanceSupport(SkyeySnowDefinition)
 	require.False(t, ok)
 	require.Contains(t, reason, "无需签到")
-	for _, base := range SkyeySnowDefinition.URLs {
-		link, ok := v2.TorrentPageURL(SkyeySnowDefinition, base, "123")
+	for _, def := range []*v2.SiteDefinition{SkyeySnowDefinition, SkyeySnowAltDefinition} {
+		base := def.URLs[0]
+		link, ok := v2.TorrentPageURL(def, base, "123")
 		require.True(t, ok)
-		id, ok := v2.ParseTorrentPageURL(SkyeySnowDefinition, link)
+		id, ok := v2.ParseTorrentPageURL(def, link)
 		require.True(t, ok)
 		require.Equal(t, "123", id)
-		require.True(t, v2.IsTorrentPageLink(SkyeySnowDefinition, link))
-		require.False(t, v2.IsTorrentPageLink(SkyeySnowDefinition, link+"&token=example"))
+		require.True(t, v2.IsTorrentPageLink(def, link))
+		require.False(t, v2.IsTorrentPageLink(def, link+"&token=example"))
 	}
 	site := skyeysnowFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `<form><input type=password></form>`)
@@ -152,11 +165,12 @@ func TestSkyeySnowGuards(t *testing.T) {
 }
 
 func TestSkyeySnowThreadID(t *testing.T) {
+	def := SkyeySnowAltDefinition
 	// Download attachment IDs cannot be used to construct Discuz thread URLs.
-	_, ok := v2.ParseTorrentPageURL(SkyeySnowDefinition, "https://skyeysnow.com/download.php?id=456")
+	_, ok := v2.ParseTorrentPageURL(def, "https://skyeysnow.com/download.php?id=456")
 	assert.False(t, ok)
 	for _, q := range []string{"mod=redirect&tid=123", "mod=viewthread&tid=123&tid=456", "mod=viewthread&tid=123&key=x"} {
-		assert.False(t, v2.IsTorrentPageLink(SkyeySnowDefinition, "https://skyeysnow.com/forum.php?"+q))
+		assert.False(t, v2.IsTorrentPageLink(def, "https://skyeysnow.com/forum.php?"+q))
 	}
 }
 
@@ -452,5 +466,19 @@ func TestSkyeySnowDisplayedRatio(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, info.Ratio)
 		})
+	}
+}
+
+func TestSkyeySnowOriginIsolation(t *testing.T) {
+	for _, def := range []*v2.SiteDefinition{SkyeySnowDefinition, SkyeySnowAltDefinition} {
+		for _, target := range []*v2.SiteDefinition{SkyeySnowDefinition, SkyeySnowAltDefinition} {
+			site, err := v2.NewSiteRegistry(nil).CreateSite(def.ID, v2.SiteCredentials{Cookie: "fixture=1"}, target.URLs[0])
+			if def != target {
+				require.Error(t, err)
+				continue
+			}
+			require.NoError(t, err)
+			require.NoError(t, site.Close())
+		}
 	}
 }

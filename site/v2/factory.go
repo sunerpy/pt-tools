@@ -162,17 +162,18 @@ func NewSiteFactory(logger *zap.Logger) *SiteFactory {
 }
 
 var typeToSchemaMap = map[string]Schema{
-	"nexusphp":   SchemaNexusPHP,
-	"mtorrent":   SchemaMTorrent,
-	"unit3d":     SchemaUnit3D,
-	"gazelle":    SchemaGazelle,
-	"hddolby":    SchemaHDDolby,
-	"rousi":      SchemaRousi,
-	"iptorrents": SchemaIPTorrents,
-	"firefly":    SchemaFireFly,
-	"piggo":      SchemaPigGo,
-	"ttg":        SchemaTTG,
-	"skyeysnow":  SchemaSkyeySnow,
+	"nexusphp":     SchemaNexusPHP,
+	"mtorrent":     SchemaMTorrent,
+	"unit3d":       SchemaUnit3D,
+	"gazelle":      SchemaGazelle,
+	"hddolby":      SchemaHDDolby,
+	"rousi":        SchemaRousi,
+	"iptorrents":   SchemaIPTorrents,
+	"firefly":      SchemaFireFly,
+	"piggo":        SchemaPigGo,
+	"ttg":          SchemaTTG,
+	"skyeysnow":    SchemaSkyeySnow,
+	"skyeysnowalt": SchemaSkyeySnow,
 }
 
 func typeToSchema(t string) Schema {

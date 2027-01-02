@@ -26,7 +26,7 @@ var SkyeySnowDefinition = &v2.SiteDefinition{
 	Name:           "SkyeySnow",
 	Description:    "天雪 Discuz",
 	Schema:         v2.SchemaSkyeySnow,
-	URLs:           []string{"https://www.skyey2.com/", "https://skyeysnow.com/"},
+	URLs:           []string{"https://www.skyey2.com/"},
 	Aka:            []string{"天雪"},
 	AuthMethod:     v2.AuthMethodCookie,
 	FaviconURL:     "https://www.skyey2.com/favicon.ico",
@@ -37,9 +37,29 @@ var SkyeySnowDefinition = &v2.SiteDefinition{
 	CreateDriver:   createSkyeySnowSite,
 }
 
-func init() { v2.RegisterSiteDefinition(SkyeySnowDefinition) }
+// Each host has its own login session and credential record.
+var SkyeySnowAltDefinition = &v2.SiteDefinition{
+	ID:             "skyeysnowalt",
+	Name:           "SkyeySnow (skyeysnow.com)",
+	Description:    "天雪 Discuz 备用入口",
+	Schema:         v2.SchemaSkyeySnow,
+	URLs:           []string{"https://skyeysnow.com/"},
+	AuthMethod:     v2.AuthMethodCookie,
+	FaviconURL:     "https://skyeysnow.com/favicon.ico",
+	TimezoneOffset: "+0800",
+	RateLimit:      0.5,
+	RateBurst:      2,
+	Attendance:     &v2.AttendanceConfig{Unsupported: "SkyeySnow 无需签到"},
+	CreateDriver:   createSkyeySnowSite,
+}
+
+func init() {
+	v2.RegisterSiteDefinition(SkyeySnowDefinition)
+	v2.RegisterSiteDefinition(SkyeySnowAltDefinition)
+}
 
 type skyeysnowDriver struct {
+	siteID string
 	base   *url.URL
 	cookie string
 	client *v2.SiteHTTPClient
@@ -74,21 +94,33 @@ func createSkyeySnowSite(config v2.SiteConfig, logger *zap.Logger) (v2.Site, err
 	if strings.TrimSpace(opts.Cookie) == "" {
 		return nil, v2.ErrInvalidCredentials
 	}
+	origin := "https://www.skyey2.com/"
+	if config.ID == "skyeysnowalt" {
+		origin = "https://skyeysnow.com/"
+	}
 	raw := config.BaseURL
 	if raw == "" {
-		raw = "https://www.skyey2.com/"
+		raw = origin
 	}
 	base, err := url.Parse(raw)
 	if err != nil || base.Host == "" || base.User != nil || (base.Scheme != "https" && base.Scheme != "http") {
 		return nil, fmt.Errorf("invalid SkyeySnow URL")
 	}
+	if base.Scheme+"://"+base.Host+"/" != origin {
+		return nil, fmt.Errorf("SkyeySnow host does not match site ID")
+	}
+	return newSkyeySnowSite(config, logger, base, opts.Cookie), nil
+}
+
+func newSkyeySnowSite(config v2.SiteConfig, logger *zap.Logger, base *url.URL, cookie string) v2.Site {
 	cfg := v2.DefaultSiteHTTPClientConfig()
 	cfg.SiteID = config.ID
-	driver := &skyeysnowDriver{base: base, cookie: opts.Cookie, client: v2.NewSiteHTTPClient(cfg)}
-	site := v2.NewBaseSite(driver, v2.BaseSiteConfig{ID: config.ID, Name: config.Name, Kind: v2.SiteSkyeySnow,
+	driver := &skyeysnowDriver{siteID: config.ID, base: base, cookie: cookie, client: v2.NewSiteHTTPClient(cfg)}
+	site := v2.NewBaseSite(driver, v2.BaseSiteConfig{ID: config.ID,
+		Name: config.Name, Kind: v2.SiteSkyeySnow,
 		RateLimit: config.RateLimit,
 		RateBurst: config.RateBurst, Logger: logger})
-	return &skyeysnowSite{site, driver.client}, nil
+	return &skyeysnowSite{site, driver.client}
 }
 
 // Resolve relative links against the configured origin before attaching credentials.
@@ -348,7 +380,7 @@ func (d *skyeysnowDriver) ParseSearch(r skyeysnowResponse) ([]v2.TorrentItem, er
 		if !skyeysnowValid.MatchString(id) || title == "" {
 			return
 		}
-		item := v2.TorrentItem{ID: id, Title: title, SourceSite: "skyeysnow", URL: d.base.Scheme + "://" + d.base.Host + "/forum.php?mod=viewthread&tid=" + id,
+		item := v2.TorrentItem{ID: id, Title: title, SourceSite: d.siteID, URL: d.base.Scheme + "://" + d.base.Host + "/forum.php?mod=viewthread&tid=" + id,
 			DownloadURL: "/api/site/skyeysnow/torrent/" + id + "/download", DiscountLevel: v2.DiscountNone}
 		// The nested title table belongs to one outer torrent row. Column 5 counts cloud downloads.
 		cells := row.Closest("table.torrentname").Closest("tr").ChildrenFiltered("td")
@@ -415,7 +447,7 @@ func (d *skyeysnowDriver) ParseDownloadContext(ctx context.Context, r skyeysnowR
 }
 
 func (d *skyeysnowDriver) GetUserInfo(ctx context.Context) (v2.UserInfo, error) {
-	info := v2.UserInfo{Site: "skyeysnow"}
+	info := v2.UserInfo{Site: d.siteID}
 	home, e := d.Execute(ctx, skyeysnowRequest{path: "/"})
 	if e != nil {
 		return info, e

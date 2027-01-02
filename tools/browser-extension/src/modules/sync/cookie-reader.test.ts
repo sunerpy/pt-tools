@@ -664,7 +664,11 @@ it("SkyeySnow 只将可能的登录 Cookie 交给服务端验证", async () => {
   jar["www.skyey2.com"] = [cookie("theme", "dark")];
   expect((await checkCookieHealth(site)).status).toBe("missing");
   jar["skyeysnow.com"] = [cookie("example_session", "synthetic")];
-  const health = await checkCookieHealth(site);
+  const alt = KNOWN_SITES.find((entry) => entry.id === "skyeysnowalt") as KnownSite;
+  expect((await checkCookieHealth(site)).status).toBe("missing");
+  jar["www.skyey2.com"] = [cookie("example_session", "primary")];
+  expect((await checkCookieHealth(site)).cookieString).toBe("example_session=primary");
+  const health = await checkCookieHealth(alt);
   expect(health.status).toBe("unverified");
   expect(health.cookieString).toBe("example_session=synthetic");
 });
